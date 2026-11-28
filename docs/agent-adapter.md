@@ -307,6 +307,29 @@ agent wrappers print both.
 | `ask(question, choices?)` | Asks the person something and waits (R2) |
 | `app_logs(result)` | Reads the log of a page this Work made, so the agent can fix it |
 
+As built (2026-11-29): `mayflyd tool --home <folder> --work <id>`, the
+host's own program, named to the agent in `mcpServers` when its session
+opens. It speaks MCP over its standard input and output (`initialize`,
+`tools/list`, `tools/call`, `ping`), and passes each call to the host at its
+local door, as the host's own screen would: it needs no token, since that
+door is already the user's alone ([protocol.md](protocol.md), "The local
+door"). Three tools, and none of the four above yet:
+
+| Tool | Does |
+| --- | --- |
+| `list_computers()` | The other computers this host is paired with, by name |
+| `ask_computer(computer, request, seconds?)` | Asks one of them to do something, as an errand ([across-hosts.md](across-hosts.md), "Errands"). The host asks the person first |
+| `wait_for_computer(errand, seconds?)` | Waits on for an errand that was not over |
+
+An agent that asks to be allowed one of these (Claude Code asks for a tool
+that is not its own, as `mcp__mayfly__<tool>`) is told yes by the host
+itself, for that once: what is the person's to decide, the tool asks them,
+and they would otherwise be asked twice. The name must be the tool's and
+nothing else, so a command that only mentions one is still asked about. A
+call of these tools is no step of the Work: the host writes the steps
+itself. The system prompt says in two sentences that other computers can be
+asked and where what they hand back arrives.
+
 Not tools, on purpose:
 
 - **Changes.** The daemon sees what a turn changed without being told
@@ -316,6 +339,50 @@ Not tools, on purpose:
 - **Adding a surface.** A Work in Mayfly's own project writes files; the
   daemon raises the request and signs after a person approves
   ([growing.md](growing.md)).
+
+## What goes along
+
+Built 2026-11-29. A person can send two things with what they say, and an
+agent is given both in forms every agent takes.
+
+- **Files.** Each reaches the agent as a link after the words (ACP's
+  `resource_link`, a `file:` address and the file's name), which every agent
+  must take; it reads the file with its own tools. The files are kept under
+  `attached/` in the host's folder, which the agent is told it may read when
+  its session opens, so reading one asks the person nothing. From the host's
+  own screen a file is copied there, and stays as it was when it was
+  attached; a folder is linked where it is. A device elsewhere sends the
+  file first, in parts over the control stream (`files.put`), and can name
+  nothing else. An image is not yet sent as a picture the model sees at
+  once: the agent opens it as it opens any file.
+- **Other Works.** A Work pointed at with "@" reaches the agent as a few
+  lines after the words: the request it began with, what the person went on
+  to say, its folders, its one sentence if it has not finished, and its
+  agent's last words (6000 characters at most). Only a Work of the same
+  host: its agent's own session is not read or shared.
+
+The Work says both as steps in the host's words: "Attached notes.txt",
+"Pointed at “Chart the tides for Whitby”".
+
+## What the agent is told
+
+One paragraph added to the agent's system prompt, the same for every agent
+(`TOLD` in `agent/acp.rs`): that it is working inside Mayfly, an app through
+which a person hands work to an agent on their own computers and follows it
+from any device, often a phone; that they see one sentence, the steps and
+its last message in full, and no transcript or terminal, so the last message
+opens with what happened; that its changes are shown as Changes without it
+pasting them; that what it asks reaches them on whichever device they hold;
+that files and other Works may come with what they say; that the work goes
+on while they are away; and that everything else it can do, it can do here
+as anywhere, with its own tools, commands, skills and settings untouched.
+After it: where a file goes to be handed over, and, where the agent is given
+Mayfly's tools, that other computers can be asked and where what they hand
+back arrives.
+
+Still less than an agent's own app gives: what it says between steps is not
+shown, only its last message; a picture is linked, not shown to the model at
+once; its mode and model are chosen outside Mayfly (`MAYFLY_MODE`).
 
 ## Requests
 
@@ -330,6 +397,11 @@ Not tools, on purpose:
 A request is a row in the store and an item on the Work. Any device may
 answer; the first answer wins and every device sees it at once (R3). The
 answer records which device it came from.
+
+As built, a Work waits on one request at a time, whoever raised it. The host
+raises one of its own before an errand (`Host::raise`), and its answer goes
+to the host and not to the agent. What the agent asks while the Work already
+waits is told no, with the agent's own choice for no.
 
 ### When a request cannot be answered
 

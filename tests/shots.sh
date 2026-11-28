@@ -3,11 +3,11 @@
 # sample data, then the home screen with no host, against a daemon started here, and, when the
 # Claude Code adapter is installed for the spikes, against a daemon running that real agent.
 #
-#     tests/shots.sh [gallery] [works] [devices] [choices] [changes] [agent] [ask]     # all when none is named
+#     tests/shots.sh [gallery] [works] [devices] [choices] [changes] [settings] [agent] [ask]     # all when none is named
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-parts="${*:-gallery works devices choices changes agent ask}"
+parts="${*:-gallery works devices choices changes settings agent ask}"
 adapter="$PWD/spikes/s2-agents/adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
 
 daemon=""
@@ -90,6 +90,29 @@ if [[ " $parts " == *" changes "* ]]; then
   tides
   nsh test --target macos tests/works-shots.test.tsx --filter "the changes"
   gone
+fi
+
+# Settings, and a second computer: another host started here under a name of its own, paired
+# with the first as `mayflyd pair` pairs two hosts. What it hands over is saved in a folder of
+# the run's own, never among a person's downloads.
+if [[ " $parts " == *" settings "* ]]; then
+  cargo build -p mayflyd --examples
+  other="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
+  MAYFLY_HOME="$other" MAYFLY_RELAY=off MAYFLY_AGENT="$PWD/target/debug/examples/scripted_agent" target/debug/mayflyd serve &
+  second=$!
+  for _ in $(seq 100); do
+    [ -S "$other/mayflyd.sock" ] && break
+    perl -e 'select(undef, undef, undef, 0.05)'
+  done
+  MAYFLY_HOME="$other" target/debug/mayflyd name "The studio PC"
+  MAYFLY_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  tides
+  target/debug/mayflyd pair "$(MAYFLY_HOME="$other" target/debug/mayflyd invite)"
+  MAYFLY_DOWNLOADS="$home/downloads" nsh test --target macos tests/settings-shots.test.tsx || status=$?
+  kill "$second" 2>/dev/null || true; wait "$second" 2>/dev/null || true
+  rm -r "$other"
+  gone
+  [ -z "${status:-}" ] || exit "$status"
 fi
 
 if [[ " $parts " == *" agent "* ]] && [ -f "$adapter" ]; then

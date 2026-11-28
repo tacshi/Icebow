@@ -1,28 +1,28 @@
 //! Mayfly's daemon (`docs/architecture.md`): it owns Works, their agents and the store on a host,
-//! and answers the host's own screen on a local socket.
+//! and answers the host's own screen on this machine.
 //!
 //! A Work's turns are taken by an agent the host has installed, reached over ACP, in the folders
 //! of the Work's projects. A host with no agent has a stand-in that does nothing and says so.
 //! What a turn changed in a repository is kept and compared (`files`), and served as a page
 //! (`router`). The link to other devices arrives in a later slice of M1.
 
-mod acp;
 mod agent;
+mod attached;
 mod editors;
+mod errand;
 mod files;
 mod host;
 mod link;
 mod projects;
 mod router;
 mod server;
-mod shape;
-mod stand_in;
 mod store;
 
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 
+pub use agent::{KnownAgent, serve_tools};
 pub use editors::Editor;
 
 /// How a daemon is set up.
@@ -32,11 +32,19 @@ pub struct Config {
     pub home: PathBuf,
     /// How long the stand-in agent takes over each step.
     pub pace: Duration,
-    /// The command that starts this host's agent, which must speak ACP on its standard input and
-    /// output. With none, the stand-in takes every turn.
+    /// A command that starts this host's agent for this run, which must speak ACP on its
+    /// standard input and output: it is used unless the host's owner has chosen an agent.
     pub agent: Option<Vec<String>>,
+    /// The agents this host can start by name, each with whether it is installed. With no
+    /// command above and no choice, the first one found takes the turns; with none found, a
+    /// stand-in does.
+    pub agents: Vec<KnownAgent>,
     /// The editors a result can be opened in on this host.
     pub editors: Vec<Editor>,
+    /// The command that starts Mayfly's own tools for an agent (`mayflyd tool`), which every
+    /// agent this host starts is given: with them an agent can ask another computer to do
+    /// work. With none, agents here have no tools of Mayfly's.
+    pub tool: Option<Vec<String>>,
     /// Whether the host answers other devices, over the link.
     pub link: bool,
     /// Which relays it is reached through, across networks. With none named here, what the
@@ -51,32 +59,24 @@ fn relays_of(named: Option<mayfly_link::Relays>, host: &host::Host) -> mayfly_li
     named.or_else(chosen).unwrap_or(mayfly_link::Relays::Public)
 }
 
-/// The agents Mayfly knows by the name of their ACP program, in the order it prefers them.
-const KNOWN: [&str; 2] = ["claude-agent-acp", "codex-acp"];
-
-/// The agent this user's host runs: what `MAYFLY_AGENT` names (a command line, or a JSON list
-/// when a part of it has a space), or else the first known agent on the path.
-fn agent_of_this_user() -> Option<Vec<String>> {
-    if let Some(named) = std::env::var("MAYFLY_AGENT").ok().filter(|named| !named.trim().is_empty()) {
-        let listed = serde_json::from_str::<Vec<String>>(&named).ok();
-        return Some(listed.unwrap_or_else(|| named.split_whitespace().map(str::to_owned).collect()));
-    }
-    let path = std::env::var_os("PATH")?;
-    KNOWN
-        .iter()
-        .find(|name| std::env::split_paths(&path).any(|folder| folder.join(name).is_file()))
-        .map(|name| vec![(*name).to_owned()])
+/// The agent this user named for this run: what `MAYFLY_AGENT` holds (a command line, or a
+/// JSON list when a part of it has a space).
+fn agent_of_this_run() -> Option<Vec<String>> {
+    agent::command_line(&std::env::var("MAYFLY_AGENT").ok()?)
 }
 
 impl Config {
-    /// The daemon a person runs: `~/.mayfly`, their own agent, and a stand-in at a pace a person
-    /// can follow if they have none.
+    /// The daemon a person runs: `~/.mayfly`, the agents found on this machine, and a stand-in at
+    /// a pace a person can follow if there is none.
     pub fn of_this_user() -> Self {
         Self {
             home: mayfly_link::home(),
             pace: Duration::from_millis(900),
-            agent: agent_of_this_user(),
+            agent: agent_of_this_run(),
+            agents: KnownAgent::known(),
             editors: Editor::found(),
+            // This very program, asked to be the tools.
+            tool: std::env::current_exe().ok().map(|own| vec![own.to_string_lossy().into_owned(), "tool".to_owned()]),
             link: true,
             // `MAYFLY_RELAY` names them for one run: `public`, `off`, or a relay's address.
             relays: std::env::var("MAYFLY_RELAY").ok().and_then(|named| mayfly_link::Relays::named(&named).ok()),
@@ -84,21 +84,35 @@ impl Config {
     }
 }
 
-/// Serves until the process is asked to stop (an interrupt, or the ending a service manager
-/// asks for), or cannot go on. Asked to stop, it first tells the devices on the link that it
-/// is going: left to find out by the silence, they would go on believing it there for a while.
+/// Until the process is asked to stop: an interrupt, or the ending a service manager asks for.
 #[cfg(unix)]
-pub async fn serve(config: Config) -> Result<()> {
+async fn asked_to_stop() -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
-    let listener = server::bind(&config.home)?;
-    let host = host::Host::open(&config.home, config.pace, config.agent, config.editors)?;
+    let (mut interrupted, mut ended) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+    tokio::select! {
+        _ = interrupted.recv() => {}
+        _ = ended.recv() => {}
+    }
+    Ok(())
+}
+
+/// Until the process is asked to stop: Ctrl-C in its console.
+#[cfg(not(unix))]
+async fn asked_to_stop() -> Result<()> {
+    Ok(tokio::signal::ctrl_c().await?)
+}
+
+/// Serves until the process is asked to stop, or cannot go on. Asked to stop, it first tells
+/// the devices on the link that it is going: left to find out by the silence, they would go on
+/// believing it there for a while.
+pub async fn serve(config: Config) -> Result<()> {
+    let door = mayfly_link::open_locally(&config.home, mayfly_link::Local::of_this_machine())?;
+    let host = host::Host::open(&config.home, config.pace, config.agent, config.agents, config.editors, config.tool)?;
     let link =
         if config.link { Some(link::listen(host.clone(), &relays_of(config.relays, &host)).await?) } else { None };
-    let (mut interrupted, mut ended) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
     let served = tokio::select! {
-        served = server::accept(listener, host) => served,
-        _ = interrupted.recv() => Ok(()),
-        _ = ended.recv() => Ok(()),
+        served = server::accept(door, host) => served,
+        stopped = asked_to_stop() => stopped,
     };
     if let Some(link) = link {
         link.close().await;
@@ -106,23 +120,16 @@ pub async fn serve(config: Config) -> Result<()> {
     served
 }
 
-/// Serves until the process ends.
-#[cfg(not(unix))]
-pub async fn serve(_config: Config) -> Result<()> {
-    anyhow::bail!("mayflyd does not serve on this platform yet.")
-}
-
-/// A daemon running on a thread of its own, for as long as this is kept. Its socket is open
-/// by the time `start` returns.
+/// A daemon running on a thread of its own, for as long as this is kept. Its door for its own
+/// screen is open by the time `start` returns.
 pub struct Running {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Starts a daemon inside this process: what tests and tools use in place of `mayflyd serve`.
-#[cfg(unix)]
 pub fn start(config: Config) -> Result<Running> {
-    let listener = server::bind(&config.home)?;
+    let door = mayfly_link::open_locally(&config.home, mayfly_link::Local::of_this_machine())?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (ready, is_ready) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
@@ -136,7 +143,9 @@ pub fn start(config: Config) -> Result<Running> {
         };
         let runtime = runtime.enable_all().build().expect("a runtime");
         runtime.block_on(async move {
-            let Ok(host) = host::Host::open(&config.home, config.pace, config.agent, config.editors) else { return };
+            let (agents, editors) = (config.agents, config.editors);
+            let opened = host::Host::open(&config.home, config.pace, config.agent, agents, editors, config.tool);
+            let Ok(host) = opened else { return };
             let link = if config.link {
                 link::listen(host.clone(), &relays_of(config.relays, &host)).await.ok()
             } else {
@@ -146,7 +155,7 @@ pub fn start(config: Config) -> Result<Running> {
             // that asks for a pairing code at once gets one.
             let _ = ready.send(());
             tokio::select! {
-                _ = server::accept(listener, host) => {}
+                _ = server::accept(door, host) => {}
                 _ = stopped => {}
             }
             // The devices on the link are told the host is going.

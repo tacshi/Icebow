@@ -4,7 +4,6 @@
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -24,10 +23,13 @@ use crate::{
 /// How long to wait before trying a host again.
 const RETRY: Duration = Duration::from_millis(1000);
 
+/// What is said when the two ends cannot agree on a version of the protocol.
+pub(crate) const VERSIONS: &str = "This app and this host speak different versions of Mayfly. Update the older one.";
+
 /// Which host a device keeps a connection to, and how it reaches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
-    /// The host on this machine, by its local socket.
+    /// The host on this machine, by the folder it keeps: its door for its own screen is there.
     Here(PathBuf),
     /// A host elsewhere, over the link. `home` is this device's own folder, where its key and
     /// the host it paired with are kept. `code` is a pairing code to use first, if it was
@@ -39,8 +41,9 @@ pub enum Host {
 struct Out {
     write: Box<dyn Write + Send>,
     hang_up: Box<dyn Fn() + Send + Sync>,
-    /// For a host elsewhere: makes a port here lead to a result's port there.
-    tunnel: Option<Box<dyn Fn(u16, u16) -> bool + Send + Sync>>,
+    /// Makes a port here lead to a result's port on the host. For the host on this machine
+    /// it does nothing: the port is here already.
+    tunnel: Box<dyn Fn(u16, u16) -> bool + Send + Sync>,
 }
 
 struct Shared {
@@ -78,8 +81,8 @@ impl Shared {
         let port =
             address.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.split('/').next()?.parse::<u16>().ok());
         let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let (Some(port), Some(tunnel)) = (port, out.as_ref().and_then(|out| out.tunnel.as_ref())) {
-            tunnel(port, port);
+        if let (Some(port), Some(out)) = (port, out.as_ref()) {
+            (out.tunnel)(port, port);
         }
     }
 
@@ -103,6 +106,7 @@ impl Shared {
 
 /// A device's connection to one host. Dropping it ends the connection.
 pub struct Client {
+    host: Host,
     shared: Arc<Shared>,
 }
 
@@ -123,14 +127,14 @@ impl Client {
             closed: AtomicBool::new(false),
         });
         let keeper = Keeper {
-            host,
+            host: host.clone(),
             shared: shared.clone(),
             hear: Box::new(hear),
             works: Works::default(),
             timelines: HashMap::new(),
         };
         std::thread::spawn(move || keeper.keep());
-        Self { shared }
+        Self { host, shared }
     }
 
     /// Gives the connection a pairing code a person was shown on a host's own screen: the next
@@ -160,13 +164,35 @@ impl Client {
     }
 }
 
-impl Drop for Client {
-    fn drop(&mut self) {
+impl Client {
+    /// Ends the connection for good: nothing more is heard, and nothing is tried again.
+    pub fn close(&self) {
         self.shared.closed.store(true, Ordering::Relaxed);
+        self.hang_up();
+    }
+
+    /// Forgets the host this device paired with over the link: the connection ends, and the
+    /// device is back to having none (`Link::Unpaired`) until it is given a code. The host
+    /// goes on trusting the device until its owner removes it there. The host on this
+    /// machine is not one a device can forget.
+    pub fn forget(&self) {
+        if let Host::Linked { home, .. } = &self.host {
+            mayfly_link::unpair(home);
+            self.hang_up();
+        }
+    }
+
+    /// Ends the connection there is now. Wakes the thread that is reading.
+    fn hang_up(&self) {
         if let Some(out) = self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
-            // Wakes the thread that is reading.
             (out.hang_up)();
         }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -190,10 +216,10 @@ impl Keeper {
         self.shared.closed.load(Ordering::Relaxed)
     }
 
-    /// Where a device keeps what its host called itself last, beside the host it paired with.
-    fn name_kept(&self) -> Option<std::path::PathBuf> {
+    /// The folder of a device whose host is elsewhere, where what its host called itself is kept.
+    fn kept(&self) -> Option<&PathBuf> {
         match &self.host {
-            Host::Linked { home, .. } => Some(home.join("host.name")),
+            Host::Linked { home, .. } => Some(home),
             Host::Here(_) => None,
         }
     }
@@ -202,15 +228,15 @@ impl Keeper {
     /// may next start with the host away, and still say whose Works these are.
     fn named(&mut self, name: Option<String>) {
         let Some(name) = name.filter(|name| !name.trim().is_empty()) else { return };
-        if let Some(kept) = self.name_kept() {
-            let _ = std::fs::write(kept, &name);
+        if let Some(home) = self.kept() {
+            mayfly_link::keep_host_name(home, &name);
         }
         (self.hear)(Update::Host(name));
     }
 
     fn keep(mut self) {
-        if let Some(name) = self.name_kept().and_then(|kept| std::fs::read_to_string(kept).ok()) {
-            (self.hear)(Update::Host(name.trim().to_owned()));
+        if let Some(name) = self.kept().and_then(|home| mayfly_link::host_name(home)) {
+            (self.hear)(Update::Host(name));
         }
         (self.hear)(Update::Link(Link::Connecting));
         let mut last = None;
@@ -233,12 +259,9 @@ impl Keeper {
     /// it cannot be reached.
     fn reach(&mut self) -> Result<(Box<dyn Read + Send>, Out), Link> {
         match &self.host {
-            Host::Here(socket) => {
-                let stream = UnixStream::connect(socket).map_err(|_| Link::NoHost)?;
-                let (write, end) = (stream.try_clone(), stream.try_clone());
-                let (Ok(write), Ok(end)) = (write, end) else { return Err(Link::NoHost) };
-                let hang_up = move || drop(end.shutdown(std::net::Shutdown::Both));
-                Ok((Box::new(stream), Out { write: Box::new(write), hang_up: Box::new(hang_up), tunnel: None }))
+            Host::Here(home) => {
+                let line = mayfly_link::reach_locally(home).map_err(|_| Link::NoHost)?;
+                Ok((line.read, Out { write: line.write, hang_up: line.hang_up, tunnel: line.tunnel }))
             }
             Host::Linked { home, name, .. } => {
                 let code = self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
@@ -251,9 +274,7 @@ impl Keeper {
                 }
                 let (home, name) = (home.clone(), name.clone());
                 match mayfly_link::dial(&home, code.as_deref(), &name) {
-                    Ok(line) => {
-                        Ok((line.read, Out { write: line.write, hang_up: line.hang_up, tunnel: Some(line.tunnel) }))
-                    }
+                    Ok(line) => Ok((line.read, Out { write: line.write, hang_up: line.hang_up, tunnel: line.tunnel })),
                     Err(DialError::Unpaired) => {
                         // What its last host said is nothing of the next one's: the host it
                         // pairs with next is asked from the start.
@@ -302,7 +323,7 @@ impl Keeper {
         match next(&mut stream, &mut reader)? {
             Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => self.named(theirs.name),
             Frame::Bye { reason } => return Err(reason),
-            _ => return Err("This app and this host speak different versions of Mayfly. Update the older one.".into()),
+            _ => return Err(VERSIONS.into()),
         }
         // What was asked on the last connection will not be answered on this one.
         self.shared.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
@@ -386,6 +407,30 @@ impl Keeper {
                 if let Some(relays) = value["relays"].as_str() {
                     (self.hear)(Update::Relays(relays.to_owned()));
                 }
+                if let Ok(settings) = serde_json::from_value(value["settings"].clone()) {
+                    (self.hear)(Update::Settings(settings));
+                }
+                // Asked who it is on the link, a host says, and where it can be reached.
+                if let (Ok(host), Ok(reach)) =
+                    (serde_json::from_value(value["host"].clone()), serde_json::from_value(value["reach"].clone()))
+                {
+                    (self.hear)(Update::Reach { host, reach, name: value["name"].as_str().map(str::to_owned) });
+                }
+                // A host this device brought its own host to says who its own screen will be.
+                if let Ok(screen) = serde_json::from_value(value["screen"].clone()) {
+                    (self.hear)(Update::Joined { screen, name: value["name"].as_str().map(str::to_owned) });
+                }
+                // Asked which other computers it can ask, a host lists them.
+                if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
+                    (self.hear)(Update::Computers(computers));
+                }
+                // Asking for a Work's files answers with them, and where they are served.
+                if let (Some(by), Some(from), Ok(files)) =
+                    (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
+                {
+                    self.shared.reach_result(from);
+                    (self.hear)(Update::Files { work: WorkId(by.to_owned()), from: from.to_owned(), files });
+                }
             }
             Answer::Error(why) => (self.hear)(Update::Refused(why)),
         }
@@ -393,7 +438,7 @@ impl Keeper {
 }
 
 /// The next frame from the host. A frame this build cannot read is skipped.
-fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, String> {
+pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, String> {
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(value) = reader.next_frame().map_err(|e| e.to_string())? {

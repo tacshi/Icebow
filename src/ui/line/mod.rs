@@ -1,12 +1,16 @@
 //! The Line: the one input, always present (DESIGN.md, "Structure"). A composer: what you say on
 //! top, and under it where it runs, the terminal, and send.
 
+mod along;
 mod picker;
 
+pub use along::{Along, Offer, along_row, attach_button, offer_list};
 pub use picker::{Place, ProjectPicker};
 
+use std::path::PathBuf;
+
 use nsh_base::{input, theme};
-use nsh_core::{keymap::When, prelude::*};
+use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 
 use super::{
     button::{commit_icon_button, small_icon_button},
@@ -42,6 +46,37 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     /// The person asked to talk instead. Given one, a phone's button is for talking while
     /// nothing is typed.
     pub on_talk: Option<Box<dyn Fn()>>,
+    /// What stands over what is typed: the things that go with it ([`along_row`]), and what
+    /// an "@" offers ([`offer_list`]).
+    pub over: Option<AnyElement>,
+    /// Files were dropped on the Line: where each is on this device.
+    pub on_drop: Option<Box<dyn Fn(Vec<PathBuf>)>>,
+    /// Asked when Return is pressed: true if something else took it (what "@" offers), and
+    /// nothing is sent.
+    pub takes_return: Option<Box<dyn Fn() -> bool>>,
+}
+
+/// Where a dropped file is, from the address the system gives for it.
+fn dropped(uri: &str) -> Option<PathBuf> {
+    let path = uri.strip_prefix("file://")?;
+    // After the scheme may stand a host, which for a file here is none or this machine.
+    let path = &path[path.find('/')?..];
+    let (mut bytes, mut rest) = (Vec::with_capacity(path.len()), path.as_bytes());
+    while let [first, more @ ..] = rest {
+        let escaped = (*first == b'%').then(|| more.get(..2)).flatten();
+        let byte = escaped.and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match byte {
+            Some(byte) => {
+                bytes.push(byte);
+                rest = &more[2..];
+            }
+            None => {
+                bytes.push(*first);
+                rest = more;
+            }
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
 }
 
 impl<Predicts, Asks, Ready, Send> Line<Predicts, Asks, Ready, Send>
@@ -55,7 +90,8 @@ where
     /// run) and `tools` before the send button (the terminal). With neither, the Line is one
     /// row: what is typed, and send beside it.
     pub fn build<S: IntoElement, T: IntoElement>(self, scope: Option<S>, tools: Option<T>) -> View {
-        let Self { draft, quote, predicts, asks, field: handle, ready, on_send, on_talk } = self;
+        let Self { draft, quote, predicts, asks, field: handle, ready, on_send, on_talk, over, on_drop, takes_return } =
+            self;
         let phone = tokens::compact();
         // With one line in it the field is as tall as the controls beside and under it, so the
         // line sits level with them.
@@ -89,7 +125,12 @@ where
         let field = input()
             .value(move || draft.get())
             .on_change(move |text: &str| draft.set(text.to_owned()))
-            .on_submit(move |_: &str| send())
+            .on_submit(move |_: &str| {
+                // What an "@" offers takes Return first: the first of them is pointed at.
+                if !takes_return.as_ref().is_some_and(|takes| takes()) {
+                    send();
+                }
+            })
             .element_ref(&handle)
             // While a prediction shows, it stands where the invitation would.
             .placeholder(move || if ghost().is_some() { String::new() } else { asks().to_owned() })
@@ -183,6 +224,23 @@ where
             .focus_within(|s| {
                 s.border_color(|| theme().ring).outline(px(3.0)).outline_color(|| theme().ring.opacity(0.22))
             });
+        // Files let go over the Line go with what is said next. While they are held over it
+        // the Line says it will take them, as it says it has the focus.
+        let held = signal(false);
+        let line = match on_drop {
+            Some(on_drop) => line
+                .on_file_drag_enter(move |_: &nsh_core::element::FileDragEvent| held.set(true))
+                .on_file_drag_leave(move || held.set(false))
+                .on_file_drop(move |files: &FileDropEvent| {
+                    held.set(false);
+                    on_drop(files.uris.iter().filter_map(|uri| dropped(uri)).collect());
+                })
+                .style_when(
+                    move || held.get(),
+                    |s| s.border_color(|| theme().ring).outline(px(3.0)).outline_color(|| theme().ring.opacity(0.22)),
+                ),
+            None => line,
+        };
         let about = when(
             move || quote.with(Option::is_some),
             move || {
@@ -200,11 +258,11 @@ where
         if scope.is_none() && tools.is_none() {
             // Send stays at the foot as what is typed grows.
             let row = view().flex_row().items_end().gap_1().child(field.flex_1().min_w(px(0.0))).child(commit);
-            return line.gap_1p5().child(about).child(row);
+            return line.gap_1p5().child(about).child(over).child(row);
         }
         // Under what you say: where it runs at one end, the terminal and send at the other.
         let controls =
             view().flex_row().items_center().gap_1().child(scope).child(view().flex_1()).child(tools).child(commit);
-        line.gap_1p5().child(about).child(field).child(controls)
+        line.gap_1p5().child(about).child(over).child(field).child(controls)
     }
 }

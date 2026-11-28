@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{DeviceId, Event, Hello, ProjectId, Seq, WorkId};
+use crate::{Bytes, DeviceId, Event, Hello, HostId, ProjectId, Seq, WorkId};
 
 /// One frame on the control stream, either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,6 +60,25 @@ pub enum Call {
         /// Words the Work showed that this is about, as the person selected them.
         #[serde(default)]
         about: Option<String>,
+        /// Files that go with it, each by its whole path on the host: one sent ahead with
+        /// `files.put`, or, from the host's own screen, any file or folder on that machine.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        /// Other Works of this host the person points at: the agent is told of each.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<WorkId>,
+    },
+    /// A part of a file a device sends ahead, to attach to what is said next. The first part
+    /// has no `id` and names the file; the answer's `id` goes with every later part. `at` is
+    /// how much of the file the host already has, and `data` the next bytes of it.
+    /// The answer says where the file now is on the host, for `works.send`.
+    #[serde(rename = "files.put")]
+    Attach {
+        #[serde(default)]
+        id: Option<String>,
+        name: String,
+        at: u64,
+        data: Bytes,
     },
     /// A person has looked at an ended Work and left it.
     #[serde(rename = "works.settle")]
@@ -104,6 +123,60 @@ pub enum Call {
     /// device's own back. Only the host's own screen may ask.
     #[serde(rename = "devices.name")]
     NameDevice { device: DeviceId, name: String },
+    /// Trusts a device by its key, with no code: for a device whose key the host's owner has
+    /// from somewhere they trust already, which is the other computer of a pair (`hosts.join`).
+    /// Only the host's own screen may ask.
+    #[serde(rename = "devices.trust")]
+    Trust { device: DeviceId, name: String },
+    /// What the host says of itself and what its owner chose for it: its name, its agents, its
+    /// relays (`HostSettings`). Any device may ask.
+    #[serde(rename = "host.settings")]
+    Settings {},
+    /// Changes one of them: `name`, `agent`, `command` or `relays`. Only the host's own screen
+    /// may ask.
+    #[serde(rename = "host.set")]
+    Set { key: String, value: String },
+    /// Who the host is on the link and where it can be reached now: what a pairing code says,
+    /// without the secret. Only the host's own screen may ask.
+    #[serde(rename = "host.reach")]
+    Reach {},
+    /// The device asking is the screen of a host of its own, `host`, reached at `reach` and
+    /// called `name`: this host's own screen is to see that one's Works too. The answer is who
+    /// this host's own screen will be to that host, for it to trust.
+    #[serde(rename = "hosts.join")]
+    Join { host: HostId, reach: Vec<String>, name: String },
+    /// The files a Work handed over, and where the host serves them.
+    #[serde(rename = "results.files")]
+    Files { work: WorkId },
+    /// The other computers this host is paired with, which its agents can ask to do work
+    /// (`Computer`). Any device may ask.
+    #[serde(rename = "hosts.list")]
+    Computers {},
+    /// Whether this host's agents may ask the computer `host` with no word to the person
+    /// first. Only the host's own screen may ask.
+    #[serde(rename = "hosts.unasked")]
+    Unasked { host: HostId, unasked: bool },
+    /// The agent of `work`, in a turn of it, asks `computer` (another computer's name, or its
+    /// id) to do `text`: an errand. The person is asked first, unless they said that computer
+    /// may be asked unasked. The answer is the errand as it stands when it is over, or after
+    /// `wait` seconds if it is not over by then. Only the host's own screen may ask: Mayfly's
+    /// own tools for an agent do, from the machine the host is on.
+    #[serde(rename = "errands.ask")]
+    Errand {
+        work: WorkId,
+        computer: String,
+        text: String,
+        #[serde(default)]
+        wait: u64,
+    },
+    /// An errand as it stands when it is over, or after `wait` seconds if it is not over by
+    /// then. Only the host's own screen may ask.
+    #[serde(rename = "errands.wait")]
+    AwaitErrand {
+        errand: String,
+        #[serde(default)]
+        wait: u64,
+    },
 }
 
 /// How a request went.
@@ -147,8 +220,14 @@ mod tests {
 
     #[test]
     fn a_request_reads_as_the_protocol_document_shows_it() {
-        let call =
-            Call::Send { text: "Fix the test".into(), projects: vec![ProjectId("p2".into())], work: None, about: None };
+        let call = Call::Send {
+            text: "Fix the test".into(),
+            projects: vec![ProjectId("p2".into())],
+            work: None,
+            about: None,
+            files: Vec::new(),
+            mentions: Vec::new(),
+        };
         let frame = Frame::Req { id: 7, call };
         let params = json!({ "text": "Fix the test", "projects": ["p2"], "work": null, "about": null });
         let json = json!({ "frame": "req", "id": 7, "method": "works.send", "params": params });

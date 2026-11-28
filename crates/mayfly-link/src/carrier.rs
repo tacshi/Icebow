@@ -138,6 +138,16 @@ pub(crate) fn identity(path: &Path) -> Result<SecretKey> {
     Ok(key)
 }
 
+/// Thirty-two letters nobody could guess, from the same source a key is.
+pub(crate) fn secret() -> String {
+    SecretKey::generate().to_bytes()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Who the machine whose key is kept in `path` is on the link. The key is made if there is none.
+pub(crate) fn id_of(path: &Path) -> Result<String> {
+    Ok(name_of(identity(path)?.public()))
+}
+
 /// An endpoint that reaches a peer at the addresses it is given, and through `relays` where it
 /// has any: no service looks addresses up. One that `accepts` takes connections on the link.
 /// With a `port` it listens there, and fails if that port is taken; with none, on any.

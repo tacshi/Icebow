@@ -3,16 +3,22 @@
 use mayfly_proto::{Call, Hello, PROTOCOL};
 use mayflyd::Config;
 
-const USAGE: &str = "usage: mayflyd [serve | add <folder> | invite | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: mayflyd [serve | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Mayfly app, and devices paired with it, until stopped
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device. It works once, for five minutes
+  pair        pair the host that is running with another computer, by the code that computer's
+              `invite` or its Settings shows: each then sees the other's Works
+  name        give the host that is running the name its devices know it by. An empty name gives
+              its machine's own back
   relay       choose how devices on other networks reach this host, from its next start: iroh's
               public relays (the default), a relay of your own by its address as mayfly-relay
               prints it, or none
   hello       print the first frame this daemon sends to a device
-  --version   print the daemon's version and the protocol it speaks";
+  --version   print the daemon's version and the protocol it speaks
+
+A host starts `mayflyd tool` itself, for an agent: Mayfly's tools, over MCP.";
 
 /// What a run that only prints should print.
 fn answer(arguments: &[String]) -> Result<String, String> {
@@ -32,7 +38,7 @@ fn answer(arguments: &[String]) -> Result<String, String> {
 fn ask(call: Call, answered: impl Fn(&mayfly_client::Update) -> Option<String>) -> Result<String, String> {
     use mayfly_client::{Client, Link, Update};
     let (heard, updates) = std::sync::mpsc::channel();
-    let client = Client::connect(mayfly_client::Host::Here(mayfly_link::socket(&mayfly_link::home())), move |update| {
+    let client = Client::connect(mayfly_client::Host::Here(mayfly_link::home()), move |update| {
         let _ = heard.send(update);
     });
     let mut asked = false;
@@ -75,6 +81,22 @@ fn relay(relays: &str) -> Result<String, String> {
     })
 }
 
+/// Gives the host running on this machine the name its devices know it by.
+fn name(name: &str) -> Result<String, String> {
+    ask(Call::Set { key: "name".to_owned(), value: name.to_owned() }, |update| match update {
+        mayfly_client::Update::Settings(settings) => Some(format!("This host is called {}.", settings.name)),
+        _ => None,
+    })
+}
+
+/// Pairs the host running on this machine with another computer, by that computer's code.
+fn pair(code: &str) -> Result<String, String> {
+    let name = mayfly_link::machine_name().unwrap_or_else(|| "Another computer".to_owned());
+    let joined = mayfly_client::join(&mayfly_link::home(), code, &name, true)?;
+    let other = joined.name.unwrap_or_else(|| "The other computer".to_owned());
+    Ok(format!("{other} and this computer now see each other's Works."))
+}
+
 /// Asks the host running on this machine for a pairing code, to give a new device.
 fn invite() -> Result<String, String> {
     ask(Call::Invite {}, |update| match update {
@@ -86,9 +108,18 @@ fn invite() -> Result<String, String> {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // Mayfly's tools for the agent of one Work, which the host named when it started the agent.
+    if let [command, home, folder, work, id] = arguments.as_slice()
+        && (command.as_str(), home.as_str(), work.as_str()) == ("tool", "--home", "--work")
+    {
+        mayflyd::serve_tools(std::path::Path::new(folder), id);
+        return std::process::ExitCode::SUCCESS;
+    }
     let told = match arguments.as_slice() {
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
+        [command, code] if command == "pair" => Some(pair(code)),
+        [command, called] if command == "name" => Some(name(called)),
         [command] if command == "invite" => Some(invite()),
         _ => None,
     };

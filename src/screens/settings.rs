@@ -1,0 +1,486 @@
+//! Settings: what a person chose for this device (how it looks), for the host on this computer
+//! (its name, its agent, who may see it and how), and which other computers this device sees.
+//! A host's settings are the host's: its own screen changes them, and any device reads them.
+
+use mayfly_proto::{AGENT_AUTO, AGENT_CUSTOM, Device, DeviceId, HostSettings};
+use nsh_core::prelude::*;
+
+use crate::{
+    desk::Desk,
+    scanner::scans,
+    session::Session,
+    ui::{
+        Devices, Icon, Paired, Part, Way, group_of, kept_field, listed, note, pairing, part_head, row_button,
+        segmented, setting, settings_frame, tile_row, ways,
+    },
+};
+
+/// Which section of Settings is open, if Settings is: its screen keeps this across the window
+/// changing form, and whoever opens Settings says which section.
+pub(crate) type Open = Signal<Option<&'static str>>;
+
+const GENERAL: &str = "general";
+const APPEARANCE: &str = "appearance";
+const AGENT: &str = "agent";
+/// The section for what is paired: a host's devices and its other computers, or a phone's hosts.
+pub(crate) const PAIRED: &str = "paired";
+const ABOUT: &str = "about";
+
+/// The section Settings opens at when nobody says which.
+pub(crate) fn first(desk: Desk) -> &'static str {
+    if desk.own().is_some() { GENERAL } else { APPEARANCE }
+}
+
+/// The sections there are on this device. One whose host is on this machine has that host's
+/// settings to change; one whose hosts are all elsewhere has its own, and reads theirs.
+fn parts(desk: Desk) -> Vec<Part> {
+    let own = desk.own().is_some();
+    let part = |key, name, glyph| Part { key, name, glyph };
+    let mut parts = Vec::new();
+    if own {
+        parts.push(part(GENERAL, "General", Icon::Sliders));
+    }
+    parts.push(part(APPEARANCE, "Appearance", Icon::Contrast));
+    parts.push(part(AGENT, "Agent", Icon::Agent));
+    parts.push(part(PAIRED, if own { "Devices" } else { "Computers" }, if own { Icon::Phone } else { Icon::Computer }));
+    parts.push(part(ABOUT, "About", Icon::About));
+    parts
+}
+
+/// What a host is called in a sentence: "this computer" on its own screen, or its name.
+fn called(session: Session) -> SharedString {
+    if session.elsewhere() { session.host_name().unwrap_or_else(|| "your host".into()) } else { "this computer".into() }
+}
+
+fn general(own: Session) -> impl IntoElement {
+    let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
+    let named =
+        kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
+    let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::session::downloads())));
+    view()
+        .child(part_head("General", "This computer, as your other devices know it."))
+        .child(group_of(
+            "Name",
+            view()
+                .gap_2()
+                .child(note(
+                    "What this computer is called on your phone and on your other computers. Leave it empty to use \
+                     the name your system gives it.",
+                ))
+                .child(named),
+        ))
+        .child(group_of(
+            "Files",
+            setting(
+                "Saved to Downloads",
+                "A file a Work hands over is saved to this computer\u{2019}s Downloads folder when you press Save.",
+                downloads,
+            ),
+        ))
+}
+
+fn appearance(desk: Desk) -> impl IntoElement {
+    let prefs = desk.prefs();
+    let chosen = move || match prefs.look() {
+        Appearance::System => "system",
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    let choose = move |look: &'static str| {
+        prefs.set_look(match look {
+            "light" => Appearance::Light,
+            "dark" => Appearance::Dark,
+            _ => Appearance::System,
+        });
+    };
+    let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
+    view().child(part_head("Appearance", "How Mayfly looks on this device.")).child(group_of(
+        "Theme",
+        setting(
+            "Light or dark",
+            "System follows this device: light by day and dark by night, if that is how it is set.",
+            segmented("Theme", looks, chosen, choose),
+        ),
+    ))
+}
+
+/// The ways an agent is chosen, from what a host says of its agents.
+fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
+    let found = settings.agents.iter().find(|agent| agent.found).map(|agent| agent.name.clone());
+    let auto = Way {
+        key: AGENT_AUTO.into(),
+        name: "Choose for me".into(),
+        about: "The first agent found on the computer.".into(),
+        says: match (settings.agent == AGENT_AUTO, &settings.taking, found) {
+            (true, Some(taking), _) => taking.clone().into(),
+            (false, _, Some(found)) => found.into(),
+            _ => "None found".into(),
+        },
+        open: changes,
+    };
+    let known = settings.agents.iter().map(|agent| Way {
+        key: agent.id.clone().into(),
+        name: agent.name.clone().into(),
+        about: SharedString::default(),
+        says: if agent.found { "Installed".into() } else { "Not installed".into() },
+        open: changes && agent.found,
+    });
+    let custom = Way {
+        key: AGENT_CUSTOM.into(),
+        name: "Another agent".into(),
+        about: "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
+        says: SharedString::default(),
+        open: changes,
+    };
+    std::iter::once(auto).chain(known).chain(std::iter::once(custom)).collect()
+}
+
+/// Which agent takes a host's turns. `session` is the host on this machine where there is
+/// one, which this screen may change; elsewhere it is the host on screen, read and not changed.
+fn agent(session: Session) -> impl IntoElement {
+    let changes = !session.elsewhere();
+    let settings = move || session.settings().unwrap_or_default();
+    let stands = move || {
+        SharedString::from(match settings().taking {
+            Some(taking) => format!("On {} now: {taking}.", called(session)),
+            None => format!(
+                "No agent would start on {} now. Until one is installed, Mayfly only says back what it heard.",
+                called(session)
+            ),
+        })
+    };
+    let all = move || agent_ways(&settings(), changes);
+    let chosen = move || SharedString::from(settings().agent);
+    let own_command = when(
+        move || changes && settings().agent == AGENT_CUSTOM,
+        move || {
+            let command = move || SharedString::from(settings().command);
+            view().pt_2().gap_2().child(note("The command that starts it, as you would type it in a terminal.")).child(
+                kept_field("Agent command", command, "node /path/to/agent.js", true, move |command| {
+                    session.set("command", &command);
+                }),
+            )
+        },
+    );
+    let whose = if changes {
+        "It is used from the next Work you start. A Work that is open keeps the agent it began with for a while."
+            .to_owned()
+    } else {
+        format!("This is chosen on the screen of {}.", called(session))
+    };
+    view()
+        .child(part_head(
+            "Agent",
+            "Mayfly does not do the work itself. It hands what you say to an agent installed on the computer, and \
+             shows you what the agent did.",
+        ))
+        .child(group_of(
+            "Which agent",
+            view()
+                .gap_2()
+                .child(note(stands))
+                .child(ways("Agent", all, chosen, move |key: &SharedString| session.set("agent", key)))
+                .child(own_command)
+                .child(note(whose)),
+        ))
+}
+
+/// How a host is reached from other networks, as ways to choose among.
+fn reach_ways(owning: bool) -> Vec<Way> {
+    let way = |key: &str, name: &str, about: &str| Way {
+        key: key.to_owned().into(),
+        name: name.to_owned().into(),
+        about: about.to_owned().into(),
+        says: SharedString::default(),
+        open: true,
+    };
+    let own =
+        if owning { "Its address, as mayfly-relay prints it:" } else { "A relay you run yourself, with mayfly-relay." };
+    vec![
+        way(
+            "public",
+            "Through public relays",
+            "Your phone finds this computer from any network. The relays are run by the makers of iroh, and carry \
+             only traffic they cannot read.",
+        ),
+        way(
+            "off",
+            "Only on the same network",
+            "Nothing leaves your network. Your phone sees this computer at home, and not from anywhere else.",
+        ),
+        way("own", "Through a relay of your own", own),
+    ]
+}
+
+/// The other computers this device sees, each with a way to stop seeing it, and a way to add
+/// one by the code its own screen shows.
+fn computers(desk: Desk, open: Open) -> impl IntoElement {
+    let own = desk.own().is_some();
+    // Which of them this computer's agents may ask unasked is the host's to say, and may have
+    // changed since: the person says so in answer to an agent's asking.
+    if let Some(host) = desk.own() {
+        host.look_computers();
+    }
+    let adding = signal(false);
+    let code = signal(String::new());
+    let seen = move || desk.sessions();
+    let row = move |session: ReadSignal<Session>, _| {
+        let session = session.get_untracked();
+        let name = move || {
+            if session.elsewhere() {
+                session.host_name().unwrap_or_else(|| "A computer".into())
+            } else {
+                "This computer".into()
+            }
+        };
+        // Two computers that paired see each other: that is said once, on the one row.
+        let both = session.screen().is_some();
+        let state = move || {
+            SharedString::from(match (session.connected(), session.elsewhere()) {
+                (true, true) if both => "Here now \u{00b7} sees this computer too",
+                (true, true) => "Here now",
+                (true, false) => "Mayfly\u{2019}s host is running",
+                (false, true) if !session.has_host() => "Not paired",
+                (false, _) => "Away",
+            })
+        };
+        // A computer's own host is not something it can stop seeing.
+        let end = session.elsewhere().then(|| {
+            row_button("Remove")
+                .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
+                .on_press(move || desk.forget(&session))
+        });
+        // Once the person has said this computer's agents may ask that one without a word
+        // to them first, here is where it is said, and taken back.
+        let id = stored(session.host_id());
+        let unasked = move || desk.own().zip(id.get()).is_some_and(|(host, id)| host.unasked(&id));
+        let asks = when(unasked, move || {
+            let first = row_button("Ask me first")
+                .accessibility_label(move || Some(SharedString::from(format!("Ask me first before asking {}", name()))))
+                .on_press(move || {
+                    if let Some((host, id)) = desk.own().zip(id.get()) {
+                        host.ask_first(&id);
+                    }
+                });
+            let says = note("Agents on this computer ask it to do work without asking you first.");
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .pl(px(40.0))
+                .pb_1p5()
+                .child(says.flex_1().min_w(px(0.0)))
+                .child(first)
+        });
+        view().child(listed(Icon::Computer, name, state, move || session.connected(), end)).child(asks)
+    };
+    let add = dynamic(move || {
+        if !adding.get() {
+            // The same row as "Add a device": a plus on a tile, and what it adds.
+            let add = tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view());
+            return view().mx(px(-6.0)).child(add.on_press(move || adding.set(true))).into_element();
+        }
+        let pair = move || {
+            let given = code.get_untracked();
+            if given.trim().is_empty() {
+                return;
+            }
+            code.set(String::new());
+            adding.set(false);
+            // It goes on screen as it connects: Settings steps aside for it.
+            open.set(None);
+            desk.add(&given);
+        };
+        let scan = scans().then_some(move |text: &str| {
+            let pairs = mayfly_link::Ticket::parse(text).is_ok();
+            if pairs {
+                adding.set(false);
+                open.set(None);
+                desk.add(text);
+            }
+            pairs
+        });
+        let says = if own {
+            "On the other computer, open Mayfly\u{2019}s Settings, then Devices, and choose Add a device. Paste the \
+             code it shows here. Each computer then sees the other\u{2019}s Works."
+        } else {
+            "On the computer, open Mayfly\u{2019}s Settings, then Devices, and choose Add a device. Scan the code it \
+             shows, or paste it here."
+        };
+        view()
+            .gap_2()
+            .max_w(px(360.0))
+            .child(note(says))
+            .child(pairing(code, move || desk.pairing(), pair, scan))
+            .into_element()
+    });
+    view().gap_2().child(view().child(each(seen, |session: &Session| session.place().home().clone(), row))).child(add)
+}
+
+/// What is paired with the host on this machine: the devices that see it, the other computers
+/// this one sees, and how it is reached away from home.
+fn paired_here(desk: Desk, own: Session, open: Open) -> impl IntoElement {
+    let devices = Devices {
+        devices: move || {
+            let paired =
+                |device: Device| Paired { key: device.id.0.into(), name: device.name.into(), here: device.here };
+            desk.devices().into_iter().map(paired).collect::<Vec<_>>()
+        },
+        code: move || own.invited(),
+        on_invite: move || own.invite(),
+        on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
+        on_name: move |device: &SharedString, name: String| own.name_device(&DeviceId(device.to_string()), name),
+        on_copy: move |code: SharedString| own.copy_code(code),
+    };
+    let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
+    // A relay of one's own is chosen by giving its address: until then the choice only shows.
+    let owning = signal(false);
+    let chosen = move || {
+        SharedString::from(match relays().as_str() {
+            _ if owning.get() => "own",
+            "public" | "" => "public",
+            "off" => "off",
+            _ => "own",
+        })
+    };
+    let choose = move |key: &SharedString| {
+        owning.set(key == "own");
+        if key != "own" {
+            own.set("relays", key);
+        }
+    };
+    let address = when(
+        move || chosen() == "own",
+        move || {
+            let kept = move || {
+                SharedString::from(Some(relays()).filter(|relays| relays.starts_with("http")).unwrap_or_default())
+            };
+            kept_field("Relay address", kept, "https://relay.example.com", true, move |address| {
+                owning.set(false);
+                own.set("relays", &address);
+            })
+        },
+    );
+    view()
+        .child(part_head(
+            "Devices",
+            "The phones that see this computer\u{2019}s Works, and the other computers it is paired with.",
+        ))
+        .child(group_of("Phones and other devices", view().mx(px(-6.0)).child(devices.rows())))
+        .child(group_of("Computers", computers(desk, open)))
+        .child(group_of(
+            "Away from home",
+            view()
+                .gap_2()
+                .child(ways("How this computer is reached", move || reach_ways(owning.get()), chosen, choose))
+                .child(address)
+                .child(note("A change here is used the next time Mayfly\u{2019}s host starts on this computer.")),
+        ))
+}
+
+fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
+    view()
+        .child(part_head(
+            "Computers",
+            "The computers whose Works you see from this device. The work is done there, and goes on while this is \
+             in your pocket.",
+        ))
+        .child(group_of("Paired with this device", computers(desk, open)))
+}
+
+fn about(desk: Desk) -> impl IntoElement {
+    let session = desk.own().unwrap_or_else(|| desk.current());
+    let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    let host = move || {
+        SharedString::from(match session.settings() {
+            Some(settings) => {
+                format!("{}: Mayfly\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
+            }
+            None if session.has_host() => "Not heard from just now.".to_owned(),
+            None => "This device has no host yet.".to_owned(),
+        })
+    };
+    let folder = move || session.settings().map(|settings| settings.home).unwrap_or_default();
+    let kept = when(
+        move || !session.elsewhere() && !folder().is_empty(),
+        move || {
+            setting(
+                "Where the host keeps its files",
+                move || SharedString::from(folder()),
+                row_button("Show the folder").on_press(move || drop(open_path(folder()))),
+            )
+        },
+    );
+    view()
+        .child(part_head(
+            "About",
+            "Mayfly keeps your work on your own computers. It has no account, and sends nothing anywhere else.",
+        ))
+        .child(group_of("This device", setting("Mayfly", SharedString::from(format!("Version {app}.")), None::<View>)))
+        .child(group_of("The host", view().child(setting("Host", host, None::<View>)).child(kept)))
+}
+
+/// Settings, over the Works, while it is open.
+pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
+    when(
+        move || open.with(Option::is_some),
+        move || {
+            let shown = move || open.get().unwrap_or_else(|| first(desk));
+            let body = dynamic(move || {
+                let part = shown();
+                untracked(|| match (part, desk.own()) {
+                    (GENERAL, Some(own)) => general(own).into_element(),
+                    (AGENT, own) => agent(own.unwrap_or_else(|| desk.current())).into_element(),
+                    (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
+                    (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
+                    (ABOUT, _) => about(desk).into_element(),
+                    _ => appearance(desk).into_element(),
+                })
+            });
+            settings_frame(parts(desk), shown, move |part| open.set(Some(part)), move || open.set(None), body)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use mayfly_proto::AgentOffer;
+
+    use super::*;
+
+    fn offered(name: &str, found: bool) -> AgentOffer {
+        AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found }
+    }
+
+    fn says(ways: &[Way]) -> Vec<(String, String, bool)> {
+        ways.iter().map(|way| (way.name.to_string(), way.says.to_string(), way.open)).collect()
+    }
+
+    #[test]
+    fn the_ways_to_choose_an_agent_say_what_is_installed_and_what_would_be_used() {
+        let settings = HostSettings {
+            agents: vec![offered("Claude", false), offered("Codex", true)],
+            agent: AGENT_AUTO.to_owned(),
+            taking: Some("Codex".to_owned()),
+            ..HostSettings::default()
+        };
+        assert_eq!(
+            says(&agent_ways(&settings, true)),
+            [
+                ("Choose for me".to_owned(), "Codex".to_owned(), true),
+                ("Claude".to_owned(), "Not installed".to_owned(), false),
+                ("Codex".to_owned(), "Installed".to_owned(), true),
+                ("Another agent".to_owned(), String::new(), true),
+            ]
+        );
+        // On a device elsewhere they are read and not chosen.
+        assert!(agent_ways(&settings, false).iter().all(|way| !way.open));
+        // With none installed, leaving it to the host finds none.
+        let none = HostSettings {
+            agents: vec![offered("Claude", false)],
+            agent: AGENT_AUTO.to_owned(),
+            ..HostSettings::default()
+        };
+        assert_eq!(agent_ways(&none, true)[0].says, "None found");
+    }
+}

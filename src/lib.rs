@@ -1,8 +1,10 @@
 //! Mayfly's app: the interface on every device (`docs/architecture.md`).
 //!
-//! It shows what a host says and passes on what a person does. So far the host is the one on
-//! this computer, reached through `mayfly-client` on its local socket.
+//! It shows what its hosts say and passes on what a person does: the host on this computer,
+//! and each host elsewhere it has paired with, all reached through `mayfly-client`.
 
+mod desk;
+mod prefs;
 mod scanner;
 mod screens;
 mod session;

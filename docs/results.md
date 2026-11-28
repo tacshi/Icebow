@@ -112,6 +112,28 @@ folder. Opening it shows a preview page from `apps-builtin/file`:
 The file is never copied into Mayfly. If it is deleted or moved, the result
 says the file is gone.
 
+### Handed over (built 2026-11-29)
+
+What is built is narrower, and made for one case: a Work on one computer
+makes something (a build, an export) and the person wants it on the device
+in their hand. Until the `present` tool exists the agent is told, in what
+Mayfly adds to its system prompt, a folder of the Work's own
+(`~/.mayfly/handed/<work>/`) to copy such a file into; that folder is among
+the folders it may write. When a turn ends the host looks there: the files
+in it are what the Work handed over, said on its summary (`handed`) and
+shown on the open Work as a chip (the file's name, or "3 files to save").
+
+Opened, they are a list in the app, not a page: each file by name and size
+with Save, and Save all for several. Save fetches the file from the host's
+router (`/get/<key>/<name>`, by the door's key, since the app has no cookie;
+only a file in that folder, by its own name) and writes it to the Downloads
+folder on a computer, beside a file of the same name and never over it. On a
+phone it is fetched into the app's own folder and the system's share sheet
+offers where it goes. From a device elsewhere the bytes cross the link
+through the same tunnel a result's page uses. A file is sent as it is read,
+however large. Not built: a preview, a folder handed over as one, and
+removing what was handed over.
+
 ## Pages
 
 A page is a folder the agent hands back with `present` (M4).

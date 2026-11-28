@@ -40,7 +40,9 @@ impl Bench {
             home: self.home.clone(),
             pace: Duration::from_millis(pace_ms),
             agent: None,
+            agents: Vec::new(),
             editors: Vec::new(),
+            tool: None,
             link: false,
             relays: Some(mayfly_link::Relays::Off),
         })
@@ -51,7 +53,7 @@ impl Bench {
     fn project(&self, name: &str) {
         let folder = self.home.join("code").join(name);
         std::fs::create_dir_all(folder.join(".git")).unwrap();
-        let other = mayfly_client::Client::connect(mayfly_client::Host::Here(mayfly_link::socket(&self.home)), |_| {});
+        let other = mayfly_client::Client::connect(mayfly_client::Host::Here(self.home.clone()), |_| {});
         let added = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
             other.ask(mayfly_proto::Call::AddProject { path: folder.to_string_lossy().into_owned() })
@@ -104,7 +106,9 @@ impl Bench {
             home: self.home.clone(),
             pace: Duration::ZERO,
             agent,
+            agents: Vec::new(),
             editors: vec![quill],
+            tool: None,
             link: false,
             relays: Some(mayfly_link::Relays::Off),
         })
@@ -118,6 +122,16 @@ impl Bench {
             ..EngineConfig::new(Root::of::<nsh_app_mayfly::App>().links_json(include_str!("../../nsh.json")))
         })
         .unwrap()
+    }
+
+    /// The app as a Mac runs it: what only a computer does (files let go over a window) is
+    /// there to try.
+    fn mac(&self, width: f32) -> Headless {
+        let mut config =
+            EngineConfig::new(Root::of::<nsh_app_mayfly::App>().links_json(include_str!("../../nsh.json")));
+        config.viewport = Size::new(Points(width), Points(800.0));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        Headless::start(config).unwrap()
     }
 }
 
@@ -133,11 +147,82 @@ fn say(app: &mut Headless, words: &str) -> Result<(), String> {
     app.press("label:Send")
 }
 
+/// Words in the process's environment for as long as this is kept, and gone with it.
+struct Told(Vec<&'static str>);
+
+impl Told {
+    fn that(words: &[(&'static str, &std::ffi::OsStr)]) -> Self {
+        for (name, value) in words {
+            // SAFETY: tests that read or write the environment hold `ONE_AT_A_TIME`.
+            unsafe { std::env::set_var(name, value) };
+        }
+        Self(words.iter().map(|(name, _)| *name).collect())
+    }
+}
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        for name in &self.0 {
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+}
+
+/// A program cargo built beside the tests, by its name.
+fn built(name: &str) -> PathBuf {
+    let tests = std::env::current_exe().unwrap();
+    let found = tests.ancestors().map(|above| above.join(name)).find(|program| program.is_file());
+    found.unwrap_or_else(|| panic!("{name} is built: cargo build --workspace"))
+}
+
+/// A host the app started, ended when the test is over however it went.
+struct Started(PathBuf);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Ok(process) = std::fs::read_to_string(&self.0) {
+            let _ = std::process::Command::new("kill").args(["-TERM", process.trim()]).status();
+        }
+    }
+}
+
+#[test]
+fn a_host_is_started_from_the_screen_that_finds_none() -> Result<(), String> {
+    let bench = Bench::new("start");
+    // The host's program, by way of a script that writes down which process it became, so
+    // that the test can end it. It reaches no relay, and its agent is the scripted one.
+    std::fs::create_dir_all(&bench.home).unwrap();
+    let (script, process) = (bench.home.join("host.sh"), bench.home.join("host.pid"));
+    let runs = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", process.display(), built("mayflyd").display());
+    std::fs::write(&script, runs).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let agent = built("examples/scripted_agent");
+    let _told = Told::that(&[
+        ("MAYFLY_DAEMON", script.as_os_str()),
+        ("MAYFLY_RELAY", "off".as_ref()),
+        ("MAYFLY_AGENT", agent.as_os_str()),
+    ]);
+    let _started = Started(process);
+    let mut app = bench.app(COLUMN);
+    app.wait_for("No host is running here")?;
+    // No terminal is asked for where the app can start the host itself.
+    assert_eq!(app.screen().count("mayflyd serve")?, 0);
+    app.press("text:/^Start the host$/")?;
+    app.wait_for_gone("Not running", Duration::from_secs(20))?;
+    app.wait_for("Nothing here yet")?;
+    Ok(())
+}
+
 #[test]
 fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), String> {
     let bench = Bench::new("none");
+    // Where the app cannot find the host's program, the person starts it, and is told how.
+    let nowhere = bench.home.join("no-such-program");
+    let _told = Told::that(&[("MAYFLY_DAEMON", nowhere.as_os_str())]);
     let mut app = bench.app(COLUMN);
     app.wait_for("No host is running here")?;
+    assert_eq!(app.screen().count("text:/^Start the host$/")?, 0);
     app.wait_for("mayflyd serve")?;
     app.wait_for("Not running")?;
     // What is typed has nowhere to go yet, and stays.
@@ -424,9 +509,11 @@ fn the_inbox_puts_what_is_running_under_working() -> Result<(), String> {
     let _host = bench.host(1500);
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
+    // The list is there before anything is asked, and Working says that it holds nothing.
+    app.wait_for("id:inbox >> Nothing is running")?;
     say(&mut app, "A slow one")?;
-    // Working holds it while it runs, and says so when it holds nothing.
-    app.wait_for("text:/^Working$/ >> nth=0")?;
+    // Working holds it while it runs.
+    app.wait_for("id:inbox >> A slow one")?;
     assert_eq!(app.screen().count("Nothing is running")?, 0);
     app.press("text:Stop")?;
     app.wait_for("Nothing is running")?;
@@ -571,7 +658,9 @@ fn linked_host(home: &std::path::Path) -> Running {
         home: home.to_path_buf(),
         pace: Duration::from_millis(5),
         agent: None,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: true,
         relays: Some(mayfly_link::Relays::Off),
     };
@@ -586,7 +675,7 @@ fn device(
 ) -> (mayfly_client::Client, std::sync::mpsc::Receiver<mayfly_client::Update>) {
     let (heard, updates) = std::sync::mpsc::channel();
     let host = match code {
-        None => mayfly_client::Host::Here(mayfly_link::socket(home)),
+        None => mayfly_client::Host::Here(home.to_path_buf()),
         Some(code) => mayfly_client::Host::Linked {
             home: home.to_path_buf(),
             code: Some(code),
@@ -684,7 +773,7 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_works() -> Result<
     let mut app = bench.app(COLUMN);
     // It has no host yet, and says how to get one. There is nobody to say anything to, so
     // the screen is the pairing and nothing else: no Line, no Work to start.
-    app.wait_for("Pair this device with a host")?;
+    app.wait_for("Pair with your computer")?;
     app.wait_for("Not paired")?;
     assert_eq!(app.screen().count(LINE)?, 0);
     assert_eq!(app.screen().count("label:New Work")?, 0);
@@ -717,7 +806,7 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_works() -> Result<
     });
     let device = listed.ok_or("the host listed no device")?.remove(0).id;
     assert!(own.ask(mayfly_proto::Call::RemoveDevice { device }));
-    app.wait_for("Pair this device with a host")?;
+    app.wait_for("Pair with your computer")?;
     app.wait_for("label:Pairing code")?;
     assert_eq!(app.screen().count("Look around")?, 0);
     assert_eq!(app.screen().count(LINE)?, 0);
@@ -732,7 +821,7 @@ fn a_pairing_code_that_opens_the_app_pairs_a_device_with_no_host() -> Result<(),
     let _host = linked_host(&host_home);
     let (own, heard) = device(&host_home, None);
     let mut app = bench.app(COLUMN);
-    app.wait_for("Pair this device with a host")?;
+    app.wait_for("Pair with your computer")?;
     // The system hands the app the code as a link: what happens when a phone's camera reads
     // it from the host's screen and its owner taps to open it. Nothing is typed.
     app.open_with_url(&invited(&own, &heard)?)?;
@@ -743,5 +832,353 @@ fn a_pairing_code_that_opens_the_app_pairs_a_device_with_no_host() -> Result<(),
     app.open_with_url(&invited(&own, &heard)?)?;
     app.wait_for("text:/^This device already has a host/")?;
     app.wait_for("Look around")?;
+    Ok(())
+}
+
+/// What a test saves goes in a folder of the test's own, for as long as this is kept: never
+/// among a person's own downloads.
+struct Downloads(PathBuf);
+
+impl Downloads {
+    fn in_bench(bench: &Bench) -> Self {
+        let folder = bench.home.join("downloads");
+        // SAFETY: tests that read or write the environment hold `ONE_AT_A_TIME`.
+        unsafe { std::env::set_var("MAYFLY_DOWNLOADS", &folder) };
+        Self(folder)
+    }
+}
+
+impl Drop for Downloads {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("MAYFLY_DOWNLOADS") };
+    }
+}
+
+/// Asks a host something as its own screen does, once it is there to hear.
+fn asked(own: &mayfly_client::Client, call: mayfly_proto::Call) -> Result<(), String> {
+    let heard = (0..300).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        own.ask(call.clone())
+    });
+    if heard { Ok(()) } else { Err("the host never heard its own screen".into()) }
+}
+
+#[test]
+fn settings_change_how_the_app_looks_and_what_the_host_is_called() -> Result<(), String> {
+    let bench = Bench::new("settings");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.wait_for("This computer, as your other devices know it.")?;
+    // The name is kept by a button that waits for something to keep.
+    assert!(!app.screen().enabled("text:/^Save$/")?);
+    app.clear("label:Computer name")?;
+    app.type_text("label:Computer name", "The studio Mac")?;
+    app.press("text:/^Save$/")?;
+    // How the app looks is this device's own, kept beside its key.
+    app.press("text:/^Appearance$/")?;
+    app.wait_for("How Mayfly looks on this device.")?;
+    app.press("text:/^Dark$/")?;
+    let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
+    assert_eq!(kept(), "appearance=dark\n");
+    app.press("text:/^System$/")?;
+    assert_eq!(kept(), "appearance=system\n");
+    // What the host says of itself, by the name it was just given.
+    app.press("text:/^About$/")?;
+    app.wait_for("text:/^The studio Mac: Mayfly\u{2019}s host /")?;
+    // Closed, the Works are as they were.
+    app.press("label:Close Settings")?;
+    app.wait_for_gone("How Mayfly looks on this device.", GONE)?;
+    app.wait_for("Nothing here yet")?;
+    Ok(())
+}
+
+#[test]
+fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String> {
+    let bench = Bench::new("agents");
+    let scripted = {
+        let tests = std::env::current_exe().unwrap();
+        let agent = tests.ancestors().map(|above| above.join("examples").join("scripted_agent"));
+        agent.clone().find(|agent| agent.is_file()).expect("the scripted agent is built").to_string_lossy().into_owned()
+    };
+    let known = |id: &str, name: &str, found: bool| mayflyd::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: vec![scripted.clone()],
+        found,
+    };
+    let _host = mayflyd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("absent-acp", "Absent", false), known("quill-acp", "Quill", true)],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(mayfly_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.press("text:/^Agent$/")?;
+    // Left to the host, the first one found takes the turns. One that is not installed is
+    // shown, and cannot be chosen.
+    app.wait_for("On this computer now: Quill.")?;
+    app.wait_for("label:Choose for me, Quill, chosen")?;
+    assert!(!app.screen().enabled("label:Absent, Not installed")?);
+    app.press("label:Quill, Installed")?;
+    app.wait_for("label:Quill, Installed, chosen")?;
+    // An agent of one's own is a command, asked for once that is the choice.
+    assert_eq!(app.screen().count("label:Agent command")?, 0);
+    app.press("label:Another agent")?;
+    app.wait_for("text:/^No agent would start on this computer now/")?;
+    app.type_text("label:Agent command", &scripted)?;
+    app.press("text:/^Save$/")?;
+    app.wait_for("On this computer now: scripted_agent.")?;
+    // What is said next is that agent's to do.
+    app.press("label:Close Settings")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/Looked\\./ >> nth=0")?;
+    Ok(())
+}
+
+#[test]
+fn a_file_a_work_hands_over_is_saved_on_this_device() -> Result<(), String> {
+    let bench = Bench::new("handed");
+    let downloads = Downloads::in_bench(&bench);
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Build it and deliver the build")?;
+    // The open Work says what it handed over, beside where it ran.
+    app.wait_for("label:Files, tide tables 1.txt")?;
+    app.press("label:Files, tide tables 1.txt")?;
+    app.wait_for("text:/^17 bytes$/ >> nth=0")?;
+    app.wait_for("label:Save tide tables 1.txt")?;
+    app.press("label:Save tide tables 1.txt")?;
+    app.wait_for("label:Show in folder tide tables 1.txt")?;
+    app.wait_for("text:/^Saved tide tables 1.txt to downloads\\.$/")?;
+    assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
+    // Back at the Work, it goes on and hands over another: the two are then saved at once.
+    app.press("label:Back to Works")?;
+    say(&mut app, "Now deliver the second build")?;
+    app.wait_for("label:Files, 2 files to save")?;
+    app.press("label:Files, 2 files to save")?;
+    app.wait_for("text:/^2 files \u{00b7} 34 bytes$/")?;
+    app.press("text:/^Save all$/")?;
+    app.wait_for("label:Show in folder tide tables 2.txt")?;
+    assert!(downloads.0.join("tide tables 2.txt").is_file());
+    // The first was saved already, and is not saved a second time.
+    assert_eq!(std::fs::read_dir(&downloads.0).unwrap().count(), 2);
+    Ok(())
+}
+
+#[test]
+fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Result<(), String> {
+    let bench = Bench::new("computers");
+    let downloads = Downloads::in_bench(&bench);
+    let _host = linked_host(&bench.home);
+    // Another computer: a host in a folder of its own, with an agent, reached over the link.
+    let pc_home = std::env::temp_dir().join(format!("mf-app-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let scripted = std::env::current_exe().unwrap();
+    let scripted = scripted.ancestors().map(|above| above.join("examples").join("scripted_agent"));
+    let scripted = scripted.clone().find(|agent| agent.is_file()).expect("the scripted agent is built");
+    let _pc = mayflyd::start(Config {
+        home: pc_home.clone(),
+        pace: Duration::ZERO,
+        agent: Some(vec![scripted.to_string_lossy().into_owned()]),
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: true,
+        relays: Some(mayfly_link::Relays::Off),
+    })
+    .unwrap();
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, mayfly_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let code = invited(&pc_own, &pc_heard)?;
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    // With one computer the Line says nothing of which. Another is added in Settings.
+    assert_eq!(app.screen().count("label:/^Computer: /")?, 0);
+    app.press("label:Settings")?;
+    app.press("text:/^Devices$/")?;
+    app.wait_for("text:/^The phones that see this computer/")?;
+    app.press("text:/^Add a computer/")?;
+    app.wait_for("label:Pairing code")?;
+    app.type_text("label:Pairing code", &code)?;
+    app.press("text:/^Pair$/")?;
+    // Settings steps aside. The bar counts the computers, and the Line speaks to the new one.
+    app.wait_for("label:Computer: The studio PC")?;
+    app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s Works\\.$/")?;
+    app.wait_for("text:2 computers")?;
+    // Each keeps the other: the PC's own screen will see this computer too.
+    assert_eq!(mayfly_link::others(&pc_home).len(), 1);
+    // What is said now is the other computer's to do, and what it hands over is saved here.
+    say(&mut app, "Build the Windows version and deliver it")?;
+    app.wait_for("label:Files, tide tables 1.txt")?;
+    // The open Work's Line says which computer it is on, and offers no other.
+    app.wait_for("label:Runs on The studio PC")?;
+    assert_eq!(app.screen().count("label:/^Computer: /")?, 0);
+    app.press("label:Files, tide tables 1.txt")?;
+    app.wait_for("label:Save tide tables 1.txt")?;
+    app.press("label:Save tide tables 1.txt")?;
+    app.wait_for("label:Show in folder tide tables 1.txt")?;
+    assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
+    app.press("label:Back to Works")?;
+    // The next Work is for this computer: chosen on the Line, with no Work open.
+    app.press("label:New Work")?;
+    app.press("label:Computer: The studio PC")?;
+    app.wait_for("label:Run on This computer")?;
+    app.press("label:Run on This computer")?;
+    app.wait_for("label:Computer: This computer")?;
+    say(&mut app, "Tidy the notes")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    // One list has both, each row saying which computer it is on.
+    app.press("label:New Work")?;
+    app.wait_for("label:Settled: 2, folded")?;
+    app.press("label:Settled: 2, folded")?;
+    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder$/")?;
+    app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
+    // The other computer's Work opens from that list, and the Line is that computer's again.
+    app.press("id:inbox >> Build the Windows version and deliver it")?;
+    app.wait_for("label:Runs on The studio PC")?;
+    app.wait_for("label:Files, tide tables 1.txt")?;
+    // Removed in Settings, it leaves the list with its Works, and nothing kept for it stays.
+    app.press("label:Settings")?;
+    app.press("text:/^Devices$/")?;
+    app.wait_for("text:/^Here now \u{00b7} sees this computer too$/")?;
+    assert_eq!(app.screen().count("text:/^No other devices yet/")?, 1);
+    app.wait_for("label:Remove The studio PC")?;
+    app.press("label:Remove The studio PC")?;
+    app.wait_for_gone("label:Remove The studio PC", GONE)?;
+    assert!(mayfly_link::others(&bench.home).is_empty());
+    // It was one row, though each saw the other: its screen no longer sees this computer.
+    app.wait_for("text:/^No other devices yet/")?;
+    app.press("label:Close Settings")?;
+    app.wait_for_gone("Build the Windows version and deliver it", GONE)?;
+    // With one computer again a row says only its folder, and the Line offers no other.
+    app.wait_for("id:inbox >> text:/^No folder$/")?;
+    assert_eq!(app.screen().count("label:/^Computer: /")?, 0);
+    assert_eq!(app.screen().count("text:2 computers")?, 0);
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}
+
+/// A computer with the scripted agent, which answers other devices over the link. With
+/// `tools`, its agent is given Mayfly's own, as the host's program serves them.
+fn computer(home: &std::path::Path, tools: bool) -> Running {
+    let agent = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let tool = tools.then(|| vec![built("mayflyd").to_string_lossy().into_owned(), "tool".to_owned()]);
+    mayflyd::start(Config {
+        home: home.to_path_buf(),
+        pace: Duration::ZERO,
+        agent: Some(vec![agent]),
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool,
+        link: true,
+        relays: Some(mayfly_link::Relays::Off),
+    })
+    .unwrap()
+}
+
+#[test]
+fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result<(), String> {
+    let bench = Bench::new("errand");
+    let _host = computer(&bench.home, true);
+    // Another computer, paired with this one before the app opens.
+    let pc_home = std::env::temp_dir().join(format!("mf-app-errand-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = computer(&pc_home, false);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, mayfly_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let code = invited(&pc_own, &pc_heard)?;
+    mayfly_client::join(&bench.home, &code, "This Mac", true)?;
+    let mut app = bench.app(PANES);
+    app.wait_for("label:Computer: This computer")?;
+    say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
+    // The agent's asking is the person's to answer, on the Work that asks: what would be said
+    // to which computer, and what "always" would stand for.
+    app.wait_for("Ask The studio PC to do this?")?;
+    app.wait_for("text:/^On this computer, in no folder$/")?;
+    app.wait_for("text:/^Ask, always: let agents on this computer ask The studio PC without asking you first$/")?;
+    assert_eq!(app.screen().count("text:/^Ask$/")?, 1);
+    assert_eq!(app.screen().count("text:/^Don\u{2019}t ask$/")?, 1);
+    app.press("text:/^Ask, always$/")?;
+    // What was asked of whom and what came back are steps of the Work, and the other
+    // computer's own Work is in the list with it.
+    app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;
+    app.wait_for("text:/^Brought a file back from The studio PC$/")?;
+    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder$/")?;
+    app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
+    // Settings says that computer is now asked unasked, and is where that is taken back.
+    app.press("label:Settings")?;
+    app.press("text:/^Devices$/")?;
+    app.wait_for("text:/^Agents on this computer ask it to do work without asking you first\\.$/")?;
+    app.press("label:Ask me first before asking The studio PC")?;
+    app.wait_for_gone("label:Ask me first before asking The studio PC", GONE)?;
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}
+
+#[test]
+fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
+    let bench = Bench::new("attach");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    // The list is beside the pane before anything is asked: the first Work moves nothing.
+    app.wait_for("id:inbox >> Nothing is running")?;
+    // The Line has a way to choose files, and takes files let go over it.
+    app.wait_for("label:Attach files")?;
+    let desk = bench.home.join("desk");
+    std::fs::create_dir_all(&desk).unwrap();
+    std::fs::write(desk.join("tide notes.txt"), "High water at 04:12.\n").unwrap();
+    let dropped = || vec![format!("file://{}/tide%20notes.txt", desk.display())];
+    app.drop_files(LINE, dropped())?;
+    app.wait_for("label:Attached: tide notes.txt")?;
+    // Taken off, it is gone; let go over the Line again, it is back, once.
+    app.press("label:Take off tide notes.txt")?;
+    app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
+    app.drop_files(LINE, dropped())?;
+    app.drop_files(LINE, dropped())?;
+    app.wait_for("label:Attached: tide notes.txt")?;
+    assert_eq!(app.screen().count("label:Attached: tide notes.txt")?, 1);
+    say(&mut app, "Read what I attached")?;
+    // The Work says what went with it, and the Line is clear for the next thing.
+    app.wait_for("text:/^Attached tide notes\\.txt$/")?;
+    app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
+    Ok(())
+}
+
+#[test]
+fn another_work_is_pointed_at_by_typing_an_at() -> Result<(), String> {
+    let bench = Bench::new("point");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Chart the tides for Whitby")?;
+    app.wait_for("text:/^Looked\\./")?;
+    app.press("label:New Work")?;
+    app.wait_for("text:Say what you want…")?;
+    // An "@" and a few letters offer the Works whose request has them.
+    app.type_text(LINE, "Do the same for Staithes @Ch")?;
+    app.wait_for("label:Point at Chart the tides for Whitby")?;
+    app.press("label:Point at Chart the tides for Whitby")?;
+    app.wait_for("label:Pointed at: Chart the tides for Whitby")?;
+    assert_eq!(app.screen().count("label:Point at Chart the tides for Whitby")?, 0);
+    app.press("label:Send")?;
+    // What was typed after the "@" left the Line with it: the request is the sentence alone.
+    app.wait_for("text:/^Pointed at \u{201c}Chart the tides for Whitby\u{201d}$/")?;
+    assert_eq!(app.screen().count("text:/@Ch/")?, 0);
+    // An "@" alone offers every other Work, and never the one that is open.
+    app.type_text(LINE, "@")?;
+    app.wait_for("label:Point at Chart the tides for Whitby")?;
+    assert_eq!(app.screen().count("label:Point at Do the same for Staithes")?, 0);
     Ok(())
 }

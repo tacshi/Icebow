@@ -33,7 +33,20 @@ pub trait Person {
 
     fn send(&self, text: &str, projects: &[ProjectId], work: Option<&WorkId>, about: Option<&str>) -> bool {
         let (text, about) = (text.to_owned(), about.map(str::to_owned));
-        self.does(Call::Send { text, projects: projects.to_vec(), work: work.cloned(), about })
+        let (files, mentions) = (Vec::new(), Vec::new());
+        self.does(Call::Send { text, projects: projects.to_vec(), work: work.cloned(), about, files, mentions })
+    }
+
+    /// Says something with files attached and other Works pointed at.
+    fn send_with(&self, text: &str, work: Option<&WorkId>, files: &[&str], mentions: &[&WorkId]) -> bool {
+        self.does(Call::Send {
+            text: text.to_owned(),
+            projects: Vec::new(),
+            work: work.cloned(),
+            about: None,
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            mentions: mentions.iter().map(|work| (*work).clone()).collect(),
+        })
     }
 
     fn choose(&self, work: &WorkId, request: &str, choice: &str) -> bool {
@@ -84,7 +97,9 @@ pub fn host(home: &Path, pace_ms: u64) -> Running {
         home: home.to_path_buf(),
         pace: Duration::from_millis(pace_ms),
         agent: None,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: false,
         relays: Some(mayfly_link::Relays::Off),
     })
@@ -125,7 +140,9 @@ pub fn host_with_agent(home: &Path) -> Running {
         home: home.to_path_buf(),
         pace: Duration::ZERO,
         agent,
+        agents: Vec::new(),
         editors: vec![editor(home)],
+        tool: None,
         link: false,
         relays: Some(mayfly_link::Relays::Off),
     })
@@ -134,7 +151,7 @@ pub fn host_with_agent(home: &Path) -> Running {
 
 pub fn device(home: &Path) -> (Client, Receiver<Update>) {
     let (heard, updates) = channel();
-    let client = Client::connect(mayfly_client::Host::Here(mayfly_link::socket(home)), move |update| {
+    let client = Client::connect(mayfly_client::Host::Here(home.to_path_buf()), move |update| {
         let _ = heard.send(update);
     });
     (client, updates)
@@ -244,7 +261,9 @@ pub fn a_far_phone_pairs_and_works(name: &str, relays: mayfly_link::Relays) -> S
         home: host_home.clone(),
         pace: Duration::ZERO,
         agent: None,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: true,
         relays: Some(relays),
     })

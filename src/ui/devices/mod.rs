@@ -1,8 +1,12 @@
-//! A host's devices (DESIGN.md, "The `ui` layer"): on the host's own screen, the devices it
-//! trusts and a way to add one; on a device that has no host yet, where a pairing code goes.
+//! Who is paired with whom (DESIGN.md, "The `ui` layer"). A host's devices: on the host's own
+//! screen, the devices it trusts and a way to add one. A device's hosts: the computers it
+//! sees, on the Line ([`computer_chip`]). And between the two, where a pairing code goes.
 
 mod finder;
+mod hosts;
 mod qr;
+
+pub use hosts::{Computer, computer_chip, computer_mark};
 
 use nsh_base::{ButtonElement, input, popover, theme};
 use nsh_core::prelude::*;
@@ -30,6 +34,7 @@ pub struct Paired {
 }
 
 /// What the devices list needs from its screen.
+#[derive(Clone, Copy)]
 pub struct Devices<List, Code, Invite, Remove, Name, Copy> {
     /// The devices the host trusts, in the order they paired.
     pub devices: List,
@@ -88,92 +93,99 @@ where
     Name: Fn(&SharedString, String) + std::marker::Copy + 'static,
     Copy: Fn(SharedString) + std::marker::Copy + 'static,
 {
+    /// The devices and the way to add one, as rows: what the list in the bar holds, and what
+    /// Settings shows under a name of its own.
+    pub fn rows(self) -> View {
+        let Self { devices, code, on_invite, on_remove, on_name, on_copy } = self;
+        let device = move |device: ReadSignal<Paired>, _| {
+            let key = device.with_untracked(|device| device.key.clone());
+            let named_key = key.clone();
+            let here = move || device.with(|device| device.here);
+            let state = label(move || if here() { "Here now" } else { "Away" }, Type::Micro).style_with(move |s| {
+                if here() { s.text_color(|| tokens::ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
+            });
+            // Its name is a field that looks like the name until it is pointed at or typed
+            // in: the name is its owner's to give, and Return gives it.
+            let typed = signal(None::<String>);
+            let name = input()
+                .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
+                .on_change(move |text: &str| typed.set(Some(text.to_owned())))
+                .on_submit(move |_: &str| {
+                    if let Some(name) = typed.get_untracked() {
+                        typed.set(None);
+                        on_name(&named_key, name);
+                    }
+                    dismiss_keyboard();
+                })
+                .label("Device name")
+                .caret_color(|| color(theme().ring))
+                .h(px(22.0))
+                // The same place the name's letters had as a line of text.
+                .mx(px(-4.0))
+                .px_1()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .rounded(|| tokens::corner(Corner::Small))
+                .hover(|s| s.bg(|| theme().muted))
+                .focus(|s| s.bg(|| theme().muted));
+            let named = view().flex_1().min_w(px(0.0)).child(name).child(state);
+            let remove = small_icon_button(Icon::Close, move || {
+                SharedString::from(format!("Remove {}", device.with(|device| device.name.clone())))
+            })
+            .on_press(move || on_remove(&key));
+            view().flex_row().items_center().gap_2p5().p_1p5().child(tile(Icon::Phone)).child(named).child(remove)
+        };
+        let none = when(
+            move || devices().is_empty(),
+            || {
+                label("No other devices yet. A phone you add sees your Works and can answer them.", Type::Step)
+                    .px_1p5()
+                    .pb_1p5()
+                    .text_pretty()
+                    .text_color(|| theme().muted_foreground)
+            },
+        );
+        // Until a code is asked for, the way to ask. Then the code, to be given once.
+        let adding = dynamic(move || match code() {
+            None => action(Icon::Plus, "Add a device\u{2026}").on_press(on_invite).into_element(),
+            Some(code) => {
+                let copied = code.clone();
+                // The code is a link: a phone's camera that reads it opens Mayfly there.
+                // Its text is long and not for reading, so it is only copied.
+                let picture = qr_code(&code, CODE_ACROSS, "Pairing code, to scan")
+                    .map(|picture| view().items_center().child(picture.test_id("pairing-code")));
+                view()
+                    .gap_2p5()
+                    .p_1p5()
+                    .child(
+                        label(
+                            "Point the other device\u{2019}s camera at this, or copy the code and paste it into \
+                             Mayfly there. It works once, for five minutes.",
+                            Type::Step,
+                        )
+                        .text_pretty()
+                        .text_color(|| theme().muted_foreground),
+                    )
+                    .child(picture)
+                    .child(
+                        button(Variant::Default, Size::Sm, "Copy the code")
+                            .self_center()
+                            .on_press(move || on_copy(copied.clone())),
+                    )
+                    .into_element()
+            }
+        });
+        view()
+            .gap_0p5()
+            .child(none)
+            .child(each(devices, |device: &Paired| device.key.clone(), device))
+            .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
+            .child(adding)
+    }
+
     /// The list, opening from a button for a screen's bar.
     pub fn build(self) -> impl IntoElement {
-        let Self { devices, code, on_invite, on_remove, on_name, on_copy } = self;
         let list = move || {
-            let device = move |device: ReadSignal<Paired>, _| {
-                let key = device.with_untracked(|device| device.key.clone());
-                let named_key = key.clone();
-                let here = move || device.with(|device| device.here);
-                let state = label(move || if here() { "Here now" } else { "Away" }, Type::Micro).style_with(move |s| {
-                    if here() {
-                        s.text_color(|| tokens::ink(Ink::Live))
-                    } else {
-                        s.text_color(|| theme().muted_foreground)
-                    }
-                });
-                // Its name is a field that looks like the name until it is pointed at or typed
-                // in: the name is its owner's to give, and Return gives it.
-                let typed = signal(None::<String>);
-                let name = input()
-                    .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
-                    .on_change(move |text: &str| typed.set(Some(text.to_owned())))
-                    .on_submit(move |_: &str| {
-                        if let Some(name) = typed.get_untracked() {
-                            typed.set(None);
-                            on_name(&named_key, name);
-                        }
-                        dismiss_keyboard();
-                    })
-                    .label("Device name")
-                    .caret_color(|| color(theme().ring))
-                    .h(px(22.0))
-                    // The same place the name's letters had as a line of text.
-                    .mx(px(-4.0))
-                    .px_1()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .hover(|s| s.bg(|| theme().muted))
-                    .focus(|s| s.bg(|| theme().muted));
-                let named = view().flex_1().min_w(px(0.0)).child(name).child(state);
-                let remove = small_icon_button(Icon::Close, move || {
-                    SharedString::from(format!("Remove {}", device.with(|device| device.name.clone())))
-                })
-                .on_press(move || on_remove(&key));
-                view().flex_row().items_center().gap_2p5().p_1p5().child(tile(Icon::Phone)).child(named).child(remove)
-            };
-            let none = when(
-                move || devices().is_empty(),
-                || {
-                    label("No other devices yet. A phone you add sees your Works and can answer them.", Type::Step)
-                        .px_1p5()
-                        .pb_1p5()
-                        .text_pretty()
-                        .text_color(|| theme().muted_foreground)
-                },
-            );
-            // Until a code is asked for, the way to ask. Then the code, to be given once.
-            let adding = dynamic(move || match code() {
-                None => action(Icon::Plus, "Add a device…").on_press(on_invite).into_element(),
-                Some(code) => {
-                    let copied = code.clone();
-                    // The code is a link: a phone's camera that reads it opens Mayfly there.
-                    // Its text is long and not for reading, so it is only copied.
-                    let picture = qr_code(&code, CODE_ACROSS, "Pairing code, to scan")
-                        .map(|picture| view().items_center().child(picture.test_id("pairing-code")));
-                    view()
-                        .gap_2p5()
-                        .p_1p5()
-                        .child(
-                            label(
-                                "Point the other device\u{2019}s camera at this, or copy the code and paste it into \
-                                 Mayfly there. It works once, for five minutes.",
-                                Type::Step,
-                            )
-                            .text_pretty()
-                            .text_color(|| theme().muted_foreground),
-                        )
-                        .child(picture)
-                        .child(
-                            button(Variant::Default, Size::Sm, "Copy the code")
-                                .self_center()
-                                .on_press(move || on_copy(copied.clone())),
-                        )
-                        .into_element()
-                }
-            });
             view()
                 .w(px(320.0))
                 .p_1p5()
@@ -190,10 +202,7 @@ where
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(none)
-                .child(each(devices, |device: &Paired| device.key.clone(), device))
-                .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
-                .child(adding)
+                .child(self.rows())
         };
         popover()
             .placement(Placement::Bottom)

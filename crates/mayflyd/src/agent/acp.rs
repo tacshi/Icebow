@@ -15,10 +15,7 @@ use tokio::{
     sync::mpsc::UnboundedReceiver,
 };
 
-use crate::{
-    agent::{Ask, Did, Start},
-    shape,
-};
+use super::{Ask, Did, Start, shape, tool};
 
 /// How long an agent may take to say hello, and to open a session.
 const HELLO: Duration = Duration::from_secs(60);
@@ -27,10 +24,31 @@ const OPEN: Duration = Duration::from_secs(120);
 /// session is picked up again if the Work continues.
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
-/// Added to the agent's system prompt, the same for every agent.
-const TOLD: &str = "You are working for a person through Mayfly. Mayfly shows them one sentence about each piece \
-of work, and its steps; it shows no transcript. Open the last message of each turn with what happened, in two \
-plain sentences a person would say, before any detail.";
+/// Added to the agent's system prompt, the same for every agent: where it is working, and what
+/// that changes for it. Nothing here takes anything of its own away, and the last sentence
+/// says so.
+const TOLD: &str = "You are working inside Mayfly, an app through which a person hands work to an agent on their \
+own computers and follows it from any of their devices, often a phone. What that changes for you: Mayfly shows \
+them one sentence about each piece of work, its steps, and your last message of a turn in full, with its Markdown \
+shown as such; it shows no transcript and no terminal. So open the last message of each turn with what happened, \
+in two plain sentences a person would say, before any detail. What you change in the work's folders Mayfly shows \
+them by itself, file by file, so there is no need to paste a diff. When you ask to be allowed something, the \
+question reaches them on whichever device they hold, and waits for them. They may attach files to what they say, \
+which reach you as links to where those files are on this computer; and they may point at another piece of their \
+work, which reaches you as a few lines about it after what they said. The work goes on while they are away, and \
+they may come back to it later and say more. Everything else you can do, you can do here as you would anywhere: \
+your own tools, commands, skills and settings are untouched.";
+
+/// Added after it, and followed by the Work's folder for what it hands over.
+const HANDS: &str = "When they ask you to hand over, send or share a file (a build, an export, a report), copy it \
+into the folder named next, and say that you did: Mayfly then offers it to them on whichever of their devices they \
+hold. Put nothing else there. The folder:";
+
+/// Added after that for an agent that is given Mayfly's own tools, and followed by the folder
+/// where what another computer hands back arrives.
+const OTHERS: &str = "This person may have other computers paired with this one. The mayfly tools list them, and \
+ask one of them to do a piece of work there with its own agent, files and programs: that is how something is built, \
+run or checked on another machine. Files such a computer hands back arrive in the folder named next. The folder:";
 
 /// The agent's process and the two ends of its pipe.
 struct Wire {
@@ -158,8 +176,17 @@ async fn open(command: &[String], start: &Start) -> Result<(Wire, String, Option
     let agent = wire.call("initialize", hello, HELLO).await?;
     let can = &agent["agentCapabilities"]["sessionCapabilities"];
     let (first, more) = start.folders.split_first().context("a Work has a folder to work in")?;
-    let mut place = json!({ "cwd": first, "mcpServers": [] });
-    if !more.is_empty() && !can["additionalDirectories"].is_null() {
+    // Mayfly's own tools, where this host gives its agents any: a program the agent starts.
+    let tools = start.tool.as_deref().and_then(<[String]>::split_first);
+    let tools: Vec<Value> = tools
+        .map(|(program, arguments)| json!({ "name": tool::SERVER, "command": program, "args": arguments, "env": [] }))
+        .into_iter()
+        .collect();
+    let mut place = json!({ "cwd": first, "mcpServers": tools });
+    // It may write where it hands files over, and read what another computer handed back and
+    // what the person attaches, as well as work in the Work's other folders.
+    let more: Vec<&std::path::PathBuf> = more.iter().chain([&start.outbox, &start.inbox, &start.attached]).collect();
+    if !can["additionalDirectories"].is_null() {
         place["additionalDirectories"] = json!(more);
     }
     let mut over = None;
@@ -172,7 +199,11 @@ async fn open(command: &[String], start: &Start) -> Result<(Wire, String, Option
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
-    place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": TOLD }] });
+    let mut told = format!("{TOLD} {HANDS} {}", start.outbox.display());
+    if start.tool.is_some() {
+        told = format!("{told} {OTHERS} {}", start.inbox.display());
+    }
+    place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open a session")?;
     let id = session["sessionId"].as_str().context("The agent opened a session and gave it no id.")?.to_owned();
     // How much the agent asks is the agent's own mode, by its own name. Until a project has that
@@ -195,10 +226,36 @@ async fn decline(wire: &mut Wire, id: Value, params: &Value) -> Result<()> {
     wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await
 }
 
-/// What the person said, and the turn it belongs to.
+/// The agent's own yes to a tool of Mayfly's, if that is what it asks to be allowed and it
+/// offers a yes for this once. Such a tool asks the person itself whatever is theirs to decide
+/// (`errand`), so the agent's asking would ask them twice.
+fn own_tool(params: &Value) -> Option<&Value> {
+    let call = &params["toolCall"];
+    let named = |name: &Value| name.as_str().is_some_and(tool::is_named);
+    if !named(&call["title"]) && !named(&call["_meta"]["claudeCode"]["toolName"]) {
+        return None;
+    }
+    let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
+    Some(&yes["optionId"])
+}
+
+/// What the person said, the files they attached to it, and the turn it belongs to.
 struct Said {
     turn: u64,
     text: String,
+    files: Vec<std::path::PathBuf>,
+}
+
+impl Said {
+    /// What the agent is sent: the words, and after them a link to each file. Every agent
+    /// takes a link (ACP's `resource_link`), and reads the file with its own tools.
+    fn prompt(&self) -> Vec<Value> {
+        let link = |file: &std::path::PathBuf| {
+            let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name })
+        };
+        std::iter::once(json!({ "type": "text", "text": self.text })).chain(self.files.iter().map(link)).collect()
+    }
 }
 
 /// Runs the turn `said` to its end. Asks that arrive meanwhile are acted on (a stop) or kept in
@@ -211,7 +268,7 @@ async fn turn(
     waiting: &mut VecDeque<Said>,
     did: &impl Fn(u64, Did),
 ) -> Result<bool> {
-    let prompt = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": said.text }] });
+    let prompt = json!({ "sessionId": session, "prompt": said.prompt() });
     let asked = wire.request("session/prompt", prompt).await?;
     let mut seen = shape::Turn::default();
     let mut open = true;
@@ -229,7 +286,10 @@ async fn turn(
                 // It asks to be allowed something: the person is asked, and it waits. One at a
                 // time; a second while the first waits is told no.
                 Heard::Asked { id, method, params } if method == "session/request_permission" => {
-                    if pending.is_some() {
+                    if let Some(yes) = own_tool(&params) {
+                        let outcome = json!({ "outcome": "selected", "optionId": yes });
+                        wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await?;
+                    } else if pending.is_some() {
                         decline(wire, id, &params).await?;
                     } else {
                         asked_for += 1;
@@ -261,7 +321,7 @@ async fn turn(
                         wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await?;
                     }
                 }
-                Some(Ask::Turn { turn, text }) => waiting.push_back(Said { turn, text }),
+                Some(Ask::Turn { turn, text, files }) => waiting.push_back(Said { turn, text, files }),
                 // Nobody will ask again. The turn still runs to its end.
                 None => open = false,
             },
@@ -336,8 +396,8 @@ async fn predict(
             ask = asks.recv() => match ask {
                 // The person said something: that comes first. A question already asked is
                 // called off, and its answer, when it comes, is not used.
-                Some(Ask::Turn { turn, text }) => {
-                    waiting.push_back(Said { turn, text });
+                Some(Ask::Turn { turn, text, files }) => {
+                    waiting.push_back(Said { turn, text, files });
                     if asked.is_none() {
                         return Ok(None);
                     }
@@ -368,7 +428,7 @@ async fn afterthought(session: &mut Option<(Wire, String)>) -> Result<Option<Did
 
 /// One Work's agent: opens a session at the first thing said and takes turns until it has been
 /// idle for a while, or cannot go on.
-pub(crate) async fn work(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
+pub(super) async fn work(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
     let mut waiting = VecDeque::new();
     let mut session = None;
     let mut last = 0;
@@ -378,7 +438,7 @@ pub(crate) async fn work(command: Vec<String>, start: Start, mut asks: Unbounded
             None => loop {
                 tokio::select! {
                     ask = tokio::time::timeout(IDLE, asks.recv()) => match ask {
-                        Ok(Some(Ask::Turn { turn, text })) => break Said { turn, text },
+                        Ok(Some(Ask::Turn { turn, text, files })) => break Said { turn, text, files },
                         Ok(Some(Ask::Stop | Ask::Answer { .. })) => {}
                         Ok(None) | Err(_) => return,
                     },

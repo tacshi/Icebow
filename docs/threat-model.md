@@ -212,6 +212,41 @@ leave the machine it was confined to.
 Left: once a project may reach a host, every later Work in it can, without
 asking again.
 
+As built (2026-11-29) an agent reaches another host one way, an errand
+([across-hosts.md](across-hosts.md), "Errands"): it asks a paired computer,
+in words, to do something, and that computer's own agent does it under that
+computer's own rules. Before anything is sent the person is shown the
+request in full, on the Work that asks, and says yes, no, or always for that
+computer. The host asks this itself, whatever mode the agent is in, and an
+agent cannot answer it. What is left: after "always", every agent on that
+host can ask that computer with no word to the person, until they take it
+back in Settings; the request is words a steered agent wrote, and the other
+computer's agent may be steered by them; and what the other computer hands
+back is fetched into a folder the first agent reads. The other computer
+gains nothing: it already trusted this one's screen to start Works there.
+Only the host's own door takes `errands.ask`, so a device elsewhere cannot
+have a host ask another computer for it.
+
+What a person attaches (2026-11-29) is kept under `attached/` in the host's
+folder. A device the host trusts can write files there, each in a folder of
+its own under a name the host makes, by the file's own name alone and 2 GB
+at most; it can name no other path of the host's in `works.send`, though it
+could always ask the agent for one in words. The host's own screen names any
+path on its machine, as the person at it could.
+
+Two computers pair so
+that each one's screen is a device of the other's host: what a person says
+on one runs on the host they chose on the Line, and nowhere else. A paired
+computer is trusted as any device is: it can start Works there, which is to
+run that host's agent. `hosts.join` and `devices.trust` add nothing a device
+could not already do, since one is asked by a device the host already
+trusts, and the other only from a host's own screen. The files a Work hands
+over are served by a key of their own to whoever holds it, which is the
+devices the host trusts; only what is in that Work's own folder, by name.
+On a machine with no local sockets the host's own screen says a secret from
+a file only that user can read: another user on the machine could reach the
+port and not speak.
+
 ## Summary of what is weakest
 
 In order of concern:

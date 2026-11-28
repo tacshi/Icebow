@@ -17,7 +17,9 @@ fn linked_host(home: &Path) -> Running {
         home: home.to_path_buf(),
         pace: std::time::Duration::ZERO,
         agent: None,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: true,
         relays: Some(mayfly_link::Relays::Off),
     };
@@ -167,7 +169,9 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
         home: host_home.clone(),
         pace: std::time::Duration::ZERO,
         agent: Some(common::scripted_agent()),
+        agents: Vec::new(),
         editors: vec![common::editor(&host_home)],
+        tool: None,
         link: true,
         relays: Some(mayfly_link::Relays::Off),
     };

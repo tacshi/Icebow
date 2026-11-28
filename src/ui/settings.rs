@@ -1,0 +1,359 @@
+//! Settings (DESIGN.md, "The `ui` layer"): a cover over the Works with a bar of its own, its
+//! sections by name, and what a section is made of. Nothing here is on a card: a section is a
+//! heading and rows with a line between them.
+
+use nsh_base::{ButtonElement, input, tab, tabs, theme};
+use nsh_core::{element::IntoChild, geometry::Axis, prelude::*};
+
+use super::{
+    button::{Size, Variant, button, focus_ring, icon_button},
+    icons::{Icon, icon},
+    motion,
+    text::{Type, label},
+    tokens::{self, Corner, Ink},
+};
+
+/// One section of Settings: what the app knows it by, its name, and its glyph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub glyph: Icon,
+}
+
+/// How wide the list of sections is beside what a section holds.
+const PARTS: f32 = 196.0;
+/// The widest a section's rows get: a line of its sentences stays readable.
+const MEASURE: f32 = 560.0;
+
+/// Settings, opened: it covers the Works and the Line, as a result does. A thin bar (back, and
+/// what this is), and under it the sections by name and the one that is `shown`: the names at
+/// the side where there is room for two panes, and in a row across the top where there is not.
+pub fn settings_frame<B>(
+    parts: Vec<Part>,
+    shown: impl Fn() -> &'static str + Copy + 'static,
+    on_show: impl Fn(&'static str) + Copy + 'static,
+    on_back: impl Fn() + 'static,
+    body: impl IntoChild<B>,
+) -> View {
+    let opens = motion().entering(motion::result_opens());
+    let wide = tokens::panes();
+    let bar = view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .child(icon_button(Icon::Back, "Close Settings").on_press(on_back))
+        .child(label("Settings", Type::Step).font_weight(FontWeight::SEMIBOLD));
+    let named = move |part: Part| {
+        let chosen = move || shown() == part.key;
+        let one = tab()
+            .selected(chosen)
+            .on_press(move || on_show(part.key))
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .h(px(tokens::control()))
+            .rounded(|| tokens::corner(Corner::Medium))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .focus_visible(focus_ring)
+            .style_when(chosen, |s| s.bg(|| theme().muted).text_color(|| theme().foreground));
+        let one = if wide { one.px_2p5().child(icon(part.glyph, 16.0)) } else { one.px_3() };
+        one.child(label(part.name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+    };
+    let names = tabs()
+        .orientation(Some(if wide { Axis::Vertical } else { Axis::Horizontal }))
+        .accessibility_label("Sections of Settings")
+        .gap_0p5()
+        .child(parts.into_iter().map(named).collect::<Vec<_>>());
+    let held = scroll()
+        .flex_1()
+        .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
+        .keyboard_taps(KeyboardTaps::Handled)
+        .test_id("settings-body")
+        .child(view().px(px(tokens::inset())).pt_4().pb_8().child(view().w_full().max_w(px(MEASURE)).child(body)));
+    let under = if wide {
+        let side =
+            view().w(px(PARTS)).flex_shrink_0().p_2().border_r(px(1.0)).border_color(|| theme().border).child(names);
+        view().flex_1().min_h(px(0.0)).flex_row().child(side).child(held)
+    } else {
+        // More sections than a phone is wide: the row scrolls sideways.
+        let across = scroll()
+            .horizontal()
+            .flex_shrink_0()
+            .border_b(px(1.0))
+            .border_color(|| theme().border)
+            .child(names.flex_row().px(px(tokens::inset() - 6.0)).py_1p5());
+        view().flex_1().min_h(px(0.0)).child(across).child(held)
+    };
+    view()
+        .absolute()
+        .inset(px(0.0))
+        .bind_motion(&opens)
+        .bg(|| theme().background)
+        .test_id("settings")
+        .child(bar)
+        .child(under)
+}
+
+/// What a section opens with: its name, and a sentence that says what is chosen in it.
+pub fn part_head(name: impl IntoReactive<SharedString>, about: impl IntoReactive<SharedString>) -> View {
+    view()
+        .gap_1()
+        .pb_2()
+        .child(label(name, Type::Head))
+        .child(label(about, Type::Body).text_pretty().text_color(|| theme().muted_foreground))
+}
+
+/// A group of rows under a small name, with a line above it.
+pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M>) -> View {
+    let name = label(name, Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground);
+    view().mt_4().pt_4().gap_2().border_t(px(1.0)).border_color(|| theme().border).child(name).child(rows)
+}
+
+/// One thing to choose: what it is, a sentence about it, and the control that chooses, which
+/// stands at the row's end where there is room and under the words where there is not.
+pub fn setting<C>(
+    name: impl IntoReactive<SharedString>,
+    about: impl IntoReactive<SharedString>,
+    control: impl IntoChild<C>,
+) -> View {
+    let words = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .gap_0p5()
+        .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
+        .child(label(about, Type::Step).text_pretty().text_color(|| theme().muted_foreground));
+    if tokens::compact() {
+        view().py_1p5().gap_2().child(words).child(view().child(control))
+    } else {
+        view().py_1p5().flex_row().items_center().gap_4().child(words).child(view().flex_shrink_0().child(control))
+    }
+}
+
+/// A sentence that says how something stands, where nothing is chosen.
+pub fn note(says: impl IntoReactive<SharedString>) -> Text {
+    label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground)
+}
+
+/// One of a few ways, side by side: the one chosen stands out. `ways` are each what its owner
+/// knows it by, its glyph and its name.
+pub fn segmented(
+    name: &'static str,
+    ways: Vec<(&'static str, Icon, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> impl IntoElement {
+    let way = move |(key, glyph, says): (&'static str, Icon, &'static str)| {
+        let on = move || chosen() == key;
+        tab()
+            .selected(on)
+            .on_press(move || on_choose(key))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .h(px(tokens::control() - 6.0))
+            .px_3()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .focus_visible(focus_ring)
+            .style_when(on, |s| s.bg(|| theme().card).text_color(|| theme().foreground).shadow_sm())
+            .child(icon(glyph, 14.0))
+            .child(label(says, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+    };
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label(name)
+        .flex_row()
+        .self_start()
+        .gap_0p5()
+        .p(px(3.0))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(|| theme().muted)
+        .child(ways.into_iter().map(way).collect::<Vec<_>>())
+}
+
+/// One way among several, where each needs a sentence: a mark that is filled for the one
+/// chosen, its name, the sentence, and a few words at its end (`says`: "Not installed").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Way {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub about: SharedString,
+    pub says: SharedString,
+    /// Whether it can be chosen now.
+    pub open: bool,
+}
+
+/// Such ways as a list, one chosen. A way that is not `open` is shown, and not pressed.
+pub fn ways(
+    name: &'static str,
+    all: impl Fn() -> Vec<Way> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    on_choose: impl Fn(&SharedString) + Copy + 'static,
+) -> View {
+    let way = move |way: ReadSignal<Way>, _| {
+        let key = way.with_untracked(|way| way.key.clone());
+        let on = {
+            let key = key.clone();
+            computed(move || chosen() == key)
+        };
+        let mark = view()
+            .size(px(16.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border(px(1.5))
+            .style_with(move |s| {
+                if on.get() { s.border_color(|| tokens::ink(Ink::Live)) } else { s.border_color(|| theme().border) }
+            })
+            .child(
+                view()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(|| tokens::ink(Ink::Live))
+                    .style_when(move || !on.get(), |s| s.opacity(0.0)),
+            );
+        let words = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap_0p5()
+            .child(label(move || way.with(|way| way.name.clone()), Type::Body).font_weight(FontWeight::MEDIUM))
+            .child(when(
+                move || way.with(|way| !way.about.is_empty()),
+                move || {
+                    label(move || way.with(|way| way.about.clone()), Type::Step)
+                        .text_pretty()
+                        .text_color(|| theme().muted_foreground)
+                },
+            ));
+        // A few words at the row's end. They give way to the way's own name and sentence.
+        let says = label(move || way.with(|way| way.says.clone()), Type::Meta)
+            .number_of_lines(1)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .max_w(relative(0.4))
+            .text_color(|| theme().muted_foreground);
+        let spoken = move || {
+            let (name, says) = way.with(|way| (way.name.clone(), way.says.clone()));
+            let state = if on.get() { ", chosen" } else { "" };
+            Some(SharedString::from(if says.is_empty() {
+                format!("{name}{state}")
+            } else {
+                format!("{name}, {says}{state}")
+            }))
+        };
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_2p5()
+            .py_2()
+            .mx(px(-10.0))
+            .rounded(|| tokens::corner(Corner::Medium))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .focus_visible(focus_ring)
+            .disabled(move || way.with(|way| !way.open))
+            .disabled_style(|s| s.opacity(0.55))
+            .accessibility_label(spoken)
+            .on_press(move || on_choose(&key))
+            .child(mark)
+            .child(words)
+            .child(says)
+    };
+    view().accessible(true).label(name).gap_0p5().child(each(all, |way: &Way| way.key.clone(), way))
+}
+
+/// A line of text to give, and a button that keeps it. `kept` is what stands now; the button
+/// is for pressing once what is typed differs, and Return in the field does the same.
+pub fn kept_field(
+    name: &'static str,
+    kept: impl Fn() -> SharedString + Copy + 'static,
+    invites: &'static str,
+    plain: bool,
+    on_keep: impl Fn(String) + Copy + 'static,
+) -> View {
+    let typed = signal(None::<String>);
+    let now = move || typed.get().unwrap_or_else(|| kept().to_string());
+    let differs = move || typed.with(|typed| typed.as_ref().is_some_and(|typed| typed.trim() != kept().trim()));
+    let keep = move || {
+        if let Some(text) = typed.get_untracked().filter(|_| differs()) {
+            on_keep(text.trim().to_owned());
+        }
+        typed.set(None);
+        dismiss_keyboard();
+    };
+    let field = input()
+        .value(now)
+        .on_change(move |text: &str| typed.set(Some(text.to_owned())))
+        .on_submit(move |_: &str| keep())
+        .placeholder(invites)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label(name)
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(tokens::control()))
+        .px_3()
+        // 16pt on a phone, so the system does not zoom the field.
+        .text_size(px(if tokens::compact() { 16.0 } else { 14.0 }))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card);
+    // A command or an address is not prose: a keyboard must leave it as it is typed.
+    let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
+    let save = button(Variant::Default, Size::Md, "Save").disabled(move || !differs()).on_press(keep);
+    view().flex_row().items_center().gap_2().child(field).child(save)
+}
+
+/// A row that names something there is one of: a glyph on a tile, its name, a line under it,
+/// and what `end` puts last. Nothing of it is pressed but what `end` holds.
+pub fn listed<E>(
+    glyph: Icon,
+    name: impl IntoReactive<SharedString>,
+    under: impl IntoReactive<SharedString>,
+    live: impl Fn() -> bool + 'static,
+    end: impl IntoChild<E>,
+) -> View {
+    let tile = view()
+        .size(px(30.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .text_color(|| theme().muted_foreground)
+        .child(icon(glyph, 16.0));
+    let state = label(under, Type::Micro).number_of_lines(1).style_with(move |s| {
+        if live() { s.text_color(|| tokens::ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
+    });
+    let named = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
+        .child(state);
+    view().flex_row().items_center().gap_2p5().py_1p5().child(tile).child(named).child(end)
+}
+
+/// A quiet button at the end of such a row.
+pub fn row_button(says: impl IntoReactive<SharedString>) -> ButtonElement {
+    button(Variant::Default, Size::Sm, says)
+}

@@ -30,7 +30,7 @@ struct Call {
 
 /// What one turn has reported so far.
 #[derive(Default)]
-pub(crate) struct Turn {
+pub(super) struct Turn {
     calls: HashMap<String, Call>,
     /// The plan entry last shown.
     plan: String,
@@ -55,8 +55,9 @@ fn line(text: &str, most: usize) -> String {
 /// else reads as the agent titled it.
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
-    // The agent looking through its own tools is not something it did for the person.
-    if title.is_empty() || title == "ToolSearch" {
+    // The agent looking through its own tools is not something it did for the person, and
+    // what it does with a tool of Mayfly's the host says itself, in words of its own.
+    if title.is_empty() || title == "ToolSearch" || super::tool::is_named(title) {
         return None;
     }
     let words = match (&call.purpose, call.kind.as_str()) {
@@ -69,7 +70,7 @@ fn step(call: &Call) -> Option<String> {
 
 impl Turn {
     /// One `session/update` from the agent. Returns a step, if this update made one.
-    pub(crate) fn hear(&mut self, update: &Value) -> Option<String> {
+    pub(super) fn hear(&mut self, update: &Value) -> Option<String> {
         match update["sessionUpdate"].as_str()? {
             "agent_message_chunk" => {
                 self.message.push_str(update["content"]["text"].as_str().unwrap_or(""));
@@ -137,7 +138,7 @@ impl Turn {
     }
 
     /// What the agent said last, in full.
-    pub(crate) fn message(&self) -> &str {
+    pub(super) fn message(&self) -> &str {
         self.message.trim()
     }
 }
@@ -162,7 +163,7 @@ pub(crate) fn opening(message: &str) -> String {
 
 /// What an agent asks to be allowed (`session/request_permission`), with its own choices as it
 /// gave them. `nth` tells apart requests that name no tool call.
-pub(crate) fn request(params: &Value, nth: u32) -> Request {
+pub(super) fn request(params: &Value, nth: u32) -> Request {
     let call = &params["toolCall"];
     let choices = params["options"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|option| {
         Some(Choice {
@@ -184,7 +185,7 @@ pub(crate) fn request(params: &Value, nth: u32) -> Request {
 /// What an agent predicts the person will say next, if `update` is its saying so
 /// (`prompt_suggestions_update`): the first of its suggestions as text, or `None` when it
 /// withdraws what it predicted before. Any other update is not about that.
-pub(crate) fn predicted(update: &Value) -> Option<Option<String>> {
+pub(super) fn predicted(update: &Value) -> Option<Option<String>> {
     if update["sessionUpdate"] != "prompt_suggestions_update" {
         return None;
     }

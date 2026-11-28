@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::agent::{Ask, Did};
+use super::{Ask, Did};
 
 const STEPS: [&str; 3] = ["Reading what you asked", "Looking for an agent on this host", "Finding none connected yet"];
 
@@ -22,10 +22,10 @@ async fn turn(asked: &str, pace: Duration, did: &impl Fn(Did)) {
 }
 
 /// Takes turns until nobody asks any more.
-pub(crate) async fn work(pace: Duration, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
+pub(super) async fn work(pace: Duration, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
     let mut next = asks.recv().await;
     while let Some(ask) = next.take() {
-        let Ask::Turn { turn: number, text } = ask else {
+        let Ask::Turn { turn: number, text, .. } = ask else {
             next = asks.recv().await;
             continue;
         };

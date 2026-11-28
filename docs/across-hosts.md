@@ -1,6 +1,14 @@
 # Across hosts
 
-Draft 1, 2026-11-28. Not built, and not spiked.
+Draft 1, 2026-11-28, with what is built since (2026-11-29). Two computers
+pair from one code, and each one's screen then sees the other's Works in one
+list with its own; a Work is started on the computer chosen on the Line, and
+what it hands over is saved on the computer in front of the person
+([protocol.md](protocol.md), "Two computers"; [results.md](results.md),
+"Handed over"). And an agent on one computer can ask another to do a piece
+of work, once the person says it may: an errand, below. That is X1, and Hand
+off (X4, X5, X6) in a first form. Reach, the list a host gives of itself,
+and code that travels (X2, X3, X7) are not built.
 
 A person works across machines and expects Mayfly to follow: "test the app
 on the Windows" said on the Mac should run there and answer here. This file
@@ -53,6 +61,53 @@ Reach comes first: it is small, and it covers most requests of this kind.
   pushed to a remote. Whether that is enough for real projects is open.
 - **Permission** (X6): the first reach from a project to a host is a request
   to the person. Yes is kept as a rule for that project and host.
+
+## Errands (built 2026-11-29)
+
+Hand off, as it is built. An agent on one computer asks another, by name, to
+do something said in plain words. Nothing of the first agent's session
+crosses: the other computer starts a Work of its own, with its own agent.
+
+- **The tools.** Every agent a host starts is given Mayfly's own tools
+  ([agent-adapter.md](agent-adapter.md), "The `mayfly` tool server"):
+  `list_computers`, `ask_computer(computer, request, seconds?)` and
+  `wait_for_computer(errand, seconds?)`. The computers are the ones this
+  host is paired with, by the names their owners gave them.
+- **The person is asked first**, on the Work whose agent asks: "Ask The
+  studio PC to do this?", with the request in full, and three answers: Ask;
+  Ask, always (from then on this host's agents ask that computer with no
+  word to the person, until that is taken back in Settings, under Devices);
+  Don't ask. Until they answer nothing is sent. The rule is kept per
+  computer for the whole host, not per project as X6 has it.
+- **The asking.** The host dials the other computer as its own screen does,
+  with the key it was paired by, and says the request with `works.send`: to
+  that computer it is a device it trusts starting a Work. So the Work is in
+  that computer's list, and in the one list of every screen that sees it. It
+  is not drawn as a child of the Work that asked.
+- **What comes back.** The host follows that Work. When it is done, the
+  agent that asked is told what the other agent said, in full, and any file
+  that Work handed over is fetched into `received/<work>/` in the host's
+  folder, which the agent may read. The Work that asked gets steps in the
+  host's own words: "Asked The studio PC: …", "The studio PC finished: …",
+  "Brought a file back from The studio PC".
+- **Waiting.** A build takes longer than an agent lets one tool call run.
+  `ask_computer` answers when the errand is over or after `seconds` (50
+  unless said, 600 at most), with where it stands and an id;
+  `wait_for_computer` waits on. An errand not over reads as: the person is
+  being asked, the computer is being reached, it is working (with its
+  sentence), or its agent waits for the person there.
+- **Stopping.** Stopping the Work that asked stops the Work it started on
+  the other computer. A turn that ends while an errand runs leaves it
+  running: the other computer's Work is its own.
+- **When it comes to nothing**, the agent is told why in a sentence: the
+  person said no, no computer is called that (and which there are), the
+  computer did not answer in 20 seconds, or its Work stopped.
+
+Not built in it: Reach; a brief richer than the request's own words; the
+other computer's Work shown under the one that asked; a rule per project.
+Tried with the scripted agent on two hosts on one machine
+(`crates/mayflyd/tests/errands.rs`, and a flow of the app). Not tried with a
+real agent, on two machines, or on Windows.
 
 ## What it does not do
 

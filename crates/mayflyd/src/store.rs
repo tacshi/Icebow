@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use mayfly_proto::{
-    Changes, Choice, Device, DeviceId, Event, Item, Project, ProjectId, Request, Seq, WorkId, WorkState, WorkSummary,
+    Changes, Choice, Device, DeviceId, Event, Handed, Item, Project, ProjectId, Request, Seq, WorkId, WorkState,
+    WorkSummary,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -26,7 +27,8 @@ CREATE TABLE IF NOT EXISTS works (
     next TEXT,
     request TEXT,
     turns INTEGER NOT NULL DEFAULT 0,
-    changes TEXT
+    changes TEXT,
+    handed TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL);
@@ -125,7 +127,7 @@ const BETWEEN: char = '\u{1f}';
 
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM work_projects WHERE work_id = works.id ORDER BY position)),
-    settled, next, request, changes
+    settled, next, request, changes, handed
     FROM works";
 
 fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkSummary> {
@@ -142,6 +144,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkSummary> {
         // A request this build cannot read is one it cannot show.
         request: row.get::<_, Option<String>>(8)?.and_then(|asked| serde_json::from_str(&asked).ok()),
         changes: row.get::<_, Option<String>>(9)?.and_then(|changed| serde_json::from_str(&changed).ok()),
+        handed: row.get::<_, Option<String>>(10)?.and_then(|handed| serde_json::from_str(&handed).ok()),
     })
 }
 
@@ -192,6 +195,7 @@ impl Store {
             ("request", "TEXT"),
             ("turns", "INTEGER NOT NULL DEFAULT 0"),
             ("changes", "TEXT"),
+            ("handed", "TEXT"),
         ] {
             let kept: i64 =
                 db.query_row("SELECT count(*) FROM pragma_table_info('works') WHERE name = ?1", [column], |row| {
@@ -472,6 +476,26 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some(event))
+    }
+
+    /// The files a Work has handed over are now these, or none. `None` if that is what it said
+    /// already, or there is no such Work.
+    pub(crate) fn handed(&mut self, work: &WorkId, handed: Option<&Handed>) -> Result<Option<Event>> {
+        let id = row(work)?;
+        let now = handed.map(serde_json::to_string).transpose()?;
+        let tx = self.db.transaction()?;
+        if tx.execute("UPDATE works SET handed = ?2 WHERE id = ?1 AND handed IS NOT ?2", params![id, now])? == 0 {
+            return Ok(None);
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Forgets what a person chose for this host under `key`.
+    pub(crate) fn unset(&mut self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
     }
 
     /// What the Work's agent needs to pick its session up again, if it gave any.

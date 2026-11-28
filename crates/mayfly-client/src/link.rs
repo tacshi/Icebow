@@ -1,6 +1,8 @@
 //! What a device hears from its connection to a host.
 
-use mayfly_proto::{Device, Opener, Project, WorkId, WorkSummary};
+use mayfly_proto::{
+    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, WorkId, WorkSummary,
+};
 
 /// Whether the host can be reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,4 +77,28 @@ pub enum Update {
     Invited(String),
     /// The relays the host will be reached through from its next start, as this device chose.
     Relays(String),
+    /// What the host says of itself and what its owner chose for it, as this device asked or
+    /// changed.
+    Settings(HostSettings),
+    /// Who the host is on the link and where it can be reached now, as its own screen asked.
+    Reach {
+        host: HostId,
+        reach: Vec<String>,
+        name: Option<String>,
+    },
+    /// The host this device brought its own host to has taken it: `screen` is who that host's
+    /// own screen will be when it dials here, and `name` what that host calls itself.
+    Joined {
+        screen: DeviceId,
+        name: Option<String>,
+    },
+    /// The other computers the host is paired with, which its agents can ask to do work, as
+    /// this device asked or changed.
+    Computers(Vec<Computer>),
+    /// The files a Work handed over, and what each one's address begins with (`save`).
+    Files {
+        work: WorkId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
 }

@@ -1,66 +1,58 @@
 //! The control stream (`docs/protocol.md`), as the host speaks it to a device: to its own
-//! screen on the local socket, and to a device it trusts over the link. One task per
+//! screen at its door on this machine, and to a device it trusts over the link. One task per
 //! connection.
 
 use std::{collections::HashMap, sync::Arc};
-#[cfg(unix)]
-use std::{os::unix::fs::PermissionsExt, path::Path};
 
-#[cfg(unix)]
-use anyhow::Context;
 use anyhow::{Result, bail};
+use mayfly_link::{Hears, LocalDoor, Says};
 use mayfly_proto::{Answer, Call, DeviceId, Event, Frame, Hello, Reader, Seq, WorkId, agree, encode};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt},
     sync::broadcast::error::RecvError,
 };
 
-use crate::host::{Change, Host, Screen};
+use crate::{
+    errand::Errands,
+    host::{Change, Host, Said, Screen},
+};
 
-/// What a device says, and what it is told, whatever carries them.
-type Hears = Box<dyn AsyncRead + Unpin + Send>;
-type Says = Box<dyn AsyncWrite + Unpin + Send>;
-
-/// Opens the socket in `home`. Fails if another daemon already answers there.
-#[cfg(unix)]
-pub(crate) fn bind(home: &Path) -> Result<std::os::unix::net::UnixListener> {
-    std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
-    // Mayfly's folder and its socket are for this machine's user alone.
-    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
-    let socket = mayfly_link::socket(home);
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-        bail!("A Mayfly host is already running here ({}).", socket.display())
-    }
-    // What is left is a socket nobody answers on: a daemon that did not stop cleanly.
-    let _ = std::fs::remove_file(&socket);
-    let listener = std::os::unix::net::UnixListener::bind(&socket)
-        .with_context(|| format!("could not listen on {}", socket.display()))?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
+/// Answers the host's own screen at its door on this machine, until the task is dropped. The
+/// door is also where Mayfly's own tools for an agent ask: the errands they start are kept
+/// here, for as long as the door is open.
+pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>) -> Result<()> {
+    let errands = Arc::new(Errands::default());
+    door.answer(move |read, write| {
+        let own = Connection {
+            host: host.clone(),
+            read,
+            write,
+            device: None,
+            errands: Some(errands.clone()),
+            reader: Reader::default(),
+            shell: None,
+            watching: HashMap::new(),
+        };
+        // A device that goes away mid-frame is ordinary; there is nobody left to tell.
+        tokio::spawn(async move { drop(own.run().await) });
+    })
+    .await
 }
 
-/// Answers connections on the local socket until the task is dropped: the host's own screen.
-#[cfg(unix)]
-pub(crate) async fn accept(listener: std::os::unix::net::UnixListener, host: Arc<Host>) -> Result<()> {
-    let listener = tokio::net::UnixListener::from_std(listener)?;
-    loop {
-        let (stream, _) = listener.accept().await?;
-        let host = host.clone();
-        tokio::spawn(async move {
-            let (read, write) = stream.into_split();
-            // A device that goes away mid-frame is ordinary; there is nobody left to tell.
-            let _ = serve(host, Box::new(read), Box::new(write), None).await;
-        });
-    }
-}
-
-/// Speaks the control stream with one device until it goes. `device` is who it is on the
-/// link; with none, it is the host's own screen, which alone may add and remove devices.
-pub(crate) async fn serve(host: Arc<Host>, read: Hears, write: Says, device: Option<DeviceId>) -> Result<()> {
-    let connection =
-        Connection { host, read, write, device, reader: Reader::default(), shell: None, watching: HashMap::new() };
+/// Speaks the control stream with a device on the link until it goes: `device` is who it is
+/// there. What only the host's own screen may ask, it is refused.
+pub(crate) async fn serve(host: Arc<Host>, read: Hears, write: Says, device: DeviceId) -> Result<()> {
+    let connection = Connection {
+        host,
+        read,
+        write,
+        device: Some(device),
+        errands: None,
+        reader: Reader::default(),
+        shell: None,
+        watching: HashMap::new(),
+    };
     connection.run().await
 }
 
@@ -93,6 +85,8 @@ struct Connection {
     write: Says,
     /// Who the device is on the link. The host's own screen is nobody there.
     device: Option<DeviceId>,
+    /// The errands this host's agents have started, at the host's own door.
+    errands: Option<Arc<Errands>>,
     reader: Reader,
     /// Where the device's Works list stands, once it has subscribed.
     shell: Option<Seq>,
@@ -128,7 +122,7 @@ impl Connection {
 
     async fn run(mut self) -> Result<()> {
         // A device shows its host by the name this machine's owner gave it.
-        let ours = Hello::ours(env!("CARGO_PKG_VERSION")).named(mayfly_link::machine_name());
+        let ours = Hello::ours(env!("CARGO_PKG_VERSION")).named(self.host.name());
         let Incoming::Hello(theirs) = Self::next(&mut self.read, &mut self.reader).await? else {
             return self.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
         };
@@ -196,9 +190,18 @@ impl Connection {
                 self.watching.insert(work, last);
                 Ok(json!({ "seq": last }))
             }
-            Call::Send { text, projects, work, about } => {
-                Ok(json!({ "work": self.host.send(&text, &projects, work.as_ref(), about.as_deref())? }))
+            Call::Send { text, projects, work, about, files, mentions } => {
+                let said = Said {
+                    text: &text,
+                    projects: &projects,
+                    work: work.as_ref(),
+                    about: about.as_deref(),
+                    files: &files,
+                    mentions: &mentions,
+                };
+                Ok(json!({ "work": self.host.send(&said, self.screen())? }))
             }
+            Call::Attach { id, name, at, data } => self.host.attach(id.as_deref(), &name, at, &data.0),
             Call::Settle { work } => self.host.settle_seen(&work).map(|()| Value::Null),
             Call::Choose { work, request, choice } => self.host.choose(&work, &request, &choice).map(|()| Value::Null),
             Call::Open { work } => {
@@ -215,24 +218,62 @@ impl Connection {
             }
             Call::Stop { work } => self.host.stop(&work).map(|()| Value::Null),
             Call::Invite {} => {
-                self.own_screen()?;
+                self.own_screen("Devices are added and removed")?;
                 Ok(json!({ "code": self.host.invite().await?, "devices": self.host.devices()? }))
             }
             Call::Devices {} => Ok(json!({ "devices": self.host.devices()? })),
             Call::RemoveDevice { device } => {
-                self.own_screen()?;
+                self.own_screen("Devices are added and removed")?;
                 self.host.remove_device(&device)?;
                 Ok(json!({ "devices": self.host.devices()? }))
             }
             Call::NameDevice { device, name } => {
-                self.own_screen()?;
+                self.own_screen("Devices are added and removed")?;
                 self.host.name_device(&device, &name)?;
                 Ok(json!({ "devices": self.host.devices()? }))
             }
             Call::SetRelays { relays } => {
-                self.own_screen()?;
+                self.own_screen("A host's settings are changed")?;
                 self.host.set_relays(&relays)?;
                 Ok(json!({ "relays": relays }))
+            }
+            Call::Trust { device, name } => {
+                self.own_screen("Devices are added and removed")?;
+                self.host.trust_device(&device, &name)?;
+                Ok(json!({ "devices": self.host.devices()? }))
+            }
+            Call::Settings {} => Ok(json!({ "settings": self.host.settings() })),
+            Call::Set { key, value } => {
+                self.own_screen("A host's settings are changed")?;
+                self.host.set(&key, &value)?;
+                Ok(json!({ "settings": self.host.settings() }))
+            }
+            Call::Reach {} => {
+                self.own_screen("Where a host is reached is asked")?;
+                self.host.reach().await
+            }
+            Call::Join { host, reach, name } => {
+                // Only a device on the link is another computer's screen.
+                let Some(asking) = &self.device else { bail!("A host's own screen has no other host to bring.") };
+                Ok(json!({ "screen": self.host.join(asking, &host, &reach, &name)?, "name": self.host.name() }))
+            }
+            Call::Files { work } => {
+                let base = self.host.open_files(&work)?;
+                Ok(json!({ "handed": self.host.handed_files(&work), "from": base, "by": work }))
+            }
+            Call::Computers {} => Ok(json!({ "computers": self.host.computers() })),
+            Call::Unasked { host, unasked } => {
+                self.own_screen("Which computers a host\u{2019}s agents may ask is chosen")?;
+                self.host.set_unasked(&host, unasked)?;
+                Ok(json!({ "computers": self.host.computers() }))
+            }
+            Call::Errand { work, computer, text, wait } => {
+                let errands = self.errands()?;
+                let errand = errands.ask(&self.host, &work, &computer, &text)?;
+                Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
+            }
+            Call::AwaitErrand { errand, wait } => {
+                Ok(json!({ "errand": self.errands()?.standing(&errand, wait).await? }))
             }
             Call::AddProject { path } => self.host.add_project(&path).map(|()| Value::Null),
             Call::RemoveProject { project } => self.host.remove_project(&project).map(|()| Value::Null),
@@ -244,11 +285,21 @@ impl Connection {
         if self.device.is_some() { Screen::Elsewhere } else { Screen::Own }
     }
 
-    /// Which devices a host trusts, and how it is reached, are for its own screen to change.
-    /// Every device may see them.
-    fn own_screen(&self) -> Result<()> {
+    /// The errands of this host, for the tools an agent calls on the host's own machine. A
+    /// device elsewhere asks another computer itself, if it is paired with it.
+    fn errands(&self) -> Result<Arc<Errands>> {
+        match &self.errands {
+            Some(errands) => Ok(errands.clone()),
+            None => bail!("An agent asks another computer from the machine its host is on."),
+        }
+    }
+
+    /// Which devices a host trusts, how it is reached and what was chosen for it are for its
+    /// own screen to change: `what` says which, for a device elsewhere that asks. Every device
+    /// may see them.
+    fn own_screen(&self, what: &str) -> Result<()> {
         if self.screen() == Screen::Elsewhere {
-            bail!("Devices are added and removed on the host's own screen.")
+            bail!("{what} on the host's own screen.")
         }
         Ok(())
     }

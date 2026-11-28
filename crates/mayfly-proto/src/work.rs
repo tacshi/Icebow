@@ -82,6 +82,22 @@ pub struct WorkSummary {
     /// The files it changed, once a turn has changed any.
     #[serde(default)]
     pub changes: Option<Changes>,
+    /// The files it handed over for a person to save, once it has handed any.
+    #[serde(default)]
+    pub handed: Option<Handed>,
+}
+
+/// The files a Work handed over, as its list shows them: how many, how much, and the first by
+/// name. `results.files` gives them all, and where the host serves them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handed {
+    pub files: u32,
+    /// All of them together, in bytes.
+    #[serde(default)]
+    pub bytes: u64,
+    /// The name of the first, which is the only one when there is one.
+    #[serde(default)]
+    pub name: String,
 }
 
 /// The files a Work changed in its projects, as of its latest turn that changed any

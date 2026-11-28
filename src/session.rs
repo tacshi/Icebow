@@ -4,30 +4,26 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use mayfly_client::{By, Client, Link, Step, Update};
-use mayfly_proto::{Call, Device, DeviceId, Opener, Project, ProjectId, WorkId, WorkState, WorkSummary};
+use mayfly_proto::{
+    Call, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, ProjectId, WorkId, WorkState,
+    WorkSummary,
+};
 use nsh_core::{file_dialog::OpenDialog, prelude::*, time::unix_ms};
 
-/// Where this device keeps its key and the host it paired with. A phone keeps them with the
-/// app's own data, the one place it may write: its home folder is not its own to make folders
-/// in, though a simulator lets it. `MAYFLY_HOME` names another place on any device.
-fn keeps(phone: bool) -> PathBuf {
-    match data_dir() {
-        Some(own) if phone && std::env::var_os("MAYFLY_HOME").is_none() => own,
-        _ => mayfly_link::home(),
-    }
+/// Where a host is, for the device this app is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// On this machine: the host that keeps this folder.
+    Here(PathBuf),
+    /// Elsewhere, over the link. `home` is the folder this device keeps for that host: its key
+    /// there, and where the host was reached. `code` is a pairing code to use first.
+    Elsewhere { home: PathBuf, code: Option<String> },
 }
 
-/// Which host this device keeps: the one on this machine, or, on a phone, one elsewhere that it
-/// pairs with. A computer told to (`MAYFLY_REMOTE`) is a device of a host elsewhere too.
-fn which() -> mayfly_client::Host {
-    let phone = cfg!(any(target_os = "ios", target_os = "android"));
-    let home = keeps(phone);
-    if !phone && std::env::var_os("MAYFLY_REMOTE").is_none() {
-        return mayfly_client::Host::Here(mayfly_link::socket(&home));
-    }
-    // A computer says the name its owner gave it. A phone's system keeps that name from an
-    // app, so a phone says what kind of phone it is.
-    let name = mayfly_link::machine_name().unwrap_or_else(|| {
+/// What this device calls itself to a host elsewhere. A computer says the name its owner gave
+/// it. A phone's system keeps that name from an app, so a phone says what kind of phone it is.
+pub(crate) fn device_name() -> String {
+    mayfly_link::machine_name().unwrap_or_else(|| {
         let kind = if cfg!(target_os = "ios") {
             "iPhone"
         } else if cfg!(target_os = "android") {
@@ -36,13 +32,46 @@ fn which() -> mayfly_client::Host {
             "Another computer"
         };
         kind.to_owned()
-    });
-    mayfly_client::Host::Linked { home, code: None, name }
+    })
+}
+
+impl Place {
+    /// The folder that tells one host of this device's from another.
+    pub(crate) fn home(&self) -> &PathBuf {
+        match self {
+            Place::Here(home) | Place::Elsewhere { home, .. } => home,
+        }
+    }
+
+    /// How the connection is told to reach it.
+    fn host(&self) -> mayfly_client::Host {
+        match self {
+            Place::Here(home) => mayfly_client::Host::Here(home.clone()),
+            Place::Elsewhere { home, code } => {
+                mayfly_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
+            }
+        }
+    }
+}
+
+/// Runs `work` on a thread of its own, since it waits on a host, and gives what it made back
+/// on the thread that draws. `None` if the thread went without making anything.
+pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, made) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || drop(done.send(work())));
+    made.await.ok()
+}
+
+/// What a person calls the folder a file was saved in: the folder's own name.
+fn folder_name(file: &std::path::Path) -> String {
+    file.parent()
+        .and_then(|folder| folder.file_name())
+        .map_or_else(|| "this device".to_owned(), |folder| folder.to_string_lossy().into_owned())
 }
 
 /// How often "2 min ago" is looked at again.
 const TICK: Duration = Duration::from_secs(20);
-/// How long a refusal stays on screen.
+/// How long a sentence about what happened stays on screen.
 const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
 
 /// What the person said to continue a Work, and the words of it they pointed at, if any.
@@ -60,6 +89,133 @@ pub(crate) struct Shown {
     /// Where else it can be opened on the host's own screen, and which a person chose last.
     pub openers: Vec<Opener>,
     pub opener: Option<String>,
+}
+
+/// The files a Work handed over, open to be saved: whose they are, and what each one's address
+/// on the host begins with, once the host has said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Files {
+    pub work: WorkId,
+    pub from: Option<String>,
+    pub files: Vec<HandedFile>,
+}
+
+/// What became of saving one of them on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Saved {
+    Saving,
+    /// Where it is now.
+    At(PathBuf),
+    Failed,
+}
+
+/// Where a person keeps what they save: their Downloads folder on a computer. A phone has no
+/// such folder an app may write, so there it is one of the app's own.
+pub(crate) fn downloads() -> PathBuf {
+    // `MAYFLY_DOWNLOADS` names another folder: what a test saves is not put among a person's own.
+    if let Some(named) = std::env::var_os("MAYFLY_DOWNLOADS") {
+        return PathBuf::from(named);
+    }
+    let phone = cfg!(any(target_os = "ios", target_os = "android"));
+    let user = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    match (data_dir(), user) {
+        (Some(own), _) if phone => own.join("Downloads"),
+        (_, Some(user)) => user.join("Downloads"),
+        (own, None) => own.unwrap_or_default().join("Downloads"),
+    }
+}
+
+/// Another Work that what is said next points at: the folder kept for its host, which tells
+/// that host from the others, its id there, and its request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pointed {
+    pub home: PathBuf,
+    pub work: WorkId,
+    pub title: SharedString,
+}
+
+/// What every host's session on a device shares. There is one Line however many hosts the
+/// device sees, and one place where a sentence about what happened shows.
+#[derive(Clone, Copy)]
+pub(crate) struct Shared {
+    /// What is typed in the Line.
+    draft: Signal<String>,
+    /// Words the open Work showed that the next thing said is about.
+    quote: Signal<Option<String>>,
+    /// A sentence about something that happened or did not, while it shows.
+    trouble: Signal<Option<SharedString>>,
+    /// The files that go with what is said next, where each is on this device.
+    attached: Signal<Vec<PathBuf>>,
+    /// The other Works what is said next points at.
+    pointed: Signal<Vec<Pointed>>,
+    /// Whether what was said is waiting on its files to reach a host elsewhere.
+    sending: Signal<bool>,
+}
+
+impl Shared {
+    pub(crate) fn new() -> Self {
+        Self {
+            draft: signal(String::new()),
+            quote: signal(None),
+            trouble: signal(None),
+            attached: signal(Vec::new()),
+            pointed: signal(Vec::new()),
+            sending: signal(false),
+        }
+    }
+
+    /// The files that go with what is said next.
+    pub(crate) fn attached(&self) -> Vec<PathBuf> {
+        self.attached.get()
+    }
+
+    /// Attaches files to what is said next. One already attached is not attached twice.
+    pub(crate) fn attach(&self, files: Vec<PathBuf>) {
+        self.attached.update(|attached| {
+            for file in files {
+                if !attached.contains(&file) {
+                    attached.push(file);
+                }
+            }
+        });
+    }
+
+    pub(crate) fn detach(&self, file: &std::path::Path) {
+        self.attached.update(|attached| attached.retain(|kept| kept != file));
+    }
+
+    /// The other Works what is said next points at.
+    pub(crate) fn pointed(&self) -> Vec<Pointed> {
+        self.pointed.get()
+    }
+
+    pub(crate) fn point(&self, at: Pointed) {
+        self.pointed.update(|pointed| {
+            if !pointed.contains(&at) {
+                pointed.push(at);
+            }
+        });
+    }
+
+    /// Keeps only the Works pointed at that `keeps` says to.
+    pub(crate) fn keep_pointed(&self, keeps: impl Fn(&Pointed) -> bool) {
+        self.pointed.update(|pointed| pointed.retain(|at| keeps(at)));
+    }
+
+    /// What is typed in the Line.
+    pub(crate) fn draft(&self) -> Signal<String> {
+        self.draft
+    }
+
+    /// The words the next thing said is about. The Line shows them and can drop them.
+    pub(crate) fn quote(&self) -> Signal<Option<String>> {
+        self.quote
+    }
+
+    /// A sentence about something that did not happen, while it shows.
+    pub(crate) fn trouble(&self) -> Option<SharedString> {
+        self.trouble.get()
+    }
 }
 
 /// A Work's latest turn.
@@ -85,20 +241,31 @@ pub(crate) struct Session {
     /// What each watched Work's agent said last, in full.
     answers: Signal<HashMap<WorkId, SharedString>>,
     open: Signal<Option<WorkId>>,
-    /// Words the open Work showed that the next thing said is about.
+    /// Words the open Work showed that the next thing said is about: the device's one Line's.
     quote: Signal<Option<String>>,
-    /// Whether the settled Works are unfolded, and whether the inbox shows beside the open Work.
-    unfolded: Signal<bool>,
-    side: Signal<bool>,
+    /// The device's one place for a sentence about what happened.
     trouble: Signal<Option<SharedString>>,
+    /// What goes with what is said next, which is the device's one Line's too: files, other
+    /// Works pointed at, and whether what was said waits on its files to cross.
+    attached: Signal<Vec<PathBuf>>,
+    pointed: Signal<Vec<Pointed>>,
+    sending: Signal<bool>,
     /// The result that covers the Works, if one is open.
     shown: Signal<Option<Shown>>,
-    /// Whether the host is elsewhere, reached over the link: a phone's always is.
+    /// The files a Work handed over, if they are open, and what became of saving each here.
+    files: Signal<Option<Files>>,
+    saved: Signal<HashMap<String, Saved>>,
+    /// Where the host is: on this machine, or elsewhere over the link, as a phone's always is.
+    place: Stored<Place>,
     elsewhere: bool,
+    /// What the host says of itself and what its owner chose for it, once it has said.
+    settings: Signal<Option<HostSettings>>,
     /// What the host calls itself, once it has said.
     host_name: Signal<Option<SharedString>>,
     /// The devices the host trusts, and which are connected now.
     devices: Signal<Vec<Device>>,
+    /// The other computers the host can ask to do work, once it has been asked which.
+    computers: Signal<Vec<Computer>>,
     /// A pairing code the host made here, still to be given to a new device.
     invited: Signal<Option<SharedString>>,
     /// A pairing code being typed or pasted on a device that has no host yet.
@@ -110,16 +277,27 @@ pub(crate) struct Session {
     now_ms: Signal<f64>,
     draft: Signal<String>,
     client: Stored<Client>,
+    /// What the session was made under, which lasts as long as it does. A task begun by a
+    /// press would otherwise end with the view that was pressed, which is often gone at once:
+    /// a row that redraws, a list that closes.
+    owner: Owner,
+}
+
+/// Two sessions are the same when they are of the same host: the folder kept for it says.
+impl PartialEq for Session {
+    fn eq(&self, other: &Self) -> bool {
+        self.place().home() == other.place().home()
+    }
 }
 
 impl Session {
-    /// Connects to the host on this computer and keeps listening.
-    pub(crate) fn start() -> Self {
+    /// Connects to the host at `place` and keeps listening. `shared` is what it has in common
+    /// with the device's other sessions.
+    pub(crate) fn start(place: Place, shared: Shared) -> Self {
         let (heard, mut updates) = tokio::sync::mpsc::unbounded_channel();
         // The connection lives on a thread of its own; what it hears crosses to this one.
-        let host = which();
-        let elsewhere = matches!(host, mayfly_client::Host::Linked { .. });
-        let client = Client::connect(host, move |update| {
+        let elsewhere = matches!(place, Place::Elsewhere { .. });
+        let client = Client::connect(place.host(), move |update| {
             let _ = heard.send(update);
         });
         let session = Self {
@@ -131,21 +309,28 @@ impl Session {
             steps: signal(HashMap::new()),
             answers: signal(HashMap::new()),
             open: signal(None),
-            quote: signal(None),
-            unfolded: signal(false),
-            side: signal(true),
-            trouble: signal(None),
+            quote: shared.quote,
+            trouble: shared.trouble,
+            attached: shared.attached,
+            pointed: shared.pointed,
+            sending: shared.sending,
             shown: signal(None),
+            files: signal(None),
+            saved: signal(HashMap::new()),
+            place: stored(place),
             elsewhere,
+            settings: signal(None),
             host_name: signal(None),
             devices: signal(Vec::new()),
+            computers: signal(Vec::new()),
             invited: signal(None),
             pairing: signal(String::new()),
             arrived: signal(None),
             trying: signal(false),
             now_ms: signal(unix_ms()),
-            draft: signal(String::new()),
+            draft: shared.draft,
             client: stored(client),
+            owner: Owner::current(),
         };
         spawn(async move {
             while let Some(update) = updates.recv().await {
@@ -158,21 +343,40 @@ impl Session {
                 session.now_ms.set(unix_ms());
             }
         });
-        // A pairing code is a link of a scheme the app claims: a camera that reads one from a
-        // host's screen opens the app with it.
-        spawn(async move {
-            loop {
-                let link = next_url_scheme_open().await;
-                session.opened(link);
-            }
-        });
         session
+    }
+
+    /// Where this session's host is.
+    pub(crate) fn place(&self) -> Place {
+        self.place.get()
+    }
+
+    /// Who this session's host is as a device of the host on this machine, if the two are
+    /// computers that paired both ways: its own screen, which sees this computer's Works.
+    pub(crate) fn screen(&self) -> Option<DeviceId> {
+        mayfly_link::screen_of(self.place().home())
+    }
+
+    /// Forgets the host this device paired with, and keeps the session: it is back to having
+    /// no host, and says where a pairing code goes.
+    pub(crate) fn unpair(&self) {
+        self.client.with(|client| client.forget());
+    }
+
+    /// Ends the session for good: a host elsewhere is forgotten, and nothing more is heard.
+    /// The host goes on trusting this device until its owner removes it there.
+    pub(crate) fn end(&self) {
+        self.client.with(|client| {
+            client.forget();
+            client.close();
+        });
+        self.forget();
     }
 
     /// A pairing code opened the app. A device with no host pairs with it at once. A device
     /// that has a host keeps it: a code met on a page or a poster must not move a device to a
     /// host its owner never chose, so changing hosts starts with the host removing the device.
-    fn opened(&self, code: String) {
+    pub(crate) fn opened(&self, code: String) {
         match self.link.get_untracked() {
             Link::Unpaired => self.try_code(&code),
             // Opened by the link itself: whether there is a host is not known yet.
@@ -190,9 +394,14 @@ impl Session {
         self.chosen.set(Vec::new());
         self.steps.set(HashMap::new());
         self.answers.set(HashMap::new());
+        // The Line's quote is of the open Work: another host's is not this one's to drop.
+        if self.open.get_untracked().is_some() {
+            self.quote.set(None);
+        }
         self.open.set(None);
         self.shown.set(None);
-        self.quote.set(None);
+        self.files.set(None);
+        self.settings.set(None);
     }
 
     fn hear(&self, update: Update) {
@@ -216,6 +425,14 @@ impl Session {
                 // and one that restarted serves it somewhere new: it is asked again.
                 if back && let Some(shown) = self.shown.get_untracked() {
                     self.ask(Call::Open { work: shown.work });
+                }
+                if back && let Some(files) = self.files.get_untracked() {
+                    self.ask(Call::Files { work: files.work });
+                }
+                // What was chosen for a host is asked of it each time it is back: it may have
+                // been changed on another screen, or by a newer host.
+                if back {
+                    self.ask(Call::Settings {});
                 }
             }
             Update::Host(name) => self.host_name.set(Some(name.into())),
@@ -251,13 +468,27 @@ impl Session {
                 self.devices.set(devices);
             }
             Update::Invited(code) => self.invited.set(Some(code.into())),
-            // Which relays a host uses is chosen in a terminal for now.
+            // The host's settings follow, and say the same.
             Update::Relays(_) => {}
+            Update::Settings(settings) => self.settings.set(Some(settings)),
+            // Asked only by whoever pairs two computers, on a connection of its own.
+            Update::Reach { .. } | Update::Joined { .. } => {}
+            Update::Computers(computers) => self.computers.set(computers),
+            // The host says which files, and where it serves them, for the files this device
+            // has open.
+            Update::Files { work, from, files } => {
+                if self.files.with_untracked(|open| open.as_ref().is_some_and(|open| open.work == work)) {
+                    self.files.set(Some(Files { work, from: Some(from), files }));
+                }
+            }
             Update::Refused(why) => {
                 self.trying.set(false);
                 // A result the host would not serve has nothing to show.
                 if self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| shown.address.is_none())) {
                     self.shown.set(None);
+                }
+                if self.files.with_untracked(|files| files.as_ref().is_some_and(|files| files.from.is_none())) {
+                    self.files.set(None);
                 }
                 self.say(why);
             }
@@ -279,17 +510,22 @@ impl Session {
         self.projects.set(projects);
     }
 
+    /// Runs `task` for as long as the session lasts, whatever becomes of the view that asked.
+    fn task(&self, task: impl std::future::Future<Output = ()> + 'static) {
+        self.owner.run(|| drop(spawn(task)));
+    }
+
     /// Asks the host for something. False if it is not there to hear.
     fn ask(&self, call: Call) -> bool {
         self.client.with(|client| client.ask(call))
     }
 
-    /// Shows a sentence about something that did not happen, for a while.
-    fn say(&self, trouble: impl Into<SharedString>) {
+    /// Shows a sentence about something that happened or did not, for a while.
+    pub(crate) fn say(&self, trouble: impl Into<SharedString>) {
         let trouble = trouble.into();
         self.trouble.set(Some(trouble.clone()));
         let shown = self.trouble;
-        spawn(async move {
+        self.task(async move {
             timer(TROUBLE_SHOWS).await;
             // A later sentence has its own time.
             if shown.with_untracked(|now| now.as_ref() == Some(&trouble)) {
@@ -317,7 +553,8 @@ impl Session {
     /// A Work that is going takes nothing more until it ends or is stopped.
     pub(crate) fn can_send(&self) -> bool {
         let going = |work: WorkSummary| matches!(work.state, WorkState::Running | WorkState::Waiting);
-        self.connected() && !self.open_work().is_some_and(going)
+        // What was said last is still on its way while its files cross.
+        self.connected() && !self.sending.get() && !self.open_work().is_some_and(going)
     }
 
     /// The host's Works, newest activity first.
@@ -358,7 +595,84 @@ impl Session {
     /// what is said next starts a new one.
     pub(crate) fn close_work(&self) {
         self.shown.set(None);
+        self.files.set(None);
         self.leave();
+    }
+
+    /// What the host says of itself and what its owner chose for it, once it has said.
+    pub(crate) fn settings(&self) -> Option<HostSettings> {
+        self.settings.get()
+    }
+
+    /// Changes one thing chosen for the host: its own screen's to do.
+    pub(crate) fn set(&self, key: &str, value: &str) {
+        if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Opens the files a Work handed over, over the Works: the host is asked which they are
+    /// and where it serves them.
+    pub(crate) fn open_files(&self, work: &WorkId) {
+        self.files.set(Some(Files { work: work.clone(), from: None, files: Vec::new() }));
+        if !self.ask(Call::Files { work: work.clone() }) {
+            self.files.set(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// The files that are open, if any are.
+    pub(crate) fn files(&self) -> Option<Files> {
+        self.files.get()
+    }
+
+    pub(crate) fn close_files(&self) {
+        self.files.set(None);
+    }
+
+    /// What became of saving the file called `name` here, if that was asked.
+    pub(crate) fn saved(&self, name: &str) -> Option<Saved> {
+        self.saved.with(|saved| saved.get(name).cloned())
+    }
+
+    /// Saves one of the open files on this device, where its owner keeps downloads. A file of
+    /// that name already there is left alone: this one is saved beside it.
+    pub(crate) fn save(&self, name: &str) {
+        let Some(from) = self.files.with_untracked(|files| files.as_ref().and_then(|files| files.from.clone())) else {
+            return;
+        };
+        let (session, name) = (*self, name.to_owned());
+        self.saved.update(|saved| drop(saved.insert(name.clone(), Saved::Saving)));
+        self.task(async move {
+            let (asked, called) = (from, name.clone());
+            let fetched = off_thread(move || mayfly_client::save(&asked, &called, &downloads())).await;
+            let (now, says) = match fetched {
+                Some(Ok(place)) => {
+                    let says = format!("Saved {name} to {}.", folder_name(&place));
+                    // A phone has no folder of downloads to look in: the system offers where
+                    // the file goes from here.
+                    if cfg!(any(target_os = "ios", target_os = "android")) {
+                        drop(share(nsh_core::share::ShareRequest::new().file(&place)));
+                    }
+                    (Saved::At(place), says)
+                }
+                Some(Err(why)) => (Saved::Failed, why),
+                None => (Saved::Failed, format!("{name} could not be saved.")),
+            };
+            session.saved.update(|saved| drop(saved.insert(name, now)));
+            session.say(says);
+        });
+    }
+
+    /// Shows a saved file where it is, in the system's file manager. A phone has none: there
+    /// the system offers again where the file goes.
+    pub(crate) fn show_saved(&self, name: &str) {
+        let Some(Saved::At(place)) = self.saved(name) else { return };
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            drop(share(nsh_core::share::ShareRequest::new().file(place)));
+        } else {
+            drop(reveal_path(place));
+        }
     }
 
     /// Opens a Work's Changes over the Works: the host is asked where it serves them.
@@ -408,6 +722,30 @@ impl Session {
     /// The devices the host trusts, in the order they paired.
     pub(crate) fn devices(&self) -> Vec<Device> {
         self.devices.get()
+    }
+
+    /// Which host this session is of on the link, if its host is elsewhere and paired.
+    pub(crate) fn host_id(&self) -> Option<HostId> {
+        mayfly_link::host_of(self.place().home())
+    }
+
+    /// Asks the host which other computers its agents can ask to do work, and which of them
+    /// they may ask with no word to the person first: Settings shows it.
+    pub(crate) fn look_computers(&self) {
+        self.ask(Call::Computers {});
+    }
+
+    /// Whether the host's agents may ask `computer` with no word to the person first, as far
+    /// as this device has heard.
+    pub(crate) fn unasked(&self, computer: &HostId) -> bool {
+        self.computers.with(|all| all.iter().any(|known| known.id == *computer && known.unasked))
+    }
+
+    /// Has the host's agents ask the person again before they ask `computer`.
+    pub(crate) fn ask_first(&self, computer: &HostId) {
+        if !self.ask(Call::Unasked { host: computer.clone(), unasked: false }) {
+            self.say("The host did not hear that.");
+        }
     }
 
     /// Asks the host for a pairing code, to give a new device.
@@ -467,13 +805,28 @@ impl Session {
         pairs
     }
 
+    /// How pairing with this session's host stands, once that is known: paired and heard, or
+    /// not paired, which is so when a code came to nothing or the host let this device go.
+    pub(crate) fn paired(&self) -> Option<bool> {
+        match self.link.get_untracked() {
+            Link::Connected => Some(true),
+            Link::Unpaired if !self.trying.get_untracked() => Some(false),
+            _ => None,
+        }
+    }
+
+    /// What the host called itself when last heard, whether or not it is paired still.
+    pub(crate) fn host_name_kept(&self) -> Option<SharedString> {
+        self.host_name.get_untracked()
+    }
+
     /// Whether a code was given and its host has not answered yet: a second or two.
     pub(crate) fn pairing_now(&self) -> bool {
         self.trying.get()
     }
 
     /// Gives the connection a pairing code. Its next try at a host uses it.
-    fn try_code(&self, code: &str) {
+    pub(crate) fn try_code(&self, code: &str) {
         self.client.with(|client| client.pair(code));
         self.trying.set(true);
     }
@@ -513,11 +866,6 @@ impl Session {
         all.into_iter().take(most).map(|(_, _, project)| project).collect()
     }
 
-    /// The Works that moved last, the latest first: at most `most` of them.
-    pub(crate) fn recent_works(&self, most: usize) -> Vec<WorkSummary> {
-        self.works.with(|works| works.iter().take(most).cloned().collect())
-    }
-
     /// Has the next new Work run in `project`, and in it alone.
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.chosen.set(vec![project.clone()]);
@@ -534,7 +882,7 @@ impl Session {
     /// Asks the person for a folder on this computer and has the host add it as a project.
     pub(crate) fn add_project(&self) {
         let session = *self;
-        spawn(async move {
+        self.task(async move {
             let dialog = OpenDialog::folders().title("Add a folder to Mayfly").button_label("Add");
             match pick_paths(dialog).await {
                 Ok(Some(folders)) => {
@@ -611,46 +959,57 @@ impl Session {
         (open.state == WorkState::Done).then_some(open.next).flatten().map(Into::into)
     }
 
-    /// The words the next thing said is about. The Line shows them and can drop them.
-    pub(crate) fn quote(&self) -> Signal<Option<String>> {
-        self.quote
-    }
-
-    /// Whether the settled Works are unfolded.
-    pub(crate) fn unfolded(&self) -> bool {
-        self.unfolded.get()
-    }
-
-    pub(crate) fn fold(&self) {
-        self.unfolded.update(|unfolded| *unfolded = !*unfolded);
-    }
-
-    /// Whether the inbox shows beside the open Work, where there is room for both.
-    pub(crate) fn side(&self) -> bool {
-        self.side.get()
-    }
-
-    pub(crate) fn toggle_side(&self) {
-        self.side.update(|side| *side = !*side);
-    }
-
-    /// What is typed in the Line.
-    pub(crate) fn draft(&self) -> Signal<String> {
-        self.draft
-    }
-
     /// The person sent `text`. With a Work open it continues that Work; with none, the host
     /// starts one in the projects ticked.
+    /// What was attached goes with it, and so does each Work of this host that was pointed at.
+    /// A host elsewhere is sent the files first, which takes a moment: until they are there
+    /// the Line takes nothing more.
     pub(crate) fn send(&self, text: String) {
         let (open, chosen) = (self.open.get_untracked(), self.chosen.get_untracked());
         let projects = if open.is_some() { Vec::new() } else { chosen };
         let about = self.quote.get_untracked();
+        let (files, pointed) = (self.attached.get_untracked(), self.pointed.get_untracked());
+        let home = self.place().home().clone();
+        let mentions: Vec<WorkId> = pointed.iter().filter(|at| at.home == home).map(|at| at.work.clone()).collect();
         self.quote.set(None);
-        if !self.ask(Call::Send { text: text.clone(), projects, work: open, about }) {
-            // The host went between the press and the send: the words go back in the Line.
-            self.draft.set(text);
-            self.say("The host did not hear that. It is still in the line.");
+        self.attached.set(Vec::new());
+        self.pointed.set(Vec::new());
+        let session = *self;
+        // What could not be sent goes back in the Line as it was.
+        let back = {
+            let (text, files) = (text.clone(), files.clone());
+            move |why: SharedString| {
+                session.draft.set(text);
+                session.attached.set(files);
+                session.pointed.set(pointed);
+                session.say(why);
+            }
+        };
+        let said = move |files: Vec<String>| Call::Send { text, projects, work: open, about, files, mentions };
+        // On this machine the host reads the files where they are.
+        if files.is_empty() || !self.elsewhere {
+            let files = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
+            if !self.ask(said(files)) {
+                back("The host did not hear that. It is still in the line.".into());
+            }
+            return;
         }
+        let host = self.place().host();
+        self.sending.set(true);
+        self.say(if files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
+        self.task(async move {
+            let sent = off_thread(move || mayfly_client::attach(&host, &files)).await;
+            session.sending.set(false);
+            match sent {
+                Some(Ok(files)) => {
+                    if !session.ask(said(files)) {
+                        back("The host did not hear that. It is still in the line.".into());
+                    }
+                }
+                Some(Err(why)) => back(why.into()),
+                None => back("The files could not be sent.".into()),
+            }
+        });
     }
 
     /// The person answered what `work`'s agent asked to be allowed, with one of its choices. If
@@ -665,11 +1024,6 @@ impl Session {
         if !self.ask(Call::Stop { work: work.clone() }) {
             self.say("The host did not hear that.");
         }
-    }
-
-    /// A sentence about something that did not happen, while it shows.
-    pub(crate) fn trouble(&self) -> Option<SharedString> {
-        self.trouble.get()
     }
 
     /// The time, as often as the screen needs it.

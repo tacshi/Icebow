@@ -144,6 +144,39 @@ add another device.
   answer; typed short codes with SPAKE2; a scanner inside the app, for
   platforms whose camera does not open such links.
 
+### Two computers (built 2026-11-29)
+
+Two computers that are each a host pair both ways from one code. The one given the code
+(`mayfly_client::join`, which the app's Settings and `mayflyd pair <code>` both use):
+
+1. asks its own host who it is (`host.reach`), and refuses a code that is its own;
+2. pairs with the other host as a device does, with a key of its own for that host, kept in
+   `hosts/<host id>/` under its folder beside where that host was reached;
+3. brings its own host (`hosts.join`): the other host keeps it the same way, under its own
+   folder, and says who its own screen will be there;
+4. has its own host trust that screen (`devices.trust`).
+
+Each host also keeps, beside the other, who the other's screen is as its own device (`screen`),
+so that an app shows the pair as one computer and removes both halves together. The app on
+each computer then holds one connection per host: its own on this machine, and one over the
+link to each other. Nothing passes between the two daemons, and no agent's session spans two
+machines: a Work belongs to the host it was started on, and either computer's screen can
+start one there, follow it, answer it and go on with it.
+
+Since then a host also dials the other itself, with that same key, for an errand
+([across-hosts.md](across-hosts.md), "Errands"): one of its agents asked the other computer to
+do something, and the person said it may. To the host that is dialed it is the other's screen
+asking, and nothing new: `works.send`, `works.watch`, `results.files`, `works.stop`.
+
+### The local door (built 2026-11-29)
+
+A host answers its own screen on its own machine: a Unix socket in its folder where the system
+has them, and elsewhere (Windows) a port on loopback with a secret. The port and the secret
+are in `mayflyd.local` in the host's folder; whoever connects says the secret first and is
+answered one byte before the control stream begins. `MAYFLY_LOCAL=loopback` asks for the
+second on a machine that has both. The loopback door is tested on macOS; the daemon has not
+been compiled or run on Windows.
+
 ## Encoding and versions
 
 - The link's protocol name is `mayfly/1`. A change that an old peer cannot
@@ -188,7 +221,8 @@ Work, which must have ended; its projects are the ones it started in.
 | --- | --- | --- |
 | `shell.subscribe` `{cursor}` | Subscribes to `shell` from a cursor, or from nothing | W1, W6, W7 |
 | `works.watch` `{work, cursor}` | Subscribes to one Work's items from a cursor, or from its start | W4, W7 |
-| `works.send` `{text, projects, work, about}` | Starts a Work in `projects` (ids), or continues `work`, with text. `about` is words the Work showed that the person selected: the agent is sent them as a quotation, and the `said` item keeps them | L2, L3, L9 |
+| `works.send` `{text, projects, work, about, files, mentions}` | Starts a Work in `projects` (ids), or continues `work`, with text. `about` is words the Work showed that the person selected: the agent is sent them as a quotation, and the `said` item keeps them. `files` are files that go with it, each by its whole path on the host: one sent ahead with `files.put`, or, from the host's own screen, any file or folder on that machine (a file is copied in beside the others, a folder is given where it is). `mentions` are other Works of this host the person points at: the agent is told of each in a few lines. Both are left out when empty. Built | L2, L3, L9 |
+| `files.put` `{id, name, at, data}` | A part of a file a device sends ahead of what it says. The first part has no `id` and names the file, by its own name alone; the answer `{id, path, bytes}` gives the `id` for the parts that follow and the path for `works.send`. `at` is how much of the file the host should have, so a part sent twice is refused, and `data` the next bytes as base64, 256 KB a part from Mayfly's own app. Kept under `attached/` in the host's folder, 2 GB a file at most. Any device the host trusts. Built | L9 |
 | `works.stop` `{work}` | Stops a running Work. Its agent's session stays, for the next thing said | W5 |
 | `works.settle` `{work}` | A person has looked at an ended Work and left it: it is settled on every device until it goes on | W10 |
 | `projects.add` `{path}` | Adds a folder that exists on the host as a project | P1 |
@@ -210,6 +244,16 @@ Work, which must have ended; its projects are the ones it started in.
 | `devices.remove` `{device}` | Stops trusting a device and ends its connections. The host's own screen only. Built | D3 |
 | `devices.name` `{device, name}` | Gives a device the name its owner knows it by, in place of the one it said when it paired; an empty name gives the device's own back. Kept by the host until the device is removed, 40 characters at most. The host's own screen only. Built | D3 |
 | `host.relays` `{relays}` | Chooses the relays the host is reached through: `public`, `off`, or a relay's address. Kept, and used from the host's next start. The host's own screen only. Built | D2, D6 |
+| `host.settings` | What the host says of itself and what its owner chose for it: answers `{settings}` with its `name`, the `agents` it knows (`{id, name, found}`), which is chosen (`agent`: `auto`, an agent's id, or `custom`), the `command` written for `custom`, what that comes to now (`taking`, a name, or none when a stand-in would take the turn), its `relays`, `build`, `system` and `home`. Any device may ask, and a device asks each time it finds its host again. Built | N5 |
+| `host.set` `{key, value}` | Changes one of them: `name` (empty gives the machine's own back; said to devices as they next connect), `agent`, `command` (used by Works that start or go on after it), `relays` (as `host.relays`). Answers with the settings as they now stand. The host's own screen only. Built | N5 |
+| `host.reach` | Who the host is on the link and where it can be reached now: `{host, reach, name}`, what a pairing code says without the secret. The host's own screen only. Built | X1 |
+| `hosts.join` `{host, reach, name}` | Asked by a device that is the screen of a host of its own: this host keeps that one among the computers its own screen sees (a folder under its own, as a device keeps a host), and answers `{screen, name}`, who its own screen will be when it dials there. Refused from a host's own screen, and for the host itself. Built | X1 |
+| `devices.trust` `{device, name}` | Trusts a device by its key, with no code: the other half of `hosts.join`, asked by the screen of the host that was joined to. The host's own screen only. Built | X1 |
+| `results.files` `{work}` | The files a Work handed over: answers `{handed: [{name, bytes}], from, by}`. `from` is what each file's address begins with on the host's router (`http://127.0.0.1:<port>/get/<key>/`, the file's name after it); a device elsewhere reaches that port through a tunnel, as it does a result's page. Refused if the Work handed over nothing. Built | V5 |
+| `hosts.list` | The other computers this host is paired with, which its agents can ask to do work: answers `{computers: [{id, name, unasked}]}`. `unasked` is whether its agents ask that one with no word to the person first. Any device may ask. Built | X4 |
+| `hosts.unasked` `{host, unasked}` | Keeps whether they may, and answers as `hosts.list`. The person's "always" in answer to an errand's request sets it; Settings takes it back. The host's own screen only. Built | X6 |
+| `errands.ask` `{work, computer, text, wait}` | The agent of `work`, in a turn of it, asks `computer` (a name from `hosts.list`, however capitalised, or an id) to do `text`. Answers `{errand: {id, computer, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said, in full; `files` where what it handed over now is on this host. Asked at the host's own door by Mayfly's tools for an agent; refused over the link. Built | X4, X5 |
+| `errands.wait` `{errand, wait}` | The same answer for an errand already asked. Built | X4 |
 
 ### Subscriptions and resume
 
@@ -217,7 +261,7 @@ There are two subscriptions.
 
 | Subscription | Carries | Cursor |
 | --- | --- | --- |
-| `shell` | The Works list (one summary per Work), open requests, results, who is present, which surfaces exist. A Work's summary carries `changes` once a turn has changed files: `{turn, files, projects}` for the latest turn that did | `shell_seq`, one counter for the host |
+| `shell` | The Works list (one summary per Work), open requests, results, who is present, which surfaces exist. A Work's summary carries `changes` once a turn has changed files: `{turn, files, projects}` for the latest turn that did. It carries `handed` once the Work has handed files over: `{files, bytes, name}`, how many, how much, and the first by name | `shell_seq`, one counter for the host |
 | `work:<id>` | The items of one Work | `seq`, one counter per Work |
 
 A device subscribes with the last cursor it saw, or none.

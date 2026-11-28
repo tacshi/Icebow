@@ -21,7 +21,7 @@ impl Gate for OnLink {
     fn speak(&self, device: DeviceId, hears: Hears, says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let host = self.0.clone();
         // A device that goes away mid-frame is ordinary; there is nobody left to tell.
-        Box::pin(async move { drop(server::serve(host, hears, says, Some(device)).await) })
+        Box::pin(async move { drop(server::serve(host, hears, says, device).await) })
     }
 
     fn opens(&self, device: &DeviceId, port: u16) -> bool {

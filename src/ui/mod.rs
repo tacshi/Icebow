@@ -6,8 +6,9 @@
 //!
 //! The files here are the design's values (tokens, type, motion, glyphs) and the controls and
 //! parts drawn from them, which use one another freely. A piece that belongs to one part lives
-//! in that part's folder: the QR code under the devices list, where nothing else sees it, and
-//! the project picker under the Line, whose button opens it.
+//! in that part's folder: the QR code under the devices list, where nothing else sees it, the
+//! computers a device sees beside it, and the project picker under the Line, whose button
+//! opens it.
 
 mod button;
 mod chip;
@@ -18,22 +19,26 @@ mod layout;
 mod line;
 mod motion;
 mod open;
+mod settings;
 mod status;
 mod text;
 mod tokens;
 mod work;
 
 pub(crate) use button::{Size, Variant, button, icon_text_button, small_icon_button, tile_row};
-pub(crate) use chip::{ResultKind, project_chip, project_mark, result_chip};
-pub(crate) use devices::{Devices, Paired, pairing};
+pub(crate) use chip::{ResultKind, project_chip, project_mark, result_chip, suggestion};
+pub(crate) use devices::{Computer, Devices, Paired, computer_chip, computer_mark, pairing};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::Icon;
 pub(crate) use layout::{
     BAR, bar, feed, fold, for_form, frame, group, home, listing, notice, panes, result_frame, row, side_list, stack,
     stacked, toast, waiting,
 };
-pub(crate) use line::{Line, Place, ProjectPicker};
+pub(crate) use line::{Along, Line, Offer, Place, ProjectPicker, along_row, attach_button, offer_list};
 pub(crate) use open::open_in;
+pub(crate) use settings::{
+    Part, Way, group_of, kept_field, listed, note, part_head, row_button, segmented, setting, settings_frame, ways,
+};
 pub(crate) use status::{Reach, Tone, host_mark};
 pub(crate) use text::{code_tile, path_line};
 pub(crate) use work::{WorkRow, answer, request_card, said, step_list};

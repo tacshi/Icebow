@@ -9,12 +9,12 @@ use std::{
     time::Duration,
 };
 
-use mayfly_proto::HostId;
+use mayfly_proto::{DeviceId, HostId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Ticket,
-    carrier::{ALPN, Open, address, endpoint, identity, relays_of, send_open},
+    carrier::{ALPN, Open, address, endpoint, id_of, identity, relays_of, send_open},
 };
 
 /// How long a host is given to answer a dial.
@@ -45,6 +45,70 @@ struct Paired {
 
 fn kept(home: &Path) -> std::path::PathBuf {
     home.join("host.json")
+}
+
+/// Whether the device whose folder is `home` has a host: it paired, and was not let go.
+pub fn paired(home: &Path) -> bool {
+    kept(home).is_file()
+}
+
+/// Which host the device whose folder is `home` is paired with, if it is paired.
+pub fn host_of(home: &Path) -> Option<HostId> {
+    let kept = std::fs::read(kept(home)).ok()?;
+    serde_json::from_slice::<Paired>(&kept).ok().map(|paired| paired.host)
+}
+
+/// Where a device keeps what its host called itself last, beside the host it paired with.
+fn named(home: &Path) -> std::path::PathBuf {
+    home.join("host.name")
+}
+
+/// What the host of the device whose folder is `home` called itself when it was last heard.
+pub fn host_name(home: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(named(home)).ok()?;
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
+/// Keeps what that host calls itself: a device may next start with its host away, and still
+/// say whose Works these are.
+pub fn keep_host_name(home: &Path, name: &str) {
+    let _ = std::fs::write(named(home), name.trim());
+}
+
+/// Makes `host`, called `name`, the host of the device whose folder is `home`, reached at
+/// `reach`, as pairing with a code does, and says who the device is to it. No host is asked:
+/// this is for a host that has agreed some other way to trust that device.
+pub fn pair_with(home: &Path, host: &HostId, reach: &[String], name: &str) -> anyhow::Result<DeviceId> {
+    let device = DeviceId(id_of(&home.join("device.key"))?);
+    let paired = Paired { host: host.clone(), reach: reach.to_vec() };
+    std::fs::write(kept(home), serde_json::to_vec(&paired)?)?;
+    keep_host_name(home, name);
+    Ok(device)
+}
+
+/// Where a computer keeps who the other computer's own screen is to this one's host: the two
+/// are one computer to a person, and are shown and removed as one.
+fn screen(home: &Path) -> std::path::PathBuf {
+    home.join("screen")
+}
+
+/// Keeps who the host in `home` is as a device of this computer's own host: its own screen.
+pub fn keep_screen(home: &Path, device: &DeviceId) {
+    let _ = std::fs::write(screen(home), &device.0);
+}
+
+/// Who the host kept in `home` is as a device of this computer's own host, if the two paired
+/// both ways.
+pub fn screen_of(home: &Path) -> Option<DeviceId> {
+    let kept = std::fs::read_to_string(screen(home)).ok()?;
+    Some(DeviceId(kept.trim().to_owned())).filter(|device| !device.0.is_empty())
+}
+
+/// Forgets the host of the device whose folder is `home`. The host goes on trusting the
+/// device until its owner removes it there.
+pub fn unpair(home: &Path) {
+    let _ = std::fs::remove_file(kept(home));
+    let _ = std::fs::remove_file(named(home));
 }
 
 /// The control stream to a host, as halves that block. Dropping the reading half, or calling

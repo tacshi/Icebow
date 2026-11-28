@@ -293,7 +293,9 @@ fn an_agent_that_cannot_start_or_goes_is_said_in_the_work() {
         home,
         pace: std::time::Duration::ZERO,
         agent: missing,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: false,
         relays: Some(mayfly_link::Relays::Off),
     })

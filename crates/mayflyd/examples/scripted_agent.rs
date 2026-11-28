@@ -5,10 +5,16 @@
 //! - `allow`: asks to be allowed a command, and says what it was told;
 //! - `crash`: goes without a word;
 //! - `quiet`: does as below, and predicts nothing afterwards;
+//! - `deliver`: does as below, and hands over a file where it was told to put one;
+//! - `delegate to <computer>: <request>`: asks that computer to do the request, with the tool
+//!   Mayfly gave it, and says what came of it;
 //! - anything else: reads a file, runs a command, says where it is and which turn this is, and
 //!   then predicts what will be said next.
 
-use std::io::{BufRead, Write};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
 
 use serde_json::{Value, json};
 
@@ -18,6 +24,12 @@ struct Agent {
     place: String,
     folder: String,
     more: usize,
+    /// Where it was told to put a file it hands over.
+    outbox: Option<String>,
+    /// The program that is Mayfly's tools, as it was told to start it, if it was given any.
+    tools: Option<(String, Vec<String>)>,
+    /// What it is to ask of another computer once it is allowed its tool: which, and what.
+    errand: Option<(String, String)>,
     resumed: bool,
     turns: u32,
     /// The prompt waiting on a cancel or on the person's answer.
@@ -36,6 +48,52 @@ fn send(message: &Value) {
 
 fn answer(id: &Value, result: Value) {
     send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+}
+
+/// Asks `computer` to do `request` with Mayfly's tools, started as `program` with `arguments`
+/// and spoken to over MCP: what the tools said at the end. It lists the tools and the
+/// computers first, as an agent would, and waits a second at a time until the errand is over.
+fn ask_computer(program: &str, arguments: &[String], computer: &str, request: &str) -> Result<String, String> {
+    let gone = |_| "Mayfly\u{2019}s tools went.".to_owned();
+    let mut tools =
+        Command::new(program).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(gone)?;
+    let mut input = tools.stdin.take().ok_or("the tools take no input")?;
+    let mut lines = BufReader::new(tools.stdout.take().ok_or("the tools say nothing")?).lines();
+    let mut asked = 0;
+    let mut call = |method: &str, params: Value| -> Result<Value, String> {
+        asked += 1;
+        let message = json!({ "jsonrpc": "2.0", "id": asked, "method": method, "params": params });
+        writeln!(input, "{message}").map_err(gone)?;
+        loop {
+            let line = lines.next().ok_or("Mayfly\u{2019}s tools went.")?.map_err(gone)?;
+            let Ok(heard) = serde_json::from_str::<Value>(&line) else { continue };
+            if heard["id"] == asked {
+                return match heard.get("error") {
+                    Some(error) => Err(error["message"].as_str().unwrap_or("it gave no reason").to_owned()),
+                    None => Ok(heard["result"].clone()),
+                };
+            }
+        }
+    };
+    let info = json!({ "name": "scripted", "version": "0" });
+    call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": info }))?;
+    let offered = call("tools/list", json!({}))?;
+    let has = |name: &str| offered["tools"].as_array().is_some_and(|all| all.iter().any(|tool| tool["name"] == name));
+    if !has("ask_computer") || !has("wait_for_computer") {
+        return Err("Mayfly\u{2019}s tools offer no way to ask a computer.".to_owned());
+    }
+    call("tools/call", json!({ "name": "list_computers", "arguments": {} }))?;
+    let given = json!({ "computer": computer, "request": request, "seconds": 1 });
+    let mut said = call("tools/call", json!({ "name": "ask_computer", "arguments": given }))?;
+    loop {
+        let errand = &said["_meta"]["mayfly"];
+        let over = matches!(errand["state"].as_str(), Some("done" | "refused" | "failed"));
+        if over || said["isError"] == true {
+            return Ok(said["content"][0]["text"].as_str().unwrap_or_default().to_owned());
+        }
+        let given = json!({ "errand": errand["id"], "seconds": 1 });
+        said = call("tools/call", json!({ "name": "wait_for_computer", "arguments": given }))?;
+    }
 }
 
 impl Agent {
@@ -59,7 +117,35 @@ impl Agent {
     fn place(&mut self, params: &Value) {
         self.place = params["cwd"].as_str().unwrap_or("").to_owned();
         self.folder = self.place.rsplit('/').next().unwrap_or("").to_owned();
-        self.more = params["additionalDirectories"].as_array().map_or(0, Vec::len);
+        let more: Vec<&str> =
+            params["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        // Where it hands files over is no folder of the Work's, and neither is where what
+        // another computer handed back arrives.
+        let hands = |folder: &str| folder.contains("/handed/");
+        let own = |folder: &str| hands(folder) || folder.contains("/received/") || folder.ends_with("/attached");
+        self.outbox = more.iter().copied().find(|folder| hands(folder)).map(str::to_owned);
+        self.more = more.iter().filter(|folder| !own(folder)).count();
+        let tools = params["mcpServers"].as_array().and_then(|all| all.iter().find(|tools| tools["name"] == "mayfly"));
+        self.tools = tools.and_then(|tools| {
+            let arguments = tools["args"].as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            Some((tools["command"].as_str()?.to_owned(), arguments))
+        });
+    }
+
+    /// Asks the other computer what it was told to, now that it may use its tool, and ends
+    /// the turn with what came of it.
+    fn run_errand(&mut self, prompt: &Value) {
+        let Some((computer, request)) = self.errand.take() else { return };
+        self.tool("t-errand", "other", "mcp__mayfly__ask_computer", "mcp__mayfly__ask_computer");
+        let came = match &self.tools {
+            Some((program, arguments)) => ask_computer(program, arguments, &computer, &request),
+            None => Err("I was given no tools of Mayfly\u{2019}s.".to_owned()),
+        };
+        match came {
+            Ok(said) => self.says(&format!("**Asked.** {said}")),
+            Err(why) => self.says(&format!("**Could not ask.** {why}")),
+        }
+        answer(prompt, json!({ "stopReason": "end_turn" }));
     }
 
     fn prompt(&mut self, id: &Value, params: &Value) {
@@ -72,6 +158,26 @@ impl Agent {
             return;
         }
         self.turns += 1;
+        // Asked to delegate, it asks another computer with Mayfly's tool, whatever else the
+        // request says: that is for the other computer's agent. First it asks to be
+        // allowed the tool by its full name, as Claude Code's adapter does for a tool that is
+        // not its own: the host says yes to that itself, since the tool asks the person.
+        let delegated = asked.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": "));
+        if let Some((computer, request)) = delegated {
+            self.errand = Some((computer.trim().to_owned(), request.trim().to_owned()));
+            let given = json!({ "computer": computer, "request": request });
+            let call = json!({ "toolCallId": "t-errand", "title": "mcp__mayfly__ask_computer", "kind": "other", "rawInput": given });
+            let options = json!([
+                { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+                { "optionId": "no", "name": "No", "kind": "reject_once" }
+            ]);
+            let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+            send(
+                &json!({ "jsonrpc": "2.0", "id": "ask-tool", "method": "session/request_permission", "params": params }),
+            );
+            self.waiting = Some(id.clone());
+            return;
+        }
         if asked.contains("crash") {
             std::process::exit(3);
         }
@@ -115,6 +221,13 @@ impl Agent {
                 let _ = std::fs::write(&tides, table.replace("tue,05:03", "tue,05:10") + "wed,05:51\n");
             }
         }
+        // Asked to deliver, it hands over what it "built": a file where it was told to put one.
+        if asked.contains("deliver")
+            && let Some(outbox) = &self.outbox
+        {
+            let built = std::path::Path::new(outbox).join(format!("tide tables {}.txt", self.turns));
+            let _ = std::fs::write(built, format!("Built in turn {}.\n", self.turns));
+        }
         self.says("I'll look around first.");
         self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Look at the folder", "status": "in_progress" }] }));
         self.tool("t-read", "read", "Read", "Read README.md");
@@ -125,6 +238,21 @@ impl Agent {
             self.turns, self.folder, self.more
         ));
         self.says(&format!("\n\nYou said: {asked}"));
+        // What came with the words: each file by its name, and what it holds if that is text.
+        let links = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "resource_link");
+        for link in links {
+            let path = link["uri"].as_str().unwrap_or_default().trim_start_matches("file://").replace("%20", " ");
+            // A short text is said whole; anything else by how much there is of it.
+            let holds = match std::fs::read(&path) {
+                Err(_) => "a folder".to_owned(),
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) if text.len() <= 200 => text.trim().to_owned(),
+                    Ok(text) => format!("{} bytes", text.len()),
+                    Err(not_text) => format!("{} bytes", not_text.as_bytes().len()),
+                },
+            };
+            self.says(&format!("\n\nWith {}: {holds}", link["name"].as_str().unwrap_or_default()));
+        }
         answer(id, json!({ "stopReason": "end_turn" }));
         // What it predicts comes next, after the turn's answer, for a client that takes it.
         // Asked to be `quiet`, it predicts nothing, as some agents never do.
@@ -177,6 +305,17 @@ impl Agent {
                 );
             }
             Some(_) => {}
+            // Whether it may use Mayfly's tool: yes, and it asks the other computer.
+            None if *id == "ask-tool" => {
+                let allowed = message["result"]["outcome"]["optionId"] == "yes";
+                let Some(prompt) = self.waiting.take() else { return };
+                if allowed {
+                    return self.run_errand(&prompt);
+                }
+                self.errand = None;
+                self.says("I was not allowed Mayfly\u{2019}s tool.");
+                answer(&prompt, json!({ "stopReason": "end_turn" }));
+            }
             // The person's answer to the one thing this agent asks.
             None if *id == "ask-1" => {
                 let outcome = &message["result"]["outcome"];
@@ -198,6 +337,9 @@ fn main() {
         place: String::new(),
         folder: String::new(),
         more: 0,
+        outbox: None,
+        tools: None,
+        errand: None,
         resumed: false,
         turns: 0,
         waiting: None,

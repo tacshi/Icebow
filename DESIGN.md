@@ -24,6 +24,47 @@ before it the rule was one column everywhere.
   There the list and the open Work are the system's own pages, so its own
   way back works too: on a phone, a swipe from the screen's left edge.
   A device that has not paired has no plus: it has no Work to start.
+  As built (2026-11-29) the bar's end holds Devices (on a host's own
+  screen), Settings and the plus, and every button with no words on it says
+  what it is for while the pointer rests on it. The bar's start says which
+  computers this device sees and whether they are heard, and is not pressed:
+  the one by its name, or "2 computers" with "1 not connected" when one is
+  not.
+  **One list for every computer.** A device that sees several computers has
+  their Works in one inbox, newest activity first, and each Work says which
+  computer it is on before its folders ("The studio PC · tide-tables"), in
+  its row and when it is open. A device that sees one says nothing of which.
+  One Work is open at a time. The Line speaks to one computer: the open
+  Work's, said in words beside its folders ("The studio PC", a computer
+  glyph before it), or with none open the one the next Work will run on,
+  which is a chip before the folder chip, with a dot for whether that
+  computer is heard. Behind the chip are all the computers, each with its
+  dot and a few words when it is not heard, a tick on the one chosen, and
+  "Add a computer…", which opens Settings at Devices. What is typed stays
+  when another computer is chosen.
+  **What goes with what is said.** A paper clip beside Send opens the
+  system's file chooser; files let go over the Line are taken too, and the
+  Line shows its focus ring while they are held over it. Each file is a tag
+  over what is typed: a paper clip, its name, and a small cross to take it
+  off. Typing "@" and a few letters lists, over what is typed, the other
+  Works of the computer the Line speaks to whose request has those letters
+  ("Point at another Work"); pressing one, or Return for the first, takes
+  the "@" out of the sentence and adds the Work as a tag with an "@" glyph.
+  The open Work is never offered. Sent, the Work says "Attached …" and
+  "Pointed at …" as steps. To a computer elsewhere the files are sent
+  first, and the Line waits ("Sending the file…").
+  **The bar's end** reads plus, Devices, Settings: what starts something
+  leads. **The list at the side** of a wide window is there as soon as there
+  is a host to say something to, with Works or without, so the first Work
+  moves nothing; only a screen with no host to hear has none.
+  **An agent asks another computer** through a request on its Work, as it
+  asks anything: "Ask The studio PC to do this?", what it would say there in
+  full, where the Work runs ("On this computer, in tide-tables"), and Ask,
+  "Ask, always" and Don't ask, with what "always" stands for written under
+  them. What comes of it are steps of that Work in Mayfly's words, and the
+  other computer's own Work in the list. In Settings, under Devices, a
+  computer that is asked without asking says so under its row, with "Ask me
+  first".
   The host is named: "This computer" on its own screen, and on any other
   device the name its machine's owner gave it, which it says as it greets
   a device and the device keeps ("Your host" until it has heard).
@@ -115,6 +156,27 @@ before it the rule was one column everywhere.
   typing, and says so.
 - **Sheets.** Where to work (the project picker), Projects, Devices and
   Share. A centered card on a computer, a bottom sheet on a phone.
+- **Settings.** Covers the Works and the Line as a result does, from the
+  gear in the bar or Command and comma. A thin bar (back, "Settings"), the
+  sections by name (at the side in two panes, with a glyph each; a row
+  across the top in one column, scrolling sideways if it must), and the
+  section that is open, set to a 560pt measure. Nothing is on a card: a
+  section is a heading, a sentence, and groups of rows under small names
+  with a line above each group. The sections: *General* (the computer's
+  name; where handed files are saved), *Appearance* (System, Light, Dark),
+  *Agent* (which agent takes the turns: Choose for me, each agent Mayfly
+  knows with Installed or Not installed, or a command of one's own),
+  *Devices* (the phones that see this computer; the computers it is paired
+  with, each one row though each sees the other; how it is reached away
+  from home) and *About*. A device whose hosts are all elsewhere has no
+  General, reads Agent without changing it, and has *Computers* in place of
+  Devices. A host's settings are the host's: its own screen changes them.
+- **Files a Work hands over.** A chip on the open Work's project line beside
+  Changes (a file glyph and the file's name, or "3 files to save"). Opened,
+  it covers the Works in the Result frame: one sentence that says where
+  Save puts a file, then a row a file (name, size) with Save at its end,
+  which becomes "Saving…" and then "Show in folder" (Share on a phone), and
+  "Save all" in the bar when there are several.
 - **Banner and toast.** A request arriving on a phone drops in from the top
   and leaves on its own. A toast confirms an action above the Line and may
   carry Undo.
@@ -234,10 +296,10 @@ rest arrive with the screens that need them. The whole set:
 | `Bar` | 44pt. The window's title bar on a computer: it drags the window, keeps clear of the window's buttons, and holds a lead (the host mark), a title in the middle of the window, and a trail of small 28pt icon buttons |
 | `Frame`, `Feed` | A screen that fills its window: its bar, a body, the Line as its foot, and a toast floating over the foot. The feed is the body as one scrolling column |
 | `Answer`, `Said` | What the agent said when a turn ended, in full, as Markdown shown natively (tables, code, lists), selectable. Above it, in semibold, what the person said to continue the Work. An open Work shows its latest turn: said, answer, steps |
-| `Notice` | What the body says when there is nothing to list: a heading, a sentence, and at most one thing under them, all to one 320pt measure, so a field there is as wide as the words above it and has room at its sides on a phone. Nothing here yet; no host (with the command that starts one); the host cannot be reached (with the reason). It scrolls if it must, so a tap beside a field in it lets the keyboard go |
+| `Notice` | What the body says when there is nothing to list: a heading, a sentence, and at most one thing under them, all to one 320pt measure, so a field there is as wide as the words above it and has room at its sides on a phone. Nothing here yet (with three things a newcomer might say, as `Suggestion`s: pressed, one is in the Line to change or send, and nothing is sent for it); no host (with "Start the host" where the app can find the host's program, which starts it as `mayflyd serve` does, and otherwise the command that starts one); the host cannot be reached (with the reason). It scrolls if it must, so a tap beside a field in it lets the keyboard go |
 | `Home`, `Listing`, `TileRow` | The pane with no Work open: a notice's heading and sentence, and under them short lists, each under its name, set to one 440pt measure and read from its edge. "Projects" holds tile rows (repository or folder glyph on a tile, name, path on one line); "Recent" holds Work rows. A tile row is the project picker's row too |
 | `Stack`, `Stacked` | One column's body as the system's pages: the list under, the open Work over it, neither with a header of its own. Going back is the system's (a swipe from the left edge on a phone) as well as the bar's |
-| `HostMark` | In the bar: a dot (teal while the host is heard, grey while not), the host's name ("This computer", or elsewhere its machine's name), and a few words when it cannot be heard. The dot sits in a Work glyph's slot, so the name starts where Work titles do |
+| `HostMark` | In the bar: a dot (teal while every host is heard, grey while one is not), the host's name ("This computer", or elsewhere its machine's name) or how many computers there are, and a few words when one cannot be heard. The dot sits in a Work glyph's slot, so the name starts where Work titles do |
 | `CodeTile` | A command or a path on a small tile, selectable: in a request, in a notice |
 | `ProjectChip` | A button in the Line's lower row, as tall as its other controls (34pt; 40pt on a phone): none, one, "first +n" |
 | `ProjectMark` | In the chip's place while a Work is open, when where it runs is settled: a folder glyph and the same words in muted ink, at the chip's height, with no fill and no chevron. Nothing about it looks pressable, because nothing happens |
@@ -256,7 +318,15 @@ rest arrive with the screens that need them. The whole set:
 | `ResultFrame` | Bar and body; a page adds Keep, Share, Let go. Built for Changes: back, the result's glyph on a tile, its name, what of ("2 files · tide-tables"), and `OpenIn`; the body is a web view on the page the host serves, so the Changes page is HTML with the same tokens, in the system's light or dark. Until the page has loaded the web view is not drawn (it is a white sheet until then): the body is the app's ground, with "Opening…" in its middle once the wait is worth remarking. The page starts with the files: it has no heading and no sentence of its own, since the bar above it and the window's title already say what it is, how much, and what was asked |
 | `TerminalDrawer` | Agent: running, gone quiet, waiting for you, finished, stopped, nothing yet; a line to type into the running command with `^C`, or a note with Stop; read-only when the project uses the agent's own shell. Your shell: shared by your devices, you typed last, another device typed last; key row on a phone |
 | `Sheet` | Centered card or bottom sheet; scrim |
-| `Segmented` | The share expiry choice |
+| `Segmented` | A few ways side by side on a muted track, the chosen one raised: light or dark. Later the share expiry choice |
+| `SettingsFrame`, `Part` | Settings' cover: bar, sections by name (side list or top row), and the open section in a scrolling 560pt measure |
+| `Setting`, `GroupOf`, `Note` | A row that names one thing to choose, with a sentence and its control at the row's end (under the words on a phone); a group of rows under a small name with a line above; a muted sentence where nothing is chosen |
+| `Ways` | One way among several where each needs a sentence: a round mark filled for the chosen one, a name, a sentence, and a few words at the end ("Installed") that give way to the name. A way that cannot be chosen is shown dimmed |
+| `KeptField` | A line of text and a Save button that waits until what is typed differs; Return keeps it too |
+| `Listed`, `RowButton` | A row that names something there is one of (a computer, a handed file): glyph on a tile, name, a line under it that turns teal when live, and a small button at its end |
+| `ComputerChip`, `ComputerMark` | On the Line, before the folders, where a device sees several computers. The chip: a dot, the name of the computer the next request runs on, a chevron, at the Line's control height on the muted fill, 200pt at most; behind it "Which computer", the computers with a tick on that one, and "Add a computer…". The mark, with a Work open: a computer glyph and the name in muted words, nothing pressable |
+| `AlongRow`, `AttachButton`, `OfferList` | Over what is typed in the Line. Tags for what goes with it: 26pt (30 on a phone), muted fill, small corner, a paper clip or an "@", the name cut at 220pt, a 20pt cross. The paper clip button, at the Line's control height beside Send. The Works an "@" offers: a card on the Line's ground with "Point at another Work" and rows of an "@", the request and when it last moved, the first marked as the one Return takes |
+| `Hint` | What an icon-only button is for, on an ink tile under it while the pointer rests there. Never on a phone |
 | `PresenceCluster` | This device, another device here, a device away |
 | `Viewfinder` | A 240pt square: a pane the camera's picture fills, and four corner marks 14pt outside it on their own curve; ink with nothing in view, teal once a pairing code is read. The picture is the system's own view (`mayfly.scanner`, built for iOS) |
 | `Toast`, `Banner` | Plain, with Undo; the request banner |
@@ -364,6 +434,11 @@ for the same thing everywhere:
 | Surface | A part of Mayfly that Mayfly made for you | Plugin, extension, widget |
 | Made for you | The mark on anything added, not shipped | Custom, generated |
 | Host / Device | The machine doing the work / a screen onto it | Server, client |
+| Computer | A machine that is a host, where a person picks among machines or is told where something is: the Line's chip, a Work's row, Settings, the pairing screen ("Pair with your computer") | Host, in those places; server, node |
+| Attach / Point at | A file goes with what is said: attached. Another Work goes with it: pointed at, with "@" | Upload, mention, reference, tag |
+| Ask (a computer) | An agent asks another computer to do something, and a person is asked whether it may | Delegate, dispatch, remote, hand off |
+| Mayfly's host | The program on a computer that does the work and keeps it going | Daemon, service, backend |
+| Hand over / Save | A Work hands a file over; a person saves it on the device in their hand | Download, export, send, transfer |
 | Agent (in the terminal) | The terminal a Work's agent runs its commands in | Console, log, output |
 | Your shell | The shell on the host that is only yours | The agent's shell |
 | Gone quiet | A running command that has printed nothing for a while | Hung, stuck, frozen, waiting (Mayfly cannot tell) |

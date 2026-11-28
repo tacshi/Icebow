@@ -118,7 +118,9 @@ fn only_one_host_serves_a_folder() {
         home: home.clone(),
         pace: Duration::ZERO,
         agent: None,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: false,
         relays: Some(mayfly_link::Relays::Off),
     });

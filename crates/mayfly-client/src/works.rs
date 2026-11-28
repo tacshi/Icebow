@@ -103,6 +103,7 @@ mod tests {
             next: None,
             request: None,
             changes: None,
+            handed: None,
         }
     }
 

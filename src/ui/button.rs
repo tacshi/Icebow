@@ -181,18 +181,34 @@ pub fn tile_row<M>(
         .child(end)
 }
 
-/// A quiet icon-only button. `name` is what a screen reader says.
+/// What a button with no words on it is for, shown under it on a computer while the pointer
+/// rests there: a glyph alone is a guess. It is a child of its button, and takes no room in it.
+fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
+    let says = view()
+        .px_2()
+        .py_1()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().foreground)
+        .shadow_lg()
+        .child(label(name, Type::Meta).number_of_lines(1).text_color(|| theme().background));
+    // Under the button: a bar's buttons stand at the top of the window.
+    nsh_base::tooltip().placement(Placement::Bottom).offset(px(6.0)).child(says)
+}
+
+/// A quiet icon-only button. `name` is what a screen reader says, and what shows over it
+/// while the pointer rests on it.
 pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
     square(nsh_base::button())
         .accessibility_label(name)
+        .child(hint(name))
         .text_color(|| theme().muted_foreground)
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .child(icon(glyph, 18.0))
 }
 
 /// A smaller quiet icon button, for a bar or the end of a row, where a full control would crowd.
-/// `name` is what a screen reader says.
-pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + 'static) -> ButtonElement {
+/// `name` is what a screen reader says, and what shows over it while the pointer rests on it.
+pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     let scale = motion::press_scale(true);
     nsh_base::button()
         .size(px(28.0))
@@ -209,6 +225,7 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + 'static)
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(icon(glyph, 16.0))
+        .child(hint(name))
 }
 
 /// The Line's own button: ink when it can act, muted when it cannot. `name` is what a screen

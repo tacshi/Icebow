@@ -186,7 +186,18 @@ change later, it is in the types now:
 - `HostId` is the host's link identity. Every key a device holds is
   `(HostId, …)`: a Work, a result, a surface, a cached package.
 - A device keeps one connection per host and merges their Works lists by
-  time. Each Work shows its host.
+  time. Each Work shows its host. As built (2026-11-29): one connection per
+  host (`Session`), and one list of them all (`Desk::works`), each Work
+  saying which computer it is on where the device sees more than one. One
+  Work is open at a time, and the Line speaks to its host; with none open
+  the Line says which computer the next Work runs on, and is where that is
+  chosen. The Line, what is typed in it and the sentence above it are the
+  device's, shared by its sessions. A computer that is a host sees itself
+  and the computers it paired with ([protocol.md](protocol.md), "Two
+  computers"); a phone sees each host it paired with.
+- A host's agent asks another host to do work through the daemon
+  (`errand`), which dials it as the app does. Nothing else passes between
+  two daemons.
 - Trust is per host. A surface signed by one host never runs for another
   ([growing.md](growing.md)).
 

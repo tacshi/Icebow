@@ -34,7 +34,9 @@ fn a_real_agent_reads_a_project_and_answers_then_remembers() {
         home: home.clone(),
         pace: Duration::ZERO,
         agent,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: false,
         relays: Some(mayfly_link::Relays::Off),
     })
@@ -105,7 +107,9 @@ fn a_real_agent_asks_before_it_writes_and_goes_on_when_allowed() {
         home: home.clone(),
         pace: Duration::ZERO,
         agent,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: false,
         relays: Some(mayfly_link::Relays::Off),
     })
@@ -172,7 +176,9 @@ fn a_real_agent_told_to_sum_up_says_so_in_the_work() {
         home: home.clone(),
         pace: Duration::ZERO,
         agent,
+        agents: Vec::new(),
         editors: Vec::new(),
+        tool: None,
         link: false,
         relays: Some(mayfly_link::Relays::Off),
     })

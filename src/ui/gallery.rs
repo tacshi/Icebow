@@ -9,9 +9,11 @@ use nsh_core::prelude::*;
 use super::{
     button::{Size, Variant, button, icon_button, icon_text_button},
     chip::{ResultKind, project_chip, project_mark, result_chip, suggestion},
+    devices::{Computer, computer_chip, computer_mark},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
-    line::Line,
+    line::{Along, Line, Offer, along_row, offer_list},
+    settings::{Way, group_of, kept_field, listed as named_row, note, row_button, segmented, setting, ways},
     status::{Reach, Tone, host_mark, pill, status_glyph},
     text::{Type, code_tile, heading, label, mono},
     work::{WorkRow, request_card, step_list},
@@ -251,6 +253,55 @@ fn notices() -> impl IntoElement {
         .child(toast("That Work is not running."))
 }
 
+/// What Settings is made of: a way among a few, a way among several with a sentence each, a
+/// line of text that is kept, and a row that names something there is one of.
+fn choices() -> impl IntoElement {
+    let look = signal("system");
+    let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
+    let agent = signal(SharedString::from("auto"));
+    let agents = || {
+        let way = |key: &str, name: &str, about: &str, says: &str, open: bool| Way {
+            key: key.to_owned().into(),
+            name: name.to_owned().into(),
+            about: about.to_owned().into(),
+            says: says.to_owned().into(),
+            open,
+        };
+        vec![
+            way("auto", "Choose for me", "The first agent found on the computer.", "Claude Code", true),
+            way("claude", "Claude Code", "", "Installed", true),
+            way("codex", "Codex", "", "Not installed", false),
+        ]
+    };
+    let name = signal(SharedString::from("The studio Mac"));
+    view()
+        .child(setting(
+            "Light or dark",
+            "System follows this device.",
+            segmented("Theme", looks, move || look.get(), move |chosen| look.set(chosen)),
+        ))
+        .child(group_of(
+            "Which agent",
+            ways("Agent", agents, move || agent.get(), move |chosen: &SharedString| agent.set(chosen.clone())),
+        ))
+        .child(group_of(
+            "Name",
+            view().gap_2().child(note("What this computer is called on your other devices.")).child(kept_field(
+                "Computer name",
+                move || name.get(),
+                "This computer\u{2019}s name",
+                false,
+                move |kept| {
+                    name.set(kept.into());
+                },
+            )),
+        ))
+        .child(group_of(
+            "Computers",
+            named_row(Icon::Computer, "The studio PC", "Here now", || true, row_button("Remove")),
+        ))
+}
+
 fn chips() -> impl IntoElement {
     let chosen = |names: &'static [&'static str]| {
         project_chip(move || names.iter().map(|name| SharedString::from(*name)).collect())
@@ -258,10 +309,55 @@ fn chips() -> impl IntoElement {
     let said = |names: &'static [&'static str]| {
         project_mark(move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
+    // Which computer, where a device sees several: chosen and heard, chosen and not heard,
+    // and only said, for a Work that is open.
+    let on = |other: bool, here: bool| {
+        let all =
+            move || {
+                let away = if here { "" } else { "Out of reach" };
+                let seen = |key: &'static str, name: &'static str, here: bool, says: &'static str, chosen: bool| {
+                    Computer { key: key.into(), name: name.into(), here, says: says.into(), chosen }
+                };
+                vec![seen("mac", "This computer", true, "", !other), seen("pc", "The studio PC", here, away, other)]
+            };
+        computer_chip(all, |_| {}, || {}).into_element()
+    };
+    let runs_on = computer_mark(|| "The studio PC".into()).into_element();
     view()
         .gap_3()
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
+        .child(row([on(false, true), on(true, true), on(true, false), runs_on]))
+        // What goes with what is said: a file attached and a Work pointed at, and the Works
+        // an "@" offers.
+        .child(along_row(
+            || {
+                let thing = |key: &'static str, name: &'static str, work: bool| Along {
+                    key: key.into(),
+                    name: name.into(),
+                    work,
+                };
+                vec![
+                    thing("file", "screenshot 2026-11-29 at 09.41.png", false),
+                    thing("work", "Rename postcode to postalCode in the API and both apps", true),
+                ]
+            },
+            |_| {},
+        ))
+        .child(view().max_w(px(420.0)).child(offer_list(
+            || {
+                let offer = |key: &'static str, title: &'static str, under: &'static str| Offer {
+                    key: key.into(),
+                    title: title.into(),
+                    under: under.into(),
+                };
+                vec![
+                    offer("w2", "Build the Windows version and hand it over", "Just now"),
+                    offer("w1", "Draft the release notes for 3.8", "2 h ago"),
+                ]
+            },
+            |_| {},
+        )))
         .child(row([
             result_chip(ResultKind::Changes, "Changes", || "5 files".into()),
             result_chip(ResultKind::File, "File", || "receipts-2026-10.csv".into()),
@@ -365,6 +461,7 @@ fn content(sample: Sample) -> impl IntoElement {
         .child(section("Marks", marks()))
         .child(section("Chips", chips()))
         .child(section("Notices", notices()))
+        .child(section("Settings", choices()))
         .child(section(
             "Works",
             view().gap_1().child(each(sample.works, |work: &SampleWork| work.id, move |row, _| listed(sample, row))),
@@ -391,6 +488,9 @@ fn content(sample: Sample) -> impl IntoElement {
                         ready: || true,
                         on_send: move |text: String| sample.send(text),
                         on_talk: Some(Box::new(move || said.set("You asked to talk.".into()))),
+                        over: None,
+                        on_drop: None,
+                        takes_return: None,
                     }
                     .build(
                         Some(
@@ -416,6 +516,9 @@ fn content(sample: Sample) -> impl IntoElement {
                         ready: || true,
                         on_send: |_: String| {},
                         on_talk: None,
+                        over: None,
+                        on_drop: None,
+                        takes_return: None,
                     }
                     .build(None::<View>, None::<View>),
                 )
@@ -430,6 +533,9 @@ fn content(sample: Sample) -> impl IntoElement {
                         ready: || true,
                         on_send: |_: String| {},
                         on_talk: None,
+                        over: None,
+                        on_drop: None,
+                        takes_return: None,
                     }
                     .build(None::<View>, None::<View>),
                 ),
