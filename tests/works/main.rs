@@ -397,6 +397,28 @@ fn with_no_work_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), Str
 }
 
 #[test]
+fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String> {
+    let bench = Bench::new("resize");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "The first thing")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.press("label:New Work")?;
+    app.wait_for("text:Say what you want…")?;
+    // Narrowed to one column and widened again, the bar still names the host and the app,
+    // and the Line still says where the next request runs.
+    for width in [COLUMN, PANES, COLUMN] {
+        app.set_viewport(Size::new(Points(width), Points(800.0)))?;
+        app.wait_for("text:This computer")?;
+        app.wait_for("text:Mayfly")?;
+        app.wait_for("text:No folder")?;
+        app.wait_for("label:Settled: 1, folded")?;
+    }
+    Ok(())
+}
+
+#[test]
 fn the_inbox_puts_what_is_running_under_working() -> Result<(), String> {
     let bench = Bench::new("groups");
     let _host = bench.host(1500);

@@ -104,6 +104,11 @@
 </main>
 <script nonce="{{nonce}}">
 (() => {
+  // Tells the app this page has drawn, two frames in: the app shows it only then, as a page
+  // and not first as the blank sheet a web view is until its page draws.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (window.nsh && window.nsh.postMessage) window.nsh.postMessage('drawn');
+  }));
   const page = document.getElementById('page');
   const token = document.body.dataset.token;
   // Every question carries what only this page was told.

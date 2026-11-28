@@ -97,7 +97,11 @@ before it the rule was one column everywhere.
   on a row or a field does what it says.
 - **Result frame.** Covers Works and the Line. A thin bar (back, the result's
   glyph, its name and where it lives) and the result below it, full bleed. A
-  page adds its lifespan ring and Keep, Share, Let go.
+  page adds its lifespan ring and Keep, Share, Let go. On a phone it takes
+  the whole screen: it lies over the app's bar too, so there is one bar and
+  one way back, and nothing under it moves as it comes in. Its bar stands on the page's own ground with a line under
+  it, so it runs up into the status bar without a seam. In a narrow window on a computer the window's bar stays, without
+  its own back arrow while a result is open.
 - **Terminal drawer.** Rises from the bottom over whatever is showing,
   including a result. It has two views, switched in its bar. *Agent* is the
   terminal a Work's agent runs its commands in. Mayfly owns it, so each

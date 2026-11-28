@@ -60,6 +60,13 @@ if [[ " $parts " == *" works "* ]]; then
   gone
 fi
 
+# A window made narrow and wide again: what its bar and its Line say is still drawn.
+if [[ " $parts " == *" resize "* ]]; then
+  MAYFLY_AGENT="" host
+  nsh test --target macos tests/resize-shots.test.tsx
+  gone
+fi
+
 # The host's own screen adding a device: the pairing code as a picture for a phone's camera.
 if [[ " $parts " == *" devices "* ]]; then
   MAYFLY_AGENT="" host

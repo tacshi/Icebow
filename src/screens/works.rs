@@ -1,6 +1,8 @@
 //! The home screen: the host's Works, newest activity first, and the Line under them
 //! (DESIGN.md, "Structure"). Everything it shows is what the host last said.
 
+use std::time::Duration;
+
 use mayfly_client::Link;
 use mayfly_proto::{Changes, Choice, ChoiceKind, Device, DeviceId, ProjectId, Request, WorkId, WorkState, WorkSummary};
 use nsh_core::prelude::*;
@@ -15,6 +17,11 @@ use crate::{
         said, side_list, small_icon_button, stack, stacked, step_list, tile_row, toast, waiting,
     },
 };
+
+/// What a page of Mayfly's own tells the app once it has drawn its first frame.
+const DRAWN: &str = "drawn";
+/// How long a page that says nothing is given to draw after it has loaded.
+const PAGE_DRAWS: Duration = Duration::from_millis(300);
 
 /// What fills the middle of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,10 +102,11 @@ fn top(session: Session, field: ElementRef) -> impl IntoElement {
         };
         small_icon_button(Icon::Sidebar, name).mr_1().on_press(move || session.toggle_side())
     });
-    // In one column the open Work stands where the list was: this is the way back to it.
+    // In one column the open Work stands where the list was: this is the way back to it. A
+    // result that is open has its own bar and its own way back, and one arrow is enough.
     let back = (!panes()).then(|| {
         when(
-            move || session.open_work().is_some(),
+            move || session.open_work().is_some() && session.shown().is_none(),
             move || {
                 small_icon_button(Icon::Back, || "Back to Works".into()).mr_1().on_press(move || session.close_work())
             },
@@ -284,6 +292,18 @@ fn result(session: Session) -> impl IntoElement {
             // or two the first time after the app starts. Until then it is not drawn, and a
             // wait long enough to notice says what it is.
             let loaded = signal(false);
+            // Loaded is not drawn: for a few frames after its page has loaded a web view is
+            // still that sheet, black in the dark. Mayfly's own pages say when they have
+            // drawn; a page that does not is given a moment.
+            let finished = signal(false);
+            effect(move || {
+                if finished.get() && !loaded.get_untracked() {
+                    spawn(async move {
+                        timer(PAGE_DRAWS).await;
+                        loaded.set(true);
+                    });
+                }
+            });
             let waits = when(move || !loaded.get() && failed.with(Option::is_none), || waiting("Opening…"));
             let trouble = when(
                 move || failed.with(Option::is_some),
@@ -297,7 +317,12 @@ fn result(session: Session) -> impl IntoElement {
                         .flex_1()
                         .on_load(move |_: &WebNavigation| {
                             failed.set(None);
-                            loaded.set(true);
+                            finished.set(true);
+                        })
+                        .on_message(move |said: &str| {
+                            if said == DRAWN {
+                                loaded.set(true);
+                            }
                         })
                         .on_error(move |why: &str| failed.set(Some(SharedString::from(why.to_owned()))))
                         .on_unavailable(move |why: &str| failed.set(Some(SharedString::from(why.to_owned()))))
@@ -710,9 +735,13 @@ fn screen(session: Session) -> impl IntoElement {
     // column the inbox is the body, and the open Work takes its place.
     if panes() {
         let list = when(move || session.has_works(), move || side_list(inbox(session)));
-        frame(top(session, field), list, pane(session, field), move || session.side(), trouble, line, result(session))
+        let (bar, pane) = (top(session, field), pane(session, field));
+        frame(bar, list, pane, move || session.side(), trouble, line, result(session), false)
     } else {
-        frame(top(session, field), column(session), None::<View>, || true, trouble, line, result(session))
+        // On a phone an open result takes the whole screen, the app's bar with it: its own
+        // bar is the only one. A computer's bar is its window's own, and stays.
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        frame(top(session, field), column(session), None::<View>, || true, trouble, line, result(session), phone)
     }
 }
 

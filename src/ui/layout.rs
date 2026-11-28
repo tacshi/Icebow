@@ -1,7 +1,7 @@
 //! The page and its sections: one column, one inset.
 
 use nsh_base::{nav_page, nav_stack, theme, title_bar};
-use nsh_core::{element::IntoChild, prelude::*};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::IntoChild, prelude::*};
 
 use super::{
     button::{focus_ring, icon_button},
@@ -17,8 +17,17 @@ use super::{
 /// keeps across that (its connection, what is typed) it makes before calling this.
 pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
     let form = computed(|| (tokens::compact(), tokens::panes()));
+    let built = std::cell::Cell::new(false);
     dynamic(move || {
         let _form = form.get();
+        // A window dragged across a form's line is still being dragged when its screen is
+        // built again. On a Mac the host puts off placing and drawing views made during a
+        // drag, and labels made then stayed blank after it. Asked to animate this change's
+        // layout it places them at once, and the new form comes in over a moment.
+        if built.replace(true) {
+            let arrives = LayoutTransition::new(LayoutCurve::EaseOut, motion::INSTANT);
+            animate_layout(LayoutAnimation { create: Some(arrives), update: None, delete: None });
+        }
         untracked(&build)
     })
 }
@@ -152,7 +161,10 @@ fn column<M>(content: impl IntoChild<M>) -> View {
 /// Line. In one column the inbox is the whole body and the Line its foot. In two panes the
 /// inbox stands at the side (while `side` says so) and `pane`, the open Work, takes the rest,
 /// with the Line under it. `over` floats just above the Line and takes no room: a toast.
-/// `cover` lies over everything under the bar: a result that is open ([`result_frame`]).
+/// `cover` lies over everything under the bar: a result that is open ([`result_frame`]). On a
+/// phone, where `whole` says so, it lies over the bar too and has the whole screen: nothing
+/// under it moves to make room, and the result's own bar is the only one.
+#[allow(clippy::too_many_arguments)]
 pub fn frame<T, I, P, O, F, C>(
     bar: impl IntoChild<T>,
     inbox: impl IntoChild<I>,
@@ -161,6 +173,7 @@ pub fn frame<T, I, P, O, F, C>(
     over: impl IntoChild<O>,
     foot: impl IntoChild<F>,
     cover: impl IntoChild<C>,
+    whole: bool,
 ) -> View {
     let inset = tokens::inset();
     let over =
@@ -180,19 +193,19 @@ pub fn frame<T, I, P, O, F, C>(
     } else {
         view().flex_1().min_h(px(0.0)).child(view().flex_1().min_h(px(0.0)).child(inbox)).child(over).child(foot)
     };
-    let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
+    // The cover goes over the body alone, or over the bar and the body together.
+    let all = if whole {
+        let body = view().flex_1().min_h(px(0.0)).child(body);
+        view().flex_1().min_h(px(0.0)).relative().child(bar).child(body).child(cover)
+    } else {
+        let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
+        view().flex_1().min_h(px(0.0)).child(bar).child(body)
+    };
     // The keyboard takes the bottom of the screen and the home indicator's strip with it: the
     // Line then stands on the keyboard, whole, and not half under it.
     let shown = || keyboard_height().0 > 0.0;
     view().flex_1().pb_keyboard().bg(|| theme().background).text_color(|| theme().foreground).child(
-        view()
-            .flex_1()
-            .pt_safe_area()
-            .px_safe_area()
-            .pb_safe_area()
-            .style_when(shown, |s| s.pb(px(0.0)))
-            .child(bar)
-            .child(body),
+        view().flex_1().pt_safe_area().px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(all),
     )
 }
 
@@ -228,9 +241,10 @@ pub fn result_frame<T, B>(
         .gap_2()
         .px_2p5()
         .py_1p5()
+        // On the page's own ground, with a line under it: on a phone it is the screen's only
+        // bar, and a tint of its own would stop short of the status bar above it.
         .border_b(px(1.0))
         .border_color(|| theme().border)
-        .bg(|| theme().card)
         .child(icon_button(Icon::Back, "Back to Works").on_press(on_back))
         .child(tile)
         .child(named)
