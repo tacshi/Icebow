@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use mayfly_proto::{
-    Changes, Choice, Device, DeviceId, Event, Handed, Item, Project, ProjectId, Request, Seq, WorkId, WorkState,
-    WorkSummary,
+    Changes, Choice, Chosen, Device, DeviceId, Event, Handed, HandedFile, Item, Project, ProjectId, Request, Seq,
+    WorkId, WorkState, WorkSummary,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS works (
     request TEXT,
     turns INTEGER NOT NULL DEFAULT 0,
     changes TEXT,
-    handed TEXT
+    handed TEXT,
+    attached TEXT,
+    chosen TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL);
@@ -127,8 +129,19 @@ const BETWEEN: char = '\u{1f}';
 
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM work_projects WHERE work_id = works.id ORDER BY position)),
-    settled, next, request, changes, handed
+    settled, next, request, changes, handed, attached, chosen
     FROM works";
+
+/// What a Work's list says of the files attached in it: how many, how much, and the first by
+/// name. `None` with none.
+fn attached_summary(files: &[HandedFile]) -> Option<Handed> {
+    let first = files.first()?;
+    Some(Handed {
+        files: files.len() as u32,
+        bytes: files.iter().map(|file| file.bytes).sum(),
+        name: first.name.clone(),
+    })
+}
 
 fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkSummary> {
     let projects: Option<String> = row.get(5)?;
@@ -145,6 +158,11 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkSummary> {
         request: row.get::<_, Option<String>>(8)?.and_then(|asked| serde_json::from_str(&asked).ok()),
         changes: row.get::<_, Option<String>>(9)?.and_then(|changed| serde_json::from_str(&changed).ok()),
         handed: row.get::<_, Option<String>>(10)?.and_then(|handed| serde_json::from_str(&handed).ok()),
+        attached: row
+            .get::<_, Option<String>>(11)?
+            .and_then(|kept| serde_json::from_str::<Vec<HandedFile>>(&kept).ok())
+            .and_then(|files| attached_summary(&files)),
+        chosen: row.get::<_, Option<String>>(12)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
     })
 }
 
@@ -196,6 +214,8 @@ impl Store {
             ("turns", "INTEGER NOT NULL DEFAULT 0"),
             ("changes", "TEXT"),
             ("handed", "TEXT"),
+            ("attached", "TEXT"),
+            ("chosen", "TEXT"),
         ] {
             let kept: i64 =
                 db.query_row("SELECT count(*) FROM pragma_table_info('works') WHERE name = ?1", [column], |row| {
@@ -487,6 +507,55 @@ impl Store {
         if tx.execute("UPDATE works SET handed = ?2 WHERE id = ?1 AND handed IS NOT ?2", params![id, now])? == 0 {
             return Ok(None);
         }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// The files attached to what was said in a Work, in the order they were attached.
+    pub(crate) fn attached(&self, work: &WorkId) -> Result<Vec<HandedFile>> {
+        let kept: Option<String> =
+            self.db.query_row("SELECT attached FROM works WHERE id = ?1", [row(work)?], |row| row.get(0))?;
+        Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
+    }
+
+    /// More files were attached to what was said in a Work. `None` with none.
+    pub(crate) fn attach(&mut self, work: &WorkId, files: &[HandedFile]) -> Result<Option<Event>> {
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let mut all = self.attached(work)?;
+        all.extend_from_slice(files);
+        let id = row(work)?;
+        let tx = self.db.transaction()?;
+        tx.execute("UPDATE works SET attached = ?2 WHERE id = ?1", params![id, serde_json::to_string(&all)?])?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// What was chosen for a Work alone among its agent's own options.
+    pub(crate) fn preferred(&self, work: &WorkId) -> Result<Vec<Chosen>> {
+        let kept: Option<String> =
+            self.db.query_row("SELECT chosen FROM works WHERE id = ?1", [row(work)?], |row| row.get(0))?;
+        Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
+    }
+
+    /// Chooses one of them for a Work alone: `value`, or with none what its host's owner
+    /// chose for every Work. `None` if that is how it stood.
+    pub(crate) fn prefer(&mut self, work: &WorkId, option: &str, value: Option<&str>) -> Result<Option<Event>> {
+        let before = self.preferred(work)?;
+        let mut now: Vec<Chosen> = before.iter().filter(|chosen| chosen.id != option).cloned().collect();
+        if let Some(value) = value {
+            now.push(Chosen { id: option.to_owned(), value: value.to_owned() });
+        }
+        if now.len() == before.len() && now.iter().all(|chosen| before.contains(chosen)) {
+            return Ok(None);
+        }
+        let id = row(work)?;
+        let tx = self.db.transaction()?;
+        let kept = (!now.is_empty()).then(|| serde_json::to_string(&now)).transpose()?;
+        tx.execute("UPDATE works SET chosen = ?2 WHERE id = ?1", params![id, kept])?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some(event))

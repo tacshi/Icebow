@@ -190,7 +190,7 @@ impl Connection {
                 self.watching.insert(work, last);
                 Ok(json!({ "seq": last }))
             }
-            Call::Send { text, projects, work, about, files, mentions } => {
+            Call::Send { text, projects, work, about, files, mentions, brought, chosen } => {
                 let said = Said {
                     text: &text,
                     projects: &projects,
@@ -198,8 +198,16 @@ impl Connection {
                     about: about.as_deref(),
                     files: &files,
                     mentions: &mentions,
+                    brought: &brought,
+                    chosen: &chosen,
                 };
                 Ok(json!({ "work": self.host.send(&said, self.screen())? }))
+            }
+            Call::Describe { work } => self.host.describe(&work),
+            Call::Prefer { work, option, value } => self.host.prefer(&work, &option, &value).map(|()| Value::Null),
+            Call::Attached { work } => {
+                let base = self.host.open_attached(&work)?;
+                Ok(json!({ "attached": self.host.attached_files(&work), "from": base, "by": work }))
             }
             Call::Attach { id, name, at, data } => self.host.attach(id.as_deref(), &name, at, &data.0),
             Call::Settle { work } => self.host.settle_seen(&work).map(|()| Value::Null),

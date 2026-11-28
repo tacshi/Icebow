@@ -50,9 +50,35 @@ before it the rule was one column everywhere.
   Works of the computer the Line speaks to whose request has those letters
   ("Point at another Work"); pressing one, or Return for the first, takes
   the "@" out of the sentence and adds the Work as a tag with an "@" glyph.
-  The open Work is never offered. Sent, the Work says "Attached …" and
+  The open Work is never offered. Where a device sees several computers the
+  Works of all of them are offered, each saying which it is on, and one of
+  another computer is carried to the agent by the device. Sent, the Work says "Attached …" and
   "Pointed at …" as steps. To a computer elsewhere the files are sent
   first, and the Line waits ("Sending the file…").
+  **What an agent says on its way** stands among its steps, where it said
+  it: its own words at 13pt in the page's ink, Markdown shown as such, with
+  no dot, between the quiet dotted lines of what it did. Its last message
+  still leads the Work, in full.
+  **The agent's own settings**, in Settings under Agent: what the agent
+  lets its owner choose, by its own names (Model, Effort, Mode), a row each
+  with the agent's sentence about it and a chooser at its end. The chooser
+  says what is chosen and lists the rest behind it with a tick; its first
+  entry, "As it is: …", sets nothing. Before the agent has taken a turn the
+  group says they will show once it has. On a device elsewhere they are
+  read, not chosen.
+  **A Work's own settings.** Where the agent offers anything to choose, a
+  sliders button stands before the paper clip on the Line. Behind it, "For
+  this Work" (or "For the next Work") lists each of the agent's options with
+  what it is at; pressing one shows what it can be set to, the first being
+  "As in Settings", and choosing goes back to the list. The button turns
+  teal while the Work has a choice of its own. Settings keeps the choice for
+  every Work; this is for one.
+  **What was attached** is a tag on the Work's line with a paper clip, beside
+  Changes and Files: the file's name, or "2 attached". It opens the same
+  frame as Files, named "Attached", where each file is a row to save and a
+  picture is shown under its name, whole, no taller than 320pt, on any device
+  that sees the Work. A folder that was attached where it is has a row with
+  a folder glyph and where it is, and nothing to save.
   **The bar's end** reads plus, Devices, Settings: what starts something
   leads. **The list at the side** of a wide window is there as soon as there
   is a host to say something to, with Works or without, so the first Work
@@ -326,6 +352,9 @@ rest arrive with the screens that need them. The whole set:
 | `Listed`, `RowButton` | A row that names something there is one of (a computer, a handed file): glyph on a tile, name, a line under it that turns teal when live, and a small button at its end |
 | `ComputerChip`, `ComputerMark` | On the Line, before the folders, where a device sees several computers. The chip: a dot, the name of the computer the next request runs on, a chevron, at the Line's control height on the muted fill, 200pt at most; behind it "Which computer", the computers with a tick on that one, and "Add a computer…". The mark, with a Work open: a computer glyph and the name in muted words, nothing pressable |
 | `AlongRow`, `AttachButton`, `OfferList` | Over what is typed in the Line. Tags for what goes with it: 26pt (30 on a phone), muted fill, small corner, a paper clip or an "@", the name cut at 220pt, a 20pt cross. The paper clip button, at the Line's control height beside Send. The Works an "@" offers: a card on the Line's ground with "Point at another Work" and rows of an "@", the request and when it last moved, the first marked as the one Return takes |
+| `OptionsMenu` | On the Line before the paper clip, only while the agent offers something: a sliders button at the Line's control height, teal while this Work has a choice of its own; behind it a 300pt list in two steps, the options each with what it is at, then one option's choices with a tick, the first "As in Settings" |
+| `Picture` | A picture where it is listed: whole, never cropped, as wide as its column, 320pt tall at most, on the muted ground with the medium corner until it has loaded |
+| `Pick` | One thing among a list too long to lay out, at a setting's end: a 30pt button on the card's ground with a hairline, what is chosen and a chevron, 240pt at most; behind it a 280pt list of names, each with a few muted words under it and a tick on the one chosen |
 | `Hint` | What an icon-only button is for, on an ink tile under it while the pointer rests there. Never on a phone |
 | `PresenceCluster` | This device, another device here, a device away |
 | `Viewfinder` | A 240pt square: a pane the camera's picture fills, and four corner marks 14pt outside it on their own curve; ink with nothing in view, teal once a pairing code is read. The picture is the system's own view (`mayfly.scanner`, built for iOS) |

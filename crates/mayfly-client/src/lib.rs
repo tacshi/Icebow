@@ -14,8 +14,8 @@ mod once;
 mod works;
 
 pub use client::{Client, Host};
-pub use fetch::save;
+pub use fetch::{address, asked_by, save};
 pub use join::{Joined, join};
 pub use link::{By, Link, Step, Update};
-pub use once::{ask_once, attach};
+pub use once::{ask_once, attach, describe};
 pub use works::{Heard, Works};

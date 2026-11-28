@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Bytes, DeviceId, Event, Hello, HostId, ProjectId, Seq, WorkId};
+use crate::{Bytes, Chosen, DeviceId, Event, Hello, HostId, ProjectId, Seq, WorkId};
 
 /// One frame on the control stream, either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,7 +67,27 @@ pub enum Call {
         /// Other Works of this host the person points at: the agent is told of each.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mentions: Vec<WorkId>,
+        /// Works of other hosts the person points at, as the device was told of each by the
+        /// host that has it (`works.describe`): the agent is told of these too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        brought: Vec<Brought>,
+        /// What is chosen for this Work alone among its agent's own options, from this turn
+        /// on: each in place of what the host's owner chose for every Work.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chosen: Vec<Chosen>,
     },
+    /// Chooses one of its agent's own options for one Work alone, from its next turn on:
+    /// `value` is one the agent offers, or empty to go back to what the host's owner chose.
+    #[serde(rename = "works.option")]
+    Prefer { work: WorkId, option: String, value: String },
+    /// The files that were attached to what was said in a Work, and where the host serves
+    /// them.
+    #[serde(rename = "results.attached")]
+    Attached { work: WorkId },
+    /// What this host would tell an agent of one of its Works that a person points at: the
+    /// request it began with, and a few lines about it. For a device to carry to another host.
+    #[serde(rename = "works.describe")]
+    Describe { work: WorkId },
     /// A part of a file a device sends ahead, to attach to what is said next. The first part
     /// has no `id` and names the file; the answer's `id` goes with every later part. `at` is
     /// how much of the file the host already has, and `data` the next bytes of it.
@@ -179,6 +199,17 @@ pub enum Call {
     },
 }
 
+/// A Work of another host that a person points at, as a device carries it to this one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Brought {
+    /// The request the Work began with.
+    pub title: String,
+    /// What the computer it is on is called.
+    pub on: String,
+    /// What that computer's host said of it (`works.describe`).
+    pub text: String,
+}
+
 /// How a request went.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,6 +234,8 @@ pub enum Item {
     },
     /// What the agent said when its turn ended, in full. It may be Markdown.
     Message { text: String },
+    /// What the agent said on its way, before it went on working. It may be Markdown.
+    Note { text: String },
     /// A kind of item this build does not know. It is skipped.
     #[serde(other)]
     Unknown,
@@ -227,6 +260,8 @@ mod tests {
             about: None,
             files: Vec::new(),
             mentions: Vec::new(),
+            brought: Vec::new(),
+            chosen: Vec::new(),
         };
         let frame = Frame::Req { id: 7, call };
         let params = json!({ "text": "Fix the test", "projects": ["p2"], "work": null, "about": null });

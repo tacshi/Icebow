@@ -2,7 +2,7 @@
 //! (its name, its agent, who may see it and how), and which other computers this device sees.
 //! A host's settings are the host's: its own screen changes them, and any device reads them.
 
-use mayfly_proto::{AGENT_AUTO, AGENT_CUSTOM, Device, DeviceId, HostSettings};
+use mayfly_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOption, Device, DeviceId, HostSettings};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -10,8 +10,8 @@ use crate::{
     scanner::scans,
     session::Session,
     ui::{
-        Devices, Icon, Paired, Part, Way, group_of, kept_field, listed, note, pairing, part_head, row_button,
-        segmented, setting, settings_frame, tile_row, ways,
+        Devices, Icon, Paired, Part, Pick, Way, group_of, kept_field, listed, note, pairing, part_head, pick,
+        row_button, segmented, setting, settings_frame, tile_row, ways,
     },
 };
 
@@ -183,6 +183,75 @@ fn agent(session: Session) -> impl IntoElement {
                 .child(own_command)
                 .child(note(whose)),
         ))
+        .child(group_of("The agent\u{2019}s own settings", agent_options(session, changes)))
+}
+
+/// The choice that leaves one of an agent's options as the agent has it.
+const AS_IT_IS: &str = "";
+
+/// What the agent that takes the turns lets its owner choose, in the agent's own words: its
+/// model, how much it asks, how hard it thinks. The host hears of them when a Work of the
+/// agent's starts, so the screen asks again as it opens.
+fn agent_options(session: Session, changes: bool) -> impl IntoElement {
+    session.look_settings();
+    let options = move || session.settings().map(|settings| settings.options).unwrap_or_default();
+    let agent = move || session.settings().and_then(|settings| settings.taking).unwrap_or_else(|| "the agent".into());
+    let row = move |option: ReadSignal<AgentOption>, _| {
+        let id = stored(option.with_untracked(|option| option.id.clone()));
+        let name = move || SharedString::from(option.with(|option| option.name.clone()));
+        let about = move || SharedString::from(option.with(|option| option.about.clone()));
+        // What it is at now, by the name the agent gives that.
+        let now = move || {
+            option.with(|option| {
+                let at = option.choices.iter().find(|choice| choice.value == option.current);
+                at.map_or_else(|| option.current.clone(), |choice| choice.name.clone())
+            })
+        };
+        if !changes {
+            return setting(name, about, note(move || SharedString::from(now()))).into_element();
+        }
+        let all = move || {
+            let unset = Pick {
+                key: AS_IT_IS.into(),
+                name: format!("As it is: {}", now()).into(),
+                about: "Mayfly sets nothing, and the agent keeps what it has.".into(),
+            };
+            let offered = option.with(|option| option.choices.clone()).into_iter().map(|choice| Pick {
+                key: choice.value.into(),
+                name: choice.name.into(),
+                about: choice.about.into(),
+            });
+            std::iter::once(unset).chain(offered).collect::<Vec<_>>()
+        };
+        let chosen = move || SharedString::from(option.with(|option| option.chosen.clone()));
+        let choose = move |value: &SharedString| session.set(&format!("option:{}", id.get()), value);
+        setting(name, about, pick(name, all, chosen, choose)).into_element()
+    };
+    let none = when(
+        move || options().is_empty(),
+        move || {
+            note(move || {
+                SharedString::from(format!(
+                    "What {} lets you choose, such as its model and how much it asks before it acts, shows here once \
+                     it has taken a Work\u{2019}s turn.",
+                    agent()
+                ))
+            })
+        },
+    );
+    let says = when(
+        move || changes && !options().is_empty(),
+        || {
+            note(
+                "These are the agent\u{2019}s own, in its own words. What you choose is set before each turn, in every Work.",
+            )
+        },
+    );
+    view()
+        .gap_1()
+        .child(none)
+        .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row)))
+        .child(says)
 }
 
 /// How a host is reached from other networks, as ways to choose among.

@@ -129,7 +129,8 @@ impl Reply {
         Self { status, kind: "text/plain; charset=utf-8", more: Vec::new(), body, file: None }
     }
 
-    /// A file on the host, for whoever asked to save under its own name.
+    /// A file on the host, for whoever asked: a picture as the kind of picture its name says,
+    /// to be shown, and anything else to be saved under its own name.
     async fn file(path: PathBuf) -> Self {
         let opened = async {
             let file = tokio::fs::File::open(&path).await.ok()?;
@@ -140,10 +141,20 @@ impl Reply {
         // A name is said in a header, where a quote or a line's end would say something else.
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let name: String = name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
+        let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let picture = match ending.as_str() {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "gif" => Some("image/gif"),
+            "webp" => Some("image/webp"),
+            "heic" => Some("image/heic"),
+            _ => None,
+        };
+        let how = if picture.is_some() { "inline" } else { "attachment" };
         Self {
             status: "200 OK",
-            kind: "application/octet-stream",
-            more: vec![format!("Content-Disposition: attachment; filename=\"{name}\"")],
+            kind: picture.unwrap_or("application/octet-stream"),
+            more: vec![format!("Content-Disposition: {how}; filename=\"{name}\"")],
             body: Vec::new(),
             file: Some(file),
         }

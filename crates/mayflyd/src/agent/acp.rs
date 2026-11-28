@@ -8,6 +8,7 @@
 use std::{collections::VecDeque, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use mayfly_proto::AgentOption;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -29,8 +30,8 @@ const IDLE: Duration = Duration::from_secs(15 * 60);
 /// says so.
 const TOLD: &str = "You are working inside Mayfly, an app through which a person hands work to an agent on their \
 own computers and follows it from any of their devices, often a phone. What that changes for you: Mayfly shows \
-them one sentence about each piece of work, its steps, and your last message of a turn in full, with its Markdown \
-shown as such; it shows no transcript and no terminal. So open the last message of each turn with what happened, \
+them one sentence about each piece of work, its steps with what you say between them, and your last message of a \
+turn in full, with its Markdown shown as such; it shows no terminal. So open the last message of each turn with what happened, \
 in two plain sentences a person would say, before any detail. What you change in the work's folders Mayfly shows \
 them by itself, file by file, so there is no need to paste a diff. When you ask to be allowed something, the \
 question reaches them on whichever device they hold, and waits for them. They may attach files to what they say, \
@@ -59,6 +60,8 @@ struct Wire {
     /// Every line either way, when `MAYFLY_WIRE_LOG` names a file: how a real session is
     /// recorded, to see what an agent sends and to play it back in a test.
     log: Option<std::fs::File>,
+    /// Whether the agent said it takes pictures in what it is told (`promptCapabilities.image`).
+    images: bool,
 }
 
 /// A message from the agent, sorted.
@@ -84,7 +87,7 @@ impl Wire {
         let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
         let log = std::env::var_os("MAYFLY_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
-        Ok(Self { _child: child, stdin, lines, next_id: 1, log })
+        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false })
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -139,6 +142,21 @@ impl Wire {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error })).await
     }
 
+    /// Greets the agent, and keeps what it says it takes in what it is told. Its answer comes
+    /// back, for the rest it says of itself.
+    async fn greet(&mut self, hello: Value) -> Result<Value> {
+        let agent = self.call("initialize", hello, HELLO).await?;
+        self.images = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
+        Ok(agent)
+    }
+
+    /// Says something to the agent in `session`, in the forms this agent takes: a turn
+    /// begins, and its end arrives later, by the id that comes back.
+    async fn say(&mut self, session: &str, said: &Said) -> Result<u64> {
+        let prompt = json!({ "sessionId": session, "prompt": said.prompt(self.images) });
+        self.request("session/prompt", prompt).await
+    }
+
     /// A request made while nothing else is going on, and its answer.
     async fn call(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value> {
         let asked = self.request(method, params).await?;
@@ -157,9 +175,19 @@ impl Wire {
     }
 }
 
+/// An agent's session, opened: the wire to the agent, the session's id, what the agent lets
+/// its owner choose for it as it stands, and, when the agent is starting over, a step that
+/// says so.
+struct Opened {
+    wire: Wire,
+    id: String,
+    options: Vec<AgentOption>,
+    over: Option<String>,
+}
+
 /// Starts the agent and opens its session: the Work's earlier one where it can, a new one where
-/// it cannot. Returns the session's id and, when the agent is starting over, a step that says so.
-async fn open(command: &[String], start: &Start) -> Result<(Wire, String, Option<String>)> {
+/// it cannot.
+async fn open(command: &[String], start: &Start) -> Result<Opened> {
     let mut wire = Wire::start(command, start)?;
     let hello = json!({
         "protocolVersion": 1,
@@ -173,7 +201,7 @@ async fn open(command: &[String], start: &Start) -> Result<(Wire, String, Option
         },
         "clientInfo": { "name": "mayfly", "title": "Mayfly", "version": env!("CARGO_PKG_VERSION") }
     });
-    let agent = wire.call("initialize", hello, HELLO).await?;
+    let agent = wire.greet(hello).await?;
     let can = &agent["agentCapabilities"]["sessionCapabilities"];
     let (first, more) = start.folders.split_first().context("a Work has a folder to work in")?;
     // Mayfly's own tools, where this host gives its agents any: a program the agent starts.
@@ -194,8 +222,8 @@ async fn open(command: &[String], start: &Start) -> Result<(Wire, String, Option
         let method = if can["resume"].is_null() { "session/load" } else { "session/resume" };
         let mut again = place.clone();
         again["sessionId"] = json!(session);
-        if wire.call(method, again, OPEN).await.is_ok() {
-            return Ok((wire, session.clone(), None));
+        if let Ok(resumed) = wire.call(method, again, OPEN).await {
+            return Ok(Opened { wire, id: session.clone(), options: shape::options(&resumed), over: None });
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
@@ -211,7 +239,37 @@ async fn open(command: &[String], start: &Start) -> Result<(Wire, String, Option
     if let Ok(mode) = std::env::var("MAYFLY_MODE") {
         let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
     }
-    Ok((wire, id, over))
+    Ok(Opened { wire, id, options: shape::options(&session), over })
+}
+
+/// Sets the agent's own options to what the host's owner chose, where the session is not at
+/// that already: each by its id and a value the agent offers for it
+/// (`session/set_config_option`). True if anything changed. One the agent will not set stays
+/// as it was, and the turn goes on.
+async fn settle(wire: &mut Wire, session: &str, options: &mut Vec<AgentOption>, chosen: &[(String, String)]) -> bool {
+    let mut changed = false;
+    for (id, value) in chosen {
+        let offered = options.iter().find(|option| option.id == *id);
+        let wanted = offered.is_some_and(|option| {
+            option.current != *value && option.choices.iter().any(|choice| choice.value == *value)
+        });
+        if !wanted {
+            continue;
+        }
+        let params = json!({ "sessionId": session, "configId": id, "value": value });
+        let Ok(now) = wire.call("session/set_config_option", params, HELLO).await else { continue };
+        // It answers with all of them as they now stand: setting one may change another.
+        match shape::options(&now) {
+            said if said.is_empty() => {
+                for option in options.iter_mut().filter(|option| option.id == *id) {
+                    option.current.clone_from(value);
+                }
+            }
+            said => *options = said,
+        }
+        changed = true;
+    }
+    changed
 }
 
 /// Tells the agent no to something it asks to be allowed, with its own "no" where it offers one:
@@ -239,22 +297,46 @@ fn own_tool(params: &Value) -> Option<&Value> {
     Some(&yes["optionId"])
 }
 
-/// What the person said, the files they attached to it, and the turn it belongs to.
+/// What the person said, the files they attached to it, the turn it belongs to, and what the
+/// agent's own options are to be at for it.
 struct Said {
     turn: u64,
     text: String,
     files: Vec<std::path::PathBuf>,
+    chosen: Vec<(String, String)>,
+}
+
+/// The most a picture may be to go to the agent as a picture: what a model takes of one.
+const PICTURE: u64 = 4 * 1024 * 1024;
+
+/// A file as a picture the agent is shown at once (ACP's `image`), if it is one of the kinds a
+/// model takes and no larger than it takes.
+fn picture(file: &std::path::Path) -> Option<Value> {
+    let ending = file.extension()?.to_string_lossy().to_lowercase();
+    let kind = match ending.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    std::fs::metadata(file).ok().filter(|about| about.is_file() && about.len() <= PICTURE)?;
+    let data = mayfly_proto::Bytes(std::fs::read(file).ok()?);
+    Some(json!({ "type": "image", "mimeType": kind, "data": data }))
 }
 
 impl Said {
     /// What the agent is sent: the words, and after them a link to each file. Every agent
-    /// takes a link (ACP's `resource_link`), and reads the file with its own tools.
-    fn prompt(&self) -> Vec<Value> {
-        let link = |file: &std::path::PathBuf| {
+    /// takes a link (ACP's `resource_link`), and reads the file with its own tools. An agent
+    /// that takes `pictures` is shown each picture as well, after its link: its model then
+    /// sees it without having to open it.
+    fn prompt(&self, pictures: bool) -> Vec<Value> {
+        let with = |file: &std::path::PathBuf| {
             let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name })
+            let link = json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name });
+            std::iter::once(link).chain(picture(file).filter(|_| pictures))
         };
-        std::iter::once(json!({ "type": "text", "text": self.text })).chain(self.files.iter().map(link)).collect()
+        std::iter::once(json!({ "type": "text", "text": self.text })).chain(self.files.iter().flat_map(with)).collect()
     }
 }
 
@@ -263,13 +345,13 @@ impl Said {
 async fn turn(
     wire: &mut Wire,
     session: &str,
+    options: &mut Vec<AgentOption>,
     said: &Said,
     asks: &mut UnboundedReceiver<Ask>,
     waiting: &mut VecDeque<Said>,
     did: &impl Fn(u64, Did),
 ) -> Result<bool> {
-    let prompt = json!({ "sessionId": session, "prompt": said.prompt() });
-    let asked = wire.request("session/prompt", prompt).await?;
+    let asked = wire.say(session, said).await?;
     let mut seen = shape::Turn::default();
     let mut open = true;
     // What the agent waits to be allowed: the request's id, and the id its answer goes back by.
@@ -279,8 +361,17 @@ async fn turn(
         tokio::select! {
             heard = wire.hear() => match heard? {
                 Heard::Told { method, params } if method == "session/update" => {
-                    if let Some(step) = seen.hear(&params["update"]) {
-                        did(said.turn, Did::Step(step));
+                    // One of its own options changed, by its own doing or with its mode.
+                    let now = shape::options(&params["update"]);
+                    if params["update"]["sessionUpdate"] == "config_option_update" && !now.is_empty() {
+                        options.clone_from(&now);
+                        did(said.turn, Did::Offers(now));
+                    }
+                    for shown in seen.shown(&params["update"]) {
+                        did(said.turn, match shown {
+                            shape::Shown::Step(step) => Did::Step(step),
+                            shape::Shown::Said(words) => Did::Said(words),
+                        });
                     }
                 }
                 // It asks to be allowed something: the person is asked, and it waits. One at a
@@ -321,7 +412,9 @@ async fn turn(
                         wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await?;
                     }
                 }
-                Some(Ask::Turn { turn, text, files }) => waiting.push_back(Said { turn, text, files }),
+                Some(Ask::Turn { turn, text, files, chosen }) => {
+                    waiting.push_back(Said { turn, text, files, chosen });
+                }
                 // Nobody will ask again. The turn still runs to its end.
                 None => open = false,
             },
@@ -370,7 +463,7 @@ async fn predict(
                             return Ok(own);
                         }
                     }
-                    Some(_) => drop(seen.hear(&params["update"])),
+                    Some(_) => drop(seen.shown(&params["update"])),
                 },
                 // It was told to use no tools. If it asks for one anyway, the answer is no.
                 Heard::Asked { id, method, params } if method == "session/request_permission" => {
@@ -396,8 +489,8 @@ async fn predict(
             ask = asks.recv() => match ask {
                 // The person said something: that comes first. A question already asked is
                 // called off, and its answer, when it comes, is not used.
-                Some(Ask::Turn { turn, text, files }) => {
-                    waiting.push_back(Said { turn, text, files });
+                Some(Ask::Turn { turn, text, files, chosen }) => {
+                    waiting.push_back(Said { turn, text, files, chosen });
                     if asked.is_none() {
                         return Ok(None);
                     }
@@ -431,6 +524,8 @@ async fn afterthought(session: &mut Option<(Wire, String)>) -> Result<Option<Did
 pub(super) async fn work(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
     let mut waiting = VecDeque::new();
     let mut session = None;
+    // What the agent lets its owner choose, as its open session last said.
+    let mut options = Vec::new();
     let mut last = 0;
     loop {
         let said = match waiting.pop_front() {
@@ -438,7 +533,7 @@ pub(super) async fn work(command: Vec<String>, start: Start, mut asks: Unbounded
             None => loop {
                 tokio::select! {
                     ask = tokio::time::timeout(IDLE, asks.recv()) => match ask {
-                        Ok(Some(Ask::Turn { turn, text, files })) => break Said { turn, text, files },
+                        Ok(Some(Ask::Turn { turn, text, files, chosen })) => break Said { turn, text, files, chosen },
                         Ok(Some(Ask::Stop | Ask::Answer { .. })) => {}
                         Ok(None) | Err(_) => return,
                     },
@@ -455,15 +550,21 @@ pub(super) async fn work(command: Vec<String>, start: Start, mut asks: Unbounded
         last = said.turn;
         let went = async {
             if session.is_none() {
-                let (wire, id, over) = open(&command, &start).await?;
-                did(said.turn, Did::Session(id.clone()));
-                if let Some(over) = over {
+                let opened = open(&command, &start).await?;
+                did(said.turn, Did::Session(opened.id.clone()));
+                if let Some(over) = opened.over {
                     did(said.turn, Did::Step(over));
                 }
-                session = Some((wire, id));
+                options = opened.options;
+                did(said.turn, Did::Offers(options.clone()));
+                session = Some((opened.wire, opened.id));
             }
             let (wire, id) = session.as_mut().context("a session was just opened")?;
-            turn(wire, id, &said, &mut asks, &mut waiting, &did).await
+            // What the host's owner chose for the agent is set before it is asked anything.
+            if settle(wire, id, &mut options, &said.chosen).await {
+                did(said.turn, Did::Offers(options.clone()));
+            }
+            turn(wire, id, &mut options, &said, &mut asks, &mut waiting, &did).await
         };
         let finished = match went.await {
             Ok(finished) => finished,

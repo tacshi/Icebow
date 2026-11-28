@@ -33,8 +33,17 @@ pub trait Person {
 
     fn send(&self, text: &str, projects: &[ProjectId], work: Option<&WorkId>, about: Option<&str>) -> bool {
         let (text, about) = (text.to_owned(), about.map(str::to_owned));
-        let (files, mentions) = (Vec::new(), Vec::new());
-        self.does(Call::Send { text, projects: projects.to_vec(), work: work.cloned(), about, files, mentions })
+        let (files, mentions, brought) = (Vec::new(), Vec::new(), Vec::new());
+        self.does(Call::Send {
+            text,
+            projects: projects.to_vec(),
+            work: work.cloned(),
+            about,
+            files,
+            mentions,
+            brought,
+            chosen: Vec::new(),
+        })
     }
 
     /// Says something with files attached and other Works pointed at.
@@ -46,6 +55,8 @@ pub trait Person {
             about: None,
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             mentions: mentions.iter().map(|work| (*work).clone()).collect(),
+            brought: Vec::new(),
+            chosen: Vec::new(),
         })
     }
 

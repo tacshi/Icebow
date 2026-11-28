@@ -71,6 +71,8 @@ pub enum ResultKind {
     /// The files it changed.
     Changes,
     File,
+    /// What was attached to what was said in it.
+    Attached,
     /// A page, with the share of its lifespan that is left (0 to 1), or kept for good.
     Page {
         left: f32,
@@ -117,6 +119,7 @@ pub fn result_chip(
     let mark = match kind {
         ResultKind::Changes => icon(Icon::Changes, 13.0).into_element(),
         ResultKind::File => icon(Icon::File, 13.0).into_element(),
+        ResultKind::Attached => icon(Icon::Attach, 13.0).into_element(),
         ResultKind::Page { left, kept } => life_ring(left, kept, 14.0).into_element(),
     };
     nsh_base::button()

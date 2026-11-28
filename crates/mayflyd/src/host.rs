@@ -14,8 +14,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use mayfly_link::{Reached, Ticket};
 use mayfly_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, Changes, ChoiceKind, Computer, Device, DeviceId, Event, Handed, HandedFile,
-    HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq, WorkId, WorkState,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Brought, Changes, ChoiceKind, Chosen, Computer, Device,
+    DeviceId, Event, Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq, WorkId,
+    WorkState,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -66,6 +67,10 @@ pub(crate) struct Said<'a> {
     pub files: &'a [String],
     /// Other Works of this host it points at.
     pub mentions: &'a [WorkId],
+    /// Works of other hosts it points at, as the device was told of them there.
+    pub brought: &'a [Brought],
+    /// What is chosen for this Work alone among its agent's own options, from this turn on.
+    pub chosen: &'a [Chosen],
 }
 
 /// Something a connected device may want to hear.
@@ -107,6 +112,12 @@ const NAME: &str = "name";
 
 /// The longest name a host is given: one that fits a bar.
 const HOST_NAME: usize = 40;
+
+/// What the host remembers under, with an agent's name after it: what that agent last said
+/// it lets its owner choose (`OFFERS`), and, with an option's id after that, what the owner
+/// chose for it (`OPTION`).
+const OFFERS: &str = "offers:";
+const OPTION: &str = "option:";
 
 /// What the host remembers under, with a computer's id after it, that its agents may ask
 /// that computer with no word to the person first.
@@ -254,6 +265,46 @@ impl Host {
         }
     }
 
+    /// What the agent that takes the turns lets its owner choose, as it last said, each with
+    /// what the owner chose for it. None until a Work of that agent's has started.
+    fn options(&self) -> Vec<AgentOption> {
+        let Some((agent, _)) = self.taking() else { return Vec::new() };
+        let store = self.store();
+        let said = store.setting(&format!("{OFFERS}{agent}")).ok().flatten();
+        let mut options: Vec<AgentOption> = said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default();
+        for option in &mut options {
+            let chosen = store.setting(&format!("{OPTION}{agent}:{}", option.id)).ok().flatten();
+            // A choice the agent no longer offers is not one.
+            option.chosen =
+                chosen.filter(|value| option.choices.iter().any(|choice| choice.value == *value)).unwrap_or_default();
+        }
+        options
+    }
+
+    /// Keeps what the agent that takes the turns said it lets its owner choose.
+    fn keep_options(&self, said: &[AgentOption]) -> Result<()> {
+        let Some((agent, _)) = self.taking() else { return Ok(()) };
+        self.store().set(&format!("{OFFERS}{agent}"), &serde_json::to_string(said)?)
+    }
+
+    /// Keeps what the owner chose for one of them: a value the agent offers for it, or none
+    /// to leave it as the agent has it.
+    fn choose_option(&self, id: &str, value: &str) -> Result<()> {
+        let Some((agent, _)) = self.taking() else { bail!("No agent would start on this host now.") };
+        let options = self.options();
+        let Some(option) = options.iter().find(|option| option.id == id) else {
+            bail!("The agent on this host has not offered that to choose.")
+        };
+        let key = format!("{OPTION}{agent}:{id}");
+        if value.is_empty() {
+            return self.store().unset(&key);
+        }
+        if !option.choices.iter().any(|choice| choice.value == value) {
+            bail!("{} cannot be set to that.", option.name)
+        }
+        self.store().set(&key, value)
+    }
+
     /// What this host says of itself and what its owner chose for it.
     pub(crate) fn settings(&self) -> HostSettings {
         let kept = |key: &str| self.store().setting(key).ok().flatten();
@@ -273,6 +324,7 @@ impl Host {
             agent: kept(AGENT).unwrap_or_else(|| AGENT_AUTO.to_owned()),
             command: kept(COMMAND).unwrap_or_default(),
             taking: self.taking().map(|(name, _)| name),
+            options: self.options(),
             relays: self.relays().unwrap_or_else(|| mayfly_link::Relays::Public.name().to_owned()),
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
@@ -301,6 +353,8 @@ impl Host {
             }
             COMMAND => self.store().set(COMMAND, value),
             RELAYS => self.set_relays(value),
+            // One of the agent's own options, by its id.
+            _ if key.starts_with(OPTION) => self.choose_option(&key[OPTION.len()..], value),
             _ => bail!("This host has no setting called {key}. It may need updating."),
         }
     }
@@ -480,7 +534,8 @@ impl Host {
         let Ok(kept) = std::fs::read_dir(self.home.join("handed").join(&work.0)) else { return Vec::new() };
         let file = |entry: std::fs::DirEntry| {
             let about = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
-            Some(HandedFile { name: entry.file_name().to_string_lossy().into_owned(), bytes: about.len() })
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Some(HandedFile { name, bytes: about.len(), at: String::new(), place: String::new() })
         };
         let mut files: Vec<HandedFile> = kept.flatten().filter_map(file).collect();
         files.sort_by(|a, b| a.name.cmp(&b.name));
@@ -501,12 +556,11 @@ impl Host {
         }
     }
 
-    /// Where the files a Work handed over are served: what each one's address begins with.
-    /// The first asking opens a door for them, which stays for as long as the host runs.
-    pub(crate) fn open_files(self: &Arc<Self>, work: &WorkId) -> Result<String> {
-        if self.handed_files(work).is_empty() {
-            bail!("That Work has handed over no files.")
-        }
+    /// Where a Work's files are served: what each one's address begins with. A file it
+    /// handed over is asked for by its name, and one that was attached to it by the folder
+    /// it is kept in and its name. The first asking opens a door for them, which stays for
+    /// as long as the host runs.
+    fn files_door(self: &Arc<Self>, work: &WorkId) -> Result<String> {
         let mut doors = self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(door) = doors.get(work) {
             return Ok(door.files());
@@ -514,15 +568,70 @@ impl Host {
         let (host, of) = (Arc::downgrade(self), work.clone());
         let told = move |path: &str, asked: &HashMap<String, String>| {
             let host = host.upgrade()?;
-            // Only a file the Work handed over, by its own name.
             let name = asked.get("name").filter(|_| path == router::GET)?;
-            host.handed_files(&of).iter().any(|file| file.name == *name).then_some(())?;
-            Some(Told::File(host.home.join("handed").join(&of.0).join(name)))
+            match name.split_once('/') {
+                // Only a file the Work handed over, by its own name.
+                None => {
+                    host.handed_files(&of).iter().any(|file| file.name == *name).then_some(())?;
+                    Some(Told::File(host.home.join("handed").join(&of.0).join(name)))
+                }
+                // Only a file that was attached to this Work, where the host keeps it.
+                Some((at, name)) => {
+                    let attached = host.attached_files(&of);
+                    attached.iter().any(|file| file.at == at && file.name == name).then_some(())?;
+                    attached::kept_file(&host.home, at, name).map(Told::File)
+                }
+            }
         };
         let door = router::open("", Arc::new(told))?;
         let files = door.files();
         doors.insert(work.clone(), door);
         Ok(files)
+    }
+
+    /// Where the files a Work handed over are served.
+    pub(crate) fn open_files(self: &Arc<Self>, work: &WorkId) -> Result<String> {
+        if self.handed_files(work).is_empty() {
+            bail!("That Work has handed over no files.")
+        }
+        self.files_door(work)
+    }
+
+    /// The files that were attached to what was said in a Work, in the order they were.
+    pub(crate) fn attached_files(&self, work: &WorkId) -> Vec<HandedFile> {
+        self.store().attached(work).unwrap_or_default()
+    }
+
+    /// Where the files attached in a Work are served, for any device that sees the Work.
+    pub(crate) fn open_attached(self: &Arc<Self>, work: &WorkId) -> Result<String> {
+        if self.attached_files(work).is_empty() {
+            bail!("Nothing was attached in that Work.")
+        }
+        self.files_door(work)
+    }
+
+    /// One of the agent's own options and a value for it, as a Work may choose them: an
+    /// option the agent offers, and a value it offers for it, or none to go back to what the
+    /// host's owner chose.
+    fn offered(&self, option: &str, value: &str) -> Result<()> {
+        let options = self.options();
+        let Some(known) = options.iter().find(|known| known.id == option) else {
+            bail!("The agent on this host has not offered that to choose.")
+        };
+        if !value.is_empty() && !known.choices.iter().any(|choice| choice.value == value) {
+            bail!("{} cannot be set to that.", known.name)
+        }
+        Ok(())
+    }
+
+    /// Chooses one of the agent's own options for one Work alone, from its next turn on.
+    pub(crate) fn prefer(&self, work: &WorkId, option: &str, value: &str) -> Result<()> {
+        self.offered(option, value)?;
+        let value = Some(value).filter(|value| !value.is_empty());
+        if let Some(event) = self.store().prefer(work, option, value)? {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
     }
 
     fn tell(&self, change: Change) {
@@ -573,11 +682,18 @@ impl Host {
             match item {
                 Item::Said { text, .. } => more.push(text),
                 Item::Message { text } => last = Some(text),
-                Item::Step { .. } | Item::Unknown => {}
+                Item::Step { .. } | Item::Note { .. } | Item::Unknown => {}
             }
         }
         let unfinished = (known.state != WorkState::Done).then_some(known.says);
         Ok(Pointed { title: known.title, folders: store.folders(work)?, more, last, unfinished })
+    }
+
+    /// What this host would tell an agent of one of its Works, for a device to carry to
+    /// another host whose Work points at it.
+    pub(crate) fn describe(&self, work: &WorkId) -> Result<Value> {
+        let pointed = self.pointed(work)?;
+        Ok(json!({ "title": pointed.title, "told": pointed.told() }))
     }
 
     /// One part of a file a device sends ahead, to attach to what it says next.
@@ -598,20 +714,35 @@ impl Host {
         let about = said.about.map(str::trim).filter(|words| !words.is_empty());
         // What goes along is settled before the Work is touched: a file that is not there, or
         // a Work that is not this host's, stops it here.
+        for chosen in said.chosen {
+            self.offered(&chosen.id, &chosen.value)?;
+        }
         let files = attached::taken(&self.home, said.files, screen == Screen::Own)?;
         let pointed: Vec<Pointed> = said.mentions.iter().map(|work| self.pointed(work)).collect::<Result<_>>()?;
         let work = match said.work {
             Some(work) => self.again(work, text, about)?,
             None => self.begin(text, said.projects)?,
         };
+        for chosen in said.chosen {
+            self.prefer(&work, &chosen.id, &chosen.value)?;
+        }
+        // What was attached is the Work's from now on: any device that sees it may look.
+        let kept: Vec<HandedFile> = files.iter().filter_map(|file| attached::listed_file(&self.home, file)).collect();
+        if let Some(event) = self.store().attach(&work, &kept)? {
+            self.tell(Change::Shell(event));
+        }
         // It is said in the Work too, in the host's words: a person sees what went with it.
         let names: Vec<String> =
             files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         if !names.is_empty() {
             self.step(&work, &format!("Attached {}", attached::listed(&names)));
         }
-        if !pointed.is_empty() {
-            let titles: Vec<String> = pointed.iter().map(|work| format!("\u{201c}{}\u{201d}", work.title)).collect();
+        // A Work of another computer is said to be there: its folders are not on this one.
+        let here = pointed.iter().map(|work| format!("\u{201c}{}\u{201d}", work.title));
+        let there =
+            said.brought.iter().map(|work| format!("\u{201c}{}\u{201d} on {}", work.title.trim(), work.on.trim()));
+        let titles: Vec<String> = here.chain(there).collect();
+        if !titles.is_empty() {
             self.step(&work, &format!("Pointed at {}", attached::listed(&titles)));
         }
         // The agent reads what was pointed at as a quotation, then what was said about it,
@@ -623,6 +754,9 @@ impl Host {
         };
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
+        }
+        for other in said.brought {
+            asked = format!("{asked}\n\n{}", attached::elsewhere(&other.text, &other.on));
         }
         self.ask(&work, &asked, files)?;
         Ok(work)
@@ -682,10 +816,24 @@ impl Host {
     fn ask(self: &Arc<Self>, work: &WorkId, text: &str, files: Vec<PathBuf>) -> Result<()> {
         // A turn is known by its place in the Work, which outlasts any one agent's process.
         let turn = self.store().turn(work)?;
+        // What was chosen for the agent's own options goes with every turn: for this Work
+        // alone where something was, and otherwise what the owner chose for every Work.
+        let own = self.store().preferred(work)?;
+        let chosen: Vec<(String, String)> = self
+            .options()
+            .into_iter()
+            .filter_map(|option| {
+                let offers = |value: &String| option.choices.iter().any(|choice| choice.value == *value);
+                let for_this = own.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
+                let value = for_this.filter(offers).or(Some(option.chosen).filter(|value| !value.is_empty()))?;
+                Some((option.id, value))
+            })
+            .collect();
         let mut live = self.live();
         if let Some(agent) = live.get_mut(work) {
             agent.turn = turn;
-            if agent.asks.send(Ask::Turn { turn, text: text.to_owned(), files: files.clone() }).is_ok() {
+            let ask = Ask::Turn { turn, text: text.to_owned(), files: files.clone(), chosen: chosen.clone() };
+            if agent.asks.send(ask).is_ok() {
                 return Ok(());
             }
         }
@@ -705,7 +853,7 @@ impl Host {
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
-        let _ = asks.send(Ask::Turn { turn, text: text.to_owned(), files });
+        let _ = asks.send(Ask::Turn { turn, text: text.to_owned(), files, chosen });
         live.insert(work.clone(), Live { id, asks, turn });
         drop(live);
         let (host, work) = (self.clone(), work.clone());
@@ -738,9 +886,9 @@ impl Host {
             tokio::select! {
                 () = &mut agent, if there => there = false,
                 ask = asked.recv(), if there && open => match ask {
-                    Some(Ask::Turn { turn, text, files }) => {
+                    Some(Ask::Turn { turn, text, files, chosen }) => {
                         self.keep_before(work, turn).await;
-                        let _ = to_agent.send(Ask::Turn { turn, text, files });
+                        let _ = to_agent.send(Ask::Turn { turn, text, files, chosen });
                     }
                     Some(other) => drop(to_agent.send(other)),
                     None => open = false,
@@ -971,7 +1119,13 @@ impl Host {
         // A Work that is over takes no more, so none of these can fail in a way worth telling.
         let _ = match did {
             Did::Step(text) => self.record(work, Item::Step { text: text.clone() }, Some(&text)),
+            // Its words on the way are kept whole, and the Work's sentence is their opening.
+            Did::Said(text) => {
+                let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
+                self.record(work, Item::Note { text }, says.as_deref())
+            }
             Did::Session(session) => self.store().keep_session(work, &session),
+            Did::Offers(options) => self.keep_options(&options),
             Did::Finished(message) => {
                 let says = agent::opening(&message);
                 let says = if says.is_empty() { "Done." } else { &says };

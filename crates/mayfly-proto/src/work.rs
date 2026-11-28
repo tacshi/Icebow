@@ -53,6 +53,15 @@ pub enum ChoiceKind {
     Other,
 }
 
+/// What was chosen for one Work alone among its agent's own options (`AgentOption`): the
+/// option by its id, and the value it is to be at for this Work's turns, in place of what its
+/// host's owner chose for every Work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub id: String,
+    pub value: String,
+}
+
 /// What the Works list shows of one Work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkSummary {
@@ -85,6 +94,14 @@ pub struct WorkSummary {
     /// The files it handed over for a person to save, once it has handed any.
     #[serde(default)]
     pub handed: Option<Handed>,
+    /// The files a person attached to what they said in it, once they have attached any.
+    /// `results.attached` gives them all, and where the host serves them: a device shows a
+    /// picture among them, whichever device attached it.
+    #[serde(default)]
+    pub attached: Option<Handed>,
+    /// What was chosen for this Work alone among its agent's own options.
+    #[serde(default)]
+    pub chosen: Vec<Chosen>,
 }
 
 /// The files a Work handed over, as its list shows them: how many, how much, and the first by

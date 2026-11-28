@@ -1044,6 +1044,16 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     app.press("label:Settled: 2, folded")?;
     app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder$/")?;
     app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
+    // A Work of the other computer is pointed at from this one: the device asks that computer
+    // about it and carries what it says, and the Work here says where the other one is.
+    app.type_text(LINE, "And the notes for @Build")?;
+    app.wait_for("label:Point at Build the Windows version and deliver it")?;
+    app.press("label:Point at Build the Windows version and deliver it")?;
+    app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
+    app.press("label:Send")?;
+    app.wait_for("text:/^Pointed at \u{201c}Build the Windows version and deliver it\u{201d} on The studio PC$/")?;
+    app.press("label:New Work")?;
+    app.wait_for("text:Say what you want…")?;
     // The other computer's Work opens from that list, and the Line is that computer's again.
     app.press("id:inbox >> Build the Windows version and deliver it")?;
     app.wait_for("label:Runs on The studio PC")?;
@@ -1149,10 +1159,28 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     app.drop_files(LINE, dropped())?;
     app.wait_for("label:Attached: tide notes.txt")?;
     assert_eq!(app.screen().count("label:Attached: tide notes.txt")?, 1);
+    // A picture goes with it too.
+    std::fs::write(desk.join("chart.png"), b"PNG, though not a real one").unwrap();
+    app.drop_files(LINE, vec![format!("file://{}/chart.png", desk.display())])?;
+    app.wait_for("label:Attached: chart.png")?;
+    // And a folder, which is given to the agent where it is.
+    std::fs::create_dir_all(desk.join("photos")).unwrap();
+    app.drop_files(LINE, vec![format!("file://{}/photos", desk.display())])?;
+    app.wait_for("label:Attached: photos")?;
     say(&mut app, "Read what I attached")?;
     // The Work says what went with it, and the Line is clear for the next thing.
-    app.wait_for("text:/^Attached tide notes\\.txt$/")?;
+    app.wait_for("text:/^Attached tide notes\\.txt, chart\\.png and photos$/")?;
     app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
+    // What was attached is the Work's, for any device that sees it: listed from the Work,
+    // with a picture shown and each file to save. The folder is listed with where it is,
+    // and is not something to save.
+    app.wait_for("label:Attached, 3 attached")?;
+    app.press("label:Attached, 3 attached")?;
+    app.wait_for("label:Save tide notes.txt")?;
+    app.wait_for("label:Picture: chart.png")?;
+    assert_eq!(app.screen().count("label:/^Picture: /")?, 1);
+    app.wait_for("text:/desk\\/photos$/")?;
+    assert_eq!(app.screen().count("label:Save photos")?, 0);
     Ok(())
 }
 
@@ -1180,5 +1208,65 @@ fn another_work_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     app.type_text(LINE, "@")?;
     app.wait_for("label:Point at Chart the tides for Whitby")?;
     assert_eq!(app.screen().count("label:Point at Do the same for Staithes")?, 0);
+    Ok(())
+}
+
+#[test]
+fn the_agents_own_settings_are_listed_once_it_has_worked_and_are_chosen_in_settings() -> Result<(), String> {
+    let bench = Bench::new("options");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    // Before the agent has taken a turn the host has not heard what it lets its owner choose.
+    app.press("label:Settings")?;
+    app.press("text:/^Agent$/")?;
+    app.wait_for("text:/shows here once it has taken a Work\u{2019}s turn\\.$/")?;
+    app.press("label:Close Settings")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    // Now they are there, by the agent's own names, each as the agent has it.
+    app.press("label:Settings")?;
+    app.press("text:/^Agent$/")?;
+    app.wait_for("label:Model: As it is: Default")?;
+    app.wait_for("label:Mode: As it is: Ask first")?;
+    assert_eq!(app.screen().count("text:/shows here once it has taken/")?, 0);
+    // One is chosen from the list behind it, and the row then says what was chosen.
+    app.press("label:Model: As it is: Default")?;
+    app.wait_for("text:/^Slower, for hard work$/")?;
+    app.press("label:Model: Large")?;
+    app.wait_for_gone("text:/^Slower, for hard work$/", GONE)?;
+    app.wait_for("label:Model: Large")?;
+    assert_eq!(app.screen().count("label:Model: As it is: Default")?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_work_chooses_among_its_agents_settings_from_the_line() -> Result<(), String> {
+    let bench = Bench::new("per-work");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    // Until the agent has said what it offers, the Line has nothing of its to choose.
+    assert_eq!(app.screen().count("label:/^The agent\u{2019}s settings/")?, 0);
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    // For the next Work: each of the agent's own options, as Settings has it.
+    app.press("label:New Work")?;
+    app.wait_for("label:/^The agent\u{2019}s settings$/")?;
+    app.press("label:/^The agent\u{2019}s settings$/")?;
+    app.wait_for("text:/^For the next Work$/")?;
+    app.wait_for("label:Model: As it is")?;
+    app.press("label:Mode: As it is")?;
+    app.wait_for("label:As in Settings")?;
+    app.press("label:Plan only")?;
+    // Back at the list, it says what this Work will have, and the button says there is one.
+    app.wait_for("label:Mode: Plan only")?;
+    app.wait_for("label:The agent\u{2019}s settings, some chosen for this Work")?;
+    say(&mut app, "Plan the next step")?;
+    app.wait_for("text:/^Set to: model default, mode plan\\.$/")?;
+    // The Work keeps its choice, and the next Work starts with what Settings has.
+    app.wait_for("label:The agent\u{2019}s settings, some chosen for this Work")?;
+    app.press("label:New Work")?;
+    app.wait_for("label:/^The agent\u{2019}s settings$/")?;
     Ok(())
 }

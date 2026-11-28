@@ -10,6 +10,15 @@ const sizes = [
 const schemes = ["light", "dark"] as const;
 const line = "label:Say what you want";
 
+async function shows(app: any, selector: string): Promise<boolean> {
+  try {
+    await app.waitFor(selector, { timeout: 800 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 for (const size of sizes) {
   for (const colorScheme of schemes) {
     const name = `${size.name}-${colorScheme}`;
@@ -28,6 +37,16 @@ for (const size of sizes) {
         await app.press(`text:/^${part}$/ >> nth=0`);
         await app.wait(250);
         await app.screenshot(`out/settings-${name}-${part.toLowerCase()}.png`);
+        // The agent's own settings are there once it has taken a turn, which is so from the
+        // second run on: the list behind one of them.
+        if (part === "Agent" && (await shows(app, "label:/^Model: /"))) {
+          await app.press("label:/^Model: / >> nth=0");
+          await app.waitFor("text:/^Slower, for hard work$/");
+          await app.wait(250);
+          await app.screenshot(`out/settings-${name}-pick.png`);
+          await app.press("label:/^Model: As it is/ >> nth=0");
+          await app.wait(250);
+        }
       }
       await app.press("label:Close Settings");
       // On the Line: which computer the next request runs on, among those this one sees.
@@ -42,6 +61,22 @@ for (const size of sizes) {
       await app.waitFor("label:/^Files, /");
       await app.wait(600);
       await app.screenshot(`out/settings-${name}-handed.png`);
+      // The agent's own settings for this Work, behind a button on the Line, and what one of
+      // them can be set to.
+      if (await shows(app, "label:/^The agent\u2019s settings/")) {
+        await app.press("label:/^The agent\u2019s settings/");
+        await app.waitFor("text:/^For this Work$/");
+        await app.wait(250);
+        await app.screenshot(`out/settings-${name}-work-settings.png`);
+        await app.press("label:/^Mode: /");
+        await app.waitFor("label:As in Settings");
+        await app.wait(250);
+        await app.screenshot(`out/settings-${name}-work-setting.png`);
+        await app.press("label:Plan only");
+        await app.waitFor("label:Mode: Plan only");
+        await app.press("label:/^The agent\u2019s settings/");
+        await app.wait(250);
+      }
       await app.press("label:/^Files, /");
       await app.waitFor("label:/^Save tide tables/");
       await app.wait(400);
@@ -53,33 +88,35 @@ for (const size of sizes) {
       await app.press("label:Back to Works");
       await app.wait(400);
       await app.screenshot(`out/settings-${name}-merged.png`);
-      // The open Work is left without the bar's buttons, which a scripted press does not reach
-      // once the Line has been typed in: by its row again on a computer, and by the system's
-      // way back on a phone.
+    });
+
+    // What goes with what is said, and one computer's agent asking the other: a second run
+    // on the same hosts, which begins with no Work open and the Line on this computer.
+    test(`going along, ${size.name}, ${colorScheme}`, async () => {
+      const app = await open("..", { width: size.width, height: size.height, colorScheme });
+      await app.waitFor("label:Computer: This computer");
+      // The open Work is left without the bar's buttons, which a scripted press does not
+      // reach once the Line has been typed in: by its row again on a computer, and by the
+      // system's way back on a phone.
       const leave = async (title: string) => {
         if (size.name === "computer") await app.press(`id:inbox >> text:/^${title}/ >> nth=0`);
         else await app.back();
       };
       // From this computer: its agent asks the other one, and the person is asked first.
-      await leave(`Build the Windows version and deliver it \\(${name}\\)`);
-      await app.waitFor("label:Computer: The studio PC");
-      await app.press("label:Computer: The studio PC");
-      await app.waitFor("label:Run on This computer");
-      await app.press("label:Run on This computer");
-      await app.waitFor("label:Computer: This computer");
       await app.type(line, `delegate to The studio PC: Build the Windows version and hand it over (${name})`);
       await app.press("label:Send");
       await app.waitFor("Ask The studio PC to do this?");
-      await app.wait(500);
+      await app.wait(400);
       await app.screenshot(`out/settings-${name}-asks.png`);
       await app.press("text:/^Ask$/");
       await app.waitFor("text:/^The studio PC finished: /");
-      await app.wait(1500);
+      await app.wait(800);
       await app.screenshot(`out/settings-${name}-asked.png`);
-      // An "@" offers this computer's other Works, and the one chosen goes with what is said.
+      // An "@" offers the other Works of every computer, and the one chosen goes with what
+      // is said: here one that is on the other computer.
       await leave(`delegate to The studio PC: .*\\(${name}\\)`);
       await app.waitFor("label:Computer: This computer");
-      await app.type(line, "Do the same as @Build");
+      await app.type(line, "Do the same as @deliver");
       await app.waitFor("label:/^Point at /");
       await app.wait(300);
       await app.screenshot(`out/settings-${name}-at.png`);
@@ -87,6 +124,19 @@ for (const size of sizes) {
       await app.waitFor("label:/^Pointed at: /");
       await app.wait(300);
       await app.screenshot(`out/settings-${name}-along.png`);
+      // A picture let go over the Line goes with what is said, and is the Work's to look at
+      // from then on, on any device.
+      await app.dropFiles(line, ["file:///tmp/mayfly-shots/tide%20chart.png"]);
+      await app.waitFor("label:Attached: tide chart.png");
+      await app.type(line, ` with this chart (${name})`);
+      await app.press("label:Send");
+      await app.waitFor("label:Attached, tide chart.png");
+      await app.wait(600);
+      await app.screenshot(`out/settings-${name}-sent.png`);
+      await app.press("label:Attached, tide chart.png");
+      await app.waitFor("label:Picture: tide chart.png");
+      await app.wait(1200);
+      await app.screenshot(`out/settings-${name}-attached.png`);
     });
   }
 }

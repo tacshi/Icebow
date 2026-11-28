@@ -23,6 +23,18 @@ fn escaped(name: &str) -> String {
     escaped
 }
 
+/// What a file of a Work's is asked for by, after what its host said the addresses begin
+/// with: its name, and before that the folder it is kept in, if it is an attached one.
+pub fn asked_by(file: &mayfly_proto::HandedFile) -> String {
+    if file.at.is_empty() { file.name.clone() } else { format!("{}/{}", file.at, file.name) }
+}
+
+/// The whole address of such a file, for something that shows it where it is: `from` is what
+/// its host said the addresses begin with.
+pub fn address(from: &str, file: &mayfly_proto::HandedFile) -> String {
+    format!("{from}{}", escaped(&asked_by(file)))
+}
+
 /// A place in `folder` for a file called `name` that takes no other file's place: the name
 /// itself, or else the name with a number, as a browser saves a second download.
 fn free(folder: &Path, name: &str) -> PathBuf {

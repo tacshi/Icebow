@@ -34,6 +34,8 @@ pub struct Step {
 pub enum By {
     /// Something the agent did.
     Agent,
+    /// Something the agent said on its way, before it went on working. It may be Markdown.
+    AgentSaid,
     /// Something the person said to continue the Work.
     Person,
 }
@@ -95,6 +97,13 @@ pub enum Update {
     /// The other computers the host is paired with, which its agents can ask to do work, as
     /// this device asked or changed.
     Computers(Vec<Computer>),
+    /// The files that were attached in a Work, and what each one's address begins with
+    /// (`address`, `save`).
+    Attached {
+        work: WorkId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
     /// The files a Work handed over, and what each one's address begins with (`save`).
     Files {
         work: WorkId,

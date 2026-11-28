@@ -229,12 +229,9 @@ impl Desk {
     }
 
     /// Has the Line speak to another host. With a Work open the Line is that Work's, so this
-    /// is for when none is. A Work of another host that was pointed at is let go: an agent is
-    /// told only of Works of its own host.
+    /// is for when none is.
     pub(crate) fn show(&self, session: &Session) {
-        let home = session.place().home().clone();
-        self.shared.keep_pointed(|at| at.home == home);
-        self.shown.set(home);
+        self.shown.set(session.place().home().clone());
     }
 
     /// What goes with what is said next: the files attached, then the Works pointed at.
@@ -272,20 +269,28 @@ impl Desk {
         self.owner.run(|| drop(spawn(chooses)));
     }
 
-    /// The Works an "@" being typed may mean: those of the host the Line speaks to whose
-    /// request has what is typed after it, the ones that moved last first. Not the Work that
-    /// is open, and not one already pointed at.
+    /// The Works an "@" being typed may mean: those of any host this device sees whose request
+    /// has what is typed after it, the ones that moved last first. Not the Work that is open,
+    /// and not one already pointed at.
     pub(crate) fn offers(&self) -> Vec<Listed> {
         let draft = self.draft().get();
         let Some(asked) = asked_for(&draft).map(str::to_lowercase) else { return Vec::new() };
-        let host = self.current();
-        let (home, pointed) = (host.place().home().clone(), self.shared.pointed());
-        let offered = |work: &WorkSummary| {
-            let taken = pointed.iter().any(|at| at.home == home && at.work == work.id);
-            !taken && !host.is_open(&work.id) && work.title.to_lowercase().contains(&asked)
+        let pointed = self.shared.pointed();
+        let offered = |listed: &Listed| {
+            let home = listed.host.place().home().clone();
+            let taken = pointed.iter().any(|at| at.home == home && at.work == listed.work.id);
+            !taken && !listed.host.is_open(&listed.work.id) && listed.work.title.to_lowercase().contains(&asked)
         };
-        let works = host.works().into_iter().filter(offered).take(OFFERED);
-        works.map(|work| Listed { host, work }).collect()
+        self.works().into_iter().filter(offered).take(OFFERED).collect()
+    }
+
+    /// What a computer is called to an agent on another: the name its owner gave it.
+    fn called(&self, host: &Session) -> SharedString {
+        let own = || host.settings().map(|settings| settings.name).filter(|name| !name.is_empty());
+        match host.elsewhere() {
+            true => host.host_name().unwrap_or_else(|| "another computer".into()),
+            false => own().unwrap_or_else(device_name).into(),
+        }
     }
 
     /// Points what is said next at one of the Works offered: the "@" and what was typed after
@@ -296,8 +301,14 @@ impl Desk {
             let kept = draft.rfind('@').map_or(draft.as_str(), |at| &draft[..at]);
             self.draft().set(kept.to_owned());
         }
-        let home = offered.host.place().home().clone();
-        self.shared.point(Pointed { home, work: offered.work.id.clone(), title: offered.work.title.clone().into() });
+        let place = offered.host.place();
+        self.shared.point(Pointed {
+            home: place.home().clone(),
+            work: offered.work.id.clone(),
+            title: offered.work.title.clone().into(),
+            on: untracked(|| self.called(&offered.host)),
+            place,
+        });
     }
 
     /// Points at the first Work offered, if any is: what Return does while an "@" offers some.

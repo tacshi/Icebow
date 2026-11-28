@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use mayfly_proto::HandedFile;
 use serde_json::{Value, json};
 
 /// The most one attached file may be.
@@ -98,6 +99,35 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
     Ok(json!({ "id": id, "path": path, "bytes": now }))
 }
 
+/// What was attached, as a Work lists it for the devices that see it. A file the host keeps:
+/// its name, how much it is, and the folder it is kept in here. A folder that was attached
+/// where it is: its name and where that is, with nothing to fetch.
+pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
+    if file.is_dir() {
+        let name = file.file_name()?.to_string_lossy().into_owned();
+        return Some(HandedFile { name, bytes: 0, at: String::new(), place: file.to_string_lossy().into_owned() });
+    }
+    let kept = folder(home);
+    let within =
+        file.strip_prefix(&kept).ok().or_else(|| file.strip_prefix(std::fs::canonicalize(&kept).ok()?).ok())?;
+    let mut parts = within.components();
+    let (at, name) = (parts.next()?, parts.next()?);
+    let bytes = std::fs::metadata(file).ok().filter(std::fs::Metadata::is_file)?.len();
+    parts.next().is_none().then(|| HandedFile {
+        name: name.as_os_str().to_string_lossy().into_owned(),
+        bytes,
+        at: at.as_os_str().to_string_lossy().into_owned(),
+        place: String::new(),
+    })
+}
+
+/// Where an attached file is here, from the folder and the name a device asks for it by:
+/// only a folder this host made, and a file's own name in it.
+pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {
+    let made = at.len() == 16 && at.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (made && plain(name)).then(|| folder(home).join(at).join(name))
+}
+
 /// A path as a `file:` address, for an agent that is given a link to it.
 pub(crate) fn address(path: &Path) -> String {
     let mut address = String::from("file://");
@@ -117,6 +147,20 @@ pub(crate) fn listed(names: &[String]) -> String {
         [only] => only.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// The most of what another host said of a Work that is passed on to an agent.
+const BROUGHT: usize = 12_000;
+
+/// What an agent is told of a Work on another computer called `on`, from what that
+/// computer's host said of it (`told`): the same lines, and that none of it is here.
+pub(crate) fn elsewhere(told: &str, on: &str) -> String {
+    let cut: String = told.chars().take(BROUGHT).collect();
+    format!(
+        "{}\nThat work is on another of their computers, {}: its folders are there, not on this one.",
+        cut.trim_end(),
+        on.trim()
+    )
 }
 
 /// Another Work of this host that the person pointed at, as much of it as its agent is told.

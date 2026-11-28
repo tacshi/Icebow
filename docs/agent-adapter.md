@@ -56,7 +56,7 @@ none and renames none.
 | --- | --- |
 | Plan updated | The Work's steps and status sentence |
 | Tool call started or updated | A step. A command's output comes from the daemon's own terminal, or from the call when the agent uses its own shell |
-| Message from the agent | An item; the last one ends the turn's sentence |
+| Message from the agent | An item. What it says before it goes on working (it reaches for a tool, begins to sum up, or takes up the next thing on its plan) is a `note`, kept whole among the steps where it said it, and its opening is the Work's sentence for the moment. What it says last is the turn's `message` |
 | Request raised | A request ([below](#requests)) |
 | Turn ended | The Work's state; `projects` looks for changes |
 | Session failed | The Work is interrupted, with the agent's message |
@@ -353,25 +353,34 @@ agent is given both in forms every agent takes.
   own screen a file is copied there, and stays as it was when it was
   attached; a folder is linked where it is. A device elsewhere sends the
   file first, in parts over the control stream (`files.put`), and can name
-  nothing else. An image is not yet sent as a picture the model sees at
-  once: the agent opens it as it opens any file.
+  nothing else. A picture (PNG, JPEG, GIF or WebP, 4 MB at most) goes to an
+  agent that says it takes pictures (`promptCapabilities.image`) as a
+  picture too, after its link (ACP's `image`): its model sees it at once.
+  To any other agent it is a link like the rest, which works where the
+  agent's own file tool reads pictures, a step later. Claude Code's adapter
+  (0.113) turns a link into the file's address in words and a picture into a
+  picture for the model.
 - **Other Works.** A Work pointed at with "@" reaches the agent as a few
   lines after the words: the request it began with, what the person went on
   to say, its folders, its one sentence if it has not finished, and its
-  agent's last words (6000 characters at most). Only a Work of the same
-  host: its agent's own session is not read or shared.
+  agent's last words (6000 characters at most). Its agent's own session is
+  not read or shared. A Work on another computer is told the same way: the
+  device asks the host that has it for those lines (`works.describe`) and
+  carries them with what is said (`brought`), and the agent is told too that
+  the work is on that computer, by name, and that its folders are there.
 
 The Work says both as steps in the host's words: "Attached notes.txt",
-"Pointed at “Chart the tides for Whitby”".
+"Pointed at “Chart the tides for Whitby”", "Pointed at “Build the Windows
+version” on The studio PC".
 
 ## What the agent is told
 
 One paragraph added to the agent's system prompt, the same for every agent
 (`TOLD` in `agent/acp.rs`): that it is working inside Mayfly, an app through
 which a person hands work to an agent on their own computers and follows it
-from any device, often a phone; that they see one sentence, the steps and
-its last message in full, and no transcript or terminal, so the last message
-opens with what happened; that its changes are shown as Changes without it
+from any device, often a phone; that they see one sentence, the steps with
+what it says between them, and its last message in full, and no terminal,
+so the last message opens with what happened; that its changes are shown as Changes without it
 pasting them; that what it asks reaches them on whichever device they hold;
 that files and other Works may come with what they say; that the work goes
 on while they are away; and that everything else it can do, it can do here
@@ -380,9 +389,38 @@ After it: where a file goes to be handed over, and, where the agent is given
 Mayfly's tools, that other computers can be asked and where what they hand
 back arrives.
 
-Still less than an agent's own app gives: what it says between steps is not
-shown, only its last message; a picture is linked, not shown to the model at
-once; its mode and model are chosen outside Mayfly (`MAYFLY_MODE`).
+A person sees what was attached, on any of their devices, from the Work it
+was attached in ([results.md](results.md), "Attached").
+
+## The agent's own options
+
+Built 2026-11-29. An agent says what it lets its owner choose when a
+session opens (`configOptions`, as Claude Code's adapter 0.113 sends them):
+its model, how hard it thinks, how much it asks before it acts, and whatever
+else it has, each one thing among a list, by the agent's own names. Mayfly
+hard-codes none of them.
+
+- The host keeps what the agent last said, per agent, and gives it with
+  `host.settings` (`options`), each with what its owner chose. So there are
+  none to show until a Work of that agent's has started.
+- The owner chooses on the host's own screen (`host.set`, `option:<id>`):
+  a value the agent offers, or nothing, which leaves it as the agent has it.
+- A Work may have its own choice of any of them (`works.option`, or
+  `chosen` on the `works.send` that starts it), kept with the Work and shown
+  by every device. It stands in place of the owner's for that Work's turns.
+- What was chosen goes with every turn: the Work's own where it has one,
+  and otherwise the owner's. Where the session is
+  not at that value already, the adapter sets it before the prompt
+  (`session/set_config_option`), and takes the agent's answer as how all of
+  them now stand, since setting one may change another.
+- When the agent changes one itself (`config_option_update`), the host
+  hears, and Settings shows it.
+
+Only lists are taken: a switch is offered as two values to a client that
+has not said it takes switches, which Mayfly has not. `MAYFLY_MODE` still
+names a mode for an agent that offers its modes the older way. Tried with
+the scripted agent, which offers a model and a mode in the same shape; not
+with a real agent.
 
 ## Requests
 

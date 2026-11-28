@@ -34,11 +34,14 @@ pub(crate) use layout::{
     BAR, bar, feed, fold, for_form, frame, group, home, listing, notice, panes, result_frame, row, side_list, stack,
     stacked, toast, waiting,
 };
-pub(crate) use line::{Along, Line, Offer, Place, ProjectPicker, along_row, attach_button, offer_list};
+pub(crate) use line::{
+    Along, Choosable, Line, Offer, Place, ProjectPicker, along_row, attach_button, offer_list, options_menu,
+};
 pub(crate) use open::open_in;
 pub(crate) use settings::{
-    Part, Way, group_of, kept_field, listed, note, part_head, row_button, segmented, setting, settings_frame, ways,
+    Part, Pick, Way, group_of, kept_field, listed, note, part_head, pick, row_button, segmented, setting,
+    settings_frame, ways,
 };
 pub(crate) use status::{Reach, Tone, host_mark};
 pub(crate) use text::{code_tile, path_line};
-pub(crate) use work::{WorkRow, answer, request_card, said, step_list};
+pub(crate) use work::{Step, WorkRow, answer, picture, request_card, said, step_list};

@@ -12,11 +12,13 @@ use super::{
     devices::{Computer, computer_chip, computer_mark},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
-    line::{Along, Line, Offer, along_row, offer_list},
-    settings::{Way, group_of, kept_field, listed as named_row, note, row_button, segmented, setting, ways},
+    line::{Along, Choosable, Line, Offer, along_row, offer_list, options_menu},
+    settings::{
+        Pick, Way, group_of, kept_field, listed as named_row, note, pick, row_button, segmented, setting, ways,
+    },
     status::{Reach, Tone, host_mark, pill, status_glyph},
     text::{Type, code_tile, heading, label, mono},
-    work::{WorkRow, request_card, step_list},
+    work::{Step, WorkRow, request_card, step_list},
 };
 
 /// What a sample Work left behind.
@@ -300,6 +302,25 @@ fn choices() -> impl IntoElement {
             "Computers",
             named_row(Icon::Computer, "The studio PC", "Here now", || true, row_button("Remove")),
         ))
+        // One thing among a list too long to lay out: the agent's own model.
+        .child(group_of("The agent\u{2019}s own settings", {
+            let model = signal(SharedString::from(""));
+            let models = || {
+                let one = |key: &'static str, name: &'static str, about: &'static str| Pick {
+                    key: key.into(),
+                    name: name.into(),
+                    about: about.into(),
+                };
+                vec![
+                    one("", "As it is: Sonnet", "Mayfly sets nothing, and the agent keeps what it has."),
+                    one("opus", "Opus", "Most capable, for hard work"),
+                    one("sonnet", "Sonnet", "Fast, for everyday work"),
+                ]
+            };
+            let choose =
+                pick(|| "Model".into(), models, move || model.get(), move |key: &SharedString| model.set(key.clone()));
+            setting("Model", "Which model answers", choose)
+        }))
 }
 
 fn chips() -> impl IntoElement {
@@ -344,6 +365,44 @@ fn chips() -> impl IntoElement {
             },
             |_| {},
         ))
+        // The agent's own settings for one Work: the button, plain and with a choice made.
+        .child(row([false, true].map(|own| {
+            let all = move || {
+                let one = |key: &'static str, name: &'static str, about: &'static str| Pick {
+                    key: key.into(),
+                    name: name.into(),
+                    about: about.into(),
+                };
+                vec![Choosable {
+                    key: "mode".into(),
+                    name: "Mode".into(),
+                    says: if own { "Plan only" } else { "As it is" }.into(),
+                    own,
+                    choices: vec![
+                        one("", "As in Settings", "Left to the agent"),
+                        one("ask", "Ask first", "Asks before it changes anything"),
+                        one("plan", "Plan only", "Changes nothing"),
+                    ],
+                    chosen: if own { "plan" } else { "" }.into(),
+                }]
+            };
+            options_menu(|| "For this Work".into(), all, || {}, |_, _| {}).into_element()
+        })))
+        // What an agent said on its way stands among what it did, in its own words.
+        .child(view().max_w(px(420.0)).child(step_list(
+            || {
+                let line = |text: &'static str, said: bool| Step { text: text.into(), said };
+                vec![
+                    line(
+                        "The suite passes alone and fails in a batch, so I\u{2019}ll look for **shared state** first.",
+                        true,
+                    ),
+                    line("Read cart.spec.ts", false),
+                    line("Run the cart suite 50 times", false),
+                ]
+            },
+            || false,
+        )))
         .child(view().max_w(px(420.0)).child(offer_list(
             || {
                 let offer = |key: &'static str, title: &'static str, under: &'static str| Offer {
@@ -442,7 +501,10 @@ fn opened(sample: Sample, work: ReadSignal<SampleWork>) -> impl IntoElement {
         view()
             .gap_3()
             .child(request)
-            .child(step_list(move || work.with(|work| work.steps.clone()), running))
+            .child(step_list(
+                move || work.with(|work| work.steps.iter().cloned().map(|text| Step { text, said: false }).collect()),
+                running,
+            ))
             .child(tools),
     )
 }

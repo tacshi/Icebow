@@ -8,7 +8,7 @@ use std::{
 };
 
 use mayfly_link::DialError;
-use mayfly_proto::{Answer, Bytes, Call, Frame, Hello, Reader, agree, encode};
+use mayfly_proto::{Answer, Bytes, Call, Frame, Hello, Reader, WorkId, agree, encode};
 use serde_json::Value;
 
 use crate::client::{Host, VERSIONS, next};
@@ -73,6 +73,17 @@ impl Asking {
 /// in words a person can read.
 pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
     Asking::open(&Host::Here(home.to_path_buf()))?.ask(call)
+}
+
+/// What `host` would tell an agent of one of its Works that a person points at
+/// (`works.describe`): the request it began with, and a few lines about it, for the device to
+/// carry to another host. It waits on the host, so it is called off the thread that draws.
+pub fn describe(host: &Host, work: &WorkId) -> Result<(String, String), String> {
+    let said = Asking::open(host)?.ask(Call::Describe { work: work.clone() })?;
+    match (said["title"].as_str(), said["told"].as_str()) {
+        (Some(title), Some(told)) => Ok((title.to_owned(), told.to_owned())),
+        _ => Err("That computer did not say what the Work is.".to_owned()),
+    }
 }
 
 /// Sends `files` of this device to `host`, ahead of what the device says next, a part at a

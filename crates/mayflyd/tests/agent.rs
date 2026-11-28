@@ -120,9 +120,13 @@ fn an_agent_works_in_the_works_project_and_its_steps_are_the_works() {
     let web = projects_when(&updates, |projects| projects.len() == 2).remove(1);
     device.send("What is in here?", &[storefront.id.clone(), web.id.clone()], None, None);
     let work = started(&updates);
-    let steps = steps_when(&updates, |steps| steps.len() == 3);
+    // What it said on its way is kept among what it did, where it said it, as its own words.
+    let steps = steps_when(&updates, |steps| steps.len() == 4);
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
-    assert_eq!(said, ["Look at the folder", "Read README.md", "Run ls"]);
+    assert_eq!(said, ["I'll look around first.", "Look at the folder", "Read README.md", "Run ls"]);
+    let whose: Vec<mayfly_client::By> = steps.iter().map(|step| step.by).collect();
+    let (words, did) = (mayfly_client::By::AgentSaid, mayfly_client::By::Agent);
+    assert_eq!(whose, [words, did, did, did]);
     // What the agent said last is kept in full, and its opening is the Work's sentence.
     let full = message(&updates);
     assert!(full.starts_with("**Looked.** This is turn 1 of a new session, in `storefront` with 1 more."), "{full}");
@@ -168,10 +172,10 @@ fn an_agent_summing_up_a_long_session_says_so_in_the_work() {
     device.send("A lengthy one", std::slice::from_ref(&storefront.id), None, None);
     let work = started(&updates);
     // One step in plain words while it does; what it keeps is not shown. Then the turn goes on.
-    let steps = steps_when(&updates, |steps| steps.len() == 4);
+    let steps = steps_when(&updates, |steps| steps.len() == 5);
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
     let sums_up = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
-    assert_eq!(said, [sums_up, "Look at the folder", "Read README.md", "Run ls"]);
+    assert_eq!(said, [sums_up, "I'll look around first.", "Look at the folder", "Read README.md", "Run ls"]);
     let done = ended(&updates, &work, WorkState::Done);
     assert!(done.says.starts_with("Looked."), "{}", done.says);
 }

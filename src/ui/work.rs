@@ -143,18 +143,39 @@ pub fn said(
         .child(label(text, Type::Body).font_weight(FontWeight::SEMIBOLD).text_pretty())
 }
 
-/// What the agent did, a sentence a step. The last one is live while the Work runs.
+/// One line of what a Work's agent did in a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub text: SharedString,
+    /// Whether it is something the agent said on its way, and not something it did.
+    pub said: bool,
+}
+
+/// What the agent did and said on its way, in the order it happened. What it did is a sentence
+/// a step, quiet, behind a dot; the last one is live while the Work runs. What it said between
+/// steps stands in its own words, as its last message does, and may be Markdown.
 pub fn step_list(
-    steps: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    steps: impl Fn() -> Vec<Step> + Copy + 'static,
     running: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let count = computed(move || steps().len());
     view().gap_1().child(each(
-        // Steps are only ever added, so a step's place is its identity.
+        // Lines are only ever added, so a line's place is its identity.
         move || steps().into_iter().enumerate().collect::<Vec<_>>(),
-        |step: &(usize, SharedString)| step.0,
+        |step: &(usize, Step)| step.0,
         move |step, _| {
             let arrives = motion().entering(motion::line_arrives());
+            let words = move || step.with(|step| step.1.text.clone());
+            if step.with_untracked(|step| step.1.said) {
+                // Its own words: read as prose, with room above and below among the steps.
+                let said = text_view()
+                    .markdown(move || Some(words()))
+                    .gap_1p5()
+                    .text_size(px(13.0))
+                    .line_height(px(19.0))
+                    .text_color(|| theme().foreground);
+                return view().bind_motion(&arrives).py_1().child(said).into_element();
+            }
             let last = move || running() && step.with(|step| step.0 + 1) == count.get();
             view()
                 .bind_motion(&arrives)
@@ -174,17 +195,31 @@ pub fn step_list(
                             },
                         ),
                 )
-                .child(label(move || step.with(|step| step.1.clone()), Type::Step).flex_1().min_w(px(0.0)).style_with(
-                    move |s| {
-                        if last() {
-                            s.text_color(|| theme().foreground)
-                        } else {
-                            s.text_color(|| theme().muted_foreground)
-                        }
-                    },
-                ))
+                .child(label(words, Type::Step).flex_1().min_w(px(0.0)).style_with(move |s| {
+                    if last() { s.text_color(|| theme().foreground) } else { s.text_color(|| theme().muted_foreground) }
+                }))
+                .into_element()
         },
     ))
+}
+
+/// A picture of a Work's, shown where it is listed: whole, never cropped, as wide as its
+/// column and no taller than 320pt, on the muted ground until it has loaded. `name` is what
+/// it is called, for whoever cannot see it.
+pub fn picture(src: impl Fn() -> SharedString + 'static, name: impl Fn() -> SharedString + 'static) -> View {
+    view()
+        .h(px(320.0))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .overflow_hidden()
+        .bg(|| theme().muted)
+        .accessible(true)
+        .label(move || SharedString::from(format!("Picture: {}", name())))
+        .child(
+            image(move || nsh_core::element::ImageSrc::from(src()))
+                .flex_1()
+                .object_fit(nsh_core::ResizeMode::Contain)
+                .fade_duration(180.0),
+        )
 }
 
 /// Words selected in an answer, and where they are in it.

@@ -360,6 +360,7 @@ impl Keeper {
                         match item {
                             Item::Step { text } => timeline.steps.push(Step { text, by: By::Agent, about: None }),
                             Item::Said { text, about } => timeline.steps.push(Step { text, by: By::Person, about }),
+                            Item::Note { text } => timeline.steps.push(Step { text, by: By::AgentSaid, about: None }),
                             Item::Message { text } => {
                                 (self.hear)(Update::Message { work, text });
                                 continue;
@@ -419,6 +420,13 @@ impl Keeper {
                 // A host this device brought its own host to says who its own screen will be.
                 if let Ok(screen) = serde_json::from_value(value["screen"].clone()) {
                     (self.hear)(Update::Joined { screen, name: value["name"].as_str().map(str::to_owned) });
+                }
+                // Asking for what was attached in a Work answers the same way.
+                if let (Some(by), Some(from), Ok(files)) =
+                    (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["attached"].clone()))
+                {
+                    self.shared.reach_result(from);
+                    (self.hear)(Update::Attached { work: WorkId(by.to_owned()), from: from.to_owned(), files });
                 }
                 // Asked which other computers it can ask, a host lists them.
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {

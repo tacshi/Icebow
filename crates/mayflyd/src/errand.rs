@@ -219,6 +219,8 @@ async fn carried(
                         about: None,
                         files: Vec::new(),
                         mentions: Vec::new(),
+                        brought: Vec::new(),
+                        chosen: Vec::new(),
                     });
                 }
                 Update::Link(Link::Unpaired) => bail!("{} no longer shares its Works with this computer.", to.name),

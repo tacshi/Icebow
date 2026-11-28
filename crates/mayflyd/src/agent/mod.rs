@@ -15,7 +15,7 @@ mod tool;
 
 use std::{path::PathBuf, time::Duration};
 
-use mayfly_proto::Request;
+use mayfly_proto::{AgentOption, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub use known::KnownAgent;
@@ -63,8 +63,10 @@ pub(crate) struct Start {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// Something the person said, and the files they attached to it, where each is on this
-    /// host. `turn` comes back with everything reported about it.
-    Turn { turn: u64, text: String, files: Vec<PathBuf> },
+    /// host. `chosen` is what the host's owner chose for the agent's own options, each by its
+    /// id and the value it is to be at for this turn. `turn` comes back with everything
+    /// reported about it.
+    Turn { turn: u64, text: String, files: Vec<PathBuf>, chosen: Vec<(String, String)> },
     /// Stop the turn that is running. The session stays, for the next one.
     Stop,
     /// The person answered what the agent asked to be allowed, with one of its own choices.
@@ -76,10 +78,15 @@ pub(crate) enum Ask {
 pub(crate) enum Did {
     /// A step, as a sentence a person can read.
     Step(String),
+    /// What it said on its way, before it went on working: its own words, in full.
+    Said(String),
     /// What this agent's session can be continued by, should this process go.
     Session(String),
     /// The turn ended, and this is what the agent said last, in full.
     Finished(String),
+    /// What it lets its owner choose for it, as it stands: said when its session opens, and
+    /// again whenever one of them changes.
+    Offers(Vec<AgentOption>),
     /// It asks to be allowed something, and waits. An `Ask::Answer` lets it go on.
     Asked(Request),
     /// After a turn ended: what the agent predicts the person will say next, in their words,

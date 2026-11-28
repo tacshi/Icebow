@@ -2,7 +2,7 @@
 //! sections by name, and what a section is made of. Nothing here is on a card: a section is a
 //! heading and rows with a line between them.
 
-use nsh_base::{ButtonElement, input, tab, tabs, theme};
+use nsh_base::{ButtonElement, PopoverEvent, input, popover, tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
@@ -356,4 +356,120 @@ pub fn listed<E>(
 /// A quiet button at the end of such a row.
 pub fn row_button(says: impl IntoReactive<SharedString>) -> ButtonElement {
     button(Variant::Default, Size::Sm, says)
+}
+
+/// One thing a [`pick`] can be set to: what its owner knows it by, its name, and a few words
+/// about it, if there are any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub about: SharedString,
+}
+
+/// One thing among a list too long to lay out: a button that says what is chosen, and behind
+/// it the list, each by name with a few words under it and a tick on the one chosen. `name`
+/// is what is being chosen, for whoever cannot see the row it stands on.
+pub fn pick(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> impl IntoElement {
+    let says = move || all().into_iter().find(|one| one.key == chosen()).map(|one| one.name).unwrap_or_default();
+    let listed = signal(false);
+    let trigger = nsh_base::button()
+        .h(px(Size::Sm.height()))
+        .max_w(px(240.0))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .pl_2p5()
+        .pr_2()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(SharedString::from(format!("{}: {}", name(), says()))))
+        .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+    let list = move || {
+        let row = move |one: ReadSignal<Pick>, _| {
+            let key = one.with_untracked(|one| one.key.clone());
+            let is_chosen = {
+                let key = key.clone();
+                move || chosen() == key
+            };
+            let words = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(label(move || one.with(|one| one.name.clone()), Type::Step).font_weight(FontWeight::MEDIUM))
+                .child(when(
+                    move || one.with(|one| !one.about.is_empty()),
+                    move || {
+                        label(move || one.with(|one| one.about.clone()), Type::Micro)
+                            .text_pretty()
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ));
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || {
+                    Some(SharedString::from(format!("{}: {}", name(), one.with(|one| one.name.clone()))))
+                })
+                .on_press(move || {
+                    listed.set(false);
+                    on_pick(&key);
+                })
+                .child(words)
+                .child(
+                    view()
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .text_color(|| tokens::ink(Ink::Live))
+                        .style_when(move || !is_chosen(), |s| s.opacity(0.0))
+                        .child(icon(Icon::Check, 16.0)),
+                )
+        };
+        view()
+            .w(px(280.0))
+            .p_1p5()
+            .gap_0p5()
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .child(each(all, |one: &Pick| one.key.clone(), row))
+    };
+    popover()
+        .open(move || Some(listed.get()))
+        .on_open_change(move |event: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(open, _) = event {
+                listed.set(*open);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(px(6.0))
+        .margin(px(8.0))
+        .trigger(trigger)
+        .child(dynamic(list))
 }

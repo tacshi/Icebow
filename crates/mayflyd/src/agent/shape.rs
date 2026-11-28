@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use mayfly_proto::{Choice, ChoiceKind, Request};
+use mayfly_proto::{AgentOption, Choice, ChoiceKind, OptionChoice, Request};
 use serde_json::Value;
 
 /// The longest a step is shown at.
@@ -17,10 +17,21 @@ const SUMS_UP: &str = "The agent is summing up the work so far so that it can go
 /// The same, heard only once it was over.
 const SUMMED_UP: &str = "The agent summed up the work so far so that it could go on";
 
+/// What an update from the agent adds to what a Work shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Shown {
+    /// Something it did, as a sentence.
+    Step(String),
+    /// What it said before it went on working, in its own words.
+    Said(String),
+}
+
 /// A tool call the agent has reported, by its id.
 #[derive(Default)]
 struct Call {
     title: String,
+    /// The tool's own name, where the agent gives it apart from the title it shows.
+    tool: String,
     kind: String,
     /// What the agent says a command is for, where it says.
     purpose: Option<String>,
@@ -57,7 +68,8 @@ fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
     // The agent looking through its own tools is not something it did for the person, and
     // what it does with a tool of Mayfly's the host says itself, in words of its own.
-    if title.is_empty() || title == "ToolSearch" || super::tool::is_named(title) {
+    let own = super::tool::is_named(title) || super::tool::is_named(&call.tool);
+    if title.is_empty() || title == "ToolSearch" || own {
         return None;
     }
     let words = match (&call.purpose, call.kind.as_str()) {
@@ -69,8 +81,31 @@ fn step(call: &Call) -> Option<String> {
 }
 
 impl Turn {
-    /// One `session/update` from the agent. Returns a step, if this update made one.
-    pub(super) fn hear(&mut self, update: &Value) -> Option<String> {
+    /// What the agent said since its last tool call, taken: it went on working after it, so
+    /// these were words on its way and not its last.
+    fn said(&mut self) -> Option<Shown> {
+        let said = std::mem::take(&mut self.message);
+        Some(said.trim()).filter(|said| !said.is_empty()).map(|said| Shown::Said(said.to_owned()))
+    }
+
+    /// One `session/update` from the agent: what it adds to what the Work shows, in order.
+    pub(super) fn shown(&mut self, update: &Value) -> Vec<Shown> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let step = self.step(update);
+        // It went on working: it reached for a tool, began to sum up, or took up the next thing
+        // on its plan. What it said before that was said on its way, and comes first.
+        let went_on = match kind {
+            "tool_call" => true,
+            "compaction_update" => update["status"] != "cancelled",
+            "plan" => step.is_some(),
+            _ => false,
+        };
+        let said = if went_on { self.said() } else { None };
+        said.into_iter().chain(step.map(Shown::Step)).collect()
+    }
+
+    /// The step this update makes, if it makes one.
+    fn step(&mut self, update: &Value) -> Option<String> {
         match update["sessionUpdate"].as_str()? {
             "agent_message_chunk" => {
                 self.message.push_str(update["content"]["text"].as_str().unwrap_or(""));
@@ -86,9 +121,8 @@ impl Turn {
             }
             kind @ ("tool_call" | "tool_call_update") => {
                 let call = self.calls.entry(update["toolCallId"].as_str()?.to_owned()).or_default();
-                if kind == "tool_call" {
-                    // What it said before reaching for a tool was not its last word.
-                    self.message.clear();
+                if let Some(tool) = update["_meta"]["claudeCode"]["toolName"].as_str() {
+                    tool.clone_into(&mut call.tool);
                 }
                 if let Some(of) = update["kind"].as_str() {
                     of.clone_into(&mut call.kind);
@@ -129,8 +163,6 @@ impl Turn {
                     return None;
                 }
                 self.summing = Some(id.to_owned());
-                // As with a tool: what it said before was not its last word.
-                self.message.clear();
                 Some(if status == "in_progress" { SUMS_UP } else { SUMMED_UP }.to_owned())
             }
             _ => None,
@@ -182,6 +214,43 @@ pub(super) fn request(params: &Value, nth: u32) -> Request {
     }
 }
 
+/// What an agent lets its owner choose for it, from what it says of that (`configOptions`, in
+/// its answer to a session being opened, to one of them being set, and in a
+/// `config_option_update`): each thing to choose among a list, by the agent's own names. Its
+/// lists may be in groups, which are read as one list. Empty if it says nothing of the kind.
+pub(super) fn options(said: &Value) -> Vec<AgentOption> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    let choice = |offered: &Value| {
+        let value = offered["value"].as_str()?.to_owned();
+        Some(OptionChoice { name: text(&offered["name"]), about: text(&offered["description"]), value })
+    };
+    let option = |declared: &Value| {
+        // One thing among several: a switch is offered as two values to a client that, like
+        // this one, has not said it takes switches.
+        if declared["type"].as_str().is_some_and(|kind| kind != "select") {
+            return None;
+        }
+        let listed = declared["options"].as_array()?;
+        let choices: Vec<OptionChoice> = listed
+            .iter()
+            .flat_map(|entry| match entry["options"].as_array() {
+                Some(group) => group.iter().filter_map(choice).collect::<Vec<_>>(),
+                None => choice(entry).into_iter().collect(),
+            })
+            .collect();
+        let id = declared["id"].as_str().filter(|id| !id.is_empty())?.to_owned();
+        (!choices.is_empty()).then(|| AgentOption {
+            id,
+            name: text(&declared["name"]),
+            about: text(&declared["description"]),
+            choices,
+            current: text(&declared["currentValue"]),
+            chosen: String::new(),
+        })
+    };
+    said["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(option).collect()
+}
+
 /// What an agent predicts the person will say next, if `update` is its saying so
 /// (`prompt_suggestions_update`): the first of its suggestions as text, or `None` when it
 /// withdraws what it predicted before. Any other update is not about that.
@@ -206,11 +275,11 @@ mod tests {
     fn a_call_named_in_an_update_becomes_one_step() {
         let mut turn = Turn::default();
         let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "edit", "rawInput": {}, "status": "pending" });
-        assert_eq!(turn.hear(&open), None);
+        assert_eq!(turn.step(&open), None);
         let named = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Edit calc.py", "rawInput": { "file_path": "/repo/calc.py" } });
-        assert_eq!(turn.hear(&named).as_deref(), Some("Edit calc.py"));
+        assert_eq!(turn.step(&named).as_deref(), Some("Edit calc.py"));
         let more = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Edit calc.py", "status": "completed" });
-        assert_eq!(turn.hear(&more), None);
+        assert_eq!(turn.step(&more), None);
     }
 
     /// What Claude Code's adapter sent for one command, recorded on 2026-11-28 with the folder's
@@ -225,7 +294,7 @@ mod tests {
             json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update" }),
             json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update", "status": "completed" }),
         ];
-        let steps: Vec<String> = recorded.iter().filter_map(|update| turn.hear(update)).collect();
+        let steps: Vec<String> = recorded.iter().filter_map(|update| turn.step(update)).collect();
         assert_eq!(steps, ["List files and show README and tides.csv"]);
     }
 
@@ -233,15 +302,15 @@ mod tests {
     fn a_command_with_no_purpose_is_said_to_be_run_and_a_long_one_is_cut() {
         let mut turn = Turn::default();
         let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Terminal", "kind": "execute", "rawInput": {} });
-        assert_eq!(turn.hear(&open), None);
+        assert_eq!(turn.step(&open), None);
         let named = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "python3 -m unittest", "rawInput": { "command": "python3 -m unittest" } });
-        assert_eq!(turn.hear(&named), None);
+        assert_eq!(turn.step(&named), None);
         let going = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress" });
-        assert_eq!(turn.hear(&going).as_deref(), Some("Run python3 -m unittest"));
+        assert_eq!(turn.step(&going).as_deref(), Some("Run python3 -m unittest"));
         // An agent that names the call as it opens it.
         let long = format!("cargo test {}", "--package one ".repeat(20));
         let at_once = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": long, "kind": "execute", "rawInput": { "command": long } });
-        let shown = turn.hear(&at_once).unwrap();
+        let shown = turn.step(&at_once).unwrap();
         assert!(
             shown.starts_with("Run cargo test --package one")
                 && shown.ends_with('…')
@@ -254,13 +323,13 @@ mod tests {
     fn a_call_never_named_shows_as_it_was_opened_and_a_tool_search_never_shows() {
         let mut turn = Turn::default();
         let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Fetch", "kind": "fetch", "rawInput": {} });
-        assert_eq!(turn.hear(&open), None);
+        assert_eq!(turn.step(&open), None);
         let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
-        assert_eq!(turn.hear(&done).as_deref(), Some("Fetch"));
+        assert_eq!(turn.step(&done).as_deref(), Some("Fetch"));
         let search = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "ToolSearch", "kind": "other", "rawInput": {} });
-        assert_eq!(turn.hear(&search), None);
+        assert_eq!(turn.step(&search), None);
         let found = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed" });
-        assert_eq!(turn.hear(&found), None);
+        assert_eq!(turn.step(&found), None);
     }
 
     #[test]
@@ -270,8 +339,8 @@ mod tests {
             { "content": "Find every use of postcode", "status": "completed" },
             { "content": "Rename the field", "status": "in_progress" },
             { "content": "Run the tests", "status": "pending" } ] });
-        assert_eq!(turn.hear(&plan).as_deref(), Some("Rename the field"));
-        assert_eq!(turn.hear(&plan), None);
+        assert_eq!(turn.step(&plan).as_deref(), Some("Rename the field"));
+        assert_eq!(turn.step(&plan), None);
     }
 
     #[test]
@@ -279,11 +348,30 @@ mod tests {
         let mut turn = Turn::default();
         let says =
             |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
-        turn.hear(&says("I'll look at the tests first."));
-        turn.hear(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read", "kind": "read", "rawInput": {} }));
-        turn.hear(&says("The timer was the cause. "));
-        turn.hear(&says("It is fixed."));
+        assert_eq!(turn.shown(&says("I'll look at the tests first.")), []);
+        // What it said before it reached for a tool is shown as said, before the tool's step.
+        let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read cart.spec.ts", "kind": "read", "rawInput": { "path": "cart.spec.ts" } });
+        assert_eq!(
+            turn.shown(&read),
+            [Shown::Said("I'll look at the tests first.".into()), Shown::Step("Read cart.spec.ts".into())]
+        );
+        // A tool reached for with nothing said first adds only its step.
+        let run = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Run it", "kind": "other", "rawInput": { "n": 50 } });
+        assert_eq!(turn.shown(&run), [Shown::Step("Run it".into())]);
+        turn.shown(&says("The timer was the cause. "));
+        turn.shown(&says("It is fixed."));
         assert_eq!(turn.message(), "The timer was the cause. It is fixed.");
+    }
+
+    #[test]
+    fn a_call_of_mayflys_own_tool_is_no_step_by_its_title_or_by_its_name() {
+        let mut turn = Turn::default();
+        let by_title = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "mcp__mayfly__ask_computer", "kind": "other", "rawInput": { "computer": "The studio PC" } });
+        assert_eq!(turn.shown(&by_title), []);
+        // Claude Code's adapter shows a title of its own and gives the tool's name beside it.
+        let named = json!({ "claudeCode": { "toolName": "mcp__mayfly__list_computers" } });
+        let by_name = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "List computers", "kind": "other", "rawInput": { "all": true }, "_meta": named });
+        assert_eq!(turn.shown(&by_name), []);
     }
 
     #[test]
@@ -315,25 +403,27 @@ mod tests {
     #[test]
     fn summing_up_a_long_session_is_one_step_in_plain_words() {
         let mut turn = Turn::default();
-        turn.hear(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }));
+        turn.shown(
+            &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }),
+        );
         let begun = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" });
-        assert_eq!(turn.hear(&begun).as_deref(), Some(SUMS_UP));
+        assert_eq!(turn.shown(&begun), [Shown::Said("Before.".into()), Shown::Step(SUMS_UP.into())]);
         // What it keeps is not shown, and its end adds nothing.
         let kept = json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "The person asked" } });
-        assert_eq!(turn.hear(&kept), None);
+        assert_eq!(turn.step(&kept), None);
         let done = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed", "summary": [{ "type": "text", "text": "The person asked" }] });
-        assert_eq!(turn.hear(&done), None);
+        assert_eq!(turn.step(&done), None);
         assert_eq!(turn.message(), "");
         // One heard only at its end is said as done; one that fails says why.
         let late = json!({ "sessionUpdate": "compaction_update", "compactionId": "c2", "status": "completed" });
-        assert_eq!(turn.hear(&late).as_deref(), Some(SUMMED_UP));
+        assert_eq!(turn.step(&late).as_deref(), Some(SUMMED_UP));
         let failed = json!({ "sessionUpdate": "compaction_update", "compactionId": "c3", "status": "failed", "error": "Not enough messages to compact." });
         assert_eq!(
-            turn.hear(&failed).as_deref(),
+            turn.step(&failed).as_deref(),
             Some("The agent could not sum up the work so far: Not enough messages to compact.")
         );
         let called_off = json!({ "sessionUpdate": "compaction_update", "compactionId": "c4", "status": "cancelled" });
-        assert_eq!(turn.hear(&called_off), None);
+        assert_eq!(turn.step(&called_off), None);
     }
 
     #[test]

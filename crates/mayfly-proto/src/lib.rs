@@ -13,13 +13,15 @@ mod settings;
 mod work;
 
 pub use base64::Bytes;
-pub use control::{Answer, Call, Frame, Item};
+pub use control::{Answer, Brought, Call, Frame, Item};
 pub use errand::{Computer, Errand, ErrandState};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, WorkId};
-pub use settings::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, HandedFile, HostSettings};
-pub use work::{Changes, Choice, ChoiceKind, Device, Event, Handed, Opener, Project, Request, WorkState, WorkSummary};
+pub use settings::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice};
+pub use work::{
+    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Opener, Project, Request, WorkState, WorkSummary,
+};
 
 /// The link's protocol name. A change an old peer cannot survive raises the number.
 pub const PROTOCOL: &str = "mayfly/1";

@@ -17,12 +17,12 @@ use crate::{
     scanner::scans,
     session::{Saved, Session},
     ui::{
-        Along, Computer, Devices, Icon, Line, Offer, Paired, Place, ProjectPicker, Reach, ResultKind, Size, Tone,
-        Variant, WorkRow, along_row, answer, attach_button, bar, button, code_tile, computer_chip, computer_mark, feed,
-        fold, for_form, frame, group, home, host_mark, icon_text_button, listed as named_row, listing, note, notice,
-        offer_list, open_in, pairing, panes, path_line, project_chip, project_mark, request_card, result_chip,
-        result_frame, row, row_button, said, side_list, small_icon_button, stack, stacked, step_list, suggestion,
-        tile_row, toast, waiting,
+        Along, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, ProjectPicker, Reach, ResultKind,
+        Size, Step, Tone, Variant, WorkRow, along_row, answer, attach_button, bar, button, code_tile, computer_chip,
+        computer_mark, feed, fold, for_form, frame, group, home, host_mark, icon_text_button, listed as named_row,
+        listing, note, notice, offer_list, open_in, options_menu, pairing, panes, path_line, picture, project_chip,
+        project_mark, request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button,
+        stack, stacked, step_list, suggestion, tile_row, toast, waiting,
     },
 };
 
@@ -227,6 +227,8 @@ fn gone(id: &WorkId) -> WorkSummary {
         request: None,
         changes: None,
         handed: None,
+        attached: None,
+        chosen: Vec::new(),
     }
 }
 
@@ -359,14 +361,23 @@ fn handed_says(handed: &Handed) -> SharedString {
     if handed.files == 1 { handed.name.clone().into() } else { format!("{} files to save", handed.files).into() }
 }
 
-/// The files a Work handed over, open over the Works: each by name with how much it is, and a
-/// way to save it on this device.
+/// Whether a file is a picture a device can show, by its name.
+fn is_picture(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_lowercase()).unwrap_or_default();
+    matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic")
+}
+
+/// Files of a Work, open over the Works: the ones it handed over, or the ones that were
+/// attached to what was said in it. Each by name with how much it is, and a way to save it on
+/// this device. A picture among them is shown, whichever device it came from.
 fn handed(session: Session) -> impl IntoElement {
     when(
         move || session.files().is_some(),
         move || {
             let open = move || session.files();
             let files = move || open().map(|open| open.files).unwrap_or_default();
+            // Which of the two they are does not change while they are open.
+            let attached = session.files().is_some_and(|open| open.attached);
             let of = move || {
                 let files = files();
                 let all: u64 = files.iter().map(|file| file.bytes).sum();
@@ -379,28 +390,39 @@ fn handed(session: Session) -> impl IntoElement {
             let phone = cfg!(any(target_os = "ios", target_os = "android"));
             let file = move |file: ReadSignal<HandedFile>, _| {
                 let name = stored(file.with_untracked(|file| file.name.clone()));
-                let state = computed(move || session.saved(&name.get()));
+                // A folder that was attached where it is: named, with where that is on its
+                // computer. The host keeps no copy of it, so there is nothing here to save.
+                let place = file.with_untracked(|file| file.place.clone());
+                if !place.is_empty() {
+                    let named = move || SharedString::from(name.get());
+                    return named_row(Icon::Folder, named, SharedString::from(place), || false, None::<View>)
+                        .into_element();
+                }
+                // What the host is asked for it by, which tells two attached files of one name apart.
+                let key = stored(file.with_untracked(mayfly_client::asked_by));
+                let state = computed(move || session.saved(&key.get()));
                 // What it offers follows what became of saving it.
-                let end =
-                    dynamic(move || {
-                        let state = state.get();
-                        untracked(|| {
-                            let says = match &state {
-                                None => "Save",
-                                Some(Saved::Saving) => return note("Saving\u{2026}").into_element(),
-                                Some(Saved::At(_)) if phone => "Share",
-                                Some(Saved::At(_)) => "Show in folder",
-                                Some(Saved::Failed) => "Try again",
-                            };
-                            let saved = matches!(state, Some(Saved::At(_)));
-                            row_button(says)
-                                .accessibility_label(move || Some(SharedString::from(format!("{says} {}", name.get()))))
-                                .on_press(move || {
-                                    if saved { session.show_saved(&name.get()) } else { session.save(&name.get()) }
-                                })
-                                .into_element()
-                        })
-                    });
+                let end = dynamic(move || {
+                    let state = state.get();
+                    untracked(|| {
+                        let says = match &state {
+                            None => "Save",
+                            Some(Saved::Saving) => return note("Saving\u{2026}").into_element(),
+                            Some(Saved::At(_)) if phone => "Share",
+                            Some(Saved::At(_)) => "Show in folder",
+                            Some(Saved::Failed) => "Try again",
+                        };
+                        let saved = matches!(state, Some(Saved::At(_)));
+                        row_button(says)
+                            .accessibility_label(move || Some(SharedString::from(format!("{says} {}", name.get()))))
+                            .on_press(
+                                move || {
+                                    if saved { session.show_saved(&key.get()) } else { session.save(&key.get()) }
+                                },
+                            )
+                            .into_element()
+                    })
+                });
                 let under = move || {
                     let bytes = size(file.with(|file| file.bytes));
                     SharedString::from(match state.get() {
@@ -416,34 +438,55 @@ fn handed(session: Session) -> impl IntoElement {
                     })
                 };
                 let kept = move || matches!(state.get(), Some(Saved::At(_)));
-                named_row(Icon::File, move || SharedString::from(name.get()), under, kept, end)
+                let glyph = if attached { Icon::Attach } else { Icon::File };
+                let named = named_row(glyph, move || SharedString::from(name.get()), under, kept, end);
+                // A picture is shown under its name, from where its host serves it.
+                let shown = when(
+                    move || is_picture(&name.get()) && open().is_some_and(|open| open.from.is_some()),
+                    move || {
+                        let address = move || {
+                            let from = open().and_then(|open| open.from).unwrap_or_default();
+                            SharedString::from(file.with(|file| mayfly_client::address(&from, file)))
+                        };
+                        view().pb_2().child(picture(address, move || SharedString::from(name.get())))
+                    },
+                );
+                view().child(named).child(shown).into_element()
             };
+            // What tells one row from another: a folder by where it is, a file by what it is
+            // asked for by.
+            let known = |file: &HandedFile| {
+                if file.place.is_empty() { mayfly_client::asked_by(file) } else { file.place.clone() }
+            };
+            let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
-            let words = if phone {
-                "Save puts a file on this phone and offers where it goes from there."
-            } else {
-                "Save puts a file in this computer\u{2019}s Downloads folder."
+            let words = match (attached, phone) {
+                (true, true) => "What was attached to what was said in this Work. Save puts a file on this phone.",
+                (true, false) => {
+                    "What was attached to what was said in this Work. Save puts a file in this computer\u{2019}s \
+                     Downloads folder."
+                }
+                (false, true) => "Save puts a file on this phone and offers where it goes from there.",
+                (false, false) => "Save puts a file in this computer\u{2019}s Downloads folder.",
             };
-            let list = feed(view().gap_1().pt_3().child(note(words)).child(view().child(each(
-                files,
-                |file: &HandedFile| file.name.clone(),
-                file,
-            ))));
+            let list = feed(view().gap_1().pt_3().child(note(words)).child(view().child(each(files, known, file))));
             let body = view().flex_1().child(list).child(waits);
             // Every one of them at once, where there are several.
             let all = when(
-                move || files().len() > 1,
+                move || to_save().len() > 1,
                 move || {
                     button(Variant::Default, Size::Sm, "Save all").on_press(move || {
-                        for file in files() {
-                            if !matches!(session.saved(&file.name), Some(Saved::At(_) | Saved::Saving)) {
-                                session.save(&file.name);
+                        for file in to_save() {
+                            let key = mayfly_client::asked_by(&file);
+                            if !matches!(session.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
+                                session.save(&key);
                             }
                         }
                     })
                 },
             );
-            result_frame(Icon::File, "Files", of, move || session.close_files(), all, body)
+            let (glyph, called) = if attached { (Icon::Attach, "Attached") } else { (Icon::File, "Files") };
+            result_frame(glyph, called, of, move || session.close_files(), all, body)
         },
     )
 }
@@ -572,7 +615,7 @@ fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
     // the agent answered, and what it did to get there.
     let turn = move || session.turn(&id());
     let more = move || turn().said;
-    let steps = move || turn().steps;
+    let steps = move || turn().steps.into_iter().map(|did| Step { text: did.text, said: did.said }).collect::<Vec<_>>();
     // What the agent said in full takes the sentence's place once the turn has ended, when it
     // says more than the sentence does.
     let answered = move || session.answer(&id()).filter(|_| !live());
@@ -604,10 +647,27 @@ fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
         move || gave().is_some(),
         move || {
             let says = move || gave().map(|handed| handed_says(&handed)).unwrap_or_default();
-            result_chip(ResultKind::File, "Files", says).on_press(move || session.open_files(&id()))
+            result_chip(ResultKind::File, "Files", says).on_press(move || session.open_files(&id(), false))
         },
     );
-    let results = view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(changes).child(files);
+    // And what was attached to what was said in it: for any device that sees the Work to look at.
+    let went = move || of().attached;
+    let attached = when(
+        move || went().is_some(),
+        move || {
+            let says = move || {
+                went()
+                    .map(|attached| match attached.files {
+                        1 => SharedString::from(attached.name),
+                        several => format!("{several} attached").into(),
+                    })
+                    .unwrap_or_default()
+            };
+            result_chip(ResultKind::Attached, "Attached", says).on_press(move || session.open_files(&id(), true))
+        },
+    );
+    let results =
+        view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(changes).child(files).child(attached);
     let detail = view()
         .gap_3()
         // What it asks leads: the rest is what it did before it had to ask.
@@ -948,21 +1008,81 @@ fn goes_along(desk: Desk) -> impl IntoElement {
         };
         desk.along().into_iter().map(thing).collect::<Vec<_>>()
     };
-    // An offer is known by its Work's id: they are all of the one host the Line speaks to.
+    // An offer is known by its host and its Work's id: two hosts may give two Works one id.
+    let known = |offered: &Listed| format!("{} {}", offered.host.place().home().display(), offered.work.id.0);
     let offers = move || {
-        let offer = |offered: Listed| Offer {
-            key: offered.work.id.0.clone().into(),
-            title: offered.work.title.clone().into(),
-            under: when_line(&offered.work, offered.host.now_ms()),
+        let several = desk.several();
+        let offer = |offered: Listed| {
+            let when = when_line(&offered.work, offered.host.now_ms());
+            // Which computer it is on, where there is more than one it could be.
+            let under = if several { format!("{} \u{00b7} {when}", host_name(offered.host)).into() } else { when };
+            Offer { key: known(&offered).into(), title: offered.work.title.clone().into(), under }
         };
         desk.offers().into_iter().map(offer).collect::<Vec<_>>()
     };
     let pick = move |key: &SharedString| {
-        if let Some(offered) = desk.offers().into_iter().find(|offered| offered.work.id.0 == key.as_str()) {
+        if let Some(offered) = desk.offers().into_iter().find(|offered| known(offered) == key.as_str()) {
             desk.point_at(&offered);
         }
     };
     view().gap_1p5().child(offer_list(offers, pick)).child(along_row(all, move |key: &SharedString| desk.take_off(key)))
+}
+
+/// What stands at the end of the Line before Send: the agent's own options for this Work,
+/// where its agent offers any, and the way to attach files.
+fn line_tools(desk: Desk) -> impl IntoElement {
+    let session = move || desk.current();
+    let all = move || {
+        let session = session();
+        let preferred = session.preferred();
+        let option = |option: mayfly_proto::AgentOption| {
+            let named =
+                |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
+            let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
+            // What Settings has for every Work: the owner's choice, or nothing chosen there.
+            let usual = named(&option.chosen);
+            let unset = Pick {
+                key: SharedString::default(),
+                name: "As in Settings".into(),
+                about: usual.clone().unwrap_or_else(|| "Left to the agent".to_owned()).into(),
+            };
+            let offered = option.choices.iter().map(|c| Pick {
+                key: c.value.clone().into(),
+                name: c.name.clone().into(),
+                about: c.about.clone().into(),
+            });
+            let says = own.as_deref().and_then(named).or(usual).unwrap_or_else(|| "As it is".to_owned());
+            Choosable {
+                key: option.id.clone().into(),
+                name: option.name.clone().into(),
+                says: says.into(),
+                own: own.is_some(),
+                choices: std::iter::once(unset).chain(offered).collect(),
+                chosen: own.unwrap_or_default().into(),
+            }
+        };
+        session
+            .settings()
+            .map(|settings| settings.options)
+            .unwrap_or_default()
+            .into_iter()
+            .map(option)
+            .collect::<Vec<_>>()
+    };
+    let title =
+        move || SharedString::from(if session().open_work().is_some() { "For this Work" } else { "For the next Work" });
+    let options = options_menu(
+        title,
+        all,
+        move || session().look_settings(),
+        move |option: &SharedString, value: &SharedString| session().prefer(option, value),
+    );
+    view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .child(options)
+        .child(attach_button().on_press(move || desk.choose_files()))
 }
 
 fn screen(desk: Desk, open: Open) -> impl IntoElement {
@@ -992,7 +1112,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
                 on_drop: Some(Box::new(move |files| desk.attach(files))),
                 takes_return: Some(Box::new(move || desk.point_at_first())),
             }
-            .build(Some(scope(desk, open)), Some(attach_button().on_press(move || desk.choose_files())))
+            .build(Some(scope(desk, open)), Some(line_tools(desk)))
         },
     );
     // What lies over the Works: a result that is open, of the host the Line speaks to, and

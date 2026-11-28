@@ -20,6 +20,38 @@ pub struct AgentOffer {
     pub found: bool,
 }
 
+/// Something an agent lets its owner choose for it, in the agent's own words: its model, how
+/// much it asks before it acts, how hard it thinks. A host learns these from the agent when a
+/// session opens, so there are none until its first Work has started.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentOption {
+    /// What the agent knows it by.
+    pub id: String,
+    /// What the agent calls it, and what it says of it.
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    /// What it can be set to.
+    #[serde(default)]
+    pub choices: Vec<OptionChoice>,
+    /// What the agent was at when it last said: one of `choices`, by its value.
+    #[serde(default)]
+    pub current: String,
+    /// What the host's owner chose for it, or empty where they left it to the agent. It is
+    /// set at the start of each turn, in every Work.
+    #[serde(default)]
+    pub chosen: String,
+}
+
+/// One thing an agent's option can be set to.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OptionChoice {
+    pub value: String,
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+}
+
 /// A host's settings as they stand.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HostSettings {
@@ -40,6 +72,10 @@ pub struct HostSettings {
     /// when no agent would start, and a stand-in takes the turns.
     #[serde(default)]
     pub taking: Option<String>,
+    /// What the agent that takes the turns lets its owner choose, as far as the host has
+    /// heard from it.
+    #[serde(default)]
+    pub options: Vec<AgentOption>,
     /// The relays it is reached through across networks: `public`, `off`, or an address.
     #[serde(default)]
     pub relays: String,
@@ -53,12 +89,22 @@ pub struct HostSettings {
     pub home: String,
 }
 
-/// One file a Work handed over, for a person to save on the device in their hand.
+/// One file of a Work's, for a person to see or save on the device in their hand: one it
+/// handed over, or one that was attached to what was said in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedFile {
     pub name: String,
     #[serde(default)]
     pub bytes: u64,
+    /// What stands before its name in its address, after what the host said the addresses
+    /// begin with: nothing for a file handed over, and for an attached one the folder the
+    /// host keeps it in, since two attached files may share a name.
+    #[serde(default)]
+    pub at: String,
+    /// Where it is on the host, for a folder that was attached where it is. The host keeps no
+    /// copy of such a one, so it is listed and cannot be fetched.
+    #[serde(default)]
+    pub place: String,
 }
 
 #[cfg(test)]

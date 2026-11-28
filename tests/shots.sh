@@ -108,7 +108,10 @@ if [[ " $parts " == *" settings "* ]]; then
   MAYFLY_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
   target/debug/mayflyd pair "$(MAYFLY_HOME="$other" target/debug/mayflyd invite)"
+  # A picture to attach, where the run can name it: a script is told no folder of this one's.
+  mkdir -p /tmp/mayfly-shots && cp tests/fixtures/tide-chart.png "/tmp/mayfly-shots/tide chart.png"
   MAYFLY_DOWNLOADS="$home/downloads" nsh test --target macos tests/settings-shots.test.tsx || status=$?
+  rm -r /tmp/mayfly-shots
   kill "$second" 2>/dev/null || true; wait "$second" 2>/dev/null || true
   rm -r "$other"
   gone

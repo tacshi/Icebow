@@ -8,6 +8,10 @@
 //! - `deliver`: does as below, and hands over a file where it was told to put one;
 //! - `delegate to <computer>: <request>`: asks that computer to do the request, with the tool
 //!   Mayfly gave it, and says what came of it;
+//!
+//! It lets its owner choose two things, as Claude Code's adapter does: a model and a mode. Set
+//! to anything but what it starts at, it says so at the end of each turn.
+//!
 //! - anything else: reads a file, runs a command, says where it is and which turn this is, and
 //!   then predicts what will be said next.
 
@@ -34,6 +38,9 @@ struct Agent {
     turns: u32,
     /// The prompt waiting on a cancel or on the person's answer.
     waiting: Option<Value>,
+    /// What its model and its mode are set to.
+    model: String,
+    mode: String,
     /// Whether the client said it takes predictions of the next prompt.
     predicts: bool,
     /// Whether the client said it takes word of a session being summed up.
@@ -44,6 +51,23 @@ fn send(message: &Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{message}");
     let _ = out.flush();
+}
+
+/// What it lets its owner choose, as it stands: each one thing among a few, by name.
+fn config_options(model: &str, mode: &str) -> Value {
+    let choice = |value: &str, name: &str, about: &str| json!({ "value": value, "name": name, "description": about });
+    json!([
+        {
+            "id": "model", "name": "Model", "description": "Which model answers", "category": "model",
+            "type": "select", "currentValue": model,
+            "options": [choice("default", "Default", "The one recommended"), choice("large", "Large", "Slower, for hard work")]
+        },
+        {
+            "id": "mode", "name": "Mode", "description": "How much it asks before it acts", "category": "mode",
+            "type": "select", "currentValue": mode,
+            "options": [choice("ask", "Ask first", "Asks before it changes anything"), choice("plan", "Plan only", "Changes nothing")]
+        }
+    ])
 }
 
 fn answer(id: &Value, result: Value) {
@@ -253,6 +277,16 @@ impl Agent {
             };
             self.says(&format!("\n\nWith {}: {holds}", link["name"].as_str().unwrap_or_default()));
         }
+        // A picture it was shown as one: which kind, and how much of it.
+        let shown = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "image");
+        for picture in shown {
+            let (kind, data) = (picture["mimeType"].as_str().unwrap_or_default(), picture["data"].as_str());
+            self.says(&format!("\n\nShown a picture: {kind}, {} letters.", data.map_or(0, str::len)));
+        }
+        // What it was set to, where that is not what it starts at.
+        if (self.model.as_str(), self.mode.as_str()) != ("default", "ask") {
+            self.says(&format!("\n\nSet to: model {}, mode {}.", self.model, self.mode));
+        }
         answer(id, json!({ "stopReason": "end_turn" }));
         // What it predicts comes next, after the turn's answer, for a client that takes it.
         // Asked to be `quiet`, it predicts nothing, as some agents never do.
@@ -267,7 +301,10 @@ impl Agent {
             id,
             json!({
                 "protocolVersion": 1,
-                "agentCapabilities": { "sessionCapabilities": { "additionalDirectories": {}, "resume": {} } },
+                "agentCapabilities": {
+                    "promptCapabilities": { "image": true },
+                    "sessionCapabilities": { "additionalDirectories": {}, "resume": {} }
+                },
                 "agentInfo": { "name": "scripted", "version": "0" }
             }),
         );
@@ -283,7 +320,21 @@ impl Agent {
             }
             Some("session/new") => {
                 self.place(params);
-                answer(id, json!({ "sessionId": self.session }));
+                let options = config_options(&self.model, &self.mode);
+                answer(id, json!({ "sessionId": self.session, "configOptions": options }));
+            }
+            // One of its own options is set: only to a value it offers for it.
+            Some("session/set_config_option") => {
+                let value = params["value"].as_str().unwrap_or_default().to_owned();
+                match (params["configId"].as_str(), value.as_str()) {
+                    (Some("model"), "default" | "large") => self.model = value,
+                    (Some("mode"), "ask" | "plan") => self.mode = value,
+                    _ => {
+                        let error = json!({ "code": -32602, "message": "not a value this option takes" });
+                        return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                    }
+                }
+                answer(id, json!({ "configOptions": config_options(&self.model, &self.mode) }));
             }
             Some("session/resume")
                 if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
@@ -343,6 +394,8 @@ fn main() {
         resumed: false,
         turns: 0,
         waiting: None,
+        model: "default".to_owned(),
+        mode: "ask".to_owned(),
         predicts: false,
         compacts: false,
     };

@@ -104,6 +104,8 @@ mod tests {
             request: None,
             changes: None,
             handed: None,
+            attached: None,
+            chosen: Vec::new(),
         }
     }
 

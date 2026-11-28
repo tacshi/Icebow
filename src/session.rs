@@ -5,8 +5,8 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use mayfly_client::{By, Client, Link, Step, Update};
 use mayfly_proto::{
-    Call, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, ProjectId, WorkId, WorkState,
-    WorkSummary,
+    Brought, Call, Chosen, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, ProjectId,
+    WorkId, WorkState, WorkSummary,
 };
 use nsh_core::{file_dialog::OpenDialog, prelude::*, time::unix_ms};
 
@@ -91,13 +91,24 @@ pub(crate) struct Shown {
     pub opener: Option<String>,
 }
 
-/// The files a Work handed over, open to be saved: whose they are, and what each one's address
-/// on the host begins with, once the host has said.
+/// Files of a Work, open to be seen and saved: the ones it handed over, or the ones that were
+/// attached to what was said in it. Whose they are, and what each one's address on the host
+/// begins with, once the host has said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Files {
     pub work: WorkId,
     pub from: Option<String>,
     pub files: Vec<HandedFile>,
+    /// Whether they are the ones that were attached, and not the ones handed over.
+    pub attached: bool,
+}
+
+impl Files {
+    /// What the host is asked for them by.
+    fn asks(&self) -> Call {
+        let work = self.work.clone();
+        if self.attached { Call::Attached { work } } else { Call::Files { work } }
+    }
 }
 
 /// What became of saving one of them on this device.
@@ -126,12 +137,21 @@ pub(crate) fn downloads() -> PathBuf {
 }
 
 /// Another Work that what is said next points at: the folder kept for its host, which tells
-/// that host from the others, its id there, and its request.
+/// that host from the others, its id there, and its request. With them, where that host is
+/// and what its computer is called, for when what is said goes to another host: that host's
+/// agent is told of the Work by what this device asks of the one that has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pointed {
     pub home: PathBuf,
     pub work: WorkId,
     pub title: SharedString,
+    pub place: Place,
+    pub on: SharedString,
+}
+
+/// Files of this device as a host on the same machine is told of them: where each is.
+fn where_they_are(files: &[PathBuf]) -> Vec<String> {
+    files.iter().map(|file| file.to_string_lossy().into_owned()).collect()
 }
 
 /// What every host's session on a device shares. There is one Line however many hosts the
@@ -150,6 +170,9 @@ pub(crate) struct Shared {
     pointed: Signal<Vec<Pointed>>,
     /// Whether what was said is waiting on its files to reach a host elsewhere.
     sending: Signal<bool>,
+    /// What is chosen among an agent's own options for the Work that what is said next will
+    /// start: a Work that is open keeps its own, on its host.
+    preferred: Signal<Vec<Chosen>>,
 }
 
 impl Shared {
@@ -161,6 +184,7 @@ impl Shared {
             attached: signal(Vec::new()),
             pointed: signal(Vec::new()),
             sending: signal(false),
+            preferred: signal(Vec::new()),
         }
     }
 
@@ -218,12 +242,20 @@ impl Shared {
     }
 }
 
+/// One line of what a Work's agent did in a turn: something it did, as a sentence, or
+/// something it said on its way, in its own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Did {
+    pub text: SharedString,
+    pub said: bool,
+}
+
 /// A Work's latest turn.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Turn {
     pub said: Option<Said>,
-    /// What the agent did, a sentence a step.
-    pub steps: Vec<SharedString>,
+    /// What the agent did and said on its way, in the order it happened.
+    pub steps: Vec<Did>,
 }
 
 /// One device's view of one host. `Copy`: made once by the screen that shows it, and the
@@ -250,6 +282,8 @@ pub(crate) struct Session {
     attached: Signal<Vec<PathBuf>>,
     pointed: Signal<Vec<Pointed>>,
     sending: Signal<bool>,
+    /// What is chosen among the agent's own options for the next new Work.
+    preferred: Signal<Vec<Chosen>>,
     /// The result that covers the Works, if one is open.
     shown: Signal<Option<Shown>>,
     /// The files a Work handed over, if they are open, and what became of saving each here.
@@ -314,6 +348,7 @@ impl Session {
             attached: shared.attached,
             pointed: shared.pointed,
             sending: shared.sending,
+            preferred: shared.preferred,
             shown: signal(None),
             files: signal(None),
             saved: signal(HashMap::new()),
@@ -427,7 +462,7 @@ impl Session {
                     self.ask(Call::Open { work: shown.work });
                 }
                 if back && let Some(files) = self.files.get_untracked() {
-                    self.ask(Call::Files { work: files.work });
+                    self.ask(files.asks());
                 }
                 // What was chosen for a host is asked of it each time it is back: it may have
                 // been changed on another screen, or by a newer host.
@@ -438,7 +473,16 @@ impl Session {
             Update::Host(name) => self.host_name.set(Some(name.into())),
             Update::Works(works) => {
                 self.now_ms.set(unix_ms());
+                // A host learns what its agent lets its owner choose as the agent works: when
+                // one more Work has ended, what the host says of itself is asked for again.
+                let ended = |works: &Vec<WorkSummary>| {
+                    works.iter().filter(|work| matches!(work.state, WorkState::Done | WorkState::Stopped)).count()
+                };
+                let more = ended(&works) > self.works.with_untracked(ended);
                 self.works.set(works);
+                if more {
+                    self.ask(Call::Settings {});
+                }
             }
             Update::Projects(projects) => self.heard_projects(projects),
             Update::Steps { work, steps } => self.steps.update(|all| {
@@ -477,9 +521,10 @@ impl Session {
             // The host says which files, and where it serves them, for the files this device
             // has open.
             Update::Files { work, from, files } => {
-                if self.files.with_untracked(|open| open.as_ref().is_some_and(|open| open.work == work)) {
-                    self.files.set(Some(Files { work, from: Some(from), files }));
-                }
+                self.heard_files(Files { work, from: Some(from), files, attached: false })
+            }
+            Update::Attached { work, from, files } => {
+                self.heard_files(Files { work, from: Some(from), files, attached: true });
             }
             Update::Refused(why) => {
                 self.trying.set(false);
@@ -492,6 +537,17 @@ impl Session {
                 }
                 self.say(why);
             }
+        }
+    }
+
+    /// The host said which files, and where it serves them: taken if those are the files
+    /// this device has open.
+    fn heard_files(&self, heard: Files) {
+        let open = |open: &Option<Files>| {
+            open.as_ref().is_some_and(|open| open.work == heard.work && open.attached == heard.attached)
+        };
+        if self.files.with_untracked(open) {
+            self.files.set(Some(heard));
         }
     }
 
@@ -575,7 +631,8 @@ impl Session {
             let from = steps.iter().rposition(|step| step.by == By::Person);
             let said = from
                 .map(|at| Said { text: steps[at].text.clone().into(), about: steps[at].about.clone().map(Into::into) });
-            let steps = steps[from.map_or(0, |at| at + 1)..].iter().map(|step| step.text.clone().into()).collect();
+            let did = |step: &Step| Did { text: step.text.clone().into(), said: step.by == By::AgentSaid };
+            let steps = steps[from.map_or(0, |at| at + 1)..].iter().map(did).collect();
             Turn { said, steps }
         })
     }
@@ -604,6 +661,12 @@ impl Session {
         self.settings.get()
     }
 
+    /// Asks the host again what was chosen for it: some of it the host learns as it works
+    /// (what its agent lets its owner choose), so a screen that shows it asks when it opens.
+    pub(crate) fn look_settings(&self) {
+        self.ask(Call::Settings {});
+    }
+
     /// Changes one thing chosen for the host: its own screen's to do.
     pub(crate) fn set(&self, key: &str, value: &str) {
         if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
@@ -611,11 +674,13 @@ impl Session {
         }
     }
 
-    /// Opens the files a Work handed over, over the Works: the host is asked which they are
-    /// and where it serves them.
-    pub(crate) fn open_files(&self, work: &WorkId) {
-        self.files.set(Some(Files { work: work.clone(), from: None, files: Vec::new() }));
-        if !self.ask(Call::Files { work: work.clone() }) {
+    /// Opens files of a Work over the Works, the ones it handed over or the ones that were
+    /// `attached` in it: the host is asked which they are and where it serves them.
+    pub(crate) fn open_files(&self, work: &WorkId, attached: bool) {
+        let open = Files { work: work.clone(), from: None, files: Vec::new(), attached };
+        let asks = open.asks();
+        self.files.set(Some(open));
+        if !self.ask(asks) {
             self.files.set(None);
             self.say("The host did not hear that.");
         }
@@ -646,9 +711,11 @@ impl Session {
         self.task(async move {
             let (asked, called) = (from, name.clone());
             let fetched = off_thread(move || mayfly_client::save(&asked, &called, &downloads())).await;
+            // An attached file is asked for with its folder before its name: only the name is said.
+            let called = name.rsplit('/').next().unwrap_or(&name).to_owned();
             let (now, says) = match fetched {
                 Some(Ok(place)) => {
-                    let says = format!("Saved {name} to {}.", folder_name(&place));
+                    let says = format!("Saved {called} to {}.", folder_name(&place));
                     // A phone has no folder of downloads to look in: the system offers where
                     // the file goes from here.
                     if cfg!(any(target_os = "ios", target_os = "android")) {
@@ -657,7 +724,7 @@ impl Session {
                     (Saved::At(place), says)
                 }
                 Some(Err(why)) => (Saved::Failed, why),
-                None => (Saved::Failed, format!("{name} could not be saved.")),
+                None => (Saved::Failed, format!("{called} could not be saved.")),
             };
             session.saved.update(|saved| drop(saved.insert(name, now)));
             session.say(says);
@@ -961,53 +1028,110 @@ impl Session {
 
     /// The person sent `text`. With a Work open it continues that Work; with none, the host
     /// starts one in the projects ticked.
-    /// What was attached goes with it, and so does each Work of this host that was pointed at.
-    /// A host elsewhere is sent the files first, which takes a moment: until they are there
-    /// the Line takes nothing more.
+    /// What was attached goes with it, and so does each Work that was pointed at. A host
+    /// elsewhere is sent the files first, and a Work of another host is asked of that host
+    /// first: both take a moment, and until they are done the Line takes nothing more.
     pub(crate) fn send(&self, text: String) {
         let (open, chosen) = (self.open.get_untracked(), self.chosen.get_untracked());
         let projects = if open.is_some() { Vec::new() } else { chosen };
         let about = self.quote.get_untracked();
         let (files, pointed) = (self.attached.get_untracked(), self.pointed.get_untracked());
         let home = self.place().home().clone();
-        let mentions: Vec<WorkId> = pointed.iter().filter(|at| at.home == home).map(|at| at.work.clone()).collect();
+        // A Work of this host is pointed at by its id. One of another host is told by what
+        // that host says of it, carried here by this device.
+        let (here, there): (Vec<&Pointed>, Vec<&Pointed>) = pointed.iter().partition(|at| at.home == home);
+        let mentions: Vec<WorkId> = here.into_iter().map(|at| at.work.clone()).collect();
+        let there: Vec<(mayfly_client::Host, WorkId, String)> =
+            there.into_iter().map(|at| (at.place.host(), at.work.clone(), at.on.to_string())).collect();
+        // What was chosen for a new Work starts with it, and is then the Work's own.
+        let preferred = if open.is_none() { self.preferred.get_untracked() } else { Vec::new() };
         self.quote.set(None);
         self.attached.set(Vec::new());
         self.pointed.set(Vec::new());
+        self.preferred.set(Vec::new());
         let session = *self;
         // What could not be sent goes back in the Line as it was.
         let back = {
-            let (text, files) = (text.clone(), files.clone());
+            let (text, files, preferred) = (text.clone(), files.clone(), preferred.clone());
             move |why: SharedString| {
                 session.draft.set(text);
                 session.attached.set(files);
                 session.pointed.set(pointed);
+                session.preferred.set(preferred);
                 session.say(why);
             }
         };
-        let said = move |files: Vec<String>| Call::Send { text, projects, work: open, about, files, mentions };
+        let said = move |files: Vec<String>, brought: Vec<Brought>| Call::Send {
+            text,
+            projects,
+            work: open,
+            about,
+            files,
+            mentions,
+            brought,
+            chosen: preferred,
+        };
         // On this machine the host reads the files where they are.
-        if files.is_empty() || !self.elsewhere {
-            let files = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
-            if !self.ask(said(files)) {
+        let crosses = self.elsewhere && !files.is_empty();
+        if !crosses && there.is_empty() {
+            if !self.ask(said(where_they_are(&files), Vec::new())) {
                 back("The host did not hear that. It is still in the line.".into());
             }
             return;
         }
         let host = self.place().host();
         self.sending.set(true);
-        self.say(if files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
+        if crosses {
+            self.say(if files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
+        }
         self.task(async move {
-            let sent = off_thread(move || mayfly_client::attach(&host, &files)).await;
+            let fetched = off_thread(move || {
+                let files = if crosses { mayfly_client::attach(&host, &files)? } else { where_they_are(&files) };
+                let told = |(host, work, on): &(mayfly_client::Host, WorkId, String)| {
+                    let (title, text) = mayfly_client::describe(host, work)?;
+                    Ok(Brought { title, on: on.clone(), text })
+                };
+                let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;
+                Ok::<_, String>((files, brought))
+            })
+            .await;
             session.sending.set(false);
-            match sent {
-                Some(Ok(files)) => {
-                    if !session.ask(said(files)) {
+            match fetched {
+                Some(Ok((files, brought))) => {
+                    if !session.ask(said(files, brought)) {
                         back("The host did not hear that. It is still in the line.".into());
                     }
                 }
                 Some(Err(why)) => back(why.into()),
-                None => back("The files could not be sent.".into()),
+                None => back("That could not be sent.".into()),
+            }
+        });
+    }
+
+    /// What is chosen among the agent's own options for the Work the Line speaks of: the open
+    /// Work's own, as its host has them, or with none open what the next new Work will start
+    /// with.
+    pub(crate) fn preferred(&self) -> Vec<Chosen> {
+        match self.open_work() {
+            Some(open) => open.chosen,
+            None => self.preferred.get(),
+        }
+    }
+
+    /// Chooses one of the agent's own options for that Work alone: `value` is one the agent
+    /// offers, or empty to go back to what was chosen for every Work in Settings.
+    pub(crate) fn prefer(&self, option: &str, value: &str) {
+        if let Some(work) = self.open.get_untracked() {
+            let asks = Call::Prefer { work, option: option.to_owned(), value: value.to_owned() };
+            if !self.ask(asks) {
+                self.say("The host did not hear that.");
+            }
+            return;
+        }
+        self.preferred.update(|preferred| {
+            preferred.retain(|kept| kept.id != option);
+            if !value.is_empty() {
+                preferred.push(Chosen { id: option.to_owned(), value: value.to_owned() });
             }
         });
     }

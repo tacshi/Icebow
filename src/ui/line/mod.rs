@@ -2,9 +2,11 @@
 //! top, and under it where it runs, the terminal, and send.
 
 mod along;
+mod options;
 mod picker;
 
 pub use along::{Along, Offer, along_row, attach_button, offer_list};
+pub use options::{Choosable, options_menu};
 pub use picker::{Place, ProjectPicker};
 
 use std::path::PathBuf;

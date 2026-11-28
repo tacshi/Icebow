@@ -232,7 +232,10 @@ folder. A device the host trusts can write files there, each in a folder of
 its own under a name the host makes, by the file's own name alone and 2 GB
 at most; it can name no other path of the host's in `works.send`, though it
 could always ask the agent for one in words. The host's own screen names any
-path on its machine, as the person at it could.
+path on its machine, as the person at it could. What was attached in a Work
+is then served to every device the host trusts, from the Work's own door, by
+its key: only the files attached in that Work, by the folder the host made
+for each and the file's own name.
 
 Two computers pair so
 that each one's screen is a device of the other's host: what a person says

@@ -112,6 +112,20 @@ folder. Opening it shows a preview page from `apps-builtin/file`:
 The file is never copied into Mayfly. If it is deleted or moved, the result
 says the file is gone.
 
+### Attached (built 2026-11-29)
+
+What a person attaches to what they say ([agent-adapter.md](agent-adapter.md),
+"What goes along") stays with the Work. Its summary says how many files
+there are, and `results.attached` lists them and says where the host serves
+them: the same door as the files the Work handed over, each attached file
+asked for by the folder the host keeps it in and its name. So a picture
+attached on a phone is seen on the computer, and one dropped on the computer
+is seen on the phone: the app lists the files from the Work ("Attached"),
+shows a picture where it is listed, and saves any of them as it saves a
+handed file. A folder attached where it is, on the host's own machine, is
+listed too, with where it is (`place`): the host keeps no copy of it, so it
+is named and not fetched.
+
 ### Handed over (built 2026-11-29)
 
 What is built is narrower, and made for one case: a Work on one computer
