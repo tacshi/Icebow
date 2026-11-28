@@ -1,0 +1,90 @@
+[package]
+name = "nsh-app-mayfly"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Mayfly's app: the interface on every device."
+
+[[bin]]
+name = "Mayfly"
+path = "src/main.rs"
+
+[workspace]
+members = [
+    "crates/mayfly-proto",
+    "crates/mayfly-link",
+    "crates/mayfly-client",
+    "crates/mayflyd",
+    "crates/mayfly-relay",
+]
+# Throwaway code, each spike with a manifest of its own.
+exclude = ["spikes"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dependencies]
+mayfly-client = { path = "crates/mayfly-client" }
+mayfly-link = { path = "crates/mayfly-link" }
+mayfly-proto = { path = "crates/mayfly-proto" }
+# Only a channel: what the connection's thread hears, handed to the engine's thread.
+tokio = { version = "1", default-features = false, features = ["sync"] }
+nsh-core = { version = "0.7.2" }
+nsh-base = { version = "0.7.2" }
+log = "0.4"
+qrcodegen = "1.8.0"
+
+# Only the desktop binary (src/main.rs) prints its log; phones log through nsh.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+env_logger = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.7.2", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.7.2", default-features = false, features = ["term", "svg", "websocket", "updater"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nsh-platform-ios = { version = "0.7.2", default-features = false }
+# The pairing code's scanner (src/scanner.rs): the camera, and the codes it reads. Only what
+# that takes of each framework.
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "AVAnimation",
+    "AVCaptureDevice",
+    "AVCaptureInput",
+    "AVCaptureMetadataOutput",
+    "AVCaptureOutputBase",
+    "AVCaptureSession",
+    "AVCaptureVideoPreviewLayer",
+    "AVMediaFormat",
+    "AVMetadataObject",
+    "block2",
+    "dispatch2",
+    "objc2-quartz-core",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSObject", "NSString"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "UIResponder",
+    "UIView",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nsh = { package = "nsh-platform-android", version = "0.7.2", default-features = false }
+
+[dev-dependencies]
+mayflyd = { path = "crates/mayflyd" }
+nsh-engine = { version = "0.7.2", default-features = false }
+nsh-testing = { version = "0.7.2", default-features = false }

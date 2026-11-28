@@ -1,0 +1,5 @@
+target/
+.nsh/
+build/
+out/
+.DS_Store

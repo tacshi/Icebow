@@ -1,0 +1,12 @@
+{
+  "name": "Open pull requests",
+  "id": "app.capyvibe.mayfly.surface.pulls",
+  "version": "1.0.0",
+  "build": 2,
+  "capabilities": {
+    "host": [
+      "mayfly.pullRequests",
+      "mayfly.spikeReport"
+    ]
+  }
+}

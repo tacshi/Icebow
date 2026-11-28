@@ -1,0 +1,282 @@
+//! What the daemon's tests share: a host folder of their own, a daemon in this process, and a
+//! device that keeps what it hears.
+#![allow(dead_code)]
+
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, channel},
+    time::Duration,
+};
+
+use mayfly_client::{Client, Link, Update};
+use mayfly_proto::{Call, ProjectId, WorkId, WorkSummary};
+use mayflyd::{Config, Running};
+
+pub const SOON: Duration = Duration::from_secs(5);
+
+/// What `found` finds, looked for until it is there. Panics if it never is.
+pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
+    let until = std::time::Instant::now() + SOON;
+    loop {
+        if let Some(found) = found() {
+            return found;
+        }
+        assert!(std::time::Instant::now() < until, "what was waited for never came");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What a person at a device does, the short way these tests say it. Each is one `Call`
+/// through the client's one door, and false if the host was not there to hear.
+pub trait Person {
+    fn does(&self, call: Call) -> bool;
+
+    fn send(&self, text: &str, projects: &[ProjectId], work: Option<&WorkId>, about: Option<&str>) -> bool {
+        let (text, about) = (text.to_owned(), about.map(str::to_owned));
+        self.does(Call::Send { text, projects: projects.to_vec(), work: work.cloned(), about })
+    }
+
+    fn choose(&self, work: &WorkId, request: &str, choice: &str) -> bool {
+        self.does(Call::Choose { work: work.clone(), request: request.to_owned(), choice: choice.to_owned() })
+    }
+
+    fn settle(&self, work: &WorkId) -> bool {
+        self.does(Call::Settle { work: work.clone() })
+    }
+
+    fn stop(&self, work: &WorkId) -> bool {
+        self.does(Call::Stop { work: work.clone() })
+    }
+
+    fn open_changes(&self, work: &WorkId) -> bool {
+        self.does(Call::Open { work: work.clone() })
+    }
+
+    fn add_project(&self, path: &str) -> bool {
+        self.does(Call::AddProject { path: path.to_owned() })
+    }
+
+    fn remove_project(&self, project: &ProjectId) -> bool {
+        self.does(Call::RemoveProject { project: project.clone() })
+    }
+
+    fn watch(&self, work: &WorkId) -> bool {
+        self.does(Call::Watch { work: work.clone(), cursor: None })
+    }
+}
+
+impl Person for Client {
+    fn does(&self, call: Call) -> bool {
+        self.ask(call)
+    }
+}
+
+/// A host folder of its own for one test, short enough for a socket's path.
+pub fn home(name: &str) -> PathBuf {
+    let home = std::env::temp_dir().join(format!("mf-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    home
+}
+
+/// A host with no agent: the stand-in takes every turn, `pace_ms` a step.
+pub fn host(home: &Path, pace_ms: u64) -> Running {
+    mayflyd::start(Config {
+        home: home.to_path_buf(),
+        pace: Duration::from_millis(pace_ms),
+        agent: None,
+        editors: Vec::new(),
+        link: false,
+        relays: Some(mayfly_link::Relays::Off),
+    })
+    .unwrap()
+}
+
+/// The command that starts the scripted agent, which cargo builds beside the tests.
+pub fn scripted_agent() -> Vec<String> {
+    // Somewhere above the test's own program is the folder cargo builds examples into.
+    let tests = std::env::current_exe().unwrap();
+    let agent = tests
+        .ancestors()
+        .map(|above| above.join("examples").join("scripted_agent"))
+        .find(|agent| agent.is_file())
+        .expect("the scripted agent is built with the tests");
+    vec![agent.to_string_lossy().into_owned()]
+}
+
+/// An editor for a test's host: a script that writes down what it was asked to open, a thing a
+/// line, in `opened.txt` in the host's folder. No real editor is ever started by a test.
+pub fn editor(home: &Path) -> mayflyd::Editor {
+    std::fs::create_dir_all(home).unwrap();
+    let script = home.join("editor.sh");
+    std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
+    mayflyd::Editor {
+        id: "quill".into(),
+        name: "Quill".into(),
+        command: vec!["/bin/sh".into(), script.to_string_lossy().into_owned()],
+        at_line: Some("--goto".into()),
+    }
+}
+
+/// A host whose agent is the scripted one (`examples/scripted_agent.rs`), which cargo builds
+/// beside the tests. Its one editor is the made-up one above.
+pub fn host_with_agent(home: &Path) -> Running {
+    let agent = Some(scripted_agent());
+    mayflyd::start(Config {
+        home: home.to_path_buf(),
+        pace: Duration::ZERO,
+        agent,
+        editors: vec![editor(home)],
+        link: false,
+        relays: Some(mayfly_link::Relays::Off),
+    })
+    .unwrap()
+}
+
+pub fn device(home: &Path) -> (Client, Receiver<Update>) {
+    let (heard, updates) = channel();
+    let client = Client::connect(mayfly_client::Host::Here(mayfly_link::socket(home)), move |update| {
+        let _ = heard.send(update);
+    });
+    (client, updates)
+}
+
+/// A device elsewhere, with a folder of its own, given `code` if it has one to pair with.
+pub fn elsewhere(home: &Path, name: &str, code: Option<String>) -> (Client, Receiver<Update>) {
+    let (heard, updates) = channel();
+    let host = mayfly_client::Host::Linked { home: home.to_path_buf(), code, name: name.to_owned() };
+    let client = Client::connect(host, move |update| {
+        let _ = heard.send(update);
+    });
+    (client, updates)
+}
+
+/// Waits until the device's link to its host is as `wanted`.
+pub fn link_when(updates: &Receiver<Update>, wanted: Link) {
+    until(updates, |update| match update {
+        Update::Link(link) if *link == wanted => Some(()),
+        _ => None,
+    });
+}
+
+/// The pairing code the host's own screen was given.
+pub fn invited(updates: &Receiver<Update>) -> String {
+    until(updates, |update| match update {
+        Update::Invited(code) => Some(code.clone()),
+        _ => None,
+    })
+}
+
+/// Waits for an update `wanted` picks something from.
+pub fn until<T>(updates: &Receiver<Update>, mut wanted: impl FnMut(&Update) -> Option<T>) -> T {
+    loop {
+        let update = updates.recv_timeout(SOON).expect("the device heard nothing more");
+        if let Some(found) = wanted(&update) {
+            return found;
+        }
+    }
+}
+
+pub fn works_when(updates: &Receiver<Update>, done: impl Fn(&[WorkSummary]) -> bool) -> Vec<WorkSummary> {
+    until(updates, |update| match update {
+        Update::Works(works) if done(works) => Some(works.clone()),
+        _ => None,
+    })
+}
+
+pub fn connected(updates: &Receiver<Update>) {
+    until(updates, |update| (*update == Update::Link(Link::Connected)).then_some(()));
+}
+
+/// One request to a result's page at `address` on the host's router, and all that came back.
+pub fn send(method: &str, address: &str, path: &str, headers: &[(&str, &str)]) -> String {
+    use std::io::{Read, Write};
+    let host = address.strip_prefix("http://").unwrap().split('/').next().unwrap();
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    stream.write_all(format!("{request}\r\n").as_bytes()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+/// What a reply carried, as the JSON it should be.
+pub fn json(reply: &str) -> serde_json::Value {
+    serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap_or_else(|_| panic!("not JSON: {reply}"))
+}
+
+/// What a result's page asks with, once it is entered the way a web view enters it: the key in
+/// `address` for a cookie, then the page for what only the page is told.
+pub struct Entered {
+    cookie: String,
+    token: String,
+}
+
+impl Entered {
+    pub fn asking(&self) -> [(&str, &str); 2] {
+        [("Cookie", &self.cookie), ("X-Mayfly-Token", &self.token)]
+    }
+}
+
+pub fn enter(address: &str) -> Entered {
+    let key = format!("/open/{}", address.split_once("/open/").unwrap().1);
+    let opened = send("GET", address, &key, &[]);
+    let cookie = opened.lines().find_map(|line| line.strip_prefix("Set-Cookie: ")).unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let page = send("GET", address, "/", &[("Cookie", &cookie)]);
+    let token = page.split("data-token=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    Entered { cookie, token }
+}
+
+/// A phone on another network, with a host reached through `relays`. The host is asked for a
+/// code the moment it starts, and waits for its relay so that the code names it. The phone is
+/// given what is of use from far away: the host's key, its relay and the secret, without the
+/// host's addresses on this machine and this network, which lead nowhere from there. It pairs,
+/// starts a Work and sees it done. Returns the relay as the code named it.
+pub fn a_far_phone_pairs_and_works(name: &str, relays: mayfly_link::Relays) -> String {
+    use std::time::Instant;
+
+    use mayfly_link::Ticket;
+    let (host_home, phone_home) = (home(name), home(&format!("{name}-phone")));
+    let _host = mayflyd::start(Config {
+        home: host_home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        editors: Vec::new(),
+        link: true,
+        relays: Some(relays),
+    })
+    .unwrap();
+    let (own, own_updates) = device(&host_home);
+    connected(&own_updates);
+    let started = Instant::now();
+    assert!(own.does(Call::Invite {}));
+    let code = loop {
+        assert!(started.elapsed() < Duration::from_secs(30), "the host never made a code");
+        if let Ok(Update::Invited(code)) = own_updates.recv_timeout(Duration::from_secs(1)) {
+            break Ticket::parse(&code).unwrap();
+        }
+    };
+    let relay: Vec<String> = code.reach.iter().filter(|place| place.starts_with("http")).cloned().collect();
+    assert_eq!(relay.len(), 1, "the code names no relay: {:?}", code.reach);
+    eprintln!("the first code came {:?} after the host started, with {} places", started.elapsed(), code.reach.len());
+    let far = Ticket { reach: relay.clone(), ..code };
+    let dialed = Instant::now();
+    let (phone, phone_updates) = elsewhere(&phone_home, "A phone far away", Some(far.to_text()));
+    loop {
+        assert!(dialed.elapsed() < Duration::from_secs(60), "the phone never reached the host");
+        match phone_updates.recv_timeout(Duration::from_secs(1)) {
+            Ok(Update::Link(Link::Connected)) => break,
+            Ok(Update::Refused(why)) => panic!("refused: {why}"),
+            _ => {}
+        }
+    }
+    eprintln!("the phone was connected {:?} after it dialed", dialed.elapsed());
+    assert!(phone.send("Hello from far away", &[], None, None));
+    let done = works_when(&phone_updates, |works| works.iter().any(|work| work.state == mayfly_proto::WorkState::Done));
+    assert_eq!(done[0].title, "Hello from far away");
+    drop((own, phone));
+    relay.into_iter().next().unwrap()
+}

@@ -1,0 +1,11 @@
+{
+  "name": "Runaway",
+  "id": "app.capyvibe.mayfly.surface.runaway",
+  "version": "1.0.0",
+  "build": 1,
+  "capabilities": {
+    "host": [
+      "mayfly.spikeReport"
+    ]
+  }
+}

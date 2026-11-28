@@ -1,0 +1,210 @@
+//! The Line: the one input, always present (DESIGN.md, "Structure"). A composer: what you say on
+//! top, and under it where it runs, the terminal, and send.
+
+mod picker;
+
+pub use picker::{Place, ProjectPicker};
+
+use nsh_base::{input, theme};
+use nsh_core::{keymap::When, prelude::*};
+
+use super::{
+    button::{commit_icon_button, small_icon_button},
+    icons::Icon,
+    motion,
+    text::{Type, keycap, label, quoted},
+    tokens::{self, Corner},
+};
+
+/// One line of what is typed, as tall as the type sets it.
+const LINE: f32 = 20.0;
+
+/// What the Line needs from its screen.
+pub struct Line<Predicts, Asks, Ready, Send> {
+    /// What is typed. The screen owns it.
+    pub draft: Signal<String>,
+    /// Words a Work showed that the next thing said is about, while there are any. The Line shows
+    /// them over what is typed, with a way to drop them.
+    pub quote: Signal<Option<String>>,
+    /// What Mayfly predicts will be said next, while it predicts anything. The Line shows it as
+    /// ghost text in the field: all of it while nothing is typed, the rest of it while what is
+    /// typed begins it. Tab takes it (a button on a phone); nothing sends it.
+    pub predicts: Predicts,
+    /// What the empty Line invites: to say what you want, or to say more to the Work that is open.
+    pub asks: Asks,
+    /// The field, for its screen to put the cursor in.
+    pub field: ElementRef,
+    /// Whether there is a host to hear it. While there is not, nothing is sent and what is
+    /// typed stays.
+    pub ready: Ready,
+    /// The person sent what is typed.
+    pub on_send: Send,
+    /// The person asked to talk instead. Given one, a phone's button is for talking while
+    /// nothing is typed.
+    pub on_talk: Option<Box<dyn Fn()>>,
+}
+
+impl<Predicts, Asks, Ready, Send> Line<Predicts, Asks, Ready, Send>
+where
+    Predicts: Fn() -> Option<SharedString> + Copy + 'static,
+    Asks: Fn() -> &'static str + 'static,
+    Ready: Fn() -> bool + Copy + 'static,
+    Send: Fn(String) + Copy + 'static,
+{
+    /// The Line. Under what is typed sits a row: `scope` at its start (where the request will
+    /// run) and `tools` before the send button (the terminal). With neither, the Line is one
+    /// row: what is typed, and send beside it.
+    pub fn build<S: IntoElement, T: IntoElement>(self, scope: Option<S>, tools: Option<T>) -> View {
+        let Self { draft, quote, predicts, asks, field: handle, ready, on_send, on_talk } = self;
+        let phone = tokens::compact();
+        // With one line in it the field is as tall as the controls beside and under it, so the
+        // line sits level with them.
+        let least = tokens::control();
+        let empty = move || draft.with(|text| text.trim().is_empty());
+        let send = move || {
+            let text = draft.get_untracked().trim().to_owned();
+            if !text.is_empty() && ready() {
+                draft.set(String::new());
+                on_send(text);
+            }
+        };
+        // The prediction still on offer: what is typed, and the rest of what is predicted after it.
+        let ghost = move || {
+            let whole = predicts()?;
+            let typed = draft.get();
+            let begins = whole.len() > typed.len()
+                && whole.is_char_boundary(typed.len())
+                && whole[..typed.len()].eq_ignore_ascii_case(&typed);
+            begins.then(|| {
+                (SharedString::from(typed.clone()), SharedString::from(whole[typed.len()..].to_owned()), whole)
+            })
+        };
+        let take = move || {
+            if let Some((_, _, whole)) = ghost() {
+                draft.set(whole.to_string());
+                handle.focus();
+            }
+        };
+        let size = if phone { 16.0 } else { 15.0 };
+        let field = input()
+            .value(move || draft.get())
+            .on_change(move |text: &str| draft.set(text.to_owned()))
+            .on_submit(move |_: &str| send())
+            .element_ref(&handle)
+            // While a prediction shows, it stands where the invitation would.
+            .placeholder(move || if ghost().is_some() { String::new() } else { asks().to_owned() })
+            .placeholder_color(|| color(theme().muted_foreground))
+            .caret_color(|| color(theme().ring))
+            .label("Say what you want")
+            // A long request wraps and the Line grows with it, up to a point. Return sends and
+            // the Line keeps the focus for the next one.
+            .multiline(true)
+            .submit_behavior(SubmitBehavior::Submit)
+            .min_w(px(0.0))
+            .min_h(px(least))
+            .max_h(px(least + LINE * 4.0))
+            .py(px((least - LINE) / 2.0))
+            // What you type lines up with the label of the button under it.
+            .px_3()
+            // 16pt on a phone, so the system does not zoom the field.
+            .text_size(px(size));
+        // The ghost lies under the field's first line, set as the field sets its own text: what
+        // is typed, unseen, and then the rest of the prediction where the typing would go on.
+        let behind = when(
+            move || ghost().is_some(),
+            move || {
+                let part = move |rest: bool| {
+                    text(move || {
+                        ghost().map(|(typed, rest_of, _)| if rest { rest_of } else { typed }).unwrap_or_default()
+                    })
+                    .text_size(px(size))
+                    .number_of_lines(1_u32)
+                };
+                view()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top_0()
+                    .h(px(least))
+                    .px_3()
+                    .flex_row()
+                    .items_center()
+                    .overflow_hidden()
+                    .pointer_events(PointerEvents::None)
+                    .child(part(false).flex_shrink_0().opacity(0.0))
+                    .child(part(true).text_color(|| theme().muted_foreground))
+            },
+        );
+        let field = view().relative().flex_1().min_w(px(0.0)).child(behind).child(field);
+        // How it is taken: Tab on a computer, which the keycap says; a button under a thumb.
+        let offer = when(
+            move || ghost().is_some(),
+            move || {
+                if phone {
+                    nsh_base::button()
+                        .h(px(28.0))
+                        .px_2p5()
+                        .justify_center()
+                        .rounded(|| tokens::corner(Corner::Small))
+                        .bg(|| theme().muted)
+                        .on_press(take)
+                        .child(label("Use", Type::Step))
+                        .into_element()
+                } else {
+                    // Bound only while a prediction shows: otherwise Tab moves the focus as usual.
+                    on_key_with("tab", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| take());
+                    keycap("Tab").into_element()
+                }
+            },
+        );
+        let field = view().flex_row().items_center().gap_2().child(field).child(offer);
+        // On a phone with nothing typed, the button is for talking, where talking is on offer.
+        let can_talk = on_talk.is_some();
+        let talks = move || can_talk && phone && empty();
+        let glyph = move || if talks() { Icon::Talk } else { Icon::Send };
+        let name = move || if talks() { "Talk" } else { "Send" };
+        let commit = move || match &on_talk {
+            Some(talk) if talks() => talk(),
+            _ => send(),
+        };
+        let commit =
+            commit_icon_button(glyph, name).disabled(move || !ready() || (!talks() && empty())).on_press(commit);
+        let line = view()
+            // The inset equals the difference between the Line's corner and its controls'.
+            .p_2p5()
+            .rounded(|| tokens::corner(Corner::Largest))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .focus_within(|s| {
+                s.border_color(|| theme().ring).outline(px(3.0)).outline_color(|| theme().ring.opacity(0.22))
+            });
+        let about = when(
+            move || quote.with(Option::is_some),
+            move || {
+                view()
+                    .flex_row()
+                    .items_start()
+                    .gap_1()
+                    .pl_3()
+                    .child(quoted(move || SharedString::from(quote.get().unwrap_or_default())).flex_1().min_w(px(0.0)))
+                    .child(
+                        small_icon_button(Icon::Close, || "Ask without this".into()).on_press(move || quote.set(None)),
+                    )
+            },
+        );
+        if scope.is_none() && tools.is_none() {
+            // Send stays at the foot as what is typed grows.
+            let row = view().flex_row().items_end().gap_1().child(field.flex_1().min_w(px(0.0))).child(commit);
+            return line.gap_1p5().child(about).child(row);
+        }
+        // Under what you say: where it runs at one end, the terminal and send at the other.
+        let controls =
+            view().flex_row().items_center().gap_1().child(scope).child(view().flex_1()).child(tools).child(commit);
+        line.gap_1p5().child(about).child(field).child(controls)
+    }
+}

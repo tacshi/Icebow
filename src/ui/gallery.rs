@@ -1,0 +1,443 @@
+//! The design system's own page: every control of this layer, in every variant and state, on
+//! sample data. New controls are reviewed here before a screen uses them. It is part of the
+//! layer, not a screen of the app: it is the one place that needs every control by name, so
+//! screens are shown only what a screen is built from. Nothing here reaches a host.
+
+use mayfly_proto::WorkState;
+use nsh_core::prelude::*;
+
+use super::{
+    button::{Size, Variant, button, icon_button, icon_text_button},
+    chip::{ResultKind, project_chip, project_mark, result_chip, suggestion},
+    icons::Icon,
+    layout::{for_form, notice, page, row, section, toast},
+    line::Line,
+    status::{Reach, Tone, host_mark, pill, status_glyph},
+    text::{Type, code_tile, heading, label, mono},
+    work::{WorkRow, request_card, step_list},
+};
+
+/// What a sample Work left behind.
+#[derive(Clone, PartialEq)]
+struct Left {
+    kind: ResultKind,
+    /// What kind it is, in a word, and what its button says.
+    name: &'static str,
+    says: SharedString,
+}
+
+/// A request a sample Work raised: what would run, and where.
+#[derive(Clone, PartialEq)]
+struct Asked {
+    title: SharedString,
+    command: SharedString,
+    place: SharedString,
+}
+
+#[derive(Clone, PartialEq)]
+struct SampleWork {
+    id: u32,
+    title: SharedString,
+    projects: SharedString,
+    state: WorkState,
+    says: SharedString,
+    when: SharedString,
+    steps: Vec<SharedString>,
+    asked: Option<Asked>,
+    left: Vec<Left>,
+    open: bool,
+}
+
+/// The sample Works and what is typed in the Line. `Copy`, made once by the screen.
+#[derive(Clone, Copy)]
+struct Sample {
+    works: Signal<Vec<SampleWork>>,
+    draft: Signal<String>,
+    next_id: Stored<u32>,
+}
+
+impl Sample {
+    fn new() -> Self {
+        let done = |id, title: &'static str, says: &'static str, when: &'static str, left| SampleWork {
+            id,
+            title: title.into(),
+            projects: "storefront".into(),
+            state: WorkState::Done,
+            says: says.into(),
+            when: when.into(),
+            steps: Vec::new(),
+            asked: None,
+            left,
+            open: false,
+        };
+        let works = vec![
+            SampleWork {
+                id: 4,
+                title: "Add a cache to the tax lookup".into(),
+                projects: "storefront".into(),
+                state: WorkState::Waiting,
+                says: "Waiting for you. It wants to install a package.".into(),
+                when: "Needs you".into(),
+                steps: vec![
+                    "Reading src/tax/lookup.ts".into(),
+                    "Writing a small cache with a five-minute expiry".into(),
+                ],
+                asked: Some(Asked {
+                    title: "Install a package?".into(),
+                    command: "npm install lru-cache@11.0.2".into(),
+                    place: "In storefront. Uses the network and changes package.json.".into(),
+                }),
+                left: Vec::new(),
+                open: true,
+            },
+            SampleWork {
+                id: 3,
+                title: "Rename postcode to postalCode in the API and both apps".into(),
+                projects: "storefront · storefront-web · storefront-ios".into(),
+                state: WorkState::Running,
+                says: "storefront-web: updating the API types and the address form".into(),
+                when: "Working".into(),
+                steps: vec![
+                    "Finding every use of postcode in the three projects".into(),
+                    "storefront: renaming the field and accepting the old name for one release".into(),
+                    "storefront-web: updating the API types and the address form".into(),
+                ],
+                asked: None,
+                left: Vec::new(),
+                open: true,
+            },
+            done(
+                2,
+                "Draft the release notes for 3.8",
+                "Drafted from 31 merged pull requests. Three items need your wording.",
+                "2 h ago",
+                vec![Left { kind: ResultKind::File, name: "File", says: "RELEASE-3.8.md".into() }],
+            ),
+            done(
+                1,
+                "Find the flaky test in checkout",
+                "It was a timer in cart.spec.ts. Fixed, then ran it 50 times without a failure.",
+                "Yesterday",
+                vec![Left { kind: ResultKind::Changes, name: "Changes", says: "1 file".into() }],
+            ),
+        ];
+        Self { works: signal(works), draft: signal(String::new()), next_id: stored(5) }
+    }
+
+    fn change(&self, id: u32, change: impl FnOnce(&mut SampleWork)) {
+        self.works.update(|works| {
+            if let Some(work) = works.iter_mut().find(|work| work.id == id) {
+                change(work);
+            }
+        });
+    }
+
+    fn toggle(&self, id: u32) {
+        self.change(id, |work| work.open = !work.open);
+    }
+
+    /// The person answered a Work's request.
+    fn answer(&self, id: u32, allowed: bool) {
+        self.change(id, |work| {
+            work.asked = None;
+            if allowed {
+                work.state = WorkState::Running;
+                work.when = "Working".into();
+                work.says = "Allowed once. Installing lru-cache".into();
+                work.steps.push("Installing lru-cache".into());
+            } else {
+                work.state = WorkState::Stopped;
+                work.when = "Just now".into();
+                work.says = "Stopped. You said no to installing lru-cache.".into();
+            }
+        });
+    }
+
+    fn stop(&self, id: u32) {
+        self.change(id, |work| {
+            work.asked = None;
+            work.state = WorkState::Stopped;
+            work.when = "Just now".into();
+            work.says = "Stopped by you.".into();
+        });
+    }
+
+    /// The person sent what was in the Line: a new Work starts at the top.
+    fn send(&self, text: String) {
+        let id = self.next_id.with(|next| {
+            *next += 1;
+            *next - 1
+        });
+        self.works.update(|works| {
+            works.insert(
+                0,
+                SampleWork {
+                    id,
+                    title: text.into(),
+                    projects: "storefront".into(),
+                    state: WorkState::Running,
+                    says: "Starting".into(),
+                    when: "Working".into(),
+                    steps: vec!["Starting".into()],
+                    asked: None,
+                    left: Vec::new(),
+                    open: true,
+                },
+            );
+        });
+    }
+}
+
+fn buttons() -> impl IntoElement {
+    view()
+        .gap_3()
+        .child(row([
+            button(Variant::Primary, Size::Lg, "Allow once"),
+            button(Variant::Default, Size::Lg, "Always allow npm install"),
+            button(Variant::Danger, Size::Lg, "Deny"),
+        ]))
+        .child(row([
+            button(Variant::Primary, Size::Md, "Keep"),
+            button(Variant::Default, Size::Md, "Share"),
+            button(Variant::Danger, Size::Md, "Let go"),
+            button(Variant::Default, Size::Md, "Disabled").disabled(true),
+        ]))
+        .child(row([
+            icon_text_button(Variant::Default, Size::Sm, Icon::Terminal, "Terminal"),
+            icon_text_button(Variant::Default, Size::Sm, Icon::Stop, "Stop"),
+            icon_text_button(Variant::Default, Size::Sm, Icon::Folder, "Projects"),
+        ]))
+        .child(row([
+            icon_button(Icon::Terminal, "Terminal"),
+            icon_button(Icon::Folder, "Projects"),
+            icon_button(Icon::Branch, "Repository"),
+        ]))
+}
+
+fn marks() -> impl IntoElement {
+    let named = |state: WorkState, name: &'static str| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .pr_3()
+            .child(status_glyph(move || state))
+            .child(label(name, Type::Step))
+    };
+    view()
+        .gap_3()
+        .child(row([
+            named(WorkState::Running, "Running"),
+            named(WorkState::Waiting, "Waiting"),
+            named(WorkState::Done, "Done"),
+            named(WorkState::Stopped, "Stopped"),
+        ]))
+        .child(row([pill("Running", Tone::Live), pill("Gone quiet", Tone::Attention), pill("Finished", Tone::Neutral)]))
+        .child(row([
+            host_mark("This computer", || Reach::Here, "").pr_3(),
+            host_mark("Studio Mac", || Reach::Away, "Disconnected"),
+        ]))
+}
+
+fn notices() -> impl IntoElement {
+    view()
+        .gap_3()
+        // A notice fills the middle of a screen; here it gets a box to fill.
+        .child(view().h(px(210.0)).child(notice(
+            "No host is running here",
+            "The host does the work, and keeps it going while this window is closed.",
+            code_tile("mayflyd serve"),
+        )))
+        .child(toast("That Work is not running."))
+}
+
+fn chips() -> impl IntoElement {
+    let chosen = |names: &'static [&'static str]| {
+        project_chip(move || names.iter().map(|name| SharedString::from(*name)).collect())
+    };
+    let said = |names: &'static [&'static str]| {
+        project_mark(move || names.iter().map(|name| SharedString::from(*name)).collect())
+    };
+    view()
+        .gap_3()
+        .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
+        .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
+        .child(row([
+            result_chip(ResultKind::Changes, "Changes", || "5 files".into()),
+            result_chip(ResultKind::File, "File", || "receipts-2026-10.csv".into()),
+            result_chip(ResultKind::Page { left: 0.7, kept: false }, "Page", || "Checkout latency · 42 min".into()),
+            result_chip(ResultKind::Page { left: 0.05, kept: false }, "Page", || "Tax table · 3 min".into()),
+            result_chip(ResultKind::Page { left: 1.0, kept: true }, "Page", || "Release checklist · kept".into()),
+        ]))
+        .child(suggestion("Show my open pull requests across all projects at the top."))
+        .child(mono("~/Code/storefront", Type::Meta))
+}
+
+/// What a sample Work shows wherever it is drawn.
+fn face(
+    work: ReadSignal<SampleWork>,
+) -> WorkRow<
+    impl Fn() -> WorkState + Copy + 'static,
+    impl IntoReactive<SharedString>,
+    impl IntoReactive<SharedString>,
+    impl IntoReactive<SharedString>,
+    impl IntoReactive<SharedString>,
+> {
+    WorkRow {
+        state: move || work.with(|work| work.state),
+        title: move || work.with(|work| work.title.clone()),
+        projects: move || work.with(|work| work.projects.clone()),
+        says: move || work.with(|work| work.says.clone()),
+        when: move || work.with(|work| work.when.clone()),
+    }
+}
+
+/// One sample Work as its row in a list. Pressing it shows it as the open Work below, or
+/// takes it from there.
+fn listed(sample: Sample, work: ReadSignal<SampleWork>) -> impl IntoElement {
+    let id = work.get_untracked().id;
+    face(work).listed(move || work.with(|work| work.open), move || sample.toggle(id))
+}
+
+/// One sample Work as the open one.
+fn opened(sample: Sample, work: ReadSignal<SampleWork>) -> impl IntoElement {
+    let id = work.get_untracked().id;
+    let state = move || work.with(|work| work.state);
+    let running = move || state() == WorkState::Running;
+    let live = move || matches!(state(), WorkState::Running | WorkState::Waiting);
+    let request = when(
+        move || work.with(|work| work.asked.is_some()),
+        move || {
+            let asked = move |part: fn(&Asked) -> SharedString| {
+                move || work.with(|work| work.asked.as_ref().map(part).unwrap_or_default())
+            };
+            request_card(
+                asked(|asked| asked.title.clone()),
+                asked(|asked| asked.command.clone()),
+                asked(|asked| asked.place.clone()),
+                [
+                    button(Variant::Primary, Size::Lg, "Allow once").on_press(move || sample.answer(id, true)),
+                    button(Variant::Default, Size::Lg, "Always allow").on_press(move || sample.answer(id, true)),
+                    button(Variant::Danger, Size::Lg, "Deny").on_press(move || sample.answer(id, false)),
+                ],
+                vec!["Always allow: commands that start with npm install, in storefront".into()],
+            )
+        },
+    );
+    let tools = when(live, move || {
+        row([
+            icon_text_button(Variant::Default, Size::Sm, Icon::Terminal, "Terminal"),
+            icon_text_button(Variant::Default, Size::Sm, Icon::Stop, "Stop").on_press(move || sample.stop(id)),
+        ])
+    });
+    let left = each(
+        move || work.with(|work| work.left.clone()),
+        |left: &Left| left.says.clone(),
+        |left, _| {
+            let left = stored(left.get_untracked());
+            result_chip(left.with(|left| left.kind), left.with(|left| left.name), move || {
+                left.with(|left| left.says.clone())
+            })
+        },
+    );
+    face(work).opened(
+        || false,
+        left,
+        view()
+            .gap_3()
+            .child(request)
+            .child(step_list(move || work.with(|work| work.steps.clone()), running))
+            .child(tools),
+    )
+}
+
+fn content(sample: Sample) -> impl IntoElement {
+    let said = signal(SharedString::default());
+    view()
+        .gap_8()
+        .child(
+            view()
+                .gap_1()
+                .child(heading("Mayfly"))
+                .child(label("The design system. Every control, in every variant and state.", Type::Body)),
+        )
+        .child(section("Buttons", buttons()))
+        .child(section("Marks", marks()))
+        .child(section("Chips", chips()))
+        .child(section("Notices", notices()))
+        .child(section(
+            "Works",
+            view().gap_1().child(each(sample.works, |work: &SampleWork| work.id, move |row, _| listed(sample, row))),
+        ))
+        .child(section(
+            "The open Work",
+            view().gap_6().child(each(
+                move || sample.works.get().into_iter().filter(|work| work.open).collect::<Vec<_>>(),
+                |work: &SampleWork| work.id,
+                move |row, _| opened(sample, row),
+            )),
+        ))
+        .child(section(
+            "The Line",
+            view()
+                .gap_2()
+                .child(
+                    Line {
+                        draft: sample.draft,
+                        quote: signal(None),
+                        predicts: || None,
+                        asks: || "Say what you want…",
+                        field: element_ref(),
+                        ready: || true,
+                        on_send: move |text: String| sample.send(text),
+                        on_talk: Some(Box::new(move || said.set("You asked to talk.".into()))),
+                    }
+                    .build(
+                        Some(
+                            project_chip(|| vec![SharedString::from("storefront")])
+                                .on_press(move || said.set("You asked where to work.".into())),
+                        ),
+                        Some(
+                            icon_button(Icon::Terminal, "Terminal")
+                                .on_press(move || said.set("You asked for the terminal.".into())),
+                        ),
+                    ),
+                )
+                .child(label(said, Type::Meta))
+                // With nothing to put under what is typed, the Line is one row.
+                .child(
+                    Line {
+                        draft: signal(String::new()),
+                        // What a Work showed, that the next thing said is about.
+                        quote: signal(Some("went from about 310 ms to 1.9 s at 02:14".to_owned())),
+                        predicts: || None,
+                        asks: || "Ask about this…",
+                        field: element_ref(),
+                        ready: || true,
+                        on_send: |_: String| {},
+                        on_talk: None,
+                    }
+                    .build(None::<View>, None::<View>),
+                )
+                // What Mayfly predicts will be said next, as ghost text that Tab takes.
+                .child(
+                    Line {
+                        draft: signal(String::new()),
+                        quote: signal(None),
+                        predicts: || Some("Add Thursday's times to the README".into()),
+                        asks: || "Say more…",
+                        field: element_ref(),
+                        ready: || true,
+                        on_send: |_: String| {},
+                        on_talk: None,
+                    }
+                    .build(None::<View>, None::<View>),
+                ),
+        ))
+}
+
+/// The gallery, on the same sample whatever form the window takes.
+pub fn gallery() -> impl IntoElement {
+    let sample = Sample::new();
+    for_form(move || page(content(sample)))
+}

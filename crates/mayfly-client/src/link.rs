@@ -1,0 +1,78 @@
+//! What a device hears from its connection to a host.
+
+use mayfly_proto::{Device, Opener, Project, WorkId, WorkSummary};
+
+/// Whether the host can be reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    Connected,
+    /// Nothing answers where the host should be.
+    NoHost,
+    /// This device has not paired with a host: it needs a pairing code from one.
+    Unpaired,
+    /// The host this device paired with does not answer where it was last reached.
+    Unreachable,
+    /// The connection to the host ended, or this device could not open its own end of one.
+    /// Why, in words a person can read.
+    Lost(String),
+}
+
+/// One line of a Work's timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub text: String,
+    pub by: By,
+    /// The words of the Work the person pointed at when they said this, if any.
+    pub about: Option<String>,
+}
+
+/// Whose line it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// Something the agent did.
+    Agent,
+    /// Something the person said to continue the Work.
+    Person,
+}
+
+/// What a device hears from its connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    Link(Link),
+    /// What the host calls itself: its machine's name, as it said when it was last reached.
+    Host(String),
+    /// The host's Works, newest activity first.
+    Works(Vec<WorkSummary>),
+    /// The host's projects, in the order they were added.
+    Projects(Vec<Project>),
+    /// A watched Work's steps so far.
+    Steps {
+        work: WorkId,
+        steps: Vec<Step>,
+    },
+    /// What a watched Work's agent said when its last turn ended, in full. It may be Markdown.
+    Message {
+        work: WorkId,
+        text: String,
+    },
+    /// What this device sent became this Work. It is watched from here on.
+    Started(WorkId),
+    /// Where the host serves a Work's Changes, as this device asked: an address for a web view.
+    /// With it, where else they can be opened on the host's own screen, and which of those a
+    /// person chose last.
+    Opened {
+        work: WorkId,
+        url: String,
+        openers: Vec<Opener>,
+        opener: Option<String>,
+    },
+    /// The host would not do what this device asked. Why, in words a person can read.
+    Refused(String),
+    /// The devices the host trusts, and which are connected now.
+    Devices(Vec<Device>),
+    /// A pairing code the host made, as this device asked: text to give a new device, once.
+    Invited(String),
+    /// The relays the host will be reached through from its next start, as this device chose.
+    Relays(String),
+}

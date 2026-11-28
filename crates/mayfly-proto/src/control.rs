@@ -1,0 +1,190 @@
+//! The control stream after `hello`: what a device asks, what the host answers, and what the host
+//! tells it unasked (`docs/protocol.md`).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{DeviceId, Event, Hello, ProjectId, Seq, WorkId};
+
+/// One frame on the control stream, either way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum Frame {
+    /// The first frame each way.
+    Hello(Hello),
+    /// A device asks for something.
+    Req {
+        id: u64,
+        #[serde(flatten)]
+        call: Call,
+    },
+    /// The host's answer to the `req` with the same id.
+    Res {
+        id: u64,
+        #[serde(flatten)]
+        answer: Answer,
+    },
+    /// Something changed in the Works list (the `shell` subscription).
+    Event(Event),
+    /// Something was added to a Work a device is watching.
+    Item {
+        work: WorkId,
+        seq: Seq,
+        #[serde(flatten)]
+        item: Item,
+    },
+    /// The host is ending the connection, and why, in words a person can act on.
+    Bye { reason: String },
+}
+
+/// What a device can ask for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum Call {
+    /// The Works list from now on. With the last place the device heard, the host may skip the
+    /// snapshot; with none, or one it cannot continue from, it sends everything.
+    #[serde(rename = "shell.subscribe")]
+    Subscribe { cursor: Option<Seq> },
+    /// One Work's items after `cursor`, then as they are added.
+    #[serde(rename = "works.watch")]
+    Watch { work: WorkId, cursor: Option<Seq> },
+    /// Starts a Work with what the person said, in the projects named. With `work`, it continues
+    /// that Work in the projects it already has.
+    #[serde(rename = "works.send")]
+    Send {
+        text: String,
+        #[serde(default)]
+        projects: Vec<ProjectId>,
+        #[serde(default)]
+        work: Option<WorkId>,
+        /// Words the Work showed that this is about, as the person selected them.
+        #[serde(default)]
+        about: Option<String>,
+    },
+    /// A person has looked at an ended Work and left it.
+    #[serde(rename = "works.settle")]
+    Settle { work: WorkId },
+    /// A person answers what a Work's agent asked to be allowed, with one of its choices.
+    #[serde(rename = "requests.answer")]
+    Choose { work: WorkId, request: String, choice: String },
+    /// Where the host serves a Work's Changes, for a web view to show.
+    #[serde(rename = "results.open")]
+    Open { work: WorkId },
+    /// Opens what a Work changed somewhere else on the host's own screen: `opener` is one the
+    /// host offered in its answer to `results.open`. The host remembers the choice. An editor
+    /// the host starts itself; the browser is the device's own to open, with the address it has.
+    #[serde(rename = "results.openIn")]
+    OpenIn { work: WorkId, opener: String },
+    /// Stops a running Work.
+    #[serde(rename = "works.stop")]
+    Stop { work: WorkId },
+    /// Adds a folder that already exists on the host as a project. Nothing in it is touched.
+    #[serde(rename = "projects.add")]
+    AddProject { path: String },
+    /// Forgets a project. Its folder is left as it is.
+    #[serde(rename = "projects.remove")]
+    RemoveProject { project: ProjectId },
+    /// Makes a pairing code: what a new device is given, once, to be trusted by this host. It
+    /// works once and for five minutes. Only the host's own screen may ask.
+    #[serde(rename = "devices.invite")]
+    Invite {},
+    /// The devices this host trusts, and which are connected now.
+    #[serde(rename = "devices.list")]
+    Devices {},
+    /// Chooses the relays the host is reached through across networks: `public`, `off`, or a
+    /// relay's address. Used when the host next starts. Only the host's own screen may ask.
+    #[serde(rename = "host.relays")]
+    SetRelays { relays: String },
+    /// Stops trusting a device: it is disconnected and must pair again to come back. Only the
+    /// host's own screen may ask.
+    #[serde(rename = "devices.remove")]
+    RemoveDevice { device: DeviceId },
+    /// Gives a device the name its owner knows it by, in place of the one it said for itself
+    /// when it paired: a phone can say only what kind of phone it is. An empty name gives the
+    /// device's own back. Only the host's own screen may ask.
+    #[serde(rename = "devices.name")]
+    NameDevice { device: DeviceId, name: String },
+}
+
+/// How a request went.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Ok(Value),
+    /// Why not, in words a person can read.
+    Error(String),
+}
+
+/// One entry in a Work's timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "item", rename_all = "snake_case")]
+pub enum Item {
+    /// One thing the agent did, in a sentence.
+    Step { text: String },
+    /// What the person said to continue the Work, and the words of the Work it was about, if
+    /// they pointed at any.
+    Said {
+        text: String,
+        #[serde(default)]
+        about: Option<String>,
+    },
+    /// What the agent said when its turn ended, in full. It may be Markdown.
+    Message { text: String },
+    /// A kind of item this build does not know. It is skipped.
+    #[serde(other)]
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn wire(frame: &Frame) -> Value {
+        serde_json::to_value(frame).unwrap()
+    }
+
+    #[test]
+    fn a_request_reads_as_the_protocol_document_shows_it() {
+        let call =
+            Call::Send { text: "Fix the test".into(), projects: vec![ProjectId("p2".into())], work: None, about: None };
+        let frame = Frame::Req { id: 7, call };
+        let params = json!({ "text": "Fix the test", "projects": ["p2"], "work": null, "about": null });
+        let json = json!({ "frame": "req", "id": 7, "method": "works.send", "params": params });
+        assert_eq!(wire(&frame), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+
+    #[test]
+    fn an_answer_is_ok_or_an_error() {
+        let ok = Frame::Res { id: 7, answer: Answer::Ok(json!({ "work": "w1" })) };
+        assert_eq!(wire(&ok), json!({ "frame": "res", "id": 7, "ok": { "work": "w1" } }));
+        let error: Frame = serde_json::from_value(json!({ "frame": "res", "id": 8, "error": "no such Work" })).unwrap();
+        assert_eq!(error, Frame::Res { id: 8, answer: Answer::Error("no such Work".into()) });
+    }
+
+    #[test]
+    fn events_and_items_carry_their_place() {
+        let gone = Frame::Event(Event::Gone { seq: Seq(4), id: WorkId("w1".into()) });
+        assert_eq!(wire(&gone), json!({ "frame": "event", "kind": "gone", "seq": 4, "id": "w1" }));
+        let step = Frame::Item { work: WorkId("w1".into()), seq: Seq(2), item: Item::Step { text: "Reading".into() } };
+        let json = json!({ "frame": "item", "work": "w1", "seq": 2, "item": "step", "text": "Reading" });
+        assert_eq!(wire(&step), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), step);
+    }
+
+    #[test]
+    fn an_item_of_a_kind_added_later_is_skipped_not_refused() {
+        let later = json!({ "frame": "item", "work": "w1", "seq": 3, "item": "terminal_mark", "at": 12 });
+        let Frame::Item { item, .. } = serde_json::from_value::<Frame>(later).unwrap() else { panic!("an item") };
+        assert_eq!(item, Item::Unknown);
+    }
+
+    #[test]
+    fn a_hello_is_a_frame_like_any_other() {
+        let hello = Frame::Hello(Hello::ours("0.1.0"));
+        assert_eq!(wire(&hello)["frame"], "hello");
+        assert_eq!(serde_json::from_value::<Frame>(wire(&hello)).unwrap(), hello);
+    }
+}

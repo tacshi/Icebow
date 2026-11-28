@@ -1,0 +1,22 @@
+{
+  "name": "Mayfly",
+  "id": "app.capyvibe.mayfly",
+  "version": "0.1.0",
+  "build": 1,
+  "appearance": "system",
+  "theme": "theme.json",
+  "rust": ".",
+  "root": "App",
+  "schemes": [
+    "mayfly1"
+  ],
+  "ios": {
+    "infoPlist": {
+      "NSAppTransportSecurity": {
+        "NSAllowsLocalNetworking": true
+      },
+      "NSLocalNetworkUsageDescription": "Mayfly reaches the host you paired with on your network.",
+      "NSCameraUsageDescription": "Mayfly reads the pairing code your host shows."
+    }
+  }
+}

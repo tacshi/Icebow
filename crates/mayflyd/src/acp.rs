@@ -1,0 +1,426 @@
+//! An agent reached over ACP, the Agent Client Protocol: a program of someone else's, started as
+//! a child and spoken to in JSON-RPC over its standard input and output
+//! (`docs/agent-adapter.md`, "ACP"). One session, kept for the Work's turns.
+//!
+//! The messages are written by hand, as in spikes S2 and S6: Mayfly uses a small part of the
+//! protocol, and reading it as plain JSON lets an agent add fields this build does not know.
+
+use std::{collections::VecDeque, process::Stdio, time::Duration};
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::mpsc::UnboundedReceiver,
+};
+
+use crate::{
+    agent::{Ask, Did, Start},
+    shape,
+};
+
+/// How long an agent may take to say hello, and to open a session.
+const HELLO: Duration = Duration::from_secs(60);
+const OPEN: Duration = Duration::from_secs(120);
+/// How long an agent is kept with nothing asked of it. After that its process goes, and the
+/// session is picked up again if the Work continues.
+const IDLE: Duration = Duration::from_secs(15 * 60);
+
+/// Added to the agent's system prompt, the same for every agent.
+const TOLD: &str = "You are working for a person through Mayfly. Mayfly shows them one sentence about each piece \
+of work, and its steps; it shows no transcript. Open the last message of each turn with what happened, in two \
+plain sentences a person would say, before any detail.";
+
+/// The agent's process and the two ends of its pipe.
+struct Wire {
+    _child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    next_id: u64,
+    /// Every line either way, when `MAYFLY_WIRE_LOG` names a file: how a real session is
+    /// recorded, to see what an agent sends and to play it back in a test.
+    log: Option<std::fs::File>,
+}
+
+/// A message from the agent, sorted.
+enum Heard {
+    /// The answer to a request of ours.
+    Answer { id: u64, result: Result<Value, String> },
+    /// Something it tells us and expects no answer to.
+    Told { method: String, params: Value },
+    /// Something it asks of us.
+    Asked { id: Value, method: String, params: Value },
+}
+
+impl Wire {
+    fn start(command: &[String], start: &Start) -> Result<Self> {
+        let (program, arguments) = command.split_first().context("no agent command was given")?;
+        let mut child = Command::new(program);
+        child.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        if let Some(folder) = start.folders.first() {
+            child.current_dir(folder);
+        }
+        let mut child = child.spawn().with_context(|| format!("`{program}` could not be started"))?;
+        let stdin = child.stdin.take().context("the agent has no input")?;
+        let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
+        let log = std::env::var_os("MAYFLY_WIRE_LOG")
+            .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
+        Ok(Self { _child: child, stdin, lines, next_id: 1, log })
+    }
+
+    fn note(&mut self, way: &str, line: &str) {
+        if let Some(log) = &mut self.log {
+            let _ = std::io::Write::write_all(log, format!("{way} {line}\n").as_bytes());
+        }
+    }
+
+    async fn send(&mut self, message: Value) -> Result<()> {
+        let line = message.to_string();
+        self.note("->", &line);
+        self.stdin.write_all(format!("{line}\n").as_bytes()).await.context("the agent stopped listening")
+    }
+
+    /// Sends a request. Its answer arrives later, by this id.
+    async fn request(&mut self, method: &str, params: Value) -> Result<u64> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
+        Ok(id)
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params })).await
+    }
+
+    /// The agent's next message. A line that is not one is skipped.
+    async fn hear(&mut self) -> Result<Heard> {
+        loop {
+            let Some(line) = self.lines.next_line().await? else { bail!("The agent stopped unexpectedly.") };
+            self.note("<-", &line);
+            let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+            let Some(method) = message["method"].as_str() else {
+                let Some(id) = message["id"].as_u64() else { continue };
+                let result = match message.get("error") {
+                    Some(error) => Err(error["message"].as_str().unwrap_or("it gave no reason").to_owned()),
+                    None => Ok(message["result"].clone()),
+                };
+                return Ok(Heard::Answer { id, result });
+            };
+            let (method, params) = (method.to_owned(), message["params"].clone());
+            return Ok(match message.get("id") {
+                Some(id) if !id.is_null() => Heard::Asked { id: id.clone(), method, params },
+                _ => Heard::Told { method, params },
+            });
+        }
+    }
+
+    /// Tells the agent that Mayfly does not do what it asked for.
+    async fn refuse(&mut self, id: Value, method: &str) -> Result<()> {
+        let error = json!({ "code": -32601, "message": format!("Mayfly does not offer {method}") });
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error })).await
+    }
+
+    /// A request made while nothing else is going on, and its answer.
+    async fn call(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value> {
+        let asked = self.request(method, params).await?;
+        let answer = async {
+            loop {
+                match self.hear().await? {
+                    Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::msg),
+                    Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
+                    Heard::Answer { .. } | Heard::Told { .. } => {}
+                }
+            }
+        };
+        tokio::time::timeout(limit, answer)
+            .await
+            .with_context(|| format!("The agent took too long to answer {method}."))?
+    }
+}
+
+/// Starts the agent and opens its session: the Work's earlier one where it can, a new one where
+/// it cannot. Returns the session's id and, when the agent is starting over, a step that says so.
+async fn open(command: &[String], start: &Start) -> Result<(Wire, String, Option<String>)> {
+    let mut wire = Wire::start(command, start)?;
+    let hello = json!({
+        "protocolVersion": 1,
+        // Mayfly reads and writes no files for the agent, and offers it no terminal yet. It does
+        // take the agent's prediction of what the person will say next, to offer in the Line,
+        // and its word that it is summing up a long session, to say so in the Work.
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "session": { "promptSuggestions": {}, "compaction": {} }
+        },
+        "clientInfo": { "name": "mayfly", "title": "Mayfly", "version": env!("CARGO_PKG_VERSION") }
+    });
+    let agent = wire.call("initialize", hello, HELLO).await?;
+    let can = &agent["agentCapabilities"]["sessionCapabilities"];
+    let (first, more) = start.folders.split_first().context("a Work has a folder to work in")?;
+    let mut place = json!({ "cwd": first, "mcpServers": [] });
+    if !more.is_empty() && !can["additionalDirectories"].is_null() {
+        place["additionalDirectories"] = json!(more);
+    }
+    let mut over = None;
+    if let Some(session) = &start.session {
+        let method = if can["resume"].is_null() { "session/load" } else { "session/resume" };
+        let mut again = place.clone();
+        again["sessionId"] = json!(session);
+        if wire.call(method, again, OPEN).await.is_ok() {
+            return Ok((wire, session.clone(), None));
+        }
+        over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
+    }
+    place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": TOLD }] });
+    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open a session")?;
+    let id = session["sessionId"].as_str().context("The agent opened a session and gave it no id.")?.to_owned();
+    // How much the agent asks is the agent's own mode, by its own name. Until a project has that
+    // setting, `MAYFLY_MODE` names one for the host. An agent that does not know it keeps its own.
+    if let Ok(mode) = std::env::var("MAYFLY_MODE") {
+        let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
+    }
+    Ok((wire, id, over))
+}
+
+/// Tells the agent no to something it asks to be allowed, with its own "no" where it offers one:
+/// for what it asks while it already waits on the person, or while Mayfly asks it something.
+async fn decline(wire: &mut Wire, id: Value, params: &Value) -> Result<()> {
+    let no =
+        params["options"].as_array().and_then(|options| options.iter().find(|option| option["kind"] == "reject_once"));
+    let outcome = match no {
+        Some(option) => json!({ "outcome": "selected", "optionId": option["optionId"] }),
+        None => json!({ "outcome": "cancelled" }),
+    };
+    wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await
+}
+
+/// What the person said, and the turn it belongs to.
+struct Said {
+    turn: u64,
+    text: String,
+}
+
+/// Runs the turn `said` to its end. Asks that arrive meanwhile are acted on (a stop) or kept in
+/// `waiting` (the next thing said). True if it ran to its end, false if it was stopped.
+async fn turn(
+    wire: &mut Wire,
+    session: &str,
+    said: &Said,
+    asks: &mut UnboundedReceiver<Ask>,
+    waiting: &mut VecDeque<Said>,
+    did: &impl Fn(u64, Did),
+) -> Result<bool> {
+    let prompt = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": said.text }] });
+    let asked = wire.request("session/prompt", prompt).await?;
+    let mut seen = shape::Turn::default();
+    let mut open = true;
+    // What the agent waits to be allowed: the request's id, and the id its answer goes back by.
+    let mut pending: Option<(String, Value)> = None;
+    let mut asked_for = 0;
+    loop {
+        tokio::select! {
+            heard = wire.hear() => match heard? {
+                Heard::Told { method, params } if method == "session/update" => {
+                    if let Some(step) = seen.hear(&params["update"]) {
+                        did(said.turn, Did::Step(step));
+                    }
+                }
+                // It asks to be allowed something: the person is asked, and it waits. One at a
+                // time; a second while the first waits is told no.
+                Heard::Asked { id, method, params } if method == "session/request_permission" => {
+                    if pending.is_some() {
+                        decline(wire, id, &params).await?;
+                    } else {
+                        asked_for += 1;
+                        let request = shape::request(&params, asked_for);
+                        pending = Some((request.id.clone(), id));
+                        did(said.turn, Did::Asked(request));
+                    }
+                }
+                Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
+                Heard::Answer { id, result } if id == asked => {
+                    let ended = result.map_err(|why| anyhow::anyhow!("The agent could not go on: {why}"))?;
+                    let stopped = ended["stopReason"] == "cancelled";
+                    did(said.turn, if stopped { Did::Stopped } else { Did::Finished(seen.message().to_owned()) });
+                    return Ok(!stopped);
+                }
+                Heard::Answer { .. } | Heard::Told { .. } => {}
+            },
+            ask = asks.recv(), if open => match ask {
+                Some(Ask::Stop) => {
+                    // What it waits to be allowed is called off with the turn.
+                    if let Some((_, id)) = pending.take() {
+                        wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } })).await?;
+                    }
+                    wire.notify("session/cancel", json!({ "sessionId": session })).await?;
+                }
+                Some(Ask::Answer { request, choice }) => {
+                    if let Some((_, id)) = pending.take_if(|(waiting, _)| *waiting == request) {
+                        let outcome = json!({ "outcome": "selected", "optionId": choice });
+                        wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await?;
+                    }
+                }
+                Some(Ask::Turn { turn, text }) => waiting.push_back(Said { turn, text }),
+                // Nobody will ask again. The turn still runs to its end.
+                None => open = false,
+            },
+        }
+    }
+}
+
+/// How long an agent has to predict what comes next by itself, before Mayfly asks it to.
+const OWN: Duration = Duration::from_secs(2);
+/// The longest a prediction may be. More than that is not a request someone would send.
+const GUESS: usize = 160;
+
+/// Asked of an agent that predicted nothing by itself. Nothing of this exchange is shown in the
+/// Work: only the answer is kept, as an offer in the Line.
+const PREDICT: &str = "This question is from Mayfly, not from the person. In one line of at most twelve words, \
+write the request this person is most likely to send you next, in their own words, as they would type it. Write \
+only that line. Use no tools.";
+
+/// Whether Mayfly asks an agent that does not predict by itself. `MAYFLY_PREDICT=off` says no: it
+/// costs one more request a turn, and the question stays in the agent's session.
+fn asks_for_predictions() -> bool {
+    std::env::var("MAYFLY_PREDICT").map_or(true, |say| say != "off")
+}
+
+/// What the person is likely to say next, after a turn that ran to its end: the agent's own
+/// prediction if it sends one soon, or else its answer to being asked. `None` when it takes its
+/// prediction back, says nothing usable, or the person says something first.
+async fn predict(
+    wire: &mut Wire,
+    session: &str,
+    asks: &mut UnboundedReceiver<Ask>,
+    waiting: &mut VecDeque<Said>,
+) -> Result<Option<String>> {
+    let own = tokio::time::sleep(OWN);
+    tokio::pin!(own);
+    // The hidden question, once it has been asked, and what the agent has said to it.
+    let mut asked = None;
+    let mut seen = shape::Turn::default();
+    loop {
+        tokio::select! {
+            heard = wire.hear() => match heard? {
+                Heard::Told { method, params } if method == "session/update" => match asked {
+                    // Before the question, a prediction of its own settles it.
+                    None => {
+                        if let Some(own) = shape::predicted(&params["update"]) {
+                            return Ok(own);
+                        }
+                    }
+                    Some(_) => drop(seen.hear(&params["update"])),
+                },
+                // It was told to use no tools. If it asks for one anyway, the answer is no.
+                Heard::Asked { id, method, params } if method == "session/request_permission" => {
+                    decline(wire, id, &params).await?;
+                }
+                Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
+                Heard::Answer { id, result } if Some(id) == asked => {
+                    let ended = result.map_err(anyhow::Error::msg)?;
+                    let guess = seen.message().lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+                    let guess = guess.trim_matches(['"', '\'', '`', '*', '\u{201c}', '\u{201d}']).trim();
+                    let usable = ended["stopReason"] != "cancelled" && !guess.is_empty() && guess.chars().count() <= GUESS;
+                    return Ok(usable.then(|| guess.to_owned()));
+                }
+                Heard::Answer { .. } | Heard::Told { .. } => {}
+            },
+            () = &mut own, if asked.is_none() => {
+                if !asks_for_predictions() {
+                    return Ok(None);
+                }
+                let prompt = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": PREDICT }] });
+                asked = Some(wire.request("session/prompt", prompt).await?);
+            }
+            ask = asks.recv() => match ask {
+                // The person said something: that comes first. A question already asked is
+                // called off, and its answer, when it comes, is not used.
+                Some(Ask::Turn { turn, text }) => {
+                    waiting.push_back(Said { turn, text });
+                    if asked.is_none() {
+                        return Ok(None);
+                    }
+                    wire.notify("session/cancel", json!({ "sessionId": session })).await?;
+                }
+                Some(Ask::Stop | Ask::Answer { .. }) => {}
+                None => return Ok(None),
+            },
+        }
+    }
+}
+
+/// What an agent says while nothing is asked of it: its prediction of what comes next arrives
+/// after the turn it follows. Pends for as long as there is no agent to hear.
+async fn afterthought(session: &mut Option<(Wire, String)>) -> Result<Option<Did>> {
+    let Some((wire, _)) = session else { return std::future::pending().await };
+    Ok(match wire.hear().await? {
+        Heard::Told { method, params } if method == "session/update" => {
+            shape::predicted(&params["update"]).map(Did::Next)
+        }
+        Heard::Asked { id, method, .. } => {
+            wire.refuse(id, &method).await?;
+            None
+        }
+        Heard::Told { .. } | Heard::Answer { .. } => None,
+    })
+}
+
+/// One Work's agent: opens a session at the first thing said and takes turns until it has been
+/// idle for a while, or cannot go on.
+pub(crate) async fn work(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
+    let mut waiting = VecDeque::new();
+    let mut session = None;
+    let mut last = 0;
+    loop {
+        let said = match waiting.pop_front() {
+            Some(said) => said,
+            None => loop {
+                tokio::select! {
+                    ask = tokio::time::timeout(IDLE, asks.recv()) => match ask {
+                        Ok(Some(Ask::Turn { turn, text })) => break Said { turn, text },
+                        Ok(Some(Ask::Stop | Ask::Answer { .. })) => {}
+                        Ok(None) | Err(_) => return,
+                    },
+                    heard = afterthought(&mut session) => match heard {
+                        Ok(Some(about)) => did(last, about),
+                        Ok(None) => {}
+                        // The agent went while nothing was asked of it. The next thing said
+                        // starts it again, and it picks its session up.
+                        Err(_) => session = None,
+                    },
+                }
+            },
+        };
+        last = said.turn;
+        let went = async {
+            if session.is_none() {
+                let (wire, id, over) = open(&command, &start).await?;
+                did(said.turn, Did::Session(id.clone()));
+                if let Some(over) = over {
+                    did(said.turn, Did::Step(over));
+                }
+                session = Some((wire, id));
+            }
+            let (wire, id) = session.as_mut().context("a session was just opened")?;
+            turn(wire, id, &said, &mut asks, &mut waiting, &did).await
+        };
+        let finished = match went.await {
+            Ok(finished) => finished,
+            Err(why) => {
+                did(said.turn, Did::Failed(format!("{why:#}")));
+                return;
+            }
+        };
+        // A turn that ran to its end, with nothing said since, is followed by a prediction.
+        if let Some((wire, id)) = session.as_mut().filter(|_| finished && waiting.is_empty()) {
+            match predict(wire, id, &mut asks, &mut waiting).await {
+                Ok(Some(next)) => did(said.turn, Did::Next(Some(next))),
+                Ok(None) => {}
+                // The Work is done whatever became of the prediction. The agent is started
+                // again, and picks its session up, when the Work goes on.
+                Err(_) => session = None,
+            }
+        }
+    }
+}

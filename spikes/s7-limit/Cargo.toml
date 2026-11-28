@@ -1,0 +1,19 @@
+[package]
+name = "limit-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Spike S7. `matrix` runs real commands under a write limit and reports what the limit stopped;
+# `mayfly-mcp` is the shell tool with the limit on, to see what an agent does when it is stopped.
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+
+[[bin]]
+name = "matrix"
+path = "src/matrix.rs"
+
+[[bin]]
+name = "mayfly-mcp"
+path = "src/mayfly_mcp.rs"

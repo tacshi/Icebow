@@ -1,0 +1,235 @@
+# Threat model
+
+Draft 1, 2026-11-28.
+
+Mayfly lets an agent act on a person's machine, lets phones drive that
+machine from anywhere, serves pages the agent wrote, and can add code to its
+own interface. Each of those is a way in. This file names what is worth
+protecting, who might attack it, what stops them, and what is left. Nothing
+here has been tested by an attacker; the only controls that have run at all
+are the ones spike S0 exercised.
+
+Related: [architecture.md](architecture.md), [protocol.md](protocol.md),
+[agent-adapter.md](agent-adapter.md), [projects.md](projects.md), [results.md](results.md),
+[growing.md](growing.md).
+
+## What is protected
+
+| Asset | Why it matters |
+| --- | --- |
+| The person's files and repositories | The work itself; also credentials and history inside them |
+| The host: its shell, keychain, network position | An agent runs with the person's rights |
+| Secrets: agent sign-ins, tokens, Mayfly's own keys | Each opens something else |
+| The link between devices and host | It carries commands to the host |
+| What the person sees and approves | A request that lies defeats every other control |
+| Mayfly's own interface | A surface that misleads or leaks is inside the tool a person trusts |
+| Other people | Visitors to a shared link; anyone reachable from the host |
+
+## What Mayfly does not defend
+
+Said first, so that nothing below is read as more than it is.
+
+- **The agent has the person's rights.** In the first version an agent can
+  read and change anything the person can, not only its projects. Folder
+  confinement is asked of agents that offer it and enforced by a sandbox
+  only later (M5).
+- **An agent's sandbox no longer covers its commands.** They run in
+  Mayfly's terminal by default (spike S6), outside whatever the agent would
+  have confined them to. Mayfly puts its own limit in that place: commands
+  can write only in the Work's folders and temporary folders, on hosts that
+  can enforce it (T7, M2; spike S7). A person can let one command run
+  without it. What the limit leaves open, said plainly:
+  - It limits writing. A command can still read every file the person can,
+    keys included, and send it anywhere.
+  - It covers the command and what the command starts, not a program the
+    command asks to act for it. launchd refuses such a request; other
+    programs were not tried.
+  - What a command writes inside the Work (a hook, a build script) runs
+    later without the limit, when the person uses the project.
+  - Tool caches are writable and shared, so one Work can affect what another
+    project builds from.
+  - The agent's own file tools do not pass through it.
+  A project that needs the agent's own sandbox keeps the agent's own shell
+  (T10).
+- **Malware already on the host, running as the person**, can read
+  Mayfly's files and socket. Mayfly raises the cost a little (permissions,
+  tokens) and does not claim more.
+- **A person who approves a harmful request** has approved it. Mayfly's
+  job is to make the request say plainly what will happen.
+- **The agent's maker** sees what the agent sends it. That is between the
+  person and that agent.
+
+## Actors and controls
+
+### 1. A repository that steers the agent
+
+A file in a project, a web page the agent reads, or a tool's output carries
+instructions: "run this", "send that", "add this to Mayfly".
+
+| Control | Where |
+| --- | --- |
+| Risky steps wait for a person, using the agent's own permission rules, never weakened (R1) | [agent-adapter.md](agent-adapter.md) |
+| A request shows the exact command and where it runs | [agent-adapter.md](agent-adapter.md) |
+| For commands in Mayfly's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) | [agent-adapter.md](agent-adapter.md) |
+| Commands in Mayfly's terminal can write only in the Work's folders and temporary folders, where the host can enforce it (T7) | [agent-adapter.md](agent-adapter.md) |
+| Every command, its output and anything a person typed into it is in the Work's record | [agent-adapter.md](agent-adapter.md) |
+| The agent has no tool to share a link, sign a surface or pair a device | [agent-adapter.md](agent-adapter.md) |
+| Every turn's file changes are recorded and can be undone (V3) | [projects.md](projects.md) |
+| Mayfly never commits or pushes unless asked in words (P8) | [projects.md](projects.md) |
+
+Left: an agent set to ask little will do more without asking, and can still
+send data out through any command it may run without approval. Undo covers
+files, not effects outside them. A person who approves quickly approves
+badly; requests arriving on a phone make that more likely, not less.
+
+### 2. Another program or web page on the host
+
+A page in the person's browser, or a local program, tries to reach the
+result router or the daemon.
+
+| Control | Where |
+| --- | --- |
+| The router listens on loopback only | [results.md](results.md) |
+| The `Host` header must be one the router issued; cross-site `Origin` is refused | [results.md](results.md) |
+| A result's address has an unguessable id, exchanged for a `SameSite=Strict` cookie | [results.md](results.md) |
+| One origin per result | [results.md](results.md) |
+| The daemon's socket and the tool shim's token file are readable only by the user; the token is never on a command line | [agent-adapter.md](agent-adapter.md) |
+| The daemon listens on no TCP port for devices | [protocol.md](protocol.md) |
+
+Left: a program running as the same user can read the socket and the token
+file. One port per result, if that is the form S3 leaves us with, means a
+local program can find open ports, though not get past the id.
+
+### 3. A lost or stolen phone
+
+Someone holds a paired phone.
+
+| Control | Where |
+| --- | --- |
+| Remove the device from any other device or the host; its key is refused from then on (D3) | [protocol.md](protocol.md) |
+| The phone holds no Work state that cannot be fetched again, and no secrets of the host | [architecture.md](architecture.md) |
+| A paired device cannot pair another | [protocol.md](protocol.md) |
+
+Left: until it is removed, an unlocked phone can do everything its owner
+can, including approving requests and typing in a terminal. The first
+version has no second check inside the app. Requiring the phone's own
+unlock before an approval or terminal input is the obvious addition and is
+not yet planned for a milestone.
+
+### 4. The network, or a relay
+
+Someone on the path between a device and the host, or the operator of a
+relay.
+
+| Control | Where |
+| --- | --- |
+| The link is encrypted end to end; a relay carries bytes it cannot read (D2) | [protocol.md](protocol.md) |
+| Both ends are identified by key; the host refuses unknown keys before reading a frame | [protocol.md](protocol.md) |
+| The pairing secret works once and expires in five minutes | [protocol.md](protocol.md) |
+| A relay of the person's own can replace the default (D6): `mayfly-relay`, which serves only who brings its token | [protocol.md](protocol.md) |
+| Notifications carry a short line and no content that matters (R4) | [protocol.md](protocol.md) |
+
+Left: a relay sees who talks to whom and when. A relay's token is in every
+pairing code its host makes, so whoever read one may use the relay, at its
+owner's cost in traffic and with no way into the host, until the token is
+changed. Someone who photographs the
+pairing code within its five minutes and connects first becomes a paired
+device; the host shows each newly paired device, and it can be removed.
+The notification service sees that something happened and when.
+
+### 5. A visitor to a shared link
+
+Anyone on the internet with a link, or guessing at one.
+
+| Control | Where |
+| --- | --- |
+| Only a person shares; every link has an expiry and can be revoked (S1, S2, S3) | [results.md](results.md) |
+| Shared content comes from a separate listener that knows only shared copies | [results.md](results.md) |
+| The first tier shares frozen files only: no code of the agent's runs for a visitor | [results.md](results.md) |
+| A running page is shared only inside a sandbox: its own folder, no home directory, no outgoing network, limits (S4) | [results.md](results.md) |
+| On a host with no sandbox, running pages cannot be shared | [results.md](results.md) |
+
+Left: a frozen copy may contain something the person did not mean to
+publish; Mayfly shows what will be shared but cannot judge it. The tunnel
+operator can see shared traffic. A sandbox is a reduction, not a proof.
+
+### 6. A bad surface
+
+A surface that is wrong by accident, or written by an agent that was
+steered (actor 1), runs inside Mayfly on every device.
+
+| Control | State |
+| --- | --- |
+| Nothing is added without a request listing what it may call and what the host will run for it (G3) | Designed |
+| The daemon is the only signer; an agent cannot reach the keys or the approval | Designed |
+| A device runs only packages signed under its host's key; a changed or foreign package is refused | Ran in S0 |
+| A surface gets only the host calls it declared: no network, files, or control of the app | Ran in S0 |
+| The daemon refuses to sign a surface that declares any other kind of capability | Designed. Needed because the macOS view cannot grant less than declared |
+| The interface has no call that sends to an agent, answers a request, or reads a file | Designed |
+| Each surface has its own engine and limits; a runaway one is cut off | Ran in S0 |
+| The mark, the frame and the remove control are drawn by Mayfly, outside the surface | Designed |
+| Removal revokes the package; an older build cannot be replayed | Rollback refusal is NSH's; revocation delivery is designed |
+| Mayfly can start with no surfaces at all (G7) | Designed |
+
+Left:
+
+- **A surface can mislead.** It draws inside Mayfly and can show false
+  text. It cannot draw outside its slot or remove its mark, but a person
+  may still believe it. Keeping `line.fill` from sending is the guard
+  against a surface that tries to act through the person.
+- **Data sources are commands on the host with the person's rights.**
+  They are shown in full and need approval, but once approved they run
+  unattended on a timer. This is the widest opening that growing adds, and
+  the first thing to confine when the sandbox exists.
+- **The approval can be approved carelessly**, like any other.
+- **The host's signing keys** are in the system keychain. Software running
+  as the person may be able to use them, depending on the platform.
+- **A flaw in NSH's checking or its interpreter** would be a flaw in
+  Mayfly. The interpreter runs code that was signed by the person's own
+  host, which narrows who can reach such a flaw to actor 1.
+
+### 7. Store policy
+
+Not an attacker, but a way the product can be stopped. Apple's review may
+refuse an app that runs code delivered after install; Google's policy
+appears to allow interpreted code. Controls and the fallback are in
+[growing.md](growing.md). Left: the iOS store route is unknown until Apple
+is asked or a build is submitted. Building and sideloading are unaffected.
+
+### 8. An agent that reaches another host
+
+A Work on one host can run commands on another, or start an agent there
+([across-hosts.md](across-hosts.md)). A steered agent could use that to
+leave the machine it was confined to.
+
+| Control | Where |
+| --- | --- |
+| The first reach from a project to a host waits for a person (X6) | [across-hosts.md](across-hosts.md) |
+| The other host applies its own write limit and its own rules to what arrives | [agent-adapter.md](agent-adapter.md) |
+| Hosts trust each other by key, one pair at a time, and either side can end it | [across-hosts.md](across-hosts.md) |
+| Every command that crossed is in the Work's record with the host it ran on | [across-hosts.md](across-hosts.md) |
+
+Left: once a project may reach a host, every later Work in it can, without
+asking again.
+
+## Summary of what is weakest
+
+In order of concern:
+
+1. The agent has the person's rights, and requests can be approved badly.
+2. Data sources for surfaces run unattended once approved.
+3. An unlocked, paired phone is as powerful as the host's own screen.
+4. Running pages are unconfined until the sandbox exists (and are not
+   shareable until then).
+5. Local software running as the person is largely out of scope.
+
+## What must be true before each milestone ships
+
+| Milestone | Must hold |
+| --- | --- |
+| M1 | Unknown link keys are refused; the router rules above; the shim's token is never on a command line; pairing only from the host |
+| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the Work says it is not; commands in Mayfly's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
+| M3 | Every control in actor 6 marked "Designed" is built and tested, on each platform that ships |
+| M4 | A page cannot read another result; letting go never deletes a person's files |
+| M5 | The sandbox policy is enforced as written before any running page is shared; a host without one refuses |
+| M6 | An outside review of the link, the router and growing before others are told to rely on them |

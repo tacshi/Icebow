@@ -1,0 +1,56 @@
+//! Mayfly's app: the interface on every device (`docs/architecture.md`).
+//!
+//! It shows what a host says and passes on what a person does. So far the host is the one on
+//! this computer, reached through `mayfly-client` on its local socket.
+
+mod scanner;
+mod screens;
+mod session;
+mod ui;
+
+use nsh_core::{
+    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
+    element::desktop::window as app_window,
+    geometry::Points,
+    prelude::*,
+};
+
+/// The app's UI set (`nsh.json` `"rust"`).
+#[native_module("mayfly/native")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+    registry.register::<Gallery>();
+    // The typefaces in assets/fonts, registered before the first frame, and their licences.
+    registry.assets(assets!());
+}
+
+/// The app's own native views on iOS: the pairing code's scanner.
+#[native_components(ios)]
+fn components(components: &nsh_platform_ios::Components) {
+    scanner::register(components);
+}
+
+/// The app's root: the first window's content on a computer, the app's screen on a phone.
+#[component]
+pub fn App() -> impl IntoElement {
+    // `MAYFLY_SHOW=gallery` opens the design system in place of the host's Works (`make shots`).
+    let gallery = std::env::var_os("MAYFLY_SHOW").is_some_and(|show| show == "gallery");
+    // The home screen's bar is the window's title bar: the window gives up the system's.
+    let mut bar = TitleBarOptions::default();
+    if !gallery {
+        bar.style = TitleBarStyle::Hidden;
+        bar.height = Some(Points(ui::BAR));
+    }
+    let mut window = WindowAttributes::default();
+    window.title_bar = Some(bar);
+    app_window()
+        .id("main")
+        .attributes(window)
+        .content(move || if gallery { ui::gallery().into_element() } else { screens::works().into_element() })
+}
+
+/// The design system on sample data, as a root of its own: what its tests mount.
+#[component]
+pub fn Gallery() -> impl IntoElement {
+    app_window().id("main").content(ui::gallery)
+}

@@ -1,0 +1,4 @@
+keys/
+*.nshpkg
+.nsh/
+trust/

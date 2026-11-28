@@ -1,0 +1,227 @@
+//! Buttons: one look, three variants, three sizes (DESIGN.md, "The `ui` layer").
+
+use nsh_base::{ButtonElement, theme};
+use nsh_core::{
+    element::{IntoChild, StyleRefinement},
+    prelude::*,
+};
+
+use super::{
+    icons::{Icon, icon, icon_of},
+    motion,
+    text::{Type, label},
+    tokens::{self, Corner, Ink},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    /// An outlined button on the card surface.
+    Default,
+    /// The one commit on a surface: ink.
+    Primary,
+    /// Deny, Let go, Revoke.
+    Danger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    Sm,
+    Md,
+    /// A request's choices.
+    Lg,
+}
+
+impl Size {
+    pub(super) fn height(self) -> f32 {
+        match (self, tokens::compact()) {
+            (Size::Sm, false) => 30.0,
+            (Size::Sm, true) => 34.0,
+            (Size::Md, false) => 34.0,
+            (Size::Md, true) => 40.0,
+            (Size::Lg, false) => 40.0,
+            (Size::Lg, true) => 44.0,
+        }
+    }
+
+    fn icon(self) -> f32 {
+        match self {
+            Size::Sm => 14.0,
+            Size::Md | Size::Lg => 16.0,
+        }
+    }
+
+    fn step(self) -> Type {
+        match self {
+            Size::Sm | Size::Md => Type::Step,
+            Size::Lg => Type::Body,
+        }
+    }
+}
+
+/// The focus ring every control shows to a keyboard: outside the edge, with room to show.
+pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
+    s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
+}
+
+fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElement {
+    let scale = motion::press_scale(false);
+    let element = element
+        .h(px(size.height()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.5));
+    let element = match size {
+        Size::Sm => element.px_2p5().gap_1p5(),
+        Size::Md => element.px_3().gap_1p5(),
+        Size::Lg => element.px_4().gap_2(),
+    };
+    match variant {
+        Variant::Default => element
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .text_color(|| theme().foreground)
+            .hover(|s| s.bg(|| theme().muted))
+            .active(move |s| s.bg(|| theme().border).scale(scale)),
+        Variant::Primary => element
+            .bg(|| theme().primary)
+            .text_color(|| theme().primary_foreground)
+            .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+            .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).scale(scale)),
+        Variant::Danger => element
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .text_color(|| theme().destructive)
+            .hover(|s| s.bg(|| theme().destructive.opacity(0.08)))
+            .active(move |s| s.bg(|| theme().destructive.opacity(0.14)).scale(scale)),
+    }
+}
+
+fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: Size) -> Text {
+    let content = label(content, size.step()).number_of_lines(1);
+    if variant == Variant::Primary { content.font_weight(FontWeight::SEMIBOLD) } else { content }
+}
+
+pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedString>) -> ButtonElement {
+    dressed(nsh_base::button(), variant, size).child(label_text(content, variant, size))
+}
+
+pub fn icon_text_button(
+    variant: Variant,
+    size: Size,
+    glyph: Icon,
+    content: impl IntoReactive<SharedString>,
+) -> ButtonElement {
+    dressed(nsh_base::button(), variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant, size))
+}
+
+/// An icon-only button: a rounded square, 34pt on a computer and 40pt on a phone.
+fn square(element: ButtonElement) -> ButtonElement {
+    let scale = motion::press_scale(true);
+    let side = tokens::control();
+    element
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .active(move |s| s.scale(scale))
+}
+
+/// A row that is pressed: a glyph on a tile, two lines beside it, and what `end` puts last.
+pub fn tile_row<M>(
+    glyph: Icon,
+    name: impl IntoReactive<SharedString>,
+    under: impl IntoChild<M>,
+    end: impl IntoElement,
+) -> ButtonElement {
+    nsh_base::button()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .p_1p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .child(
+            view()
+                .size(px(30.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(|| theme().muted)
+                .text_color(|| theme().muted_foreground)
+                .child(icon(glyph, 16.0)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
+                .child(under),
+        )
+        .child(end)
+}
+
+/// A quiet icon-only button. `name` is what a screen reader says.
+pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
+    square(nsh_base::button())
+        .accessibility_label(name)
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .child(icon(glyph, 18.0))
+}
+
+/// A smaller quiet icon button, for a bar or the end of a row, where a full control would crowd.
+/// `name` is what a screen reader says.
+pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + 'static) -> ButtonElement {
+    let scale = motion::press_scale(true);
+    nsh_base::button()
+        .size(px(28.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .child(icon(glyph, 16.0))
+}
+
+/// The Line's own button: ink when it can act, muted when it cannot. `name` is what a screen
+/// reader says, and follows the glyph.
+pub fn commit_icon_button(
+    glyph: impl Fn() -> Icon + 'static,
+    name: impl Fn() -> &'static str + 'static,
+) -> ButtonElement {
+    square(nsh_base::button())
+        .accessibility_label(move || Some(SharedString::from(name())))
+        .bg(|| theme().primary)
+        .text_color(|| theme().primary_foreground)
+        .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .child(icon_of(glyph, 18.0))
+}

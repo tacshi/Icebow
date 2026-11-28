@@ -1,0 +1,26 @@
+[package]
+name = "client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Spike S2. `probe` speaks the protocol by hand so every message is seen and logged;
+# `sdk-check` does the basic exchange with the official SDK; `mayfly-mcp` is the tool server
+# Mayfly would add to every session.
+[dependencies]
+agent-client-protocol = { version = "5.6", features = ["process"] }
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "fs"] }
+
+[[bin]]
+name = "probe"
+path = "src/probe.rs"
+
+[[bin]]
+name = "mayfly-mcp"
+path = "src/mayfly_mcp.rs"
+
+[[bin]]
+name = "sdk-check"
+path = "src/sdk_check.rs"

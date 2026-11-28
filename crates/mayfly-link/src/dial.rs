@@ -1,0 +1,247 @@
+//! A device's line to its host over the link: the control stream as two ordinary halves that
+//! block, for a connection keeper that reads on a thread of its own. The link itself runs on a
+//! runtime this crate keeps; nothing of it shows through.
+
+use std::{
+    io::{Read, Write},
+    path::Path,
+    sync::{OnceLock, mpsc},
+    time::Duration,
+};
+
+use mayfly_proto::HostId;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Ticket,
+    carrier::{ALPN, Open, address, endpoint, identity, relays_of, send_open},
+};
+
+/// How long a host is given to answer a dial.
+const PATIENCE: Duration = Duration::from_secs(8);
+
+/// Why a device has no line to a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialError {
+    /// It is paired with no host: it never was, or the host it was paired with has removed it.
+    Unpaired,
+    /// What it was given is not a pairing code this build can read, and why.
+    BadCode(String),
+    /// The host did not take the pairing code: it was used already, or has run out.
+    CodeRefused,
+    /// The host did not answer where it was last known to be.
+    Unreachable,
+    /// This device did not get as far as dialing: it could not keep its key, or could not open
+    /// its own end of the link. Why, in words a person can read.
+    Device(String),
+}
+
+/// The host a device paired with, kept between runs: who it is, and where it was reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Paired {
+    host: HostId,
+    reach: Vec<String>,
+}
+
+fn kept(home: &Path) -> std::path::PathBuf {
+    home.join("host.json")
+}
+
+/// The control stream to a host, as halves that block. Dropping the reading half, or calling
+/// `hang_up`, ends the connection.
+pub struct Line {
+    pub read: Box<dyn Read + Send>,
+    pub write: Box<dyn Write + Send>,
+    pub hang_up: Box<dyn Fn() + Send + Sync>,
+    /// Makes a port on this device's loopback (the first number) lead to a result's port on the
+    /// host's loopback (the second), for as long as the connection lasts: each TCP connection
+    /// to it is carried on a stream of its own, its bytes untouched. False if the port here
+    /// cannot be listened on.
+    pub tunnel: Box<dyn Fn(u16, u16) -> bool + Send + Sync>,
+}
+
+/// Carries every connection `listener` takes to `port` on the host's loopback, until the
+/// connection to the host ends.
+async fn carry(connection: iroh::endpoint::Connection, listener: std::net::TcpListener, port: u16) {
+    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
+    loop {
+        let taken = tokio::select! {
+            taken = listener.accept() => taken,
+            _ = connection.closed() => break,
+        };
+        let Ok((mut here, _)) = taken else { break };
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            let Ok((mut send, recv)) = connection.open_bi().await else { return };
+            if send_open(&mut send, &Open::Tcp { port }).await.is_err() {
+                return;
+            }
+            let mut there = tokio::io::join(recv, send);
+            let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
+        });
+    }
+}
+
+struct FromHost {
+    heard: mpsc::Receiver<Vec<u8>>,
+    /// What was heard and not yet read.
+    rest: Vec<u8>,
+}
+
+impl Read for FromHost {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.rest.is_empty() {
+            // The other end going away is the end of the stream.
+            let Ok(heard) = self.heard.recv() else { return Ok(0) };
+            self.rest = heard;
+        }
+        let taken = into.len().min(self.rest.len());
+        into[..taken].copy_from_slice(&self.rest[..taken]);
+        self.rest.drain(..taken);
+        Ok(taken)
+    }
+}
+
+struct ToHost(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+
+impl Write for ToHost {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.send(bytes.to_vec()).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The runtime every device's link runs on.
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("mayfly-link")
+            .enable_all()
+            .build()
+            .expect("a runtime for the link")
+    })
+}
+
+/// Dials the host this device is paired with, or, given `code`, the host that made that
+/// pairing code. `home` is the device's own folder: its key is kept there, and so is the host
+/// it is paired with, which this keeps up by itself. A host that takes a code is the device's
+/// host from then on; a host that no longer trusts the device is forgotten. `name` is what
+/// the device calls itself. It waits until the host answers or is given up on.
+pub fn dial(home: &Path, code: Option<&str>, name: &str) -> Result<Line, DialError> {
+    let (host, reach, secret) = match code {
+        Some(code) => {
+            let ticket = Ticket::parse(code).map_err(|why| DialError::BadCode(why.to_string()))?;
+            (ticket.host, ticket.reach, Some(ticket.secret))
+        }
+        None => {
+            let kept = std::fs::read(kept(home)).map_err(|_| DialError::Unpaired)?;
+            let paired: Paired = serde_json::from_slice(&kept).map_err(|_| DialError::Unpaired)?;
+            (paired.host, paired.reach, None)
+        }
+    };
+    let pairing = secret.is_some();
+    let paired = Paired { host: host.clone(), reach: reach.clone() };
+    let key = identity(&home.join("device.key")).map_err(|why| DialError::Device(format!("{why:#}")))?;
+    let to = address(&host, &reach).map_err(|why| DialError::BadCode(why.to_string()))?;
+    let open = Open::Control { name: name.to_owned(), secret };
+    let reach = paired.reach.clone();
+    runtime().block_on(async move {
+        // A device uses the relay its host named, and none of its own choosing.
+        let endpoint = endpoint(key, false, &relays_of(&reach), None)
+            .await
+            .map_err(|why| DialError::Device(format!("it could not open its end of the link: {why:#}")))?;
+        let reached = async {
+            let connection = endpoint.connect(to, ALPN).await?;
+            let (mut send, mut recv) = connection.open_bi().await?;
+            send_open(&mut send, &open).await?;
+            // One byte back says whether the host takes this device.
+            let mut taken = [0];
+            recv.read_exact(&mut taken).await?;
+            anyhow::Ok((connection, send, recv, taken[0] == 1))
+        };
+        let Ok(Ok((connection, mut send, mut recv, taken))) = tokio::time::timeout(PATIENCE, reached).await else {
+            endpoint.close().await;
+            return Err(DialError::Unreachable);
+        };
+        if !taken {
+            connection.close(0u32.into(), b"bye");
+            endpoint.close().await;
+            if pairing {
+                return Err(DialError::CodeRefused);
+            }
+            // The host it was paired with no longer trusts it: it was removed there.
+            let _ = std::fs::remove_file(kept(home));
+            return Err(DialError::Unpaired);
+        }
+        if pairing {
+            let _ = std::fs::write(kept(home), serde_json::to_vec(&paired).unwrap_or_default());
+        }
+        let (heard, from_host) = mpsc::channel();
+        let (to_host, mut said) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        // What the host says, a chunk at a time, until either end is gone. The endpoint lives
+        // as long as this does.
+        tokio::spawn(async move {
+            let mut chunk = vec![0; 8192];
+            while let Ok(Some(read)) = recv.read(&mut chunk).await {
+                if heard.send(chunk[..read].to_vec()).is_err() {
+                    break;
+                }
+            }
+            endpoint.close().await;
+        });
+        tokio::spawn(async move {
+            while let Some(bytes) = said.recv().await {
+                if send.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let tunnelled = connection.clone();
+        let tunnel = move |here: u16, there: u16| {
+            let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", here)) else { return false };
+            if listener.set_nonblocking(true).is_err() {
+                return false;
+            }
+            runtime().spawn(carry(tunnelled.clone(), listener, there));
+            true
+        };
+        let hang_up = move || connection.close(0u32.into(), b"bye");
+        Ok(Line {
+            read: Box::new(FromHost { heard: from_host, rest: Vec::new() }),
+            write: Box::new(ToHost(to_host)),
+            hang_up: Box::new(hang_up),
+            tunnel: Box::new(tunnel),
+        })
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// A phone's own folder was once somewhere it could not write (`~/.mayfly` on a real
+    /// iPhone), and what it said was that its host did not answer.
+    #[test]
+    fn a_device_that_cannot_keep_its_key_says_so_and_not_that_its_host_is_silent() {
+        let home = std::env::temp_dir().join(format!("mf-dial-nokey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let paired = Paired { host: HostId("0".repeat(64)), reach: vec!["127.0.0.1:9".to_owned()] };
+        std::fs::write(kept(&home), serde_json::to_vec(&paired).unwrap()).unwrap();
+        // Nothing more can be written there.
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let said = dial(&home, None, "A phone").err();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let Some(DialError::Device(why)) = said else { panic!("it said {said:?}") };
+        assert!(why.contains("device.key"), "{why}");
+    }
+}

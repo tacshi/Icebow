@@ -1,0 +1,383 @@
+# Agents
+
+Draft 1, 2026-11-28.
+
+Mayfly drives agents that already exist; it is not one. The daemon talks to
+every agent through one interface, the adapter. The first adapter speaks ACP,
+which reaches Claude Code, Codex, Gemini CLI and others (H4). This file
+defines the adapter, how ACP maps onto it, the small tool server Mayfly adds
+to each session, and what happens to requests.
+
+Related: [architecture.md](architecture.md), [projects.md](projects.md),
+[results.md](results.md), [threat-model.md](threat-model.md).
+
+## The adapter
+
+The shape follows T3 Code's provider adapter: say what you can do, open a
+session, take turns, emit events.
+
+```rust
+trait AgentAdapter {
+    fn capabilities(&self) -> Capabilities;
+    async fn open(&self, start: SessionStart) -> Result<Box<dyn AgentSession>>;
+}
+
+trait AgentSession {
+    fn events(&mut self) -> EventStream;                 // steps, requests, output, turn end
+    async fn start_turn(&mut self, text: Prompt) -> Result<TurnId>;
+    async fn steer(&mut self, text: Prompt) -> Result<()>;      // only if capabilities.steer
+    async fn interrupt(&mut self) -> Result<()>;
+    async fn answer(&mut self, request: RequestId, choice: Answer) -> Result<()>;
+    fn reference(&self) -> Option<SessionRef>;           // what resume needs, stored on the Work
+}
+```
+
+`SessionStart` carries the folders, the tool server to attach, the text to
+add to the system prompt, how much the agent should ask (P10), and a
+`SessionRef` when continuing.
+
+| Capability | Meaning | If absent |
+| --- | --- | --- |
+| `folders: Many \| One` | The agent takes several folders | One parent folder of links ([projects.md](projects.md)) |
+| `resume` | A session can be reopened later | A new session, given a short summary of the Work's items |
+| `steer` | Text can be added while a turn runs (L5) | The text waits and starts the next turn |
+| `system_prompt` | Text can be added to the system prompt | The same text is put ahead of the first request, and in the tool server's own instructions |
+| `client_terminals` | The agent runs commands in terminals the daemon creates | See "The terminal" |
+| `modes` | The agent's own permission modes, by name | The setting is hidden for this agent |
+
+Rule, taken from T3 Code: **the adapter passes the agent's own choices
+through and never imitates one.** If an agent offers "Allow once", "Always
+allow" and "Deny", those three are what the person sees (R1). Mayfly adds
+none and renames none.
+
+## Events
+
+| Event | Becomes |
+| --- | --- |
+| Plan updated | The Work's steps and status sentence |
+| Tool call started or updated | A step. A command's output comes from the daemon's own terminal, or from the call when the agent uses its own shell |
+| Message from the agent | An item; the last one ends the turn's sentence |
+| Request raised | A request ([below](#requests)) |
+| Turn ended | The Work's state; `projects` looks for changes |
+| Session failed | The Work is interrupted, with the agent's message |
+
+### Status sentences
+
+A Work shows one sentence a person can read (W2). Mayfly runs no model of
+its own to write it. In order:
+
+1. While a turn runs: the plan entry in progress, if the agent keeps a plan.
+2. Otherwise the title of the tool call that started last.
+3. When the turn ends: the opening sentences of the agent's last message.
+
+The text Mayfly adds to the system prompt asks the agent to open its final
+message with what happened, in two sentences a person would say. That text
+is short and is the same for every agent.
+
+## ACP
+
+The first adapter is an ACP client. The daemon starts the agent as a child
+process and speaks over its standard input and output.
+
+As built (M1, slice 2, `mayflyd::acp`): the messages are written by hand, as
+in spikes S2 and S6, not through the `agent-client-protocol` crate. Mayfly
+uses a small part of the protocol, and reading it as plain JSON lets an
+agent add fields this build does not know. A real session can be recorded
+with `MAYFLY_WIRE_LOG=<file>`; what it shows is pinned in the tests of
+`mayflyd::shape`.
+
+- **Which agent.** `MAYFLY_AGENT` names the command (a command line, or a
+  JSON list when a part has a space); otherwise the first of
+  `claude-agent-acp` and `codex-acp` on the path. A host with neither has a
+  stand-in that takes each turn, does nothing and says so.
+- **One session per Work**, kept while the daemon runs and for fifteen
+  minutes after the last turn. Its id is stored on the Work. When a Work
+  continues with its agent gone, the session is picked up by that id
+  (`session/resume`, or `session/load`); if that fails the agent starts
+  over, and a step says that it does not remember what came before.
+- **Steps.** A tool call is one step, in the agent's own title. A command
+  waits a moment for the agent's description of it ("List files and show
+  the README") and reads as that; with none it reads "Run `<command>`". The
+  plan entry in progress is a step. The agent looking through its own tools
+  is not.
+- **Predictions.** Mayfly tells the agent it takes predictions of the next
+  prompt (`clientCapabilities.session.promptSuggestions`). An agent that
+  makes them sends `prompt_suggestions_update` after a turn ends; the first
+  suggestion is kept on the Work and offered in the Line, where Tab takes
+  it. An empty list takes it back. Claude Code's adapter accepts the
+  capability; in the runs so far it has sent none.
+- **Asking for one.** When a turn runs to its end and no prediction comes
+  within two seconds, the host asks the agent one question of its own in the
+  same session: in one line, what is this person most likely to send next.
+  The first line of the answer is kept as the prediction. Nothing of the
+  exchange is shown in the Work, and a thing the person says first calls it
+  off. It costs one more request a turn and stays in the agent's session;
+  `MAYFLY_PREDICT=off` turns it off.
+- **Requests reach the person.** `session/request_permission` becomes a
+  request on the Work, with the agent's own choices unchanged, and the turn
+  waits for the answer. One at a time: a second request while one waits is
+  told no. A stop calls the request off with the turn. How much an agent
+  asks is its own mode: `MAYFLY_MODE` names one for the host
+  (`session/set_mode`) until a project has that setting; without it an
+  agent keeps the mode it is set to, and one set to ask about nothing acts
+  as it would in a terminal.
+- **Summing up a long session.** An agent makes a long session shorter by
+  itself to go on (compaction), and goes quiet for a minute or two while it
+  does. Mayfly tells the agent it takes word of that
+  (`clientCapabilities.session.compaction`), and a `compaction_update` is one
+  step in plain words when it starts ("The agent is summing up the work so
+  far so that it can go on. This can take a minute or two"), nothing more
+  when it ends well, and a step that says why when it fails. The summary the
+  agent keeps is its own: Mayfly does not show or store it, and the Work's
+  own record is untouched. An agent that reports it as a tool call instead
+  shows that call's title as a step, like any other.
+- **Its own shell, for now.** Commands run in the agent's own shell, the
+  fallback below. Mayfly's terminal, the `shell` tool and the write limit
+  are M2.
+
+| Agent | How |
+| --- | --- |
+| Gemini CLI | Speaks ACP itself |
+| Claude Code | Through `claude-agent-acp`, a standalone program that wraps the Agent SDK |
+| Codex | Through `codex-acp` |
+| Others | Anything on the ACP agent list, added by its command line |
+
+| Adapter need | ACP | Note |
+| --- | --- | --- |
+| Open a session | `session/new` with the folder and tool servers | Stdio tool servers are always accepted. HTTP ones only if the agent says so, so the shim is stdio |
+| Continue a session | `session/load` or `session/resume` | Offered only by some agents: `resume` capability |
+| Add to the system prompt | A session option | Offered only by some agents: `system_prompt` capability |
+| A turn | `session/prompt`, updates as notifications | |
+| Stop | `session/cancel` | |
+| Approval | `session/request_permission` from the agent | Its options go through unchanged |
+| Commands in our terminals | `terminal/*` requests from the agent | `client_terminals` capability |
+
+The crate ships several releases a month. The version is pinned, and each
+agent's behaviour is held in place by replay tests: real sessions recorded
+once and played back against the adapter, as T3 Code does.
+
+A second adapter, for Codex's own app-server protocol, comes at M5 where ACP
+lags what Codex can do. Nothing above the adapter changes for it.
+
+**Spike S2 decides**: how each of the three agents takes several folders;
+which of them run commands in terminals the daemon creates; whether resume
+works after the agent process has gone; and what a pending permission
+request looks like after a daemon restart.
+
+## The terminal
+
+Two spikes settled this. S2: both agents run their own commands, and neither
+uses a terminal the client offers (`terminal/create`). S6: with its own shell
+turned off, each runs every command through a `shell` tool on Mayfly's tool
+server instead. **Mayfly builds on S6.** By default an agent's commands run
+in a terminal the daemon owns (T1). The agent's own shell is a setting per
+project, and the fallback (T10).
+
+### Commands in Mayfly's terminal
+
+- When a session opens, the adapter turns the agent's own shell off and
+  offers `shell` on the `mayfly` tool server.
+- A `shell` call goes from the tool server to the daemon. The daemon checks
+  the folder, applies the write limit (T7, [below](#the-write-limit)) and
+  runs the command in a PTY of its own, in the Work's first folder or the one
+  the call names.
+- Each command gets a fresh shell in the first version. Nothing carries from
+  one command to the next.
+- The daemon appends the command, its folder, its output and how it ended to
+  the Work's log. That record is the Work's terminal on every device. It is
+  the same for every agent and needs no shaping.
+- While a command runs, any device may type into it (T2). What was typed
+  shows in the record with the device's name, and the tool's answer tells
+  the agent that a person typed.
+- The tool answers with the output, cut to a size with the rest kept in the
+  record, and how the command ended: an exit code, a signal, or its time
+  limit.
+- Stopping the Work ends its running command first, then cancels the turn.
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Turning its shell off | `disallowedTools: ["Bash"]` in `_meta.claudeCode.options` on `session/new` | `CODEX_CONFIG` with `features.shell_tool` and `features.unified_exec` false |
+| Finds the tool unprompted | Yes, after one tool search | Yes |
+| File edits | Its own tools, as before | Shell one-liners; none reported as an edit |
+| A request for the tool | Carries the command | Carries only the call's id; the command is on the earlier tool call |
+| Its usual mode | Asks nothing | Reviews each call itself, 1.6 to 4.9 s |
+
+What every adapter owes this design:
+
+- **Proof that the shell is off.** Both switches are the adapters' own, not
+  part of ACP, and can change with a release. If an agent reports a command
+  it ran itself, the adapter records it as in the fallback below, and the
+  Work says that a command ran outside Mayfly's terminal.
+- **Requests for the tool, narrowed.** An agent's choice to stop asking
+  about every command is left out (R6). If one of the person's own rules
+  covers the command, the adapter gives the agent's narrowest allow itself
+  (R7). Mayfly never answers a request the agent did not raise.
+- **One sentence in the system prompt**, the same for every agent: commands
+  run in the person's terminal through `shell`. S6 showed it is not needed
+  when the shell is off; it costs nothing and covers an agent that hesitates.
+
+Codex pays more for this than Claude Code: it loses its way of editing
+files and adds a review to each command. Mayfly's snapshots still find its
+changes ([projects.md](projects.md)). Whether Codex should default to its
+own shell is PRD open question 10.
+
+### The write limit
+
+Spike S7 settled what it is on macOS (`spikes/s7-limit/README.md`). A
+command in Mayfly's terminal can do anything except write outside:
+
+- the Work's folders;
+- temporary folders, and the user's own temporary and cache folders;
+- the terminal's own devices;
+- caches that tools keep outside a project: `~/Library/Caches`, `~/.cache`,
+  `~/.npm`, cargo's registry and lock files, Go's module cache. Never a
+  folder of programs;
+- the Git folder of the Work's repository, when that lies outside the Work's
+  folder: a project that is one folder of a bigger repository, or a second
+  checkout.
+
+It is Seatbelt on macOS and costs about 15 ms a command. Linux should map to
+bubblewrap and was not run. A host that cannot enforce it says so.
+
+- **The daemon knows what was stopped.** Each refusal is in the system log
+  with the program, the kind of write and the path. The daemon reads it by a
+  tag on the command's own profile. The log is best effort: a command that
+  fails with "operation not permitted" and no report is said to have
+  *possibly* met the limit.
+- **A stopped command tells the agent.** When the command failed, the tool's
+  answer names what it could not write and how to ask. A command that
+  succeeded is not told about writes it did not need. Those go in the record
+  only.
+- **Running without the limit is a request.** `shell` takes `outside_limit`
+  and `reason`. The daemon then raises a request of its own: the command, the
+  agent's sentence, what was stopped. Yes runs that one command with no
+  limit. Nothing is remembered. In S7 Claude Code asked this way, with a
+  plain reason, and stopped when told no. Codex in its one-shot mode reported
+  the stop and did not ask; over ACP it is untried.
+- **A project can widen it.** Extra folders a project may write are part of
+  its settings (P10), listed where they can be removed.
+
+What the limit is not: it does not limit reading or the network, it does not
+cover a program the command asks to act for it, and it does not cover the
+agent's own file tools. See [threat-model.md](threat-model.md).
+
+### The agent's own shell
+
+The design S2 allows, used when a project chooses it (P10, T10) and for any
+agent whose shell Mayfly does not know how to turn off.
+
+- **What the agent ran** is a read-only record built from tool-call updates:
+  the command, its folder where the agent gives it, and its output. Codex
+  sends output while the command runs, in `_meta.terminal_output_delta`.
+  Claude Code sends it when the command ends, so the interface must say that
+  a long command is running rather than look stalled.
+- Nobody can type into those commands. To intervene, a person stops or
+  steers the Work, then uses their own shell.
+- The agent's own sandbox, modes and remembered rules apply unchanged, and
+  its requests are shown as they are (R1).
+
+### The person's own shell
+
+In either design a person has a shell of their own (T5): a PTY the daemon
+owns, in the Work's folders, seen and typed into by every paired device.
+This is the shared terminal of spike S1.
+
+### Still to design, at M2
+
+- Programs that must keep running across calls (T9): start, read and stop,
+  beside `shell`.
+- A fresh shell per command, or one that lasts for the Work and that the
+  person shares. The second needs the shell to mark where output ends.
+- How much output goes back to the agent, and the default time limit.
+- The write limit on Linux, and inside a PTY with a long-running program.
+- Shared tool caches, or one per Work.
+
+## The `mayfly` tool server
+
+Every session gets one extra tool server: `mayfly mcp --work <id>`, a small
+stdio program the agent starts. It connects to the daemon's local socket and
+proves itself with a token read from a file only the user can read. The
+token is never put on a command line or in the environment, because some
+agent wrappers print both.
+
+| Tool | Does |
+| --- | --- |
+| `shell(command, cwd?, timeout_ms?, outside_limit?, reason?)` | Runs a command in the Work's terminal, which the daemon owns, under the write limit, and returns what it printed and how it ended ([above](#commands-in-mayflys-terminal)). With `outside_limit` the person is asked first. Not offered when the project uses the agent's own shell |
+| `present(path, title?)` | Hands back a file or a folder as a result. A folder with an `index.html` or a `mayfly.toml` is a page ([results.md](results.md)) |
+| `ask(question, choices?)` | Asks the person something and waits (R2) |
+| `app_logs(result)` | Reads the log of a page this Work made, so the agent can fix it |
+
+Not tools, on purpose:
+
+- **Changes.** The daemon sees what a turn changed without being told
+  ([projects.md](projects.md)).
+- **Sharing.** Only a person shares (S1). An agent that could publish a
+  link could send anything out.
+- **Adding a surface.** A Work in Mayfly's own project writes files; the
+  daemon raises the request and signs after a person approves
+  ([growing.md](growing.md)).
+
+## Requests
+
+| Kind | Raised by | Shows | Answers |
+| --- | --- | --- | --- |
+| Approval | The agent | What will run, where, and the agent's own choices. For `shell`, without a choice that covers every command (R6) | One of those choices (R1), or "always" for commands that start the same way, which Mayfly keeps (R7) |
+| Question | The agent, or `ask` | The question, with choices or a short field | A choice or text (R2) |
+| Sign-in | The adapter | That the agent needs signing in again, and how | Done, or cancel |
+| Outside the limit | The daemon, when `shell` is called with `outside_limit` | The command, the agent's reason, and what the limit stopped | Run it once without the limit, or no |
+| Grow | The daemon | What the new part is and what it may read and write | Add it, or not ([growing.md](growing.md)) |
+
+A request is a row in the store and an item on the Work. Any device may
+answer; the first answer wins and every device sees it at once (R3). The
+answer records which device it came from.
+
+### When a request cannot be answered
+
+A request belongs to a live agent process. If that process is gone, the
+request cannot be answered, whatever the store says.
+
+- When the daemon starts, every request left open is marked expired, and
+  the Work is marked interrupted (R5).
+- The person chooses Continue. The adapter reopens the session if it can
+  (H8); the agent asks again if it still needs to.
+- An agent with no `resume` starts a new session with a summary. The
+  interface says that the agent is starting over, not continuing.
+- A request is never answered automatically, and an expired one is never
+  shown as answerable.
+
+## How much the agent asks
+
+Set per project (P10), in the agent's own words: the names of its
+permission modes. Mayfly stores the chosen name and passes it at session
+start. It has no permission system of its own, with one narrow exception:
+for commands in its terminal it can remember "always allow" for commands
+that start the same way in a project (R7). Such a rule only answers a
+question the agent asked. For an agent that exposes no modes the setting
+does not appear.
+
+## Finding agents
+
+At start the daemon looks for known agent commands on the user's path and
+records which are present and their versions (H3). The person picks a
+default and may add any ACP agent by its command.
+
+## Claude and sign-in
+
+Claude Code reaches Mayfly through a wrapper around Anthropic's Agent SDK.
+The SDK's documentation says a third-party product may not offer Claude
+subscription sign-in without approval; an API key always works. Before the
+Claude path ships, this has to be checked against the terms as they then
+stand. If subscription sign-in is not allowed, Mayfly says so plainly and
+asks for a key.
+
+## Open, and what decides it
+
+| Question | Decided by |
+| --- | --- |
+| Several folders, terminals, resume, pending requests, per agent | S2 |
+| Whether the terminal promise (T1, T2) holds for all three agents | S2 |
+| Agents' own shells, or Mayfly's shell tool | Decided after S6: Mayfly's, with the agent's own as a setting |
+| What the write limit on commands lets through | Settled on macOS by S7; Linux before M2 |
+| Whether Codex defaults to its own shell | A long session on a real repository, before M2 |
+| Claude subscription sign-in | A reading of the terms before M1 ships |
+| The native Codex adapter | M5 |

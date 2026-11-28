@@ -1,0 +1,293 @@
+//! A Work: its row in a list, the open one with the room to itself, its steps, and a request
+//! it raised.
+
+use mayfly_proto::WorkState;
+use std::time::Duration;
+
+use nsh_base::{ButtonElement, TextViewSelectionEvent, text_view, theme};
+use nsh_core::{element::IntoChild, prelude::*};
+
+use super::{
+    button::focus_ring,
+    motion,
+    status::status_glyph,
+    text::{Type, code_tile, label, quoted},
+    tokens::{self, Corner, Ink},
+};
+
+/// From a Work's glyph to everything under its title: the glyph's slot and the gap after it.
+const UNDER_TITLE: f32 = 30.0;
+
+/// What every drawing of a Work shows. Each can follow a signal.
+pub struct WorkRow<State, Title, Where, Says, When> {
+    pub state: State,
+    /// The request, as the person wrote it.
+    pub title: Title,
+    /// The projects it runs in.
+    pub projects: Where,
+    /// One sentence a person can read.
+    pub says: Says,
+    /// When it last moved, or that it is working or needs you.
+    pub when: When,
+}
+
+impl<State, Title, Where, Says, When> WorkRow<State, Title, Where, Says, When>
+where
+    State: Fn() -> WorkState + Copy + 'static,
+    Title: IntoReactive<SharedString>,
+    Where: IntoReactive<SharedString>,
+    Says: IntoReactive<SharedString>,
+    When: IntoReactive<SharedString>,
+{
+    /// What both drawings are made of: the head (the glyph, the request, when it last moved),
+    /// and to go under it where it runs and its one sentence. `listed` is a row's size and
+    /// single lines; otherwise the open Work's, whole.
+    fn parts(self, listed: bool) -> (View, View, Text) {
+        let Self { state, title, projects, says, when } = self;
+        let live = move || matches!(state(), WorkState::Running | WorkState::Waiting);
+        // A phone's rows are a step larger than a sidebar's: they are read at arm's length.
+        let phone = tokens::compact();
+        let (step, line) = match (listed, phone) {
+            (true, false) => (Type::Body, 20.0),
+            (true, true) => (Type::Title, 22.0),
+            (false, _) => (Type::Head, 28.0),
+        };
+        let lines = if listed { 1_u32 } else { 0 };
+        let name = label(title, step)
+            .font_weight(FontWeight::SEMIBOLD)
+            .flex_1()
+            .min_w(px(0.0))
+            .line_height(px(line))
+            .number_of_lines(lines);
+        let time =
+            label(when, Type::Meta).line_height(px(line)).number_of_lines(1).style_with(move |s| match state() {
+                WorkState::Running => s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::Live)),
+                WorkState::Waiting => {
+                    s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::AttentionText))
+                }
+                WorkState::Done | WorkState::Stopped => s.text_color(|| theme().muted_foreground),
+            });
+        let glyph = view().h(px(line)).justify_center().child(status_glyph(state));
+        let head = view().flex_row().items_start().gap_2p5().child(glyph).child(name).child(time);
+        // In a list a long sentence is cut: the list stays a list.
+        let sentence = label(says, if listed && !phone { Type::Step } else { Type::Body })
+            .mt_1()
+            .text_pretty()
+            .number_of_lines(lines)
+            .style_with(move |s| {
+                if live() { s.text_color(|| theme().foreground) } else { s.text_color(|| theme().muted_foreground) }
+            });
+        let place = label(projects, Type::Meta)
+            .number_of_lines(1)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .text_color(|| theme().muted_foreground);
+        let place = view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(place);
+        (head, place, sentence)
+    }
+
+    /// The Work in a list, beside the open Work or as the whole of a narrow window: a short row,
+    /// pressed anywhere on it, that never opens in place. `open` marks the row of the Work that
+    /// is open.
+    pub fn listed(self, open: impl Fn() -> bool + 'static, on_press: impl Fn() + 'static) -> ButtonElement {
+        let (head, place, sentence) = self.parts(true);
+        nsh_base::button()
+            .items_stretch()
+            .px_2p5()
+            .py_2()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .style_when(open, |s| s.bg(|| theme().muted))
+            .focus_visible(focus_ring)
+            .on_press(on_press)
+            .child(head)
+            .child(view().pl(px(UNDER_TITLE)).child(place).child(sentence))
+    }
+
+    /// The Work with the room to itself: the open one. Nothing of it is pressed. `results`
+    /// (what it left to open) stand on the line that says where it ran, and `detail` (the
+    /// answer, steps, a request, tools) under its sentence. While `full` (what the detail shows
+    /// says the sentence again, and more: the agent's answer in full, or a request's card), the
+    /// one sentence steps aside.
+    pub fn opened<R, D>(
+        self,
+        full: impl Fn() -> bool + 'static,
+        results: impl IntoChild<R>,
+        detail: impl IntoChild<D>,
+    ) -> View {
+        let (head, place, sentence) = self.parts(false);
+        // Where it ran, and on the same line what it left there to open: one place for both.
+        let under = view()
+            .pl(px(UNDER_TITLE))
+            .child(place.child(results))
+            .child(sentence.style_when(full, |s| s.hidden()))
+            .child(view().mt_3().gap_3().child(detail));
+        // It arrives where it stands: beside the list, or in the list's place.
+        let arrives = motion().entering(motion::line_arrives());
+        view().bind_motion(&arrives).child(head).child(under)
+    }
+}
+
+/// What the person said to continue a Work, in their own words, under the words of the Work
+/// they pointed at, if any: it heads what the agent then said and did.
+pub fn said(
+    text: impl IntoReactive<SharedString>,
+    about: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> impl IntoElement {
+    view()
+        .gap_1p5()
+        .child(when(move || about().is_some(), move || quoted(move || about().unwrap_or_default())))
+        .child(label(text, Type::Body).font_weight(FontWeight::SEMIBOLD).text_pretty())
+}
+
+/// What the agent did, a sentence a step. The last one is live while the Work runs.
+pub fn step_list(
+    steps: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    running: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let count = computed(move || steps().len());
+    view().gap_1().child(each(
+        // Steps are only ever added, so a step's place is its identity.
+        move || steps().into_iter().enumerate().collect::<Vec<_>>(),
+        |step: &(usize, SharedString)| step.0,
+        move |step, _| {
+            let arrives = motion().entering(motion::line_arrives());
+            let last = move || running() && step.with(|step| step.0 + 1) == count.get();
+            view()
+                .bind_motion(&arrives)
+                .flex_row()
+                .items_baseline()
+                .gap_1p5()
+                .child(
+                    view()
+                        .size(px(5.0))
+                        .flex_shrink_0()
+                        // Lifts the dot from the baseline to the middle of the letters.
+                        .mb_1()
+                        .rounded_full()
+                        .style_with(
+                            move |s| {
+                                if last() { s.bg(|| tokens::ink(Ink::Live)) } else { s.bg(|| theme().border) }
+                            },
+                        ),
+                )
+                .child(label(move || step.with(|step| step.1.clone()), Type::Step).flex_1().min_w(px(0.0)).style_with(
+                    move |s| {
+                        if last() {
+                            s.text_color(|| theme().foreground)
+                        } else {
+                            s.text_color(|| theme().muted_foreground)
+                        }
+                    },
+                ))
+        },
+    ))
+}
+
+/// Words selected in an answer, and where they are in it.
+#[derive(Clone, PartialEq)]
+struct Marked {
+    words: SharedString,
+    /// The middle of the selection's top edge, in the answer's own points.
+    at: (f32, f32),
+}
+
+/// How long the button stays after the selection goes: pressing it is what ends the selection.
+const LINGER: Duration = Duration::from_millis(400);
+
+/// What the agent said when it finished, in full. It writes Markdown, and this shows it as such.
+/// Words selected in it grow a button at the selection; pressed, `on_ask` gets the words.
+pub fn answer(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
+    let marked = signal(None::<Marked>);
+    let shown = text_view()
+        .markdown(move || Some(words()))
+        .selectable(true)
+        .on_selection_change(move |event: &TextViewSelectionEvent| {
+            let words = SharedString::from(event.text.split_whitespace().collect::<Vec<_>>().join(" "));
+            match event.bounds {
+                Some(bounds) if !words.is_empty() => {
+                    let at = (bounds.origin.x.0 + bounds.size.width.0 / 2.0, bounds.origin.y.0);
+                    marked.set(Some(Marked { words, at }));
+                }
+                // The selection went. If a press on the button took it, the button must still
+                // be there to take the press.
+                _ => {
+                    let was = marked.get_untracked();
+                    spawn(async move {
+                        timer(LINGER).await;
+                        if marked.get_untracked() == was {
+                            marked.set(None);
+                        }
+                    });
+                }
+            }
+        })
+        .gap_2p5()
+        .text_size(px(14.0))
+        .line_height(px(21.0))
+        .text_color(|| theme().foreground);
+    let ask = when(
+        move || marked.with(Option::is_some),
+        move || {
+            let at = move || marked.with(|marked| marked.as_ref().map_or((0.0, 0.0), |marked| marked.at));
+            // Centred over the selection, a little above it, and never off the answer's start.
+            view().absolute().left(move || px((at().0 - 62.0).max(0.0))).top(move || px(at().1 - 36.0)).child(
+                nsh_base::button()
+                    .h(px(30.0))
+                    .px_3()
+                    .flex_row()
+                    .items_center()
+                    .rounded(|| tokens::corner(Corner::Medium))
+                    .bg(|| theme().primary)
+                    .text_color(|| theme().primary_foreground)
+                    .shadow_lg()
+                    .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+                    .focus_visible(focus_ring)
+                    .on_press(move || {
+                        if let Some(marked) = marked.get_untracked() {
+                            on_ask(marked.words);
+                        }
+                        marked.set(None);
+                    })
+                    .child(label("Ask about this", Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1)),
+            )
+        },
+    );
+    view().relative().child(shown).child(ask)
+}
+
+/// Something the agent needs from a person: what will happen, where, and the choices. A choice
+/// is a button with a short name, so the choices share a line; `means` says under them, in
+/// full, what a choice named short stands for. Nothing is cut: a name too long for the line
+/// takes the next one.
+pub fn request_card<M>(
+    title: impl IntoReactive<SharedString>,
+    command: impl IntoReactive<SharedString>,
+    place: impl IntoReactive<SharedString>,
+    choices: impl IntoChild<M>,
+    means: Vec<SharedString>,
+) -> View {
+    let arrives = motion().entering(motion::request_arrives());
+    let choices = view().gap_2().child(choices);
+    // On a phone the choices stack, each as wide as the card.
+    let choices = if tokens::compact() { choices } else { choices.flex_row().flex_wrap() };
+    let means = (!means.is_empty()).then(|| {
+        let lines =
+            means.into_iter().map(|line| label(line, Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+        view().gap_1().children(lines)
+    });
+    view()
+        .bind_motion(&arrives)
+        .p_3p5()
+        .gap_3()
+        .rounded(|| tokens::corner(Corner::Large))
+        .bg(|| tokens::ink(Ink::AttentionWash))
+        .child(label(title, Type::Body).font_weight(FontWeight::SEMIBOLD))
+        // On the request's wash, the tile is the card's white.
+        .child(code_tile(command).bg(|| theme().card))
+        .child(label(place, Type::Meta).text_color(|| theme().muted_foreground))
+        .child(view().gap_2().child(choices).child(means))
+}

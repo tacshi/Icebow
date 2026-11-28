@@ -1,0 +1,15 @@
+{
+  "name": "Mayfly link spike",
+  "id": "app.capyvibe.mayfly.spike.link",
+  "version": "1.0.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "ios": {
+    "infoPlist": {
+      "NSAppTransportSecurity": {
+        "NSAllowsLocalNetworking": true
+      }
+    }
+  }
+}

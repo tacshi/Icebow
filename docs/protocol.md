@@ -1,0 +1,351 @@
+# Mayfly protocol
+
+Draft 1, 2026-11-28.
+
+One protocol connects every device to a host, whether the device is a phone
+across the world or the host's own screen. It has a control stream for
+requests and subscriptions, and separate streams for each terminal and each
+tunnelled connection. Items marked **S1 decides** wait on the link spike.
+
+Related: [architecture.md](architecture.md), [results.md](results.md),
+[growing.md](growing.md), [threat-model.md](threat-model.md).
+
+## Carriers
+
+| Carrier | Used by | Gives |
+| --- | --- | --- |
+| iroh (QUIC) | Every device that is not the host | Encryption end to end, both ends identified by key, direct paths where the network allows and a relay where it does not (D2), many streams with their own flow control |
+| Local socket | The app on the host itself | A Unix socket (a named pipe on Windows), `~/.mayfly/mayflyd.sock`, readable only by the user. `MAYFLY_HOME` names another folder. The path stays short because a socket's path may not be long |
+
+Both sit behind one `Carrier` interface in `mayfly-link`: open a stream,
+accept a stream, close. The local carrier opens one socket connection per
+stream. There is no multiplexer of our own.
+
+Decision: **no HTTP or WebSocket server for devices.** QUIC streams give the
+multiplexing and back-pressure that T3 Code builds by hand over one
+WebSocket, and the daemon then listens on no TCP port for devices at all.
+
+**S1 decides**: that iroh builds and runs on iOS and Android from plain Rust
+inside an NSH app; how a connection behaves when a phone sleeps and wakes;
+how long reconnecting takes; whether the default relays are acceptable or a
+self-hosted relay is needed from the start (D6).
+
+## Identity and pairing
+
+- A host and each device has a link key. `HostId` and `DeviceId` are the
+  public halves.
+- The host keeps a list of paired devices. A connection from any other key is
+  refused before a frame is read (D3).
+
+Pairing (D1):
+
+1. On the host, the person chooses Add a device. The daemon makes a
+   128-bit secret that works once and expires in five minutes.
+2. The host shows a QR code: its `HostId`, how to reach it (relay and direct
+   addresses), and the secret.
+3. The device scans it, connects, and presents the secret in its first
+   message.
+4. The daemon adds the device's key to the list and sends back the host's
+   name and the public key that signs its surfaces ([growing.md](growing.md)).
+
+From then on the two keys are the whole of authentication. There is no
+account and no password. Pairing by typed code where there is no camera (D5)
+adds a short code checked with SPAKE2, as Listenook does; it is not in the
+first version.
+
+Pairing can only be started on the host's own carrier. A paired phone cannot
+add another device.
+
+### As built (M1 slice 5)
+
+- **Keys.** The host's key is `~/.mayfly/host.key` and a device's is
+  `device.key` in its own folder, each readable by its user alone and made
+  the first time it is needed. `HostId` and `DeviceId` are the keys' public
+  halves, as iroh writes them.
+- **The carrier.** iroh 1.5 with address lookup off: a device reaches the
+  host at the places its pairing code carried, which are this machine, the
+  host's address on its network, and the host's relay.
+- **Relays** (decided 2026-11-28, D2 and D6): a choice of each host, with
+  iroh's public relays as the default, so that a phone on mobile data
+  reaches a host at home without anything being set up. `mayflyd relay`
+  names a relay of one's own by its address, or `off`, kept by the host and
+  used from its next start; `MAYFLY_RELAY` names one for a single run. The
+  pairing code carries the relay the host is connected to, and a device
+  uses that relay and none of its own choosing. A relay carries bytes it
+  cannot read, and learns which keys talk and from which addresses: with
+  the public ones that is iroh's makers, which is why the choice is the
+  host's. A relay to run oneself is `mayfly-relay`, in this workspace:
+  iroh's relay server with a token. It serves only who brings the token
+  it made the first time it started, and prints its address with that
+  token before its name (`https://<token>@relay.example.com`), which is
+  what `mayflyd relay` is given. The host's pairing codes carry the
+  address as it was given, so the devices a host pairs are served too
+  and nothing is set up on them. Whoever has read a pairing code can
+  therefore use the relay, though not the host: deleting the relay's
+  `token` file gives it another, and every host is told again.
+- **Tried 2026-11-28** through iroh's public relays (`usw1-1.relay.n0.iroh.link`
+  from here): a device with no way to the host but the relay was taken in
+  about two seconds and carried 256 KB there and back intact; a device
+  paired with a code that named only the relay, and worked; the iPhone app
+  in the simulator did the same, its first packets by the relay and the
+  rest directly once the two had found each other. Two tests keep this,
+  and run only when asked, since they talk to those servers. Not shown:
+  two networks with no direct path between them, where all of it stays on
+  the relay, which from here carried about 60 KB a second each way.
+- **A code waits for the relay.** A host is connected to its relay a few
+  seconds after it starts. Its pairing code is made after that, waiting up
+  to six seconds, since a code that names no relay is of no use to a
+  device on another network.
+- **The host's port.** A device comes back to the places its pairing code
+  carried, so the host keeps the port it listens on (`host.port`, beside
+  its key) and takes it again when it starts. If something else has taken
+  it, the host takes another, and with no relay a paired device then has
+  to be paired again. A host that stops closes the link first, so its
+  devices hear that it went rather than waiting for the silence to say so;
+  one that is killed is noticed only after that wait.
+- **A stream's first words.** Every stream starts with a two-byte length and
+  a small JSON header: `{"open":"control","name":…,"secret":…}` or
+  `{"open":"tcp","port":…}`. To a control stream the host answers one byte:
+  1, and then the same frames its own screen speaks; or 0, and nothing.
+- **The pairing code** is text, `mayfly1:` and then the host's key, where to
+  reach it, and a 128-bit secret, in base64. The host makes one when its own
+  screen asks (`devices.invite`, or `mayflyd invite` in a terminal). It
+  works once and for five minutes, and is kept only in the host's memory. A
+  device that brings its secret is trusted from then on by its key
+  (`devices` in the store); one that brings a spent or old one gets the 0.
+  A phone's keyboard may capitalise it and a message may break it across
+  lines: it is read all the same.
+- **A device keeps its host** in `host.json` in its own folder: who the host
+  is and where it was reached. Beside it, `host.name` is what the host last
+  called itself, so a device that starts with its host away still says whose
+  Works it shows. A phone's own folder is the app's data folder, the one
+  place it may write (its home folder is not its own to make folders in: a
+  simulator allows that and a real iPhone does not). A device says its own
+  name when it pairs: a computer its machine's name, a phone what kind of
+  phone it is, since iOS keeps the name its owner gave it from apps. The
+  host's owner can give it a better one (`devices.name`). It dials again by itself every second it is
+  not connected, with no code. If the host answers 0 to that, the device
+  was removed there: it forgets the host and says it is not paired.
+- **Removing a device** (`devices.remove`) ends its connections and its
+  trust. **Which devices there are**, and which are connected now, every
+  device may ask (`devices.list`) and is told when it changes (the `devices`
+  event). Only the host's own screen may make a code or remove a device.
+- **The code is a link.** `mayfly1:` is a URL scheme the app claims
+  (`nsh.json` `schemes`), so the same text is pasted, typed, or drawn as a
+  QR code on the host's own screen. A phone's own camera reads the QR and
+  offers to open Mayfly with it; the app is handed the code and pairs. A
+  device with no host pairs at once. A device that has one keeps it and
+  says so, since anyone can show a phone a code: moving to another host
+  begins with the first host removing the device. On the host's own screen
+  a code says it is for another device.
+- **A code whose host does not answer** is said to be that, and the device
+  stays without a host. "Out of reach" is said only of a host a device has.
+- **Not yet:** the host's name and its surface-signing key in the pairing
+  answer; typed short codes with SPAKE2; a scanner inside the app, for
+  platforms whose camera does not open such links.
+
+## Encoding and versions
+
+- The link's protocol name is `mayfly/1`. A change that an old peer cannot
+  survive raises the number.
+- The control stream carries frames: a 4-byte length, then one JSON object.
+  JSON because a phone's app and a host's daemon update at different times,
+  and a self-describing format lets each ignore fields it does not know.
+  Terminal and tunnel streams carry raw bytes after one JSON header.
+- The first frame each way is `hello`: the protocol versions the peer
+  speaks (lowest and highest), its build, a list of optional features, and,
+  if it says one, its `name` for a person to read. A host says the name its
+  machine's owner gave it (a Mac's computer name; elsewhere its name on the
+  network without the domain), and a device shows its host by it.
+  The peers use the highest version both speak. If there is none, the
+  connection ends with a message a person can act on ("update Mayfly on this
+  phone").
+- Within one version, messages and fields are only added. A peer ignores
+  what it does not know.
+
+**S1 decides**: the largest frame we allow, and whether JSON on the control
+stream costs anything that matters on a phone.
+
+## The control stream
+
+One bidirectional stream, opened by the device. Every frame is one JSON
+object whose `frame` field names its kind. After `hello`:
+
+| Frame | Direction | Meaning |
+| --- | --- | --- |
+| `req` `{id, method, params}` | device → host | Ask for something |
+| `res` `{id, ok \| error}` | host → device | The answer to one `req`. `error` is a sentence a person can read |
+| `event` `{kind, seq, …}` | host → device | Something changed in `shell`: `snapshot` (every Work and every project), `work` (one Work as it is now), `gone` (a Work's id), `projects` (all the host's projects) |
+| `item` `{work, seq, item, …}` | host → device | The next item of a watched Work: `step` (something the agent did), `said` (what the person said to continue it), `message` (what the agent said when a turn ended, in full). A device skips an `item` kind it does not know |
+| `bye` `{reason}` | either | The connection is ending, and why, in words a person can act on |
+
+Methods, first set. The first six are built (M1, slices 1 and 2).
+`works.send` answers with the id of the Work it started or continued, and a
+device follows that Work without asking again. With `work` it continues that
+Work, which must have ended; its projects are the ones it started in.
+
+| Method | Does | Requirement |
+| --- | --- | --- |
+| `shell.subscribe` `{cursor}` | Subscribes to `shell` from a cursor, or from nothing | W1, W6, W7 |
+| `works.watch` `{work, cursor}` | Subscribes to one Work's items from a cursor, or from its start | W4, W7 |
+| `works.send` `{text, projects, work, about}` | Starts a Work in `projects` (ids), or continues `work`, with text. `about` is words the Work showed that the person selected: the agent is sent them as a quotation, and the `said` item keeps them | L2, L3, L9 |
+| `works.stop` `{work}` | Stops a running Work. Its agent's session stays, for the next thing said | W5 |
+| `works.settle` `{work}` | A person has looked at an ended Work and left it: it is settled on every device until it goes on | W10 |
+| `projects.add` `{path}` | Adds a folder that exists on the host as a project | P1 |
+| `projects.remove` `{project}` | Forgets a project; the folder is left alone | P9 |
+| `requests.answer` `{work, request, choice}` | Answers what a Work's agent asked to be allowed, with one of its own choices. The first answer is the answer. Built (slice 3); questions in words are not | R3 |
+| `projects.suggest` | Folders the host could add (the list itself comes on `shell`) | P2 |
+| `results.open` `{work}` | Asked when a result is opened, and again by a device each time it finds its host again while one is open, since a host that restarted serves it at a new address. Where the host's router serves the Work's Changes: answers `{url, of}`, the first address for a web view on the host itself (a key that is exchanged for a cookie). Refused if the Work changed no files. A device elsewhere reaches its address through a tunnel (slice 5), and is given a page of its own, on a port of its own, that offers nothing the host would open on its own screen. Built (slice 4) | V1, V2 |
+| `results.openIn` `{work, opener}` | Opens what the Work's latest turn changed somewhere else on the host's own screen, and remembers the choice for the host. `opener` is one of those the answer to `results.open` listed (`openers`: `{id, name}`, the browser first, then the editors found on the host; `opener`: the one chosen last). An editor the host starts itself; `browser` the host only remembers, and the device opens the address it has. The host's own screen only: a device elsewhere is listed no openers and is refused. Built | V7 |
+| `results.keep`, `.letGo`, `.undo` | Acts on a result | A3, V3 |
+| `terminal.open` | Names a terminal; the device then opens a terminal stream | T1 |
+| `tunnel.open` | Names a result; the device then opens tunnel streams to it | D4 |
+| `surfaces.fetch` | Asks for a surface package by its hash | G4 |
+| `surfaces.data` | Reads the latest output of one of a surface's own data sources ([growing.md](growing.md)) | G5 |
+| `surfaces.remove` | Removes a surface | G6 |
+| `devices.list`, `.remove` | Paired devices | D3 |
+| `share.create`, `.revoke` | A public link (M5) | S2, S3 |
+| `devices.invite` | Makes a pairing code, and answers with it and the devices. The host's own screen only. Built | D1 |
+| `devices.list` | The devices the host trusts, and which are connected now. Built | D3 |
+| `devices.remove` `{device}` | Stops trusting a device and ends its connections. The host's own screen only. Built | D3 |
+| `devices.name` `{device, name}` | Gives a device the name its owner knows it by, in place of the one it said when it paired; an empty name gives the device's own back. Kept by the host until the device is removed, 40 characters at most. The host's own screen only. Built | D3 |
+| `host.relays` `{relays}` | Chooses the relays the host is reached through: `public`, `off`, or a relay's address. Kept, and used from the host's next start. The host's own screen only. Built | D2, D6 |
+
+### Subscriptions and resume
+
+There are two subscriptions.
+
+| Subscription | Carries | Cursor |
+| --- | --- | --- |
+| `shell` | The Works list (one summary per Work), open requests, results, who is present, which surfaces exist. A Work's summary carries `changes` once a turn has changed files: `{turn, files, projects}` for the latest turn that did | `shell_seq`, one counter for the host |
+| `work:<id>` | The items of one Work | `seq`, one counter per Work |
+
+A device subscribes with the last cursor it saw, or none.
+
+- With a cursor, the host sends what came after it, then live events.
+- With none, or if the host cannot serve from that point, the host sends a
+  full snapshot marked as such, then live events.
+
+That is the whole of catching up (W7). A phone that slept for an hour and one
+that slept for a week run the same code. Events on a subscription arrive in
+order; a device that sees a gap in `shell` subscribes again with no cursor
+and takes the snapshot.
+
+A device keeps one connection and makes it again by itself, once a second,
+when it ends. After each reconnect it subscribes to `shell` from its cursor
+and watches again every Work it was watching, each from its last item
+(`mayfly-client`).
+
+Presence: the host counts a device as present while its control stream is
+open, and tells the others through `shell` (D3).
+
+## Terminal streams
+
+One bidirectional stream per device per terminal, opened after
+`terminal.open`.
+
+The rule that shapes it: **the PTY never waits for a device.** The daemon
+reads the PTY as fast as the program writes and feeds a terminal emulator
+of its own, with no screen, so it always knows the current screen (T3).
+
+- device → host: bytes typed, and resize messages.
+- host → device, first: a snapshot. The bytes that redraw the current screen
+  and a tail of scrollback into an empty terminal.
+- host → device, then: live output.
+- Each device has a bounded send buffer. If a device falls behind and the
+  buffer fills, the daemon drops that buffer and sends a fresh snapshot when
+  the device can take it. A sleeping phone costs the program nothing.
+
+A Work has two terminals a device can open. Its own, where the agent's
+commands run one after another, each in a PTY the daemon owns: the stream
+carries the command that is running, and finished commands are items in the
+Work's log. And the person's shell, one PTY that lasts. A device may type
+into either: into the running command, or at its own prompt (T2, T5).
+
+Which device typed last is a field on the terminal. The host tells every
+device through `shell`. Any paired device may type, and nothing is locked.
+When a project uses the agent's own shell (T10), the Work's terminal is
+items only and takes no typing ([agent-adapter.md](agent-adapter.md)).
+
+The daemon's emulator is libghostty-vt. Devices draw with NSH's `Terminal`
+view and its built-in emulator at first, so nothing has to be built for
+phones; libghostty-vt on devices comes later through NSH's emulator trait
+(T6, M5). Spike S5 checks the snapshot path and how full-screen programs
+look.
+
+**S1 decides**: that a terminal stream survives a phone's sleep and wake by
+reopening with a snapshot, and how large the per-device buffer should be.
+
+## Tunnel streams
+
+A result that is a page is served by the host's router on loopback
+([results.md](results.md)). A device reaches it like this:
+
+```
+ web view on the phone ──▶ loopback port on the phone (mayfly-client)
+        one TCP connection = one QUIC stream, bytes copied both ways
+ host: stream ──▶ the router's port for that result
+```
+
+- One stream per TCP connection, with a one-line header naming the result.
+  After the header the bytes are not interpreted. WebSockets and server-sent
+  events inside a page therefore work, which framing each HTTP request would
+  break.
+- The device listens on loopback only, on a port of its own per result, and
+  only while that result is open.
+- The link already proves who the device is. The router still runs its own
+  check for every connection, so the host's screen and a phone go through
+  the same code.
+
+As built (M1 slice 5): when a device elsewhere asks where a result is
+(`results.open`), its client makes the same port on its own loopback lead to
+that port on the host, one `tcp` stream per connection, for as long as the
+connection to the host lasts. The address the host gave therefore works on
+the device as it is, with the same `Host` and the same cookie, and the
+router's checks are unchanged. The host carries a `tcp` stream only for a
+device it trusts and only to a port a result is served on. A port that
+cannot be taken on the device is assumed to lead there already: an earlier
+asking, or the host is the same machine (the iOS simulator).
+
+**S1 decides**: that an NSH web view on iOS and Android loads a loopback
+address served this way (iOS is expected to need local networking allowed in the
+app's settings, and Android cleartext to loopback), and whether one port
+per result or one name per result is the workable form on phones. Spike S3
+answers the same question for the four web engines.
+
+## Surface packages
+
+- The `shell` subscription lists each surface: name, slot, build number, the
+  hash of its package, and its size.
+- A device that lacks a package asks with `surfaces.fetch`. The host sends
+  the bytes on a one-way stream.
+- The device checks the package against the host's signing key from pairing,
+  refuses anything else, and caches it by hash under that `HostId`.
+- When the host revokes a package or a key, it sends the signed revocation
+  list the same way. A device keeps the newest list it has seen.
+
+Checking is done by NSH's own package code, as in spike S0. The protocol only
+moves bytes.
+
+## Notifications
+
+Not part of this protocol. A sleeping phone holds no stream, so the daemon
+calls a notification service the person configured (ntfy or Bark) with a
+short line and no content that matters (R4, N2). Opening the app reconnects
+and resumes; the request arrives through `shell` like anything else.
+
+## What a device may ask
+
+Every paired device may use every method except `devices.invite`, `devices.remove` and `host.relays`. There are no
+roles in the first version: a host has one owner (PRD, non-goals), and a
+device is that owner's. Removing a device (D3) is the control.
+
+## Open, and what decides it
+
+| Question | Decided by |
+| --- | --- |
+| iroh on phones: builds, sleep and wake, relays | S1 |
+| Loopback pages in phone web views | S1 and S3 |
+| Frame size limits, buffer sizes | S1, then tuned in M2 |
+| Whether surfaces load on Android through the same slot | With S1 |
+| A second carrier for browsers as devices | Later; not planned |
