@@ -1,15 +1,30 @@
 mod common;
 
-use std::{path::PathBuf, sync::mpsc::Receiver};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+};
 
 use common::{Person, connected, device, home, host, host_with_agent, json, send, sessions_when, until};
 use tern_client::{By, Client, Step, Update};
 use tern_proto::{ChoiceKind, Project, Request, SessionId, SessionState, SessionSummary};
 
-fn folder(home: &std::path::Path, name: &str, repository: bool) -> PathBuf {
+fn real(path: &Path) -> PathBuf {
+    let path = path.canonicalize().unwrap();
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
+fn folder(home: &Path, name: &str, repository: bool) -> PathBuf {
     let folder = home.join("code").join(name);
     std::fs::create_dir_all(if repository { folder.join(".git") } else { folder.clone() }).unwrap();
-    folder.canonicalize().unwrap()
+    real(&folder)
 }
 
 fn projects_when(updates: &Receiver<Update>, done: impl Fn(&[Project]) -> bool) -> Vec<Project> {
@@ -417,7 +432,7 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     connected(&updates);
     let repo = home.join("code/tide-tables");
     std::fs::create_dir_all(&repo).unwrap();
-    let repo = repo.canonicalize().unwrap();
+    let repo = real(&repo);
     git(&repo, &["init", "--quiet"]);
     std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
     git(&repo, &["add", "--all"]);
