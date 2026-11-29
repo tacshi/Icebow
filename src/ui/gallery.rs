@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use tern_proto::SessionState;
 
 use super::{
-    button::{Size, Variant, button, icon_button, icon_text_button, tile_row},
+    button::{Size, Variant, button, icon_button, icon_text_button, tile_row, way_button},
     chip::{ResultKind, place_mark, result_chip, suggestion, where_chip},
     devices::{Computer, ComputerPicker},
     icons::Icon,
@@ -217,6 +217,11 @@ fn buttons() -> impl IntoElement {
             icon_button(Icon::Terminal, "Terminal"),
             icon_button(Icon::Folder, "Projects"),
             icon_button(Icon::Branch, "Repository"),
+        ]))
+        // The bar's back and forward: back has somewhere to go, forward has not.
+        .child(row([
+            way_button(Icon::ChevronLeft, "Back", || true),
+            way_button(Icon::ChevronRight, "Forward", || false),
         ]))
 }
 

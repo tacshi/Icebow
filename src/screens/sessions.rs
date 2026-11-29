@@ -14,6 +14,7 @@ use tern_proto::{
 use super::settings::{self, Open};
 use crate::{
     desk::{self, Desk, Folds, Listed},
+    history::{Go, History},
     host::{Host, Saved},
     scanner::scans,
     ui::{
@@ -23,7 +24,7 @@ use crate::{
         for_form, frame, group, home, listed as named_row, listing, note, notice, offer_list, offering, open_in,
         options_menu, pairing, panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row,
         row_button, said, side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast,
-        update_button, waiting, waiting_list, where_chip,
+        update_button, waiting, waiting_list, way_button, where_chip,
     },
 };
 
@@ -206,10 +207,58 @@ fn computer_picker(desk: Desk) -> impl IntoElement {
     ComputerPicker { computers, on_choose }.build(shown, add, devices)
 }
 
-/// The screen's bar: the list's toggle where there are two panes, the computer the Line speaks
-/// to with the list that chooses it, the session the Line continues, a way to start a new
-/// session, and in one column Settings.
-fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
+/// Back and forward, by the bar's arrows or their keys: through what was open, as a browser goes
+/// through its pages, and back first out of what lies over the sessions with a way back of its
+/// own. `Copy`: made once, with the screen.
+#[derive(Clone, Copy)]
+struct Ways {
+    desk: Desk,
+    open: Open,
+    history: History,
+}
+
+impl Ways {
+    /// Whether something lies over the sessions: Settings, or a result or files of the host the
+    /// Line speaks to.
+    fn covered(&self) -> bool {
+        let host = self.desk.current();
+        self.open.with(Option::is_some) || host.shown().is_some() || host.files().is_some()
+    }
+
+    /// Whether there is somewhere to go `go`. While something lies over the sessions back can
+    /// always go, out of that first, and forward waits until nothing does.
+    fn can(&self, go: Go) -> bool {
+        match (go, self.covered()) {
+            (Go::Back, true) => true,
+            (Go::Forward, true) => false,
+            (_, false) => self.history.can(go),
+        }
+    }
+
+    /// Goes `go`. Back from what lies over the sessions closes it, as its own back arrow does:
+    /// Settings first, which lies over the rest.
+    fn go(&self, go: Go) {
+        if !untracked(|| self.covered()) {
+            return self.history.go(go);
+        }
+        if go == Go::Forward {
+            return;
+        }
+        if self.open.with_untracked(Option::is_some) {
+            return self.open.set(None);
+        }
+        let host = self.desk.current();
+        batch(|| {
+            host.close_result();
+            host.close_files();
+        });
+    }
+}
+
+/// The screen's bar: the list's toggle where there are two panes, on a computer back and forward,
+/// the computer the Line speaks to with the list that chooses it, the session the Line continues,
+/// a way to start a new session, and in one column Settings.
+fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElement {
     // The host the Line speaks to: the open session's, or the one the next session will run on.
     let host = move || desk.current();
     // While that host cannot be heard its name says so, and needs the room.
@@ -224,9 +273,19 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
         };
         small_icon_button(Icon::Sidebar, name).mr_1().on_press(move || desk.toggle_side())
     });
-    // In one column the open session stands where the list was: this is the way back to it. A
-    // result that is open has its own bar and its own way back, and one arrow is enough.
-    let back = (!panes()).then(|| {
+    // On a computer the bar goes back and forward through what was open, as a browser goes
+    // through its pages: in one column that is the way back to the list too.
+    let arrows = is_desktop().then(|| {
+        let way = move |go: Go, glyph: Icon, name: &'static str| {
+            way_button(glyph, name, move || ways.can(go)).on_press(move || ways.go(go))
+        };
+        let (back, forward) =
+            (way(Go::Back, Icon::ChevronLeft, "Back"), way(Go::Forward, Icon::ChevronRight, "Forward"));
+        view().flex_row().items_center().mr_1().child(back).child(forward)
+    });
+    // On a phone, in one column, the open session stands where the list was: this is the way back
+    // to it. A result that is open has its own bar and its own way back, and one arrow is enough.
+    let back = (!panes() && !is_desktop()).then(|| {
         when(
             move || {
                 let host = host();
@@ -255,7 +314,7 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
     let gear = (!panes()).then(|| {
         small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
     });
-    let lead = view().flex_row().items_center().child(toggle).child(back).child(computer);
+    let lead = view().flex_row().items_center().child(toggle).child(arrows).child(back).child(computer);
     // What starts something leads; what is only looked at now and then follows it.
     let trail = view().flex_row().items_center().gap_0p5().child(new).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
@@ -1244,7 +1303,7 @@ fn line_tools(desk: Desk) -> impl IntoElement {
         .child(attach_button().on_press(move || desk.choose_files()))
 }
 
-fn screen(desk: Desk, open: Open) -> impl IntoElement {
+fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let field = element_ref();
     // The host the Line speaks to: the open session's, or the one the next session will run on.
     let host = move || desk.current();
@@ -1310,7 +1369,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
     // In two panes the inbox is a list at the side and the open session has the pane. In one
     // column the inbox is the body, and the open session takes its place.
     if panes() {
-        let (bar, pane) = (top(desk, field, open), pane(desk, field));
+        let (bar, pane) = (top(desk, field, open, ways), pane(desk, field));
         let (groups, folds) = inbox(desk);
         let side = side_list(groups, folds, side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
@@ -1318,7 +1377,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
         // On a phone what lies over the sessions takes the whole screen, the app's bar with it:
         // its own bar is the only one. A computer's bar is its window's own, and stays.
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let bar = top(desk, field, open);
+        let bar = top(desk, field, open, ways);
         frame(bar, column(desk, field), None::<View>, || true, trouble, line, cover, phone)
     }
 }
@@ -1329,11 +1388,21 @@ pub(crate) fn sessions() -> impl IntoElement {
     let desk = Desk::start();
     crate::notices::watch(desk);
     let open: Open = signal(None);
-    // Command and comma opens Settings, as it does in any app on a Mac.
+    let ways = Ways { desk, open, history: History::start(desk) };
+    // Command and comma opens Settings, as it does in any app on a Mac. Back and forward have a
+    // browser's keys: Command and a bracket on a Mac, Control and a bracket or Alt and an arrow
+    // elsewhere. On a Mac Option and an arrow moves through what is typed, and is left to that.
     if is_desktop() {
         on_key("mod+,", move |_| open.set(Some(settings::first(desk))));
+        let mut keys = vec![("mod+[", Go::Back), ("mod+]", Go::Forward)];
+        if os() != nsh_core::platform::Os::MacOs {
+            keys.extend([("alt+left", Go::Back), ("alt+right", Go::Forward)]);
+        }
+        for (key, go) in keys {
+            on_key(key, move |_| ways.go(go));
+        }
     }
-    for_form(move || screen(desk, open))
+    for_form(move || screen(desk, open, ways))
 }
 
 #[cfg(test)]

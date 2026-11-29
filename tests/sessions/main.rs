@@ -522,6 +522,80 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     Ok(())
 }
 
+/// The bar's way back and forward on a computer.
+const BACK: &str = "label:Back";
+const FORWARD: &str = "label:Forward";
+
+/// Waits until the open session is the one titled `title`: in the bar, on its row and at the
+/// head of its pane.
+fn open_is(app: &mut Headless, title: &'static str) -> Result<(), String> {
+    app.wait_until(title, GONE, |screen| screen.count(title).unwrap_or(0) == 3)
+}
+
+#[test]
+fn on_a_computer_the_bar_goes_back_and_forward_through_what_was_open() -> Result<(), String> {
+    let bench = Bench::new("ways");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    // Nothing has been open yet: there is nowhere to go either way.
+    assert!(!app.screen().enabled(BACK)? && !app.screen().enabled(FORWARD)?);
+    say(&mut app, "The first thing")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.press("label:New session")?;
+    app.wait_for("text:Say what you want…")?;
+    say(&mut app, "The second thing")?;
+    app.wait_for("text:/Tern heard: “The second thing”/")?;
+    open_is(&mut app, "The second thing")?;
+    assert!(!app.screen().enabled(FORWARD)?);
+    // Back goes to none open, as it was before the second was started, and then to the first.
+    app.press(BACK)?;
+    app.wait_for("text:Say what you want…")?;
+    app.press(BACK)?;
+    open_is(&mut app, "The first thing")?;
+    app.wait_for("text:Say more…")?;
+    // Forward goes the other way, by its button or its key, to where it went back from.
+    app.press(FORWARD)?;
+    app.wait_for("text:Say what you want…")?;
+    app.press_key("mod+]")?;
+    open_is(&mut app, "The second thing")?;
+    app.wait_until("forward to be spent", GONE, |screen| !screen.enabled(FORWARD).unwrap_or(true))?;
+    app.press_key("mod+[")?;
+    app.wait_for("text:Say what you want…")?;
+    // Somewhere new from there forgets what was ahead of it: the first, from those to go back to.
+    app.press("The first thing")?;
+    open_is(&mut app, "The first thing")?;
+    app.wait_until("forward to be spent", GONE, |screen| !screen.enabled(FORWARD).unwrap_or(true))?;
+    // Settings lies over the sessions: back closes it, as its own back arrow does, and forward
+    // waits until it is closed.
+    app.press("label:Settings")?;
+    app.wait_for("label:Close Settings")?;
+    assert!(!app.screen().enabled(FORWARD)?);
+    app.press(BACK)?;
+    app.wait_for_gone("label:Close Settings", GONE)?;
+    open_is(&mut app, "The first thing")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_in_one_column_back_is_the_way_back_to_the_list() -> Result<(), String> {
+    let bench = Bench::new("ways-column");
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "The first thing")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    // One arrow back: the bar's, which goes through what was open.
+    assert_eq!(app.screen().count("label:Back to sessions")?, 0);
+    app.press(BACK)?;
+    app.wait_for("Nothing is running")?;
+    app.wait_for("label:Settled: 1, folded")?;
+    app.press(FORWARD)?;
+    app.wait_for("text:Say more…")?;
+    app.wait_for("Reading what you asked")?;
+    Ok(())
+}
+
 #[test]
 fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), String> {
     let bench = Bench::new("home");

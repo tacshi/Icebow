@@ -218,6 +218,15 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
+/// A bar's small icon button that goes somewhere, back or forward: dimmed, and not pressed,
+/// while `open` says there is nowhere to go.
+pub fn way_button(glyph: Icon, name: &'static str, open: impl Fn() -> bool + 'static) -> ButtonElement {
+    small_button(move || name.into(), Placement::Bottom)
+        .disabled(move || !open())
+        .disabled_style(|s| s.opacity(0.4))
+        .child(icon(glyph, 16.0))
+}
+
 /// The same at the foot of a list, where what it says shows over it.
 pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     small_button(name, Placement::Top).child(icon(glyph, 16.0))

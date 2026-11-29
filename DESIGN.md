@@ -19,8 +19,8 @@ before it the rule was one column everywhere.
   cluster (one glyph per device, the one in your hand tinted). Everything at
   the bar's end is one height, 28pt on a computer and 34pt on a phone, and a
   rounded rectangle: the cluster is not a pill. On a phone the same bar is
-  the screen's top row, without the title. In one column, while a session is
-  open, a back arrow stands at the bar's start: the way back to the list.
+  the screen's top row, without the title. On a phone, in one column, while a
+  session is open, a back arrow stands at the bar's start: the way back to the list.
   There the list and the open session are the system's own pages, so its own
   way back works too: on a phone, a swipe from the screen's left edge.
   A device that has not paired has no plus: it has no session to start.
@@ -32,6 +32,16 @@ before it the rule was one column everywhere.
   panes, Settings stands at the bottom left, at the foot of the list at the
   side, and where that list is folded away or not there yet (a device not
   yet paired) at the same place in the window, so that it never moves.
+  **Back and forward.** On a computer two chevrons stand at the bar's start,
+  after the list's toggle, as a browser's do: back and forward through what
+  was open, a session or none, however it came to be open (its row, a session
+  just started, a notification, the plus). Somewhere new after going back
+  forgets what was ahead, and a session no longer there is passed over. Each
+  is dimmed while there is nowhere to go. Back first closes what lies over the
+  sessions with a way back of its own (Settings, a result, its files), and
+  forward waits until nothing does. Their keys are a browser's: Command and a
+  bracket on a Mac, and elsewhere Control and a bracket or Alt and an arrow.
+  In one column they are the way back to the list, and there is no other arrow.
   **One list for every computer.** A device that sees several computers has
   their sessions in one inbox, newest activity first, and each session says which
   computer it is on before its folders ("The studio PC · tide-tables"), in

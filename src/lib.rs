@@ -5,6 +5,7 @@
 
 mod app_icon;
 mod desk;
+mod history;
 mod host;
 mod notices;
 mod prefs;
