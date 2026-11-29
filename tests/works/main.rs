@@ -123,7 +123,7 @@ impl Bench {
         Headless::start(EngineConfig {
             viewport: Size::new(Points(width), Points(800.0)),
             // The links the app claims are its settings' own, as in the app a person runs.
-            ..EngineConfig::new(Root::of::<nsh_app_tern::App>().links_json(include_str!("../../nsh.json")))
+            ..EngineConfig::new(Root::of::<tern::App>().links_json(include_str!("../../nsh.json")))
         })
         .unwrap()
     }
@@ -131,7 +131,7 @@ impl Bench {
     /// The app as a Mac runs it: what only a computer does (files let go over a window) is
     /// there to try.
     fn mac(&self, width: f32) -> Headless {
-        let mut config = EngineConfig::new(Root::of::<nsh_app_tern::App>().links_json(include_str!("../../nsh.json")));
+        let mut config = EngineConfig::new(Root::of::<tern::App>().links_json(include_str!("../../nsh.json")));
         config.viewport = Size::new(Points(width), Points(800.0));
         config.environment.os = nsh_core::platform::Os::MacOs;
         Headless::start(config).unwrap()

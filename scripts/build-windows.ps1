@@ -95,6 +95,7 @@ function Invoke-Logged([string]$Program, [string[]]$Arguments) {
 # again, and Cargo only what changed.
 function Remove-StaleBuilds {
     $sep = [string][char]0x1f
+    $removed = $false
     $infos = Get-ChildItem -Path "$Target\*\nsh-app-*.d", "$Target\*\*\nsh-app-*.d" -File -ErrorAction SilentlyContinue
     foreach ($info in $infos) {
         # "<output>: <source> <source> ...", with spaces in paths escaped. A drive's colon is
@@ -109,12 +110,13 @@ function Remove-StaleBuilds {
             @($line.Substring($at + 2).Split(' ') | Where-Object { $_ } | ForEach-Object { $_.Replace($sep, ' ') })
         foreach ($source in $sources) {
             if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Get-Item -LiteralPath $source).LastWriteTimeUtc -gt $built) {
-                Write-Host "Rebuilding $(Split-Path -Leaf $output): its code changed since it was built"
                 Remove-Item -LiteralPath $output -Force
+                $removed = $true
                 break
             }
         }
     }
+    if ($removed) { Write-Host 'Rebuilding the app: its code changed since it was built' }
 }
 
 # The Program Files folders, both on a 64-bit PC.

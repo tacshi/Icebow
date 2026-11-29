@@ -54,7 +54,7 @@ nsh_package() {
 # Cargo.lock, Cargo.toml or nsh.json changed since they were built are removed: nsh builds them
 # again, and Cargo only what changed.
 remove_stale_builds() {
-  local info line output dep stale deps
+  local info line output dep stale deps removed=""
   local sep=$'\x1f' escaped='\ '
   for info in "$ROOT"/target/*/nsh-app-*.d "$ROOT"/target/*/*/nsh-app-*.d; do
     [[ -f "$info" ]] || continue
@@ -79,8 +79,9 @@ remove_stale_builds() {
       done
     fi
     if [[ -n "$stale" ]]; then
-      echo "Rebuilding $(basename "$output"): its code changed since it was built"
       rm -f "$output"
+      removed=1
     fi
   done
+  [[ -z "$removed" ]] || echo "Rebuilding the app: its code changed since it was built"
 }

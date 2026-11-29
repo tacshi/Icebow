@@ -3271,38 +3271,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nsh-app-tern"
-version = "0.1.0"
-dependencies = [
- "block2",
- "dispatch2",
- "env_logger",
- "log",
- "nsh-base",
- "nsh-core",
- "nsh-engine",
- "nsh-platform-android",
- "nsh-platform-ios",
- "nsh-platform-linux",
- "nsh-platform-macos",
- "nsh-platform-windows",
- "nsh-testing",
- "objc2",
- "objc2-app-kit",
- "objc2-av-foundation",
- "objc2-core-foundation",
- "objc2-foundation",
- "objc2-quartz-core",
- "objc2-ui-kit",
- "qrcodegen",
- "tern-client",
- "tern-link",
- "tern-proto",
- "ternd",
- "tokio",
-]
-
-[[package]]
 name = "nsh-base"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5474,6 +5442,38 @@ dependencies = [
  "futf",
  "mac",
  "utf-8",
+]
+
+[[package]]
+name = "tern"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "env_logger",
+ "log",
+ "nsh-base",
+ "nsh-core",
+ "nsh-engine",
+ "nsh-platform-android",
+ "nsh-platform-ios",
+ "nsh-platform-linux",
+ "nsh-platform-macos",
+ "nsh-platform-windows",
+ "nsh-testing",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-ui-kit",
+ "qrcodegen",
+ "tern-client",
+ "tern-link",
+ "tern-proto",
+ "ternd",
+ "tokio",
 ]
 
 [[package]]
