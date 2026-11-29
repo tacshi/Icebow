@@ -14,16 +14,22 @@ use std::{
     ffi::{OsStr, OsString},
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
 };
 
 use anyhow::{Context, Result};
 
-/// How long the person's shell has to say what their PATH is.
-const SHELL_ANSWERS: Duration = Duration::from_secs(5);
+/// How long the person's shell has to say what their PATH is. Windows has no such shell.
+#[cfg(unix)]
+const SHELL_ANSWERS: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Where a host started here writes what it says: in its folder, beside its store.
 const LOG: &str = "host.log";
+
+/// Windows' flags for a process: in a group of its own, and with a console but no window.
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Keeps the host on this machine running, and says how in a sentence for a person. A host that
 /// already answers is left as it is.
@@ -52,6 +58,10 @@ fn as_service() -> bool {
 
 /// Starts `ternd serve` as a process apart from this one's group, so that what ends whoever
 /// asked does not end the host. What it says is kept in its folder.
+///
+/// On Windows it also has a console of its own that nobody sees. The console of whoever asked
+/// would be a window, Tern's app having none to lend, or a terminal; closing either would end
+/// the host. The agents it starts share its unseen console in turn.
 fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<u32> {
     std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(home.join(LOG))?;
@@ -59,6 +69,8 @@ fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<u32> {
     host.arg("serve").env("PATH", path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut host, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut host, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     let started = host.spawn().with_context(|| format!("could not start {}", program.display()))?;
     Ok(started.id())
 }

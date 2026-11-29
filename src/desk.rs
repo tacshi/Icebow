@@ -107,11 +107,13 @@ fn keep_host_running() -> Result<(), String> {
     let Some(program) = daemon() else {
         return Err("Tern could not find its host. Installing Tern again puts it back.".to_owned());
     };
-    let told = std::process::Command::new(&program)
-        .arg("start")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|why| format!("Its program could not be run: {why}."))?;
+    let mut start = std::process::Command::new(&program);
+    start.arg("start").stdin(std::process::Stdio::null());
+    // On Windows a program like ternd, started by an app with no console, is given a window of
+    // its own, if only for a moment. Its console here is one nobody sees.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut start, CREATE_NO_WINDOW);
+    let told = start.output().map_err(|why| format!("Its program could not be run: {why}."))?;
     if told.status.success() {
         return Ok(());
     }
@@ -119,6 +121,10 @@ fn keep_host_running() -> Result<(), String> {
     let why = said.trim().trim_start_matches("ternd: ");
     Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
 }
+
+/// Windows' flag for a process with a console but no window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How long a host that was started has to answer before the start is said to have failed.
 const HOST_ANSWERS: Duration = Duration::from_secs(30);

@@ -84,7 +84,9 @@ person's own, a launchd agent (`app.capyvibe.tern.host`), so that it runs from e
 comes back if it crashes. It is given the PATH the person's shell gives a terminal, where it
 finds their agents. `ternd start` does the same from a terminal. A host built for development,
 or kept in another folder (`TERN_HOME`), is started as a process instead, never at login.
-What a host started either way says is kept in `~/.tern/host.log`.
+The Windows app carries `ternd.exe` the same way and starts it as a process, with no window;
+it does not start at login yet. What a host started either way says is kept in
+`~/.tern/host.log`.
 
 The builds of each platform are scripts, each with `--help`:
 
