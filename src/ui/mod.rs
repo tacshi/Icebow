@@ -31,8 +31,8 @@ pub(crate) use devices::{Computer, ComputerPicker, Devices, Paired, pairing};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::Icon;
 pub(crate) use layout::{
-    BAR, bar, feed, fold, for_form, frame, group, home, listing, notice, panes, result_frame, row, side_list, stack,
-    stacked, toast, waiting,
+    BAR, bar, column_list, feed, fold, for_form, frame, group, home, listing, notice, panes, result_frame, row,
+    side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Along, COMMANDS_OFFERED, Choosable, Line, Offer, Place, SESSIONS_OFFERED, Stop, WherePicker, along_row,

@@ -108,7 +108,9 @@ before it the rule was one column everywhere.
   is running" when empty), *Done* (ended, and not yet looked at) and
   *Settled* (looked at and left; folded to one line with a count, and the
   open session shows through the fold), and last *Archived* (put away, folded
-  the same way). A session settles when a person has had it open after it
+  the same way). The two folds stand at the bottom of the list, over its
+  foot, apart from the groups above them; once those fill the list, the folds
+  follow them down it. A session settles when a person has had it open after it
   ended and then leaves it, or when they settle it from its row's menu: a
   secondary click on a computer, a held finger on a phone, which offers
   "Settle" and "Archive" for a session that is done, "Archive" for one that is

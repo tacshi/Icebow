@@ -19,11 +19,11 @@ use crate::{
     ui::{
         Act, Along, COMMANDS_OFFERED, Choosable, Computer, ComputerPicker, Devices, Icon, Line, Offer, Paired, Pick,
         Place, ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Stop, Tone, Updates, Variant, Waiting,
-        WherePicker, along_row, answer, attach_button, bar, button, feed, fold, foot_icon_button, for_form, frame,
-        group, home, listed as named_row, listing, note, notice, offer_list, offering, open_in, options_menu, pairing,
-        panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row, row_button, said,
-        side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
-        waiting_list, where_chip,
+        WherePicker, along_row, answer, attach_button, bar, button, column_list, feed, fold, foot_icon_button,
+        for_form, frame, group, home, listed as named_row, listing, note, notice, offer_list, offering, open_in,
+        options_menu, pairing, panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row,
+        row_button, said, side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast,
+        update_button, waiting, waiting_list, where_chip,
     },
 };
 
@@ -853,9 +853,11 @@ fn ended(session: &SessionSummary) -> bool {
     matches!(session.state, SessionState::Done | SessionState::Stopped)
 }
 
-/// The inbox: the sessions of every host this device sees, by what they ask of a person. What
-/// needs them is first; what they have looked at and left is settled, and folds away.
-fn inbox(desk: Desk) -> impl IntoElement {
+/// The inbox: the sessions of every host this device sees, by what they ask of a person, in two
+/// parts for the list to hold apart. First the groups, with what needs them at their head; then
+/// the folds, at the list's bottom: what they have looked at and left is settled, and folds away
+/// there, and what they put away under it.
+fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let held = move |holds: Holds| {
         move || desk.sessions().into_iter().filter(|listed| holds(desk, listed)).collect::<Vec<_>>()
     };
@@ -874,7 +876,7 @@ fn inbox(desk: Desk) -> impl IntoElement {
     let archived_shown: Holds = |desk, listed| {
         listed.session.archived && (desk.unfolded(Folds::Archived) || listed.host.is_open(&listed.session.id))
     };
-    view()
+    let groups = view()
         .gap_3()
         .child(when(
             move || count(needs)() > 0,
@@ -882,7 +884,9 @@ fn inbox(desk: Desk) -> impl IntoElement {
         ))
         // Always there, so that "is anything running?" has an answer to read.
         .child(group("Working", Tone::Live, count(working), Some("Nothing is running"), rows(working)))
-        .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))))
+        .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
+    let folds = view()
+        .gap_3()
         .child(when(
             move || count(settled)() > 0,
             move || {
@@ -897,7 +901,8 @@ fn inbox(desk: Desk) -> impl IntoElement {
                 let open = move || desk.unfolded(Folds::Archived);
                 fold("Archived", count(archived), open, move || desk.fold(Folds::Archived), rows(archived_shown))
             },
-        ))
+        ));
+    (groups, folds)
 }
 
 /// Things a person new to this might say: each asks for nothing to be changed, and works
@@ -1002,7 +1007,10 @@ fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
         let now = filling.get();
         // The list is every host's: which of them the Line speaks to does not build it again.
         if now == Showing::Sessions {
-            return untracked(|| feed(inbox(desk)).into_element());
+            return untracked(|| {
+                let (groups, folds) = inbox(desk);
+                column_list(groups, folds).into_element()
+            });
         }
         let host = host.get();
         untracked(|| nothing(desk, host, field, now))
@@ -1303,7 +1311,8 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
     // column the inbox is the body, and the open session takes its place.
     if panes() {
         let (bar, pane) = (top(desk, field, open), pane(desk, field));
-        let side = side_list(inbox(desk), side_foot(desk, open));
+        let (groups, folds) = inbox(desk);
+        let side = side_list(groups, folds, side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
     } else {
         // On a phone what lies over the sessions takes the whole screen, the app's bar with it:

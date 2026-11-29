@@ -262,15 +262,34 @@ pub fn result_frame<T, B>(
 /// How wide the inbox is beside the open session.
 const INBOX: f32 = 300.0;
 
-/// The inbox at the side of two panes: its groups in one scrolling list, closer to its edges
-/// than a page's column is, and `foot` in a row that stays under it.
-pub fn side_list<M, F>(content: impl IntoChild<M>, foot: impl IntoChild<F>) -> impl IntoElement {
-    let list =
-        scrolling().flex_1().min_h(px(0.0)).test_id("inbox").child(view().px_2().pt_1().pb_5().gap_3().child(content));
+/// What the inbox's list holds, at least as tall as the list: `groups` at its top and `folds`
+/// at its bottom, as far apart as the room allows. Once the groups fill the list, the folds
+/// come after them and scroll with them.
+fn ends() -> View {
+    view().min_h(relative(1.0)).pt_1().pb_5().justify_between().gap_3()
+}
+
+/// The inbox at the side of two panes: one scrolling list, closer to its edges than a page's
+/// column is, with `groups` at its top and `folds` at its bottom ([`ends`]), and `foot` in a row
+/// that stays under it.
+pub fn side_list<G, D, F>(
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+    foot: impl IntoChild<F>,
+) -> impl IntoElement {
+    let list = scrolling().flex_1().min_h(px(0.0)).test_id("inbox").child(ends().px_2().child(groups).child(folds));
     view().flex_1().min_h(px(0.0)).child(list).child(view().flex_row().items_center().px_2().py_2().child(foot))
 }
 
-/// A frame's body when there is something to list: one scrolling column.
+/// The inbox as one column's body: the same list as at the side ([`side_list`]), in the
+/// page's column.
+pub fn column_list<G, D>(groups: impl IntoChild<G>, folds: impl IntoChild<D>) -> impl IntoElement {
+    let measure = || view().w_full().max_w(px(tokens::COLUMN));
+    let list = ends().items_center().px(px(tokens::inset()));
+    scrolling().test_id("feed").child(list.child(measure().child(groups)).child(measure().child(folds)))
+}
+
+/// A frame's body that is one scrolling column: an open session, or what a result lists.
 pub fn feed<M>(content: impl IntoChild<M>) -> impl IntoElement {
     scrolling().test_id("feed").child(column(view().gap_3().child(content)).pt_1().pb_5())
 }
