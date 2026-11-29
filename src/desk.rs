@@ -265,7 +265,9 @@ impl Desk {
         self.prefs
     }
 
-    fn first(&self) -> Host {
+    /// The host this device sees first: its own, on a computer that is one, or else the first
+    /// it paired with.
+    pub(crate) fn first(&self) -> Host {
         self.hosts.with_untracked(|all| all[0])
     }
 
@@ -554,18 +556,12 @@ impl Desk {
         }
     }
 
-    /// Has the Line speak to the host kept in `folder`, if there is one.
-    pub(crate) fn show_kept(&self, folder: &std::path::Path) {
-        if self.has(&folder.to_path_buf()) {
-            self.shown.set(folder.to_path_buf());
-        }
-    }
-
     /// Pairs this device with one more host, by the code that host's own screen shows. A
     /// computer that is a host brings its own: the two then see each other's sessions. A device
     /// with no host yet takes it as its first. How it went is said on whichever host is on
-    /// screen; a host that was added goes on screen itself.
-    pub(crate) fn add(&self, code: &str) {
+    /// screen, and `joined` is told once it has worked. The Line stays where it was: the new
+    /// host's sessions join the list, and its folders the Line's places, where one is chosen.
+    pub(crate) fn add(&self, code: &str, joined: impl FnOnce() + 'static) {
         let first = self.first();
         if !self.own && !first.has_host() {
             self.show(&first);
@@ -574,19 +570,19 @@ impl Desk {
         let (desk, code, home, hosts) = (*self, code.trim().to_owned(), self.home.get(), self.own);
         self.pairing.set(true);
         let pairs = async move {
-            let joined = off_thread(move || tern_client::join(&home, &code, &device_name(), hosts)).await;
+            let answer = off_thread(move || tern_client::join(&home, &code, &device_name(), hosts)).await;
             desk.pairing.set(false);
-            match joined {
-                Some(Ok(joined)) => {
+            match answer {
+                Some(Ok(paired)) => {
                     desk.look();
-                    desk.show_kept(&joined.folder);
-                    let name = joined.name.unwrap_or_else(|| "The other computer".to_owned());
+                    let name = paired.name.unwrap_or_else(|| "The other computer".to_owned());
                     let says = if hosts {
                         format!("{name} and this computer now see each other\u{2019}s sessions.")
                     } else {
                         format!("This device now sees {name}.")
                     };
                     desk.current().say(says);
+                    joined();
                 }
                 Some(Err(why)) => desk.current().say(why),
                 None => desk.current().say("That computer could not be added."),

@@ -17,13 +17,13 @@ use crate::{
     host::{Host, Saved},
     scanner::scans,
     ui::{
-        Act, Along, COMMANDS_OFFERED, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place,
-        ProjectPicker, Reach, ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Tone, Updates, Variant, Waiting,
-        along_row, answer, attach_button, bar, button, computer_chip, computer_mark, feed, fold, foot_icon_button,
-        for_form, frame, group, home, host_mark, icon_text_button, listed as named_row, listing, note, notice,
-        offer_list, offering, open_in, options_menu, pairing, panes, path_line, picture, project_chip, project_mark,
-        request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button, stack, stacked,
-        step_list, suggestion, tile_row, toast, update_button, waiting, waiting_list,
+        Act, Along, COMMANDS_OFFERED, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, Reach,
+        ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Tone, Updates, Variant, Waiting, WherePicker, along_row,
+        answer, attach_button, bar, button, feed, fold, foot_icon_button, for_form, frame, group, home, host_mark,
+        icon_text_button, listed as named_row, listing, note, notice, offer_list, offering, open_in, options_menu,
+        pairing, panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row, row_button, said,
+        side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
+        waiting_list, where_chip,
     },
 };
 
@@ -206,6 +206,8 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
         },
     );
     // The host's own screen is where its devices are added and removed.
+    // Whether the Devices are open: they close once a computer has been added from them.
+    let shown = signal(false);
     let devices = desk.own().map(|own| {
         Devices {
             devices: move || {
@@ -221,8 +223,9 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
             },
             on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
         }
-        // Another computer is added here too, as in Settings: its code, and it joins the list.
-        .build(move || settings::add_computer(desk, || {}).into_element())
+        // Another computer is added here too, as in Settings: its code, and once it has joined
+        // the list the Devices step aside for it.
+        .build(shown, move || settings::add_computer(desk, move || shown.set(false)).into_element())
     });
     let mark = host_mark(
         move || seen(desk).0,
@@ -1047,17 +1050,27 @@ fn pane(desk: Desk, field: ElementRef) -> impl IntoElement {
     })
 }
 
-/// Which folders the next thing said will run in. With no session open it opens the picker; with
-/// one open it only says where that session runs, which was settled when it started.
-fn folders(host: Host, continuing: bool) -> AnyElement {
-    if continuing {
-        let names = move || {
-            let of = host.open_session().map(|session| session.projects).unwrap_or_default();
-            of.into_iter().map(SharedString::from).collect::<Vec<_>>()
-        };
-        return project_mark(names).into_element();
-    }
-    let places = move || {
+/// The computer the Line speaks to, where it is not this one and there is a choice of several:
+/// what the where chip and the mark name before the folders.
+fn elsewhere_name(desk: Desk) -> Option<SharedString> {
+    let host = desk.current();
+    (desk.several() && host.elsewhere()).then(|| host_name(host))
+}
+
+/// Where an open session runs, said and not chosen: that was settled when it started.
+fn runs(desk: Desk) -> impl IntoElement {
+    let names = move || {
+        let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
+        projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
+    };
+    place_mark(move || elsewhere_name(desk), names)
+}
+
+/// Where the next thing said will run, chosen in one place: a folder of one of the computers
+/// this device sees, or none there. A folder is on one computer, so choosing it chooses both.
+fn place(desk: Desk, open: Open) -> impl IntoElement {
+    let computers = move || {
+        let chosen = desk.current();
         let place = |(project, chosen): (tern_proto::Project, bool)| Place {
             key: project.id.0.into(),
             name: project.name.into(),
@@ -1065,59 +1078,66 @@ fn folders(host: Host, continuing: bool) -> AnyElement {
             repository: project.repository,
             chosen,
         };
-        host.projects().into_iter().map(place).collect::<Vec<_>>()
-    };
-    ProjectPicker {
-        places,
-        on_toggle: move |key: &SharedString| host.toggle_project(&ProjectId(key.to_string())),
-        on_remove: move |key: &SharedString| host.remove_project(&ProjectId(key.to_string())),
-        // A folder is picked on the host's own screen: its files are not this device's.
-        on_add: (!host.elsewhere()).then_some(move || host.add_project()),
-    }
-    .build(project_chip(move || host.chosen_names()))
-    .into_element()
-}
-
-/// Which computer the next thing said will run on, on a device that sees several. With no session
-/// open it is chosen here; with one open this only says which computer that session is on.
-fn computer(desk: Desk, open: Open, continuing: bool) -> AnyElement {
-    if continuing {
-        return computer_mark(move || host_name(desk.current())).into_element();
-    }
-    let all = move || {
-        let chosen = desk.current();
         let seen = |host: Host| Computer {
             key: host.place().home().to_string_lossy().into_owned().into(),
             name: host_name(host),
             here: host.connected(),
             says: link_note(desk, &host.link()).into(),
             chosen: host == chosen,
+            places: host.projects().into_iter().map(place).collect(),
         };
         desk.hosts().into_iter().map(seen).collect::<Vec<_>>()
     };
-    computer_chip(
-        all,
-        move |key: &SharedString| desk.show_kept(std::path::Path::new(key.as_str())),
-        move || open.set(Some(settings::PAIRED)),
-    )
-    .into_element()
+    let host_of = move |key: &SharedString| {
+        desk.hosts().into_iter().find(|host| host.place().home().to_string_lossy() == key.as_str())
+    };
+    let picker = WherePicker {
+        computers,
+        // A folder of the computer the Line speaks to is ticked or unticked; one of another
+        // computer's takes the Line there, in that folder alone.
+        on_toggle: move |computer: &SharedString, place: &SharedString| {
+            let Some(host) = host_of(computer) else { return };
+            let project = ProjectId(place.to_string());
+            if host == desk.current() {
+                host.toggle_project(&project);
+            } else {
+                desk.show(&host);
+                host.work_in(&project);
+            }
+        },
+        // No folder is this computer's, or a phone's first: another computer's work with no
+        // folder goes by asking it, through this one's agent.
+        on_none: move || {
+            let first = desk.first();
+            desk.show(&first);
+            first.no_folder();
+        },
+        on_remove: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                host.remove_project(&ProjectId(place.to_string()));
+            }
+        },
+        // A folder is picked on the host's own screen: its files are not this device's.
+        on_add: desk.own().map(|own| {
+            move || {
+                desk.show(&own);
+                own.add_project();
+            }
+        }),
+        on_add_computer: move || open.set(Some(settings::PAIRED)),
+    };
+    let on = move || elsewhere_name(desk).map(|name| (name, desk.current().connected()));
+    picker.build(where_chip(on, move || desk.current().chosen_names()))
 }
 
-/// Where the next thing said will run: on which computer, where there are several, and in
-/// which folders.
+/// Where the next thing said will run, or with a session open where that one runs.
 fn scope(desk: Desk, open: Open) -> impl IntoElement {
-    let host = computed(move || desk.current());
     let continuing = computed(move || desk.current().open_session().is_some());
-    let several = computed(move || desk.several());
-    let on = dynamic(move || {
-        let (several, continuing) = (several.get(), continuing.get());
-        untracked(|| several.then(|| computer(desk, open, continuing)))
+    let shown = dynamic(move || {
+        let continuing = continuing.get();
+        untracked(|| if continuing { runs(desk).into_element() } else { place(desk, open).into_element() })
     });
-    let within = dynamic(move || {
-        let (host, continuing) = (host.get(), continuing.get());
-        untracked(|| folders(host, continuing))
-    });
-    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(on).child(within)
+    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().child(shown)
 }
 
 /// What stands over what is typed in the Line: the files and sessions that go with it, each

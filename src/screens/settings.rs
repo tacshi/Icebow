@@ -394,9 +394,10 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
 }
 
 /// The way to add another computer by the code its own screen shows: a row to press, then the
-/// code's field and what to do on the other computer. `then` is told once the code is given and
-/// the computer is being reached: it goes on screen as it connects. Settings has it under the
-/// computers this device sees, and the bar's Devices under its own devices.
+/// code's field and what to do on the other computer, which stays, saying it is pairing, until
+/// the code has paired the two or why it did not. `then` is told once they are paired: what
+/// holds this steps aside, for the other computer's sessions to come on screen. Settings has it
+/// under the computers this device sees, and the bar's Devices under its own devices.
 pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElement {
     let own = desk.own().is_some();
     let adding = signal(false);
@@ -413,12 +414,13 @@ pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl
             };
             return view().mx(px(-6.0)).child(add.on_press(start)).into_element();
         }
-        // It goes on screen as it connects: Settings steps aside for it.
+        // Paired, the field is done with: what holds it may already be gone.
         let add = move |given: &str| {
-            code.set(String::new());
-            adding.set(false);
-            then();
-            desk.add(given);
+            desk.add(given, move || {
+                code.try_set(String::new());
+                adding.try_set(false);
+                then();
+            });
         };
         let pair = move || {
             let typed = code.get_untracked();

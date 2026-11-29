@@ -1047,6 +1047,11 @@ impl Host {
         self.chosen.set(vec![project.clone()]);
     }
 
+    /// Has the next new session run in no folder of this host's.
+    pub(crate) fn no_folder(&self) {
+        self.chosen.set(Vec::new());
+    }
+
     /// Ticks or unticks a project for the next new session.
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
         self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {

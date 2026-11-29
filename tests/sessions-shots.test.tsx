@@ -48,10 +48,10 @@ for (const size of sizes) {
       // Only the first of these runs finds the host with nothing asked of it.
       if (app.texts().includes("Nothing here yet")) {
         await app.screenshot(`out/sessions-${name}-nothing.png`);
-        await app.press("label:Projects: No folder");
+        await app.press("label:Where: No folder");
         await app.waitFor("Where to work");
         await app.screenshot(`out/sessions-${name}-no-projects.png`);
-        await app.press("label:Projects: No folder");
+        await app.press("label:Where: No folder");
       }
       await app.type(line, `Rename postcode to postalCode in the API and both apps (${name})`);
       await app.screenshot(`out/sessions-${name}-typing.png`);
@@ -93,12 +93,12 @@ for (const size of sizes) {
     test(`an agent, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
       await app.waitFor("This computer");
-      await app.press("label:Projects: No folder");
+      await app.press("label:Where: No folder");
       await app.waitFor("label:tide-tables");
       await app.press("label:tide-tables");
       await app.waitFor("label:tide-tables, chosen");
       await app.screenshot(`out/sessions-${name}-picker.png`);
-      await app.press("label:Projects: tide-tables");
+      await app.press("label:Where: tide-tables");
       await app.type(line, "Which town are these tide tables for, and when is Tuesday's high water? Show the table too.");
       await app.press("label:Send");
       await settled(app);
@@ -152,10 +152,10 @@ for (const shot of [
       await app.waitFor("label:session in tide-tables");
       await app.screenshot(`out/sessions-${shot.name}-start.png`);
     }
-    await app.press("label:Projects: No folder");
+    await app.press("label:Where: No folder");
     await app.waitFor("label:tide-tables");
     await app.press("label:tide-tables");
-    await app.press("label:Projects: tide-tables");
+    await app.press("label:Where: tide-tables");
     await app.type(line, "Please note it: Wednesday's high water, and Tuesday's corrected.");
     await app.press("label:Send");
     // One host serves every run of this: the newest session is the first on the screen.
@@ -194,10 +194,10 @@ for (const size of sizes) {
 test("a request, computer, light", async () => {
   const app = await open("..", { width: 900, height: 700, colorScheme: "light" });
   await app.waitFor("This computer");
-  await app.press("label:Projects: No folder");
+  await app.press("label:Where: No folder");
   await app.waitFor("label:tide-tables");
   await app.press("label:tide-tables");
-  await app.press("label:Projects: tide-tables");
+  await app.press("label:Where: tide-tables");
   await app.type(line, "Add Thursday to tides.csv: high 06:40, low 12:55.");
   await app.press("label:Send");
   // It needs you: what it would do, where, and the agent's own choices.

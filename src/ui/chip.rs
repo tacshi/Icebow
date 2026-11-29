@@ -1,4 +1,5 @@
-//! Chips: where a session runs, what it left behind, and a request someone might send.
+//! Chips: where a session runs (on which computer, in which folders), what it left behind, and
+//! a request someone might send.
 
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
@@ -20,14 +21,38 @@ fn chosen(names: &[SharedString]) -> SharedString {
     }
 }
 
-/// Where the next request will run: a button as tall as the Line's other controls.
-pub fn project_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> ButtonElement {
+/// What the chip and the mark say of a place: the folders, and before them the computer where
+/// it is named. "storefront", "The studio PC · storefront".
+fn at(on: Option<SharedString>, names: &[SharedString]) -> SharedString {
+    match on {
+        Some(computer) => format!("{computer} \u{00b7} {}", chosen(names)).into(),
+        None => chosen(names),
+    }
+}
+
+/// A dot for whether a computer is heard.
+pub(crate) fn dot(here: impl Fn() -> bool + 'static) -> View {
+    view().size(px(7.0)).flex_shrink_0().rounded_full().style_with(move |s| {
+        if here() { s.bg(|| tokens::ink(Ink::Live)) } else { s.bg(|| theme().muted_foreground.opacity(0.45)) }
+    })
+}
+
+/// Where the next request will run: a button as tall as the Line's other controls, saying its
+/// folders. `on` names the computer with whether it is heard, where that is not this one: a
+/// folder is on one computer, so the one chip says both, and choosing a folder chooses both.
+pub fn where_chip(
+    on: impl Fn() -> Option<(SharedString, bool)> + Copy + 'static,
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+) -> ButtonElement {
+    let says = move || at(on().map(|(computer, _)| computer), &names());
     nsh_base::button()
         .h(px(tokens::control()))
         .flex_row()
-        .flex_shrink_0()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .max_w(px(280.0))
         .items_center()
-        .gap_1()
+        .gap_1p5()
         .pl_3()
         .pr_2()
         .rounded(|| tokens::corner(Corner::Medium))
@@ -38,22 +63,34 @@ pub fn project_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> B
         .ease_out()
         .hover(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Projects: {}", chosen(&names())))))
-        .child(label(move || chosen(&names()), Type::Step).number_of_lines(1))
-        .child(icon(Icon::ChevronDown, 14.0))
+        .accessibility_label(move || Some(SharedString::from(format!("Where: {}", says()))))
+        .child(when(move || on().is_some(), move || dot(move || on().is_some_and(|(_, here)| here))))
+        .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+        .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)))
 }
 
 /// Where an open session runs. That was settled when it started, so this only says it: words in
-/// the chip's place and at its height, with nothing that looks pressable.
-pub fn project_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> View {
-    let says = move || match names().as_slice() {
-        [] => SharedString::from("Runs in no folder"),
-        several => format!("Runs in {}", chosen(several)).into(),
+/// the chip's place and at its height, with nothing that looks pressable. `on` names the
+/// computer, where that is not this one.
+pub fn place_mark(
+    on: impl Fn() -> Option<SharedString> + Copy + 'static,
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+) -> View {
+    let says = move || {
+        let folders = match names().as_slice() {
+            [] => SharedString::from("no folder"),
+            several => chosen(several),
+        };
+        SharedString::from(match on() {
+            Some(computer) => format!("Runs on {computer}, in {folders}"),
+            None => format!("Runs in {folders}"),
+        })
     };
     view()
         .h(px(tokens::control()))
         .flex_row()
-        .flex_shrink_0()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .items_center()
         .gap_1p5()
         .pl_3()
@@ -62,7 +99,7 @@ pub fn project_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> V
         .accessible(true)
         .label(says)
         .child(icon(Icon::Folder, 14.0))
-        .child(label(move || chosen(&names()), Type::Step).number_of_lines(1))
+        .child(label(move || at(on(), &names()), Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
 }
 
 /// What kind of thing a session left behind.

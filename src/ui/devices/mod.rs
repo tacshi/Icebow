@@ -4,12 +4,9 @@
 //! pairing code is typed ([`pairing`]).
 
 mod finder;
-mod hosts;
 mod qr;
 
-pub use hosts::{Computer, computer_chip, computer_mark};
-
-use nsh_base::{ButtonElement, OtpInputCompleteEvent, input, otp_input, popover, theme};
+use nsh_base::{ButtonElement, OtpInputCompleteEvent, PopoverEvent, input, otp_input, popover, theme};
 use nsh_core::prelude::*;
 use tern_link::{Invitation, Ticket};
 
@@ -201,8 +198,13 @@ where
     }
 
     /// The list, opening from a button for a screen's bar, with `more` under the way to add a
-    /// device: the way to add another computer, where the screen has one.
-    pub fn build(self, more: impl Fn() -> AnyElement + std::marker::Copy + 'static) -> impl IntoElement {
+    /// device: the way to add another computer, where the screen has one. `shown` is whether it
+    /// is open: the button opens it, and the screen may close it, as once a computer is added.
+    pub fn build(
+        self,
+        shown: Signal<bool>,
+        more: impl Fn() -> AnyElement + std::marker::Copy + 'static,
+    ) -> impl IntoElement {
         let list = move || {
             view()
                 .w(px(320.0))
@@ -222,9 +224,15 @@ where
                 )
                 .child(self.rows())
                 .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
-                .child(view().px_1().child(more()))
+                .child(view().px_1p5().child(more()))
         };
         popover()
+            .open(move || Some(shown.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    shown.set(*open);
+                }
+            })
             .placement(Placement::Bottom)
             .align(Align::End)
             .offset(px(8.0))

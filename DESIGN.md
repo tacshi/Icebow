@@ -156,7 +156,8 @@ before it the rule was one column everywhere.
   shipped".
 - **The Line.** Pinned to the bottom of sessions, present whenever the device
   has a host, heard just now or not. A composer:
-  what you say on top, and under it a row with the project button at one
+  what you say on top, and under it a row with the where chip (on which
+  computer, where there are several, and in which folders) at one
   end and the terminal and send at the other (send becomes talk on a phone
   with nothing typed). The same on a computer and a phone: on a phone that
   row is also where it says which project the open session is connected to.
@@ -184,7 +185,7 @@ before it the rule was one column everywhere.
   last. Opened from a session, the drawer shows that session's terminal. In a
   project set to the agent's own shell, *Agent* is a record and takes no
   typing, and says so.
-- **Sheets.** Where to work (the project picker), Projects, Devices and
+- **Sheets.** Where to work (the where picker), Projects, Devices and
   Share. A centered card on a computer, a bottom sheet on a phone.
 - **Settings.** Covers the sessions and the Line as a result does, from the
   gear in the bar or Command and comma. A thin bar (back, "Settings"), the
@@ -256,7 +257,7 @@ prototype.
 | --- | --- | --- | --- |
 | `background`, `foreground` | `#FAF9F6`, `#1B1B18` | `#141413`, `#ECEBE6` | Paper and ink |
 | `card` | `#FFFFFF` | `#1D1D1B` | The open session, the Line, sheets, a result's glyph tile |
-| `muted`, `muted-foreground` | `#F1EFEA`, `#6B6A63` | `#272725`, `#A3A29A` | Filled regions (a result tile, the project button) and supporting text |
+| `muted`, `muted-foreground` | `#F1EFEA`, `#6B6A63` | `#272725`, `#A3A29A` | Filled regions (a result tile, the where chip) and supporting text |
 | `border` | `#E4E1D9` | `#31312E` | Hairlines and the edge of an outlined control |
 | `primary` (+ `-hover`) | `#1B1B18`, `#35352F` | `#ECEBE6`, `#FFFFFF` | The one commit on a surface |
 | `primary-foreground` | `#FFFFFF` | `#141413` | Text on `primary` |
@@ -306,7 +307,7 @@ page or component code.
   request and a result tile's end; 30pt from a session's glyph to everything
   under its title; 12pt between parts of a session; 8pt between results. A
   session's glyph and time sit on the first line of its title when the title
-  wraps. What you type in the Line lines up with the project button's label
+  wraps. What you type in the Line lines up with the where chip's label
   under it. A mark drawn around a shape stands clear of it: the pairing
   viewfinder's corners sit 14pt outside its pane and follow their own curve.
 - **Density:** 34pt controls on a computer (30pt small), 40pt on a phone
@@ -323,7 +324,7 @@ page or component code.
 
 `src/ui/` is the only place `nsh_base` controls are styled. Its files are the design's values and the controls and parts drawn from them; a piece that belongs to one part lives in that part's folder (`devices/qr.rs`, `line/picker.rs`). Built in M0, and
 shown in every variant on the gallery screen (`make shots`): `button`,
-`IconButton`, `Line`, `ProjectChip`, `StatusGlyph`, `SessionRow`, `StepList`,
+`IconButton`, `Line`, `WhereChip`, `StatusGlyph`, `SessionRow`, `StepList`,
 `RequestCard`, `ResultChip` with `LifeRing`, `Pill`, and the suggested
 request (a quiet outlined button above the Line). The home screen (M1) added
 `Frame`, `Feed`, `Notice`, `HostMark`, `CodeTile` and the plain `Toast`. The
@@ -337,13 +338,13 @@ rest arrive with the screens that need them. The whole set:
 | `Frame`, `Feed` | A screen that fills its window: its bar, a body, the Line as its foot, and a toast floating over the foot. The feed is the body as one scrolling column |
 | `Answer`, `Said` | What the agent said when a turn ended, in full, as Markdown shown natively (tables, code, lists), selectable. Above it, in semibold, what the person said to continue the session. An open session shows its latest turn: said, answer, steps |
 | `Notice` | What the body says when there is nothing to list: a heading, a sentence, and at most one thing under them, all to one 320pt measure, so a field there is as wide as the words above it and has room at its sides on a phone. Nothing here yet (with three things a newcomer might say, as `Suggestion`s: pressed, one is in the Line to change or send, and nothing is sent for it); no host on this computer, which the app starts by itself, with nothing pressed and no terminal: "Starting Tern's host…" in the quiet words of a wait while it starts, and if it did not, "Tern's host did not start" with the reason and "Try again"; the host cannot be reached (with the reason). It scrolls if it must, so a tap beside a field in it lets the keyboard go |
-| `Home`, `Listing`, `TileRow` | The pane with no session open: a notice's heading and sentence, and under them short lists, each under its name, set to one 440pt measure and read from its edge. "Projects" holds tile rows (repository or folder glyph on a tile, name, path on one line); "Recent" holds session rows. A tile row is the project picker's row too |
+| `Home`, `Listing`, `TileRow` | The pane with no session open: a notice's heading and sentence, and under them short lists, each under its name, set to one 440pt measure and read from its edge. "Projects" holds tile rows (repository or folder glyph on a tile, name, path on one line); "Recent" holds session rows. A tile row is the where picker's row too |
 | `Stack`, `Stacked` | One column's body as the system's pages: the list under, the open session over it, neither with a header of its own. Going back is the system's (a swipe from the left edge on a phone) as well as the bar's |
 | `HostMark` | In the bar: a dot (teal while every host is heard, grey while one is not), the host's name ("This computer", or elsewhere its machine's name) or how many computers there are, and a few words when one cannot be heard. The dot sits in a session glyph's slot, so the name starts where session titles do |
 | `CodeTile` | A command or a path on a small tile, selectable: in a request, in a notice |
-| `ProjectChip` | A button in the Line's lower row, as tall as its other controls (34pt; 40pt on a phone): none, one, "first +n" |
-| `ProjectMark` | In the chip's place while a session is open, when where it runs is settled: a folder glyph and the same words in muted ink, at the chip's height, with no fill and no chevron. Nothing about it looks pressable, because nothing happens |
-| `ProjectPicker` | Opens from the project button, upward: a checklist of the host's projects (repository or folder glyph, name, path, a tick), a quiet button to forget one, and Add a folder (on the host's own screen only: a device elsewhere cannot pick among the host's folders). It stays open while projects are ticked. No projects yet says what a project is |
+| `WhereChip` | A button in the Line's lower row, as tall as its other controls (34pt; 40pt on a phone), 280pt at most: the folders (none, one, "first +n"), and before them, where the next request runs on another computer than this one and the device sees several, a dot for whether that computer is heard and its name: "The studio PC · storefront". One chip for both, since a folder is on one computer |
+| `PlaceMark` | In the chip's place while a session is open, when where it runs is settled: a folder glyph and the same words in muted ink ("Runs on The studio PC, in storefront" to a screen reader), at the chip's height, with no fill and no chevron. Nothing about it looks pressable, because nothing happens |
+| `WherePicker` | Opens from the where chip, upward, under "Where to work": a checklist of projects (repository or folder glyph, name, path, a tick), a quiet button to forget one, and Add a folder (on the host's own screen only: a device elsewhere cannot pick among the host's folders). It stays open while projects are ticked. Where a device sees several computers, one "No folder" leads, which is this computer's (a phone's first): work for another computer with no folder of its goes through this computer's agent, which asks it. Under it each computer with folders stands over them, named with its dot and a few words when it is not heard; ticking another computer's folder moves the next request there and closes the list, and "Add a computer…" follows Add a folder. No projects yet says what a project is |
 | `ProjectList` | Repository or folder glyph, name, path, how many sessions are running there; Add a folder |
 | `SurfaceSlot` | Holds a grown surface: dashed edge, title, "Made for you", remove; `List` and `Row` for what surfaces show |
 | `StatusGlyph` | Running (spinner), waiting (sulphur dot with halo), done (check), stopped (square) |
@@ -365,7 +366,6 @@ rest arrive with the screens that need them. The whole set:
 | `Ways` | One way among several where each needs a sentence: a round mark filled for the chosen one, a name, a sentence, and a few words at the end ("Installed") that give way to the name. A way that cannot be chosen is shown dimmed |
 | `KeptField` | A line of text and a Save button that waits until what is typed differs; Return keeps it too |
 | `Listed`, `RowButton` | A row that names something there is one of (a computer, a handed file): glyph on a tile, name, a line under it that turns teal when live, and a small button at its end |
-| `ComputerChip`, `ComputerMark` | On the Line, before the folders, where a device sees several computers. The chip: a dot, the name of the computer the next request runs on, a chevron, at the Line's control height on the muted fill, 200pt at most; behind it "Which computer", the computers with a tick on that one, and "Add a computer…". The mark, with a session open: a computer glyph and the name in muted words, nothing pressable |
 | `AlongRow`, `AttachButton`, `OfferList` | Over what is typed in the Line. Tags for what goes with it: 26pt (30 on a phone), muted fill, small corner, a paper clip or an "@", the name cut at 220pt, a 20pt cross. The paper clip button, at the Line's control height beside Send. The sessions an "@" offers: a card on the Line's ground with "Point at another session" and rows of an "@", the request and when it last moved, the first marked as the one Return takes |
 | `OptionsMenu` | On the Line before the paper clip, only while the agent offers something: a sliders button at the Line's control height, teal while this session has a choice of its own; behind it a 300pt list in two steps, the options each with what it is at, then one option's choices with a tick, the first "As in Settings" |
 | `Picture` | A picture where it is listed: whole, never cropped, as wide as its column, 320pt tall at most, on the muted ground with the medium corner until it has loaded |

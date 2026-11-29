@@ -28,8 +28,8 @@ mod tokens;
 pub(crate) use button::{
     Size, Updates, Variant, button, foot_icon_button, icon_text_button, small_icon_button, tile_row, update_button,
 };
-pub(crate) use chip::{ResultKind, project_chip, project_mark, result_chip, suggestion};
-pub(crate) use devices::{Computer, Devices, Paired, computer_chip, computer_mark, pairing};
+pub(crate) use chip::{ResultKind, place_mark, result_chip, suggestion, where_chip};
+pub(crate) use devices::{Devices, Paired, pairing};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::Icon;
 pub(crate) use layout::{
@@ -37,8 +37,8 @@ pub(crate) use layout::{
     stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Along, COMMANDS_OFFERED, Choosable, Line, Offer, Place, ProjectPicker, SESSIONS_OFFERED, along_row, attach_button,
-    offer_list, options_menu,
+    Along, COMMANDS_OFFERED, Choosable, Computer, Line, Offer, Place, SESSIONS_OFFERED, WherePicker, along_row,
+    attach_button, offer_list, options_menu,
 };
 pub(crate) use open::open_in;
 pub(crate) use session::{

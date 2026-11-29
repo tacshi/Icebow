@@ -8,8 +8,7 @@ use tern_proto::SessionState;
 
 use super::{
     button::{Size, Variant, button, icon_button, icon_text_button},
-    chip::{ResultKind, project_chip, project_mark, result_chip, suggestion},
-    devices::{Computer, computer_chip, computer_mark},
+    chip::{ResultKind, place_mark, result_chip, suggestion, where_chip},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
     line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, along_row, offer_list, options_menu},
@@ -347,30 +346,23 @@ fn choices() -> impl IntoElement {
 
 fn chips() -> impl IntoElement {
     let chosen = |names: &'static [&'static str]| {
-        project_chip(move || names.iter().map(|name| SharedString::from(*name)).collect())
+        where_chip(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
     let said = |names: &'static [&'static str]| {
-        project_mark(move || names.iter().map(|name| SharedString::from(*name)).collect())
+        place_mark(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
-    // Which computer, where a device sees several: chosen and heard, chosen and not heard,
-    // and only said, for a session that is open.
-    let on = |other: bool, here: bool| {
-        let all =
-            move || {
-                let away = if here { "" } else { "Out of reach" };
-                let seen = |key: &'static str, name: &'static str, here: bool, says: &'static str, chosen: bool| {
-                    Computer { key: key.into(), name: name.into(), here, says: says.into(), chosen }
-                };
-                vec![seen("mac", "This computer", true, "", !other), seen("pc", "The studio PC", here, away, other)]
-            };
-        computer_chip(all, |_| {}, || {}).into_element()
+    // On another computer, where a device sees several: heard, and not heard, and only said,
+    // for a session that is open there.
+    let on = |here: bool| {
+        where_chip(move || Some(("The studio PC".into(), here)), || vec![SharedString::from("storefront")])
+            .into_element()
     };
-    let runs_on = computer_mark(|| "The studio PC".into()).into_element();
+    let runs_on = place_mark(|| Some("The studio PC".into()), || vec![SharedString::from("storefront")]).into_element();
     view()
         .gap_3()
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
-        .child(row([on(false, true), on(true, true), on(true, false), runs_on]))
+        .child(row([on(true), on(false), runs_on]))
         // What goes with what is said: a file attached and a session pointed at, and the sessions
         // an "@" offers.
         .child(along_row(
@@ -586,7 +578,7 @@ fn content(sample: Sample) -> impl IntoElement {
                     }
                     .build(
                         Some(
-                            project_chip(|| vec![SharedString::from("storefront")])
+                            where_chip(|| None, || vec![SharedString::from("storefront")])
                                 .on_press(move || said.set("You asked where to work.".into())),
                         ),
                         Some(

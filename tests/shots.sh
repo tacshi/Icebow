@@ -106,6 +106,9 @@ if [[ " $parts " == *" settings "* ]]; then
     perl -e 'select(undef, undef, undef, 0.05)'
   done
   TERN_HOME="$other" target/debug/ternd name "The studio PC"
+  # A folder of the PC's, for a session to run on it: one is chosen by a folder of its.
+  mkdir -p "$other/code/windows-build"
+  TERN_HOME="$other" target/debug/ternd add "$other/code/windows-build"
   TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
   # `invite` prints the digits, then the long code on its last line: the long code pairs the two

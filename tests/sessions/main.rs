@@ -452,13 +452,13 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
     let _host = bench.host(5);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
-    app.wait_for("label:Projects: No folder")?;
+    app.wait_for("label:Where: No folder")?;
     bench.project("storefront");
-    app.press("label:Projects: No folder")?;
+    app.press("label:Where: No folder")?;
     app.wait_for("Where to work")?;
     app.press("label:storefront")?;
     app.wait_for("label:storefront, chosen")?;
-    app.wait_for("label:Projects: storefront")?;
+    app.wait_for("label:Where: storefront")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     // The session says where it ran, and the Line now says where this session runs.
@@ -474,7 +474,7 @@ fn a_project_is_forgotten_from_the_picker() -> Result<(), String> {
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     bench.project("storefront");
-    app.press("label:Projects: No folder")?;
+    app.press("label:Where: No folder")?;
     app.wait_for("label:storefront")?;
     app.press("label:Remove storefront")?;
     app.wait_for_gone("label:storefront", GONE)?;
@@ -526,7 +526,7 @@ fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), 
     bench.project("storefront");
     app.wait_for("label:Work in storefront")?;
     app.press("label:Work in storefront")?;
-    app.wait_for("label:Projects: storefront")?;
+    app.wait_for("label:Where: storefront")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     // Left, that session is settled and folded away in the list. The page with no session open
@@ -622,16 +622,16 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Projects: No folder")?;
+    app.press("label:Where: No folder")?;
     app.wait_for("label:tide-tables")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Projects: tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     say(&mut app, "Please note it")?;
     // What the turn changed is the session's result: how many files, and where.
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     // With the session open, where it runs is settled: the Line says it, and offers no choosing.
     app.wait_for("label:Runs in tide-tables")?;
-    assert_eq!(app.screen().count("label:Projects: tide-tables")?, 0);
+    assert_eq!(app.screen().count("label:Where: tide-tables")?, 0);
     // It stands on the line that says where the session ran, and says only how many.
     app.wait_for("label:Changes, 2 files")?;
     app.wait_for("text:/^2 files$/")?;
@@ -679,10 +679,10 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Projects: No folder")?;
+    app.press("label:Where: No folder")?;
     app.wait_for("label:tide-tables")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Projects: tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     say(&mut app, "Please note it")?;
     app.wait_for("label:Changes, 2 files")?;
     app.press("label:Changes, 2 files")?;
@@ -1087,11 +1087,15 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     .unwrap();
     let (pc_own, pc_heard) = device(&pc_home, None);
     asked(&pc_own, tern_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    // A folder of the PC's: a session runs on another computer in a folder of its.
+    let build = pc_home.join("windows-build");
+    std::fs::create_dir_all(&build).unwrap();
+    asked(&pc_own, tern_proto::Call::AddProject { path: build.to_string_lossy().into_owned() })?;
     let (digits, _) = invited(&pc_own, &pc_heard)?;
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
-    // With one computer the Line says nothing of which. Another is added in Settings.
-    assert_eq!(app.screen().count("label:/^Computer: /")?, 0);
+    // With one computer the Line says nothing of which: only where. Another is added in Settings.
+    app.wait_for("label:Where: No folder")?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
     app.wait_for("text:/^The phones that see this computer/")?;
@@ -1099,37 +1103,41 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Pairing code")?;
     // The PC's digits pair the two once the last is typed.
     app.type_text("label:Pairing code", &digits)?;
-    // Settings steps aside. The bar counts the computers, and the Line speaks to the new one.
-    app.wait_for("label:Computer: The studio PC")?;
+    // Settings steps aside. The bar counts the computers, and the Line stays where it was.
+    app.wait_for("label:Where: No folder")?;
     app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s sessions\\.$/")?;
     app.wait_for("text:2 computers")?;
     // Each keeps the other: the PC's own screen will see this computer too.
     assert_eq!(tern_link::others(&pc_home).len(), 1);
-    // What is said now is the other computer's to do, and what it hands over is saved here.
+    // Its folder takes the Line there: where says which computer, before the folder. What is
+    // said now is the other computer's to do, and what it hands over is saved here.
+    app.press("label:Where: No folder")?;
+    app.press("label:windows-build")?;
+    app.wait_for("label:Where: The studio PC \u{00b7} windows-build")?;
     say(&mut app, "Build the Windows version and deliver it")?;
     app.wait_for("label:Files, tide tables 1.txt")?;
     // The open session's Line says which computer it is on, and offers no other.
-    app.wait_for("label:Runs on The studio PC")?;
-    assert_eq!(app.screen().count("label:/^Computer: /")?, 0);
+    app.wait_for("label:Runs on The studio PC, in windows-build")?;
+    assert_eq!(app.screen().count("label:/^Where: /")?, 0);
     app.press("label:Files, tide tables 1.txt")?;
     app.wait_for("label:Save tide tables 1.txt")?;
     app.press("label:Save tide tables 1.txt")?;
     app.wait_for("label:Show in folder tide tables 1.txt")?;
     assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
     app.press("label:Back to sessions")?;
-    // The next session is for this computer: chosen on the Line, with no session open.
+    // The next session is for this computer: chosen on the Line, with no session open. Each
+    // computer with folders stands over them, and the one way to have none is this computer's.
     app.press("label:New session")?;
-    app.press("label:Computer: The studio PC")?;
-    app.wait_for("label:Run on This computer")?;
-    app.press("label:Run on This computer")?;
-    app.wait_for("label:Computer: This computer")?;
+    app.press("label:Where: The studio PC \u{00b7} windows-build")?;
+    app.press("label:No folder")?;
+    app.wait_for("label:Where: No folder")?;
     say(&mut app, "Tidy the notes")?;
     app.wait_for("text:/^Nothing was done/")?;
     // One list has both, each row saying which computer it is on.
     app.press("label:New session")?;
     app.wait_for("label:Settled: 2, folded")?;
     app.press("label:Settled: 2, folded")?;
-    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
+    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} windows-build \u{00b7} scripted_agent$/")?;
     app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
     // A session of the other computer is pointed at from this one: the device asks that computer
     // about it and carries what it says, and the session here says where the other one is.
@@ -1143,7 +1151,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("text:Say what you want…")?;
     // The other computer's session opens from that list, and the Line is that computer's again.
     app.press("id:inbox >> Build the Windows version and deliver it")?;
-    app.wait_for("label:Runs on The studio PC")?;
+    app.wait_for("label:Runs on The studio PC, in windows-build")?;
     app.wait_for("label:Files, tide tables 1.txt")?;
     // Removed in Settings, it leaves the list with its sessions, and nothing kept for it stays.
     app.press("label:Settings")?;
@@ -1158,9 +1166,9 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("text:/^No other devices yet/")?;
     app.press("label:Close Settings")?;
     app.wait_for_gone("Build the Windows version and deliver it", GONE)?;
-    // With one computer again a row says only its folder, and the Line offers no other.
+    // With one computer again a row says only its folder, and the Line names no computer.
     app.wait_for("id:inbox >> text:/^No folder$/")?;
-    assert_eq!(app.screen().count("label:/^Computer: /")?, 0);
+    app.wait_for("label:Where: No folder")?;
     assert_eq!(app.screen().count("text:2 computers")?, 0);
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
@@ -1197,7 +1205,8 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let (_, long) = invited(&pc_own, &pc_heard)?;
     tern_client::join(&bench.home, &long, "This Mac", true)?;
     let mut app = bench.app(PANES);
-    app.wait_for("label:Computer: This computer")?;
+    app.wait_for("text:2 computers")?;
+    app.wait_for("label:Where: No folder")?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
     // The agent's asking is the person's to answer, on the session that asks: what would be said
     // to which computer, and what "always" would stand for.
@@ -1423,15 +1432,38 @@ fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back() -> Res
 }
 
 #[test]
-fn another_computer_is_added_from_the_bars_devices_as_from_settings() -> Result<(), String> {
+fn another_computer_is_added_from_the_bars_devices_and_they_step_aside_once_paired() -> Result<(), String> {
     let bench = Bench::new("bar-pair");
-    let _host = bench.host(5);
+    let _host = linked_host(&bench.home);
+    // Another computer, reached over the link, showing its pairing code.
+    let pc_home = std::env::temp_dir().join(format!("mf-app-bar-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = ternd::start(Config {
+        home: pc_home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: true,
+        relays: Some(tern_link::Relays::Off),
+    })
+    .unwrap();
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, tern_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let (digits, _) = invited(&pc_own, &pc_heard)?;
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     app.press("label:Devices")?;
     app.wait_for("text:/^Add a device\u{2026}$/")?;
-    // Under the way to add a device, the way to add a computer: its code is typed here.
+    // Under the way to add a device, the way to add a computer, as in Settings.
     app.press("text:/^Add a computer\u{2026}$/")?;
     app.wait_for("text:/^On the other computer, open Tern\u{2019}s Settings, then Devices/")?;
+    app.type_text("label:Pairing code", &digits)?;
+    // Paired, the Devices step aside: the bar counts the computers.
+    app.wait_for("text:2 computers")?;
+    app.wait_for_gone("text:/^Add a device\u{2026}$/", GONE)?;
+    assert_eq!(tern_link::others(&pc_home).len(), 1);
+    let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }
