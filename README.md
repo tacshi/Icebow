@@ -43,8 +43,8 @@ the other to do a piece of work and bring back what it hands over, once you
 say it may (`docs/across-hosts.md`, "Errands"). Files go with what you say
 by the paper clip or by letting them go over the Line, and another Work by
 typing "@"; an agent is told it is working in Tern and what that means. A host on Windows answers its own
-screen on loopback instead of a socket; that path is tested on macOS and has
-not been built on Windows.
+screen on loopback instead of a socket; the app `scripts\build-windows.ps1`
+builds has connected to its host that way on one Windows PC.
 
 ```
 src/            the app, in Rust on NSH: ui/ (the styled controls), screens/
@@ -59,7 +59,7 @@ tests/flows     the design system's flows on the headless engine
 tests/works     the home screen's flows, headless, against a daemon in the same process
 assets/fonts    the three typefaces the app ships, each with its licence
 prototype/      the interactive prototype (HTML)
-scripts/        the builds of each platform: a Mac app, iPhones and iPads, the simulator
+scripts/        the builds of each platform: a Mac app, a Windows app, iPhones and iPads, the simulator
 packaging/      what a build adds to what NSH packages: an iPhone's alternate icons
 docs/           the PRD and the design
 ```
@@ -95,6 +95,15 @@ scripts/run-ios.sh              # a development build on iPhones and iPads: list
                                 # with this Mac and asks which, and finds the signing identity
                                 # and a profile that covers app.capyvibe.tern itself
 scripts/run-simulator.sh        # the same in the iOS simulator, the booted one or one named
+```
+
+On Windows, in PowerShell:
+
+```powershell
+scripts\build-windows.ps1 debug    # build\Tern-<arch>-debug\Tern.exe, with ternd.exe beside it
+scripts\build-windows.ps1 release  # build\Tern-<version>-windows-<arch>-setup.exe (with Inno
+                                   # Setup 6) and .zip, signed if TERN_WIN_SIGN_CERT names a
+                                   # certificate
 ```
 
 A host with no screen is set up from a terminal, as the app's Settings do it:

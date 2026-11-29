@@ -10,8 +10,8 @@
 #   make daemon   the host on this machine in this terminal: what `make run` connects to, or else starts
 #   make agent-test   the daemon against a real agent in a throwaway repository (a little usage)
 #
-# Builds of each platform are scripts: scripts/build-macos.sh debug|release, scripts/run-ios.sh
-# and scripts/run-simulator.sh (each with --help).
+# Builds of each platform are scripts, each with --help: scripts/build-macos.sh debug|release,
+# scripts/build-windows.ps1 debug|release, scripts/run-ios.sh and scripts/run-simulator.sh.
 
 CARGO := cargo
 
@@ -26,7 +26,7 @@ endif
 .PHONY: help format check check-format lint structure test pr run shots daemon agent-test
 
 help:
-	@sed -n '3,14p' Makefile | sed -e 's/^#   //' -e 's/^# //' -e 's/^#$$//'
+	@sed -n '3,15p' Makefile | sed -e 's/^#   //' -e 's/^# //' -e 's/^#$$//'
 
 format:
 	$(CARGO) fmt --all
