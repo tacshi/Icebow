@@ -53,11 +53,11 @@ cargo build -p ternd
 if [[ " $parts " == *" works "* ]]; then
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
   # The app starts a host wherever it finds none: given no program to start one with, it says so.
-  TERN_HOME="$home" TERN_DAEMON="$home/no-such-program" nsh test --target macos tests/works-shots.test.tsx --filter "no host"
+  TERN_HOME="$home" TERN_DAEMON="$home/no-such-program" nsh test --target macos tests/sessions-shots.test.tsx --filter "no host"
   rm -r "$home"; home=""
   # No agent named: the stand-in takes every turn.
   TERN_AGENT="" host
-  nsh test --target macos tests/works-shots.test.tsx --filter "a host"
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "a host"
   gone
 fi
 
@@ -71,7 +71,7 @@ fi
 # The host's own screen adding a device: the pairing code as a picture for a phone's camera.
 if [[ " $parts " == *" devices "* ]]; then
   TERN_AGENT="" host
-  nsh test --target macos tests/works-shots.test.tsx --filter "the devices"
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "the devices"
   gone
 fi
 
@@ -79,17 +79,17 @@ fi
 if [[ " $parts " == *" choices "* ]]; then
   cargo build -p ternd --examples
   TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
-  nsh test --target macos tests/works-shots.test.tsx --filter "the choices"
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "the choices"
   gone
 fi
 
-# The same scripted agent in a real repository, where it changes two files: the Work's Changes,
+# The same scripted agent in a real repository, where it changes two files: the session's Changes,
 # and the page the host serves for them.
 if [[ " $parts " == *" changes "* ]]; then
   cargo build -p ternd --examples
   TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
-  nsh test --target macos tests/works-shots.test.tsx --filter "the changes"
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "the changes"
   gone
 fi
 
@@ -124,7 +124,7 @@ fi
 if [[ " $parts " == *" agent "* ]] && [ -n "$adapter" ]; then
   TERN_AGENT="$adapter" host
   tides
-  nsh test --target macos tests/works-shots.test.tsx --filter "an agent"
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "an agent"
   gone
 fi
 
@@ -133,6 +133,6 @@ fi
 if [[ " $parts " == *" ask "* ]] && [ -n "$adapter" ]; then
   TERN_AGENT="$adapter" TERN_MODE=default host
   tides
-  nsh test --target macos tests/works-shots.test.tsx --filter "a request"
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "a request"
   gone
 fi

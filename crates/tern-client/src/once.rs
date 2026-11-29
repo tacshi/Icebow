@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::Value;
 use tern_link::DialError;
-use tern_proto::{Answer, Bytes, Call, Frame, Hello, Reader, WorkId, agree, encode};
+use tern_proto::{Answer, Bytes, Call, Frame, Hello, Reader, SessionId, agree, encode};
 
 use crate::client::{Host, VERSIONS, next};
 
@@ -75,19 +75,19 @@ pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
     Asking::open(&Host::Here(home.to_path_buf()))?.ask(call)
 }
 
-/// What `host` would tell an agent of one of its Works that a person points at
-/// (`works.describe`): the request it began with, and a few lines about it, for the device to
+/// What `host` would tell an agent of one of its sessions that a person points at
+/// (`sessions.describe`): the request it began with, and a few lines about it, for the device to
 /// carry to another host. It waits on the host, so it is called off the thread that draws.
-pub fn describe(host: &Host, work: &WorkId) -> Result<(String, String), String> {
-    let said = Asking::open(host)?.ask(Call::Describe { work: work.clone() })?;
+pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), String> {
+    let said = Asking::open(host)?.ask(Call::Describe { session: session.clone() })?;
     match (said["title"].as_str(), said["told"].as_str()) {
         (Some(title), Some(told)) => Ok((title.to_owned(), told.to_owned())),
-        _ => Err("That computer did not say what the Work is.".to_owned()),
+        _ => Err("That computer did not say what the session is.".to_owned()),
     }
 }
 
 /// Sends `files` of this device to `host`, ahead of what the device says next, a part at a
-/// time (`files.put`): where each now is on the host, for `works.send` to name. It waits on
+/// time (`files.put`): where each now is on the host, for `sessions.send` to name. It waits on
 /// the host, so it is called off the thread that draws. `Err` is why a file did not arrive.
 pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut asking = Asking::open(host)?;

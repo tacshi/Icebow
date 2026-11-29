@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn frames_survive_arriving_a_byte_at_a_time() {
-        let first = json!({ "method": "works.send", "params": { "text": "héllo" } });
+        let first = json!({ "method": "sessions.send", "params": { "text": "héllo" } });
         let second = json!({ "id": 2 });
         let wire = [encode(&first), encode(&second)].concat();
         let mut reader = Reader::default();

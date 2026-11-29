@@ -9,7 +9,7 @@ use std::{
 };
 
 use tern_client::{Client, Link, Update};
-use tern_proto::{Call, ProjectId, WorkId, WorkSummary};
+use tern_proto::{Call, ProjectId, SessionId, SessionSummary};
 use ternd::{Config, Running};
 
 pub const SOON: Duration = Duration::from_secs(5);
@@ -31,13 +31,13 @@ pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
 pub trait Person {
     fn does(&self, call: Call) -> bool;
 
-    fn send(&self, text: &str, projects: &[ProjectId], work: Option<&WorkId>, about: Option<&str>) -> bool {
+    fn send(&self, text: &str, projects: &[ProjectId], session: Option<&SessionId>, about: Option<&str>) -> bool {
         let (text, about) = (text.to_owned(), about.map(str::to_owned));
         let (files, mentions, brought) = (Vec::new(), Vec::new(), Vec::new());
         self.does(Call::Send {
             text,
             projects: projects.to_vec(),
-            work: work.cloned(),
+            session: session.cloned(),
             about,
             files,
             mentions,
@@ -46,34 +46,34 @@ pub trait Person {
         })
     }
 
-    /// Says something with files attached and other Works pointed at.
-    fn send_with(&self, text: &str, work: Option<&WorkId>, files: &[&str], mentions: &[&WorkId]) -> bool {
+    /// Says something with files attached and other sessions pointed at.
+    fn send_with(&self, text: &str, session: Option<&SessionId>, files: &[&str], mentions: &[&SessionId]) -> bool {
         self.does(Call::Send {
             text: text.to_owned(),
             projects: Vec::new(),
-            work: work.cloned(),
+            session: session.cloned(),
             about: None,
             files: files.iter().map(|file| (*file).to_owned()).collect(),
-            mentions: mentions.iter().map(|work| (*work).clone()).collect(),
+            mentions: mentions.iter().map(|session| (*session).clone()).collect(),
             brought: Vec::new(),
             chosen: Vec::new(),
         })
     }
 
-    fn choose(&self, work: &WorkId, request: &str, choice: &str) -> bool {
-        self.does(Call::Choose { work: work.clone(), request: request.to_owned(), choice: choice.to_owned() })
+    fn choose(&self, session: &SessionId, request: &str, choice: &str) -> bool {
+        self.does(Call::Choose { session: session.clone(), request: request.to_owned(), choice: choice.to_owned() })
     }
 
-    fn settle(&self, work: &WorkId) -> bool {
-        self.does(Call::Settle { work: work.clone() })
+    fn settle(&self, session: &SessionId) -> bool {
+        self.does(Call::Settle { session: session.clone() })
     }
 
-    fn stop(&self, work: &WorkId) -> bool {
-        self.does(Call::Stop { work: work.clone() })
+    fn stop(&self, session: &SessionId) -> bool {
+        self.does(Call::Stop { session: session.clone() })
     }
 
-    fn open_changes(&self, work: &WorkId) -> bool {
-        self.does(Call::Open { work: work.clone() })
+    fn open_changes(&self, session: &SessionId) -> bool {
+        self.does(Call::Open { session: session.clone() })
     }
 
     fn add_project(&self, path: &str) -> bool {
@@ -84,8 +84,8 @@ pub trait Person {
         self.does(Call::RemoveProject { project: project.clone() })
     }
 
-    fn watch(&self, work: &WorkId) -> bool {
-        self.does(Call::Watch { work: work.clone(), cursor: None })
+    fn watch(&self, session: &SessionId) -> bool {
+        self.does(Call::Watch { session: session.clone(), cursor: None })
     }
 }
 
@@ -247,9 +247,9 @@ pub fn until_within<T>(
     }
 }
 
-pub fn works_when(updates: &Receiver<Update>, done: impl Fn(&[WorkSummary]) -> bool) -> Vec<WorkSummary> {
+pub fn sessions_when(updates: &Receiver<Update>, done: impl Fn(&[SessionSummary]) -> bool) -> Vec<SessionSummary> {
     until(updates, |update| match update {
-        Update::Works(works) if done(works) => Some(works.clone()),
+        Update::Sessions(sessions) if done(sessions) => Some(sessions.clone()),
         _ => None,
     })
 }
@@ -305,7 +305,7 @@ pub fn enter(address: &str) -> Entered {
 /// code the moment it starts, and waits for its relay so that the code names it. The phone is
 /// given what is of use from far away: the host's key, its relay and the secret, without the
 /// host's addresses on this machine and this network, which lead nowhere from there. It pairs,
-/// starts a Work and sees it done. Returns the relay as the code named it.
+/// starts a session and sees it done. Returns the relay as the code named it.
 pub fn a_far_phone_pairs_and_works(name: &str, relays: tern_link::Relays) -> String {
     use std::time::Instant;
 
@@ -348,7 +348,9 @@ pub fn a_far_phone_pairs_and_works(name: &str, relays: tern_link::Relays) -> Str
     }
     eprintln!("the phone was connected {:?} after it dialed", dialed.elapsed());
     assert!(phone.send("Hello from far away", &[], None, None));
-    let done = works_when(&phone_updates, |works| works.iter().any(|work| work.state == tern_proto::WorkState::Done));
+    let done = sessions_when(&phone_updates, |sessions| {
+        sessions.iter().any(|session| session.state == tern_proto::SessionState::Done)
+    });
     assert_eq!(done[0].title, "Hello from far away");
     drop((own, phone));
     relay.into_iter().next().unwrap()

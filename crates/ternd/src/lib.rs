@@ -1,8 +1,8 @@
-//! Tern's daemon (`docs/architecture.md`): it owns Works, their agents and the store on a host,
+//! Tern's daemon (`docs/architecture.md`): it owns sessions, their agents and the store on a host,
 //! and answers the host's own screen on this machine.
 //!
-//! A Work's turns are taken by an agent the host has installed, reached over ACP, in the folders
-//! of the Work's projects. A host with no agent has a stand-in that does nothing and says so.
+//! A session's turns are taken by an agent the host has installed, reached over ACP, in the folders
+//! of the session's projects. A host with no agent has a stand-in that does nothing and says so.
 //! What a turn changed in a repository is kept and compared (`files`), and served as a page
 //! (`router`). The link to other devices arrives in a later slice of M1.
 

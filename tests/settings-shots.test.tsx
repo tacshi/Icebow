@@ -1,4 +1,4 @@
-// Settings, the computers a device sees, and the files a Work hands over, on a real window for
+// Settings, the computers a device sees, and the files a session hands over, on a real window for
 // looking at: `tests/shots.sh settings` runs this against two hosts it starts and pairs, and
 // writes out/settings-*.png.
 import { open, test } from "nsh/test";
@@ -61,11 +61,11 @@ for (const size of sizes) {
       await app.waitFor("label:/^Files, /");
       await app.wait(600);
       await app.screenshot(`out/settings-${name}-handed.png`);
-      // The agent's own settings for this Work, behind a button on the Line, and what one of
+      // The agent's own settings for this session, behind a button on the Line, and what one of
       // them can be set to.
       if (await shows(app, "label:/^The agent\u2019s settings/")) {
         await app.press("label:/^The agent\u2019s settings/");
-        await app.waitFor("text:/^For this Work$/");
+        await app.waitFor("text:/^For this session$/");
         await app.wait(250);
         await app.screenshot(`out/settings-${name}-work-settings.png`);
         await app.press("label:/^Mode: /");
@@ -85,17 +85,17 @@ for (const size of sizes) {
       await app.waitFor("label:/^Show in folder tide tables/");
       await app.screenshot(`out/settings-${name}-saved.png`);
       // Back at the list, which is every computer's: each row says whose it is.
-      await app.press("label:Back to Works");
+      await app.press("label:Back to sessions");
       await app.wait(400);
       await app.screenshot(`out/settings-${name}-merged.png`);
     });
 
     // What goes with what is said, and one computer's agent asking the other: a second run
-    // on the same hosts, which begins with no Work open and the Line on this computer.
+    // on the same hosts, which begins with no session open and the Line on this computer.
     test(`going along, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
       await app.waitFor("label:Computer: This computer");
-      // The open Work is left without the bar's buttons, which a scripted press does not
+      // The open session is left without the bar's buttons, which a scripted press does not
       // reach once the Line has been typed in: by its row again on a computer, and by the
       // system's way back on a phone.
       const leave = async (title: string) => {
@@ -112,7 +112,7 @@ for (const size of sizes) {
       await app.waitFor("text:/^The studio PC finished: /");
       await app.wait(800);
       await app.screenshot(`out/settings-${name}-asked.png`);
-      // An "@" offers the other Works of every computer, and the one chosen goes with what
+      // An "@" offers the other sessions of every computer, and the one chosen goes with what
       // is said: here one that is on the other computer.
       await leave(`delegate to The studio PC: .*\\(${name}\\)`);
       await app.waitFor("label:Computer: This computer");
@@ -124,7 +124,7 @@ for (const size of sizes) {
       await app.waitFor("label:/^Pointed at: /");
       await app.wait(300);
       await app.screenshot(`out/settings-${name}-along.png`);
-      // A picture let go over the Line goes with what is said, and is the Work's to look at
+      // A picture let go over the Line goes with what is said, and is the session's to look at
       // from then on, on any device.
       await app.dropFiles(line, ["file:///tmp/tern-shots/tide%20chart.png"]);
       await app.waitFor("label:Attached: tide chart.png");

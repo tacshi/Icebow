@@ -72,7 +72,7 @@ pub enum Corner {
     Small,
     /// Controls.
     Medium,
-    /// Containers: the open Work, a result, a request, sheets.
+    /// Containers: the open session, a result, a request, sheets.
     Large,
     /// The Line.
     Largest,
@@ -97,7 +97,7 @@ pub fn compact() -> bool {
     window().width.0 < 520.0
 }
 
-/// Whether the window is wide enough for two panes: the inbox, and the open Work beside it.
+/// Whether the window is wide enough for two panes: the inbox, and the open session beside it.
 pub fn panes() -> bool {
     window().width.0 >= 820.0
 }
@@ -108,7 +108,7 @@ pub fn control() -> f32 {
     if compact() { 40.0 } else { 34.0 }
 }
 
-/// The one page inset, shared by the Works column and the Line: how far anything stands from
+/// The one page inset, shared by the sessions column and the Line: how far anything stands from
 /// the window's edge. The same in a narrow window, where a tighter one crowds the Line against
 /// the window's corners.
 pub fn inset() -> f32 {

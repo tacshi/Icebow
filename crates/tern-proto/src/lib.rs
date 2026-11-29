@@ -9,21 +9,22 @@ mod errand;
 mod frame;
 mod hello;
 mod id;
+mod session;
 mod settings;
-mod work;
 
 pub use base64::Bytes;
 pub use control::{Answer, Brought, Call, Frame, Item};
 pub use errand::{Computer, Errand, ErrandState};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use hello::{Hello, agree};
-pub use id::{DeviceId, HostId, ProjectId, Seq, WorkId};
+pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
+pub use session::{
+    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Project, Request, SessionState,
+    SessionSummary,
+};
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,
 };
-pub use work::{
-    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Project, Request, WorkState, WorkSummary,
-};
 
 /// The link's protocol name. A change an old peer cannot survive raises the number.
-pub const PROTOCOL: &str = "tern/1";
+pub const PROTOCOL: &str = "tern/2";

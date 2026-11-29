@@ -1,7 +1,7 @@
 //! The agents a host can start by name (`docs/agent-adapter.md`, "Finding agents"): the ACP
-//! programs Tern knows, each the person's own where it is on their path, or else a copy the
-//! host installed itself from the ACP Registry (`install`), which it also keeps up to date
-//! when asked. Which of them takes a Work's turns is its owner's choice (`host.rs`).
+//! programs Tern knows, each a copy the host installed itself from the ACP Registry (`install`),
+//! which it keeps up to date, or else the person's own where it is on their path. Which of them
+//! takes a session's turns is its owner's choice (`host.rs`).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -113,11 +113,12 @@ impl Agents {
         self.now.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// What `agent` is called and the command that starts it, if it is installed: the
-    /// person's own where they have one, or else the host's copy.
+    /// What `agent` is called and the command that starts it, if it is installed: the host's
+    /// copy where it has one, which it keeps up to date, or else the person's own. One of
+    /// theirs, installed once and never updated, would otherwise stand in its way.
     fn started(&self, agent: &KnownAgent) -> Option<(String, Vec<String>)> {
-        let command =
-            if agent.found { agent.command.clone() } else { self.now().installed.get(&agent.id)?.command.clone() };
+        let copy = self.now().installed.get(&agent.id).map(|installed| installed.command.clone());
+        let command = copy.or_else(|| agent.found.then(|| agent.command.clone()))?;
         Some((agent.name.clone(), command))
     }
 
@@ -149,8 +150,9 @@ impl Agents {
         let offer = |agent: &KnownAgent| {
             let installed = now.installed.get(&agent.id);
             let version = installed.map(|installed| installed.version.clone()).unwrap_or_default();
-            // The person's own is theirs to keep up to date.
-            let offered = now.offered.get(&agent.id).filter(|_| !agent.found);
+            // With no copy of the host's, the version it would install, whether or not the
+            // person has one of their own: once installed, the copy is the one used.
+            let offered = now.offered.get(&agent.id);
             let latest = offered.filter(|offered| installed.is_none() || newer(&offered.version, &version));
             AgentOffer {
                 id: agent.id.clone(),
@@ -158,7 +160,7 @@ impl Agents {
                 found: agent.found || installed.is_some(),
                 version,
                 latest: latest.map(|offered| offered.version.clone()).unwrap_or_default(),
-                installable: agent.listed.is_some() && !agent.found,
+                installable: agent.listed.is_some(),
                 installing: now.installing.contains(&agent.id),
                 trouble: now.trouble.get(&agent.id).cloned().unwrap_or_default(),
             }
@@ -199,9 +201,7 @@ impl Agents {
         let Some(agent) = self.known.iter().find(|agent| agent.id == id) else {
             bail!("This host does not know an agent called {id}.")
         };
-        let (Some(listing), false) = (agent.listed.clone(), agent.found) else {
-            bail!("{} is not one this host installs.", agent.name)
-        };
+        let Some(listing) = agent.listed.clone() else { bail!("{} is not one this host installs.", agent.name) };
         let (id, name) = (agent.id.clone(), agent.name.clone());
         if !self.begin(&id) {
             return Ok(());
@@ -229,7 +229,7 @@ impl Agents {
         let agents = self.clone();
         tokio::spawn(async move {
             agents.read_offers().await;
-            for agent in agents.known.iter().filter(|agent| agent.listed.is_some() && !agent.found) {
+            for agent in agents.known.iter().filter(|agent| agent.listed.is_some()) {
                 let behind = {
                     let now = agents.now();
                     let (installed, offered) = (now.installed.get(&agent.id), now.offered.get(&agent.id));

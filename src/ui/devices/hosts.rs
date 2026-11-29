@@ -33,7 +33,7 @@ fn dot(here: impl Fn() -> bool + 'static) -> View {
     })
 }
 
-/// Which computer an open Work runs on. That was settled when it started, so this only says
+/// Which computer an open session runs on. That was settled when it started, so this only says
 /// it: words in the chip's place and at its height, with nothing that looks pressable.
 pub fn computer_mark(name: impl Fn() -> SharedString + Copy + 'static) -> View {
     view()

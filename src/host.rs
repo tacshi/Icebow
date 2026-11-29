@@ -8,7 +8,7 @@ use tern_client::{By, Client, Link, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
     AgentOffer, Brought, Call, Chosen, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project,
-    ProjectId, WorkId, WorkState, WorkSummary,
+    ProjectId, SessionId, SessionState, SessionSummary,
 };
 
 /// Where a host is, for the device this app is.
@@ -55,11 +55,11 @@ impl Place {
     }
 }
 
-/// Runs `work` on a thread of its own, since it waits on a host, and gives what it made back
+/// Runs `session` on a thread of its own, since it waits on a host, and gives what it made back
 /// on the thread that draws. `None` if the thread went without making anything.
-pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) async fn off_thread<T: Send + 'static>(session: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, made) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || drop(done.send(work())));
+    std::thread::spawn(move || drop(done.send(session())));
     made.await.ok()
 }
 
@@ -77,7 +77,7 @@ const TICK: Duration = Duration::from_secs(20);
 /// How long a sentence about what happened stays on screen.
 const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
 
-/// What the person said to continue a Work, and the words of it they pointed at, if any.
+/// What the person said to continue a session, and the words of it they pointed at, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Said {
     pub text: SharedString,
@@ -87,19 +87,19 @@ pub(crate) struct Said {
 /// A result that is open: whose it is, and where the host serves it, once the host has said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shown {
-    pub work: WorkId,
+    pub session: SessionId,
     pub address: Option<String>,
     /// Where else it can be opened on the host's own screen, and which a person chose last.
     pub openers: Vec<Opener>,
     pub opener: Option<String>,
 }
 
-/// Files of a Work, open to be seen and saved: the ones it handed over, or the ones that were
+/// Files of a session, open to be seen and saved: the ones it handed over, or the ones that were
 /// attached to what was said in it. Whose they are, and what each one's address on the host
 /// begins with, once the host has said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Files {
-    pub work: WorkId,
+    pub session: SessionId,
     pub from: Option<String>,
     pub files: Vec<HandedFile>,
     /// Whether they are the ones that were attached, and not the ones handed over.
@@ -109,8 +109,8 @@ pub(crate) struct Files {
 impl Files {
     /// What the host is asked for them by.
     fn asks(&self) -> Call {
-        let work = self.work.clone();
-        if self.attached { Call::Attached { work } } else { Call::Files { work } }
+        let session = self.session.clone();
+        if self.attached { Call::Attached { session } } else { Call::Files { session } }
     }
 }
 
@@ -139,14 +139,14 @@ pub(crate) fn downloads() -> PathBuf {
     }
 }
 
-/// Another Work that what is said next points at: the folder kept for its host, which tells
+/// Another session that what is said next points at: the folder kept for its host, which tells
 /// that host from the others, its id there, and its request. With them, where that host is
 /// and what its computer is called, for when what is said goes to another host: that host's
-/// agent is told of the Work by what this device asks of the one that has it.
+/// agent is told of the session by what this device asks of the one that has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pointed {
     pub home: PathBuf,
-    pub work: WorkId,
+    pub session: SessionId,
     pub title: SharedString,
     pub place: Place,
     pub on: SharedString,
@@ -180,24 +180,24 @@ fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
     }
 }
 
-/// What every host's session on a device shares. There is one Line however many hosts the
+/// What every host a device sees shares. There is one Line however many hosts the
 /// device sees, and one place where a sentence about what happened shows.
 #[derive(Clone, Copy)]
 pub(crate) struct Shared {
     /// What is typed in the Line.
     draft: Signal<String>,
-    /// Words the open Work showed that the next thing said is about.
+    /// Words the open session showed that the next thing said is about.
     quote: Signal<Option<String>>,
     /// A sentence about something that happened or did not, while it shows.
     trouble: Signal<Option<SharedString>>,
     /// The files that go with what is said next, where each is on this device.
     attached: Signal<Vec<PathBuf>>,
-    /// The other Works what is said next points at.
+    /// The other sessions what is said next points at.
     pointed: Signal<Vec<Pointed>>,
     /// Whether what was said is waiting on its files to reach a host elsewhere.
     sending: Signal<bool>,
-    /// What is chosen among an agent's own options for the Work that what is said next will
-    /// start: a Work that is open keeps its own, on its host.
+    /// What is chosen among an agent's own options for the session that what is said next will
+    /// start: a session that is open keeps its own, on its host.
     preferred: Signal<Vec<Chosen>>,
 }
 
@@ -234,7 +234,7 @@ impl Shared {
         self.attached.update(|attached| attached.retain(|kept| kept != file));
     }
 
-    /// The other Works what is said next points at.
+    /// The other sessions what is said next points at.
     pub(crate) fn pointed(&self) -> Vec<Pointed> {
         self.pointed.get()
     }
@@ -247,7 +247,7 @@ impl Shared {
         });
     }
 
-    /// Keeps only the Works pointed at that `keeps` says to.
+    /// Keeps only the sessions pointed at that `keeps` says to.
     pub(crate) fn keep_pointed(&self, keeps: impl Fn(&Pointed) -> bool) {
         self.pointed.update(|pointed| pointed.retain(|at| keeps(at)));
     }
@@ -268,7 +268,7 @@ impl Shared {
     }
 }
 
-/// One line of what a Work's agent did in a turn: something it did, as a sentence, or
+/// One line of what a session's agent did in a turn: something it did, as a sentence, or
 /// something it said on its way, in its own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Did {
@@ -276,7 +276,7 @@ pub(crate) struct Did {
     pub said: bool,
 }
 
-/// A Work's latest turn.
+/// A session's latest turn.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Turn {
     pub said: Option<Said>,
@@ -287,32 +287,35 @@ pub(crate) struct Turn {
 /// One device's view of one host. `Copy`: made once by the screen that shows it, and the
 /// connection ends with that screen.
 #[derive(Clone, Copy)]
-pub(crate) struct Session {
+pub(crate) struct Host {
     link: Signal<Link>,
-    works: Signal<Vec<WorkSummary>>,
+    sessions: Signal<Vec<SessionSummary>>,
     projects: Signal<Vec<Project>>,
-    /// The projects the next new Work will run in, in the order they were ticked.
+    /// The projects the next new session will run in, in the order they were ticked.
     chosen: Signal<Vec<ProjectId>>,
     /// Whether a folder is being added from here: the project it becomes is ticked when it arrives.
     adding: Signal<bool>,
-    steps: Signal<HashMap<WorkId, Vec<Step>>>,
-    /// What each watched Work's agent said last, in full.
-    answers: Signal<HashMap<WorkId, SharedString>>,
-    open: Signal<Option<WorkId>>,
-    /// Words the open Work showed that the next thing said is about: the device's one Line's.
+    steps: Signal<HashMap<SessionId, Vec<Step>>>,
+    /// What each watched session's agent said last, in full.
+    answers: Signal<HashMap<SessionId, SharedString>>,
+    /// What each watched session's agent is saying now, so far, until what it said arrives
+    /// whole.
+    saying: Signal<HashMap<SessionId, String>>,
+    open: Signal<Option<SessionId>>,
+    /// Words the open session showed that the next thing said is about: the device's one Line's.
     quote: Signal<Option<String>>,
     /// The device's one place for a sentence about what happened.
     trouble: Signal<Option<SharedString>>,
     /// What goes with what is said next, which is the device's one Line's too: files, other
-    /// Works pointed at, and whether what was said waits on its files to cross.
+    /// Sessions pointed at, and whether what was said waits on its files to cross.
     attached: Signal<Vec<PathBuf>>,
     pointed: Signal<Vec<Pointed>>,
     sending: Signal<bool>,
-    /// What is chosen among the agent's own options for the next new Work.
+    /// What is chosen among the agent's own options for the next new session.
     preferred: Signal<Vec<Chosen>>,
-    /// The result that covers the Works, if one is open.
+    /// The result that covers the sessions, if one is open.
     shown: Signal<Option<Shown>>,
-    /// The files a Work handed over, if they are open, and what became of saving each here.
+    /// The files a session handed over, if they are open, and what became of saving each here.
     files: Signal<Option<Files>>,
     saved: Signal<HashMap<String, Saved>>,
     /// Where the host is: on this machine, or elsewhere over the link, as a phone's always is.
@@ -341,22 +344,22 @@ pub(crate) struct Session {
     now_ms: Signal<f64>,
     draft: Signal<String>,
     client: Stored<Client>,
-    /// What the session was made under, which lasts as long as it does. A task begun by a
+    /// What this view of the host was made under, which lasts as long as it does. A task begun by a
     /// press would otherwise end with the view that was pressed, which is often gone at once:
     /// a row that redraws, a list that closes.
     owner: Owner,
 }
 
-/// Two sessions are the same when they are of the same host: the folder kept for it says.
-impl PartialEq for Session {
+/// Two views are of the same host when the folder kept for it is the same.
+impl PartialEq for Host {
     fn eq(&self, other: &Self) -> bool {
         self.place().home() == other.place().home()
     }
 }
 
-impl Session {
+impl Host {
     /// Connects to the host at `place` and keeps listening. `shared` is what it has in common
-    /// with the device's other sessions.
+    /// with the other hosts the device sees.
     pub(crate) fn start(place: Place, shared: Shared) -> Self {
         let (heard, mut updates) = tokio::sync::mpsc::unbounded_channel();
         // The connection lives on a thread of its own; what it hears crosses to this one.
@@ -364,14 +367,15 @@ impl Session {
         let client = Client::connect(place.host(), move |update| {
             let _ = heard.send(update);
         });
-        let session = Self {
+        let host = Self {
             link: signal(Link::Connecting),
-            works: signal(Vec::new()),
+            sessions: signal(Vec::new()),
             projects: signal(Vec::new()),
             chosen: signal(Vec::new()),
             adding: signal(false),
             steps: signal(HashMap::new()),
             answers: signal(HashMap::new()),
+            saying: signal(HashMap::new()),
             open: signal(None),
             quote: shared.quote,
             trouble: shared.trouble,
@@ -400,36 +404,36 @@ impl Session {
         };
         spawn(async move {
             while let Some(update) = updates.recv().await {
-                session.hear(update);
+                host.hear(update);
             }
         });
         spawn(async move {
             loop {
                 timer(TICK).await;
-                session.now_ms.set(unix_ms());
+                host.now_ms.set(unix_ms());
             }
         });
-        session
+        host
     }
 
-    /// Where this session's host is.
+    /// Where this host is.
     pub(crate) fn place(&self) -> Place {
         self.place.get()
     }
 
-    /// Who this session's host is as a device of the host on this machine, if the two are
-    /// computers that paired both ways: its own screen, which sees this computer's Works.
+    /// Who this host is as a device of the host on this machine, if the two are
+    /// computers that paired both ways: its own screen, which sees this computer's sessions.
     pub(crate) fn screen(&self) -> Option<DeviceId> {
         tern_link::screen_of(self.place().home())
     }
 
-    /// Forgets the host this device paired with, and keeps the session: it is back to having
-    /// no host, and says where a pairing code goes.
+    /// Forgets the host this device paired with, and keeps this view of it: it is back to
+    /// having no host, and says where a pairing code goes.
     pub(crate) fn unpair(&self) {
         self.client.with(|client| client.forget());
     }
 
-    /// Ends the session for good: a host elsewhere is forgotten, and nothing more is heard.
+    /// Ends this view for good: a host elsewhere is forgotten, and nothing more is heard.
     /// The host goes on trusting this device until its owner removes it there.
     pub(crate) fn end(&self) {
         self.client.with(|client| {
@@ -453,14 +457,14 @@ impl Session {
     }
 
     /// Drops what the host said. A device with no host has nothing of one to show: not the
-    /// Works of the host that let it go, and not the open one among them.
+    /// Sessions of the host that let it go, and not the open one among them.
     fn forget(&self) {
-        self.works.set(Vec::new());
+        self.sessions.set(Vec::new());
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
         self.steps.set(HashMap::new());
         self.answers.set(HashMap::new());
-        // The Line's quote is of the open Work: another host's is not this one's to drop.
+        // The Line's quote is of the open session: another host's is not this one's to drop.
         if self.open.get_untracked().is_some() {
             self.quote.set(None);
         }
@@ -493,7 +497,7 @@ impl Session {
                 // A host that is back may not have heard where the open result was asked for,
                 // and one that restarted serves it somewhere new: it is asked again.
                 if back && let Some(shown) = self.shown.get_untracked() {
-                    self.ask(Call::Open { work: shown.work });
+                    self.ask(Call::Open { session: shown.session });
                 }
                 if back && let Some(files) = self.files.get_untracked() {
                     self.ask(files.asks());
@@ -505,34 +509,49 @@ impl Session {
                 }
             }
             Update::Host(name) => self.host_name.set(Some(name.into())),
-            Update::Works(works) => {
+            Update::Sessions(sessions) => {
                 self.now_ms.set(unix_ms());
                 // A host learns what its agent lets its owner choose as the agent works: when
-                // one more Work has ended, what the host says of itself is asked for again.
-                let ended = |works: &Vec<WorkSummary>| {
-                    works.iter().filter(|work| matches!(work.state, WorkState::Done | WorkState::Stopped)).count()
+                // one more session has ended, what the host says of itself is asked for again.
+                let ended = |sessions: &Vec<SessionSummary>| {
+                    sessions
+                        .iter()
+                        .filter(|session| matches!(session.state, SessionState::Done | SessionState::Stopped))
+                        .count()
                 };
-                let more = ended(&works) > self.works.with_untracked(ended);
-                self.works.set(works);
+                let more = ended(&sessions) > self.sessions.with_untracked(ended);
+                // What an agent was writing when its turn was stopped is not finished, and goes.
+                let writing = |id: &SessionId| {
+                    sessions.iter().any(|session| session.id == *id && session.state == SessionState::Running)
+                };
+                if self.saying.with_untracked(|all| all.keys().any(|id| !writing(id))) {
+                    self.saying.update(|all| all.retain(|id, _| writing(id)));
+                }
+                self.sessions.set(sessions);
                 if more {
                     self.ask(Call::Settings {});
                 }
             }
             Update::Projects(projects) => self.heard_projects(projects),
-            Update::Steps { work, steps } => self.steps.update(|all| {
-                all.insert(work, steps);
+            // What the agent was writing is now whole: a step of the session, or its last
+            // message.
+            Update::Steps { session, steps } => batch(|| {
+                self.saying.update(|all| drop(all.remove(&session)));
+                self.steps.update(|all| drop(all.insert(session, steps)));
             }),
-            Update::Message { work, text } => self.answers.update(|all| {
-                all.insert(work, text.into());
+            Update::Message { session, text } => batch(|| {
+                self.saying.update(|all| drop(all.remove(&session)));
+                self.answers.update(|all| drop(all.insert(session, text.into())));
             }),
+            Update::Saying { session, text } => self.saying.update(|all| drop(all.insert(session, text))),
             // What this device asked for opens by itself.
-            Update::Started(work) => self.open.set(Some(work)),
+            Update::Started(session) => self.open.set(Some(session)),
             // The host says where the result this device opened is served.
-            Update::Opened { work, url, openers, opener } => {
-                let heard = Shown { work, address: Some(url), openers, opener };
+            Update::Opened { session, url, openers, opener } => {
+                let heard = Shown { session, address: Some(url), openers, opener };
                 // Said again and unchanged, it is left alone: its page would load again.
                 let news = |shown: &Option<Shown>| {
-                    shown.as_ref().is_some_and(|shown| shown.work == heard.work && *shown != heard)
+                    shown.as_ref().is_some_and(|shown| shown.session == heard.session && *shown != heard)
                 };
                 if self.shown.with_untracked(news) {
                     self.shown.set(Some(heard));
@@ -557,11 +576,11 @@ impl Session {
             Update::Computers(computers) => self.computers.set(computers),
             // The host says which files, and where it serves them, for the files this device
             // has open.
-            Update::Files { work, from, files } => {
-                self.heard_files(Files { work, from: Some(from), files, attached: false })
+            Update::Files { session, from, files } => {
+                self.heard_files(Files { session, from: Some(from), files, attached: false })
             }
-            Update::Attached { work, from, files } => {
-                self.heard_files(Files { work, from: Some(from), files, attached: true });
+            Update::Attached { session, from, files } => {
+                self.heard_files(Files { session, from: Some(from), files, attached: true });
             }
             Update::Refused(why) => {
                 self.trying.set(false);
@@ -581,7 +600,7 @@ impl Session {
     /// this device has open.
     fn heard_files(&self, heard: Files) {
         let open = |open: &Option<Files>| {
-            open.as_ref().is_some_and(|open| open.work == heard.work && open.attached == heard.attached)
+            open.as_ref().is_some_and(|open| open.session == heard.session && open.attached == heard.attached)
         };
         if self.files.with_untracked(open) {
             self.files.set(Some(heard));
@@ -603,7 +622,7 @@ impl Session {
         self.projects.set(projects);
     }
 
-    /// Runs `task` for as long as the session lasts, whatever becomes of the view that asked.
+    /// Runs `task` for as long as this view of the host lasts, whatever becomes of the screen that asked.
     fn task(&self, task: impl std::future::Future<Output = ()> + 'static) {
         self.owner.run(|| drop(spawn(task)));
     }
@@ -642,52 +661,56 @@ impl Session {
         self.link.with(|link| *link != Link::Unpaired)
     }
 
-    /// Whether what is typed can be sent: there is a host, and the open Work, if any, has ended.
-    /// A Work that is going takes nothing more until it ends or is stopped.
+    /// Whether what is typed can be sent: there is a host, and the open session, if any, has ended.
+    /// A session that is going takes nothing more until it ends or is stopped.
     pub(crate) fn can_send(&self) -> bool {
-        // What was said last is still on its way while its files cross. What is said to a Work
+        // What was said last is still on its way while its files cross. What is said to a session
         // that is going waits there for its turn to end.
         self.connected() && !self.sending.get()
     }
 
-    /// The host's Works, newest activity first.
-    pub(crate) fn works(&self) -> Vec<WorkSummary> {
-        self.works.get()
+    /// The host's sessions, newest activity first.
+    pub(crate) fn sessions(&self) -> Vec<SessionSummary> {
+        self.sessions.get()
     }
 
-    pub(crate) fn has_works(&self) -> bool {
-        self.works.with(|works| !works.is_empty())
+    pub(crate) fn has_sessions(&self) -> bool {
+        self.sessions.with(|sessions| !sessions.is_empty())
     }
 
-    /// The latest turn of `work`, as far as this device has heard: what the person said to
-    /// continue it, if they did, and what the agent has done since. Empty until the Work has
+    /// The latest turn of `session`, as far as this device has heard: what the person said to
+    /// continue it, if they did, and what the agent has done since. Empty until the session has
     /// been opened here. Earlier turns are the host's to keep.
-    pub(crate) fn turn(&self, work: &WorkId) -> Turn {
+    pub(crate) fn turn(&self, session: &SessionId) -> Turn {
         self.steps.with(|all| {
-            let steps = all.get(work).map(Vec::as_slice).unwrap_or_default();
+            let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
             let from = steps.iter().rposition(|step| step.by == By::Person);
             let said = from
                 .map(|at| Said { text: steps[at].text.clone().into(), about: steps[at].about.clone().map(Into::into) });
             let did = |step: &Step| Did { text: step.text.clone().into(), said: step.by == By::AgentSaid };
-            let steps = steps[from.map_or(0, |at| at + 1)..].iter().map(did).collect();
+            let mut steps: Vec<Did> = steps[from.map_or(0, |at| at + 1)..].iter().map(did).collect();
+            // What the agent is writing now stands last, in its own words, as it grows.
+            if let Some(writing) = self.saying.with(|all| all.get(session).cloned()) {
+                steps.push(Did { text: writing.into(), said: true });
+            }
             Turn { said, steps }
         })
     }
 
-    /// What `work`'s agent said when it last finished, in full, if this device has heard it.
-    pub(crate) fn answer(&self, work: &WorkId) -> Option<SharedString> {
-        self.answers.with(|all| all.get(work).cloned())
+    /// What `session`'s agent said when it last finished, in full, if this device has heard it.
+    pub(crate) fn answer(&self, session: &SessionId) -> Option<SharedString> {
+        self.answers.with(|all| all.get(session).cloned())
     }
 
-    /// The Work that is open: the one the Line continues.
-    pub(crate) fn open_work(&self) -> Option<WorkSummary> {
+    /// The session that is open: the one the Line continues.
+    pub(crate) fn open_session(&self) -> Option<SessionSummary> {
         let open = self.open.get()?;
-        self.works.with(|works| works.iter().find(|work| work.id == open).cloned())
+        self.sessions.with(|sessions| sessions.iter().find(|session| session.id == open).cloned())
     }
 
-    /// Closes the open Work: the list is back where one column had the Work in its place, and
+    /// Closes the open session: the list is back where one column had the session in its place, and
     /// what is said next starts a new one.
-    pub(crate) fn close_work(&self) {
+    pub(crate) fn close_session(&self) {
         self.shown.set(None);
         self.files.set(None);
         self.leave();
@@ -743,10 +766,10 @@ impl Session {
         }
     }
 
-    /// Opens files of a Work over the Works, the ones it handed over or the ones that were
+    /// Opens files of a session over the sessions, the ones it handed over or the ones that were
     /// `attached` in it: the host is asked which they are and where it serves them.
-    pub(crate) fn open_files(&self, work: &WorkId, attached: bool) {
-        let open = Files { work: work.clone(), from: None, files: Vec::new(), attached };
+    pub(crate) fn open_files(&self, session: &SessionId, attached: bool) {
+        let open = Files { session: session.clone(), from: None, files: Vec::new(), attached };
         let asks = open.asks();
         self.files.set(Some(open));
         if !self.ask(asks) {
@@ -775,7 +798,7 @@ impl Session {
         let Some(from) = self.files.with_untracked(|files| files.as_ref().and_then(|files| files.from.clone())) else {
             return;
         };
-        let (session, name) = (*self, name.to_owned());
+        let (host, name) = (*self, name.to_owned());
         self.saved.update(|saved| drop(saved.insert(name.clone(), Saved::Saving)));
         self.task(async move {
             let (asked, called) = (from, name.clone());
@@ -795,8 +818,8 @@ impl Session {
                 Some(Err(why)) => (Saved::Failed, why),
                 None => (Saved::Failed, format!("{called} could not be saved.")),
             };
-            session.saved.update(|saved| drop(saved.insert(name, now)));
-            session.say(says);
+            host.saved.update(|saved| drop(saved.insert(name, now)));
+            host.say(says);
         });
     }
 
@@ -811,10 +834,10 @@ impl Session {
         }
     }
 
-    /// Opens a Work's Changes over the Works: the host is asked where it serves them.
-    pub(crate) fn open_changes(&self, work: &WorkId) {
-        self.shown.set(Some(Shown { work: work.clone(), address: None, openers: Vec::new(), opener: None }));
-        if !self.ask(Call::Open { work: work.clone() }) {
+    /// Opens a session's Changes over the sessions: the host is asked where it serves them.
+    pub(crate) fn open_changes(&self, session: &SessionId) {
+        self.shown.set(Some(Shown { session: session.clone(), address: None, openers: Vec::new(), opener: None }));
+        if !self.ask(Call::Open { session: session.clone() }) {
             self.shown.set(None);
             self.say("The host did not hear that.");
         }
@@ -840,7 +863,7 @@ impl Session {
                 shown.opener = Some(opener.to_owned());
             }
         });
-        if !self.ask(Call::OpenIn { work: shown.work, opener: opener.to_owned() }) {
+        if !self.ask(Call::OpenIn { session: shown.session, opener: opener.to_owned() }) {
             self.say("The host did not hear that.");
         }
     }
@@ -860,7 +883,7 @@ impl Session {
         self.devices.get()
     }
 
-    /// Which host this session is of on the link, if its host is elsewhere and paired.
+    /// Who this host is on the link, if it is elsewhere and paired.
     pub(crate) fn host_id(&self) -> Option<HostId> {
         tern_link::host_of(self.place().home())
     }
@@ -954,7 +977,7 @@ impl Session {
         pairs
     }
 
-    /// How pairing with this session's host stands, once that is known: paired and heard, or
+    /// How pairing with this host stands, once that is known: paired and heard, or
     /// not paired, which is so when a code came to nothing or the host let this device go.
     pub(crate) fn paired(&self) -> Option<bool> {
         match self.link.get_untracked() {
@@ -980,18 +1003,18 @@ impl Session {
         self.trying.set(true);
     }
 
-    /// Back to the Works.
+    /// Back to the sessions.
     pub(crate) fn close_result(&self) {
         self.shown.set(None);
     }
 
-    /// The host's projects, each with whether the next new Work will run in it.
+    /// The host's projects, each with whether the next new session will run in it.
     pub(crate) fn projects(&self) -> Vec<(Project, bool)> {
         let chosen = self.chosen.get();
         self.projects.with(|all| all.iter().map(|project| (project.clone(), chosen.contains(&project.id))).collect())
     }
 
-    /// The names of the projects the next new Work will run in, in the order they were ticked.
+    /// The names of the projects the next new session will run in, in the order they were ticked.
     pub(crate) fn chosen_names(&self) -> Vec<SharedString> {
         let chosen = self.chosen.get();
         self.projects.with(|all| {
@@ -1005,9 +1028,13 @@ impl Session {
     /// The projects worked in last, the most lately first, and after them those not worked in
     /// yet, the newest first: at most `most` of them.
     pub(crate) fn recent_projects(&self, most: usize) -> Vec<Project> {
-        let works = self.works.get();
+        let sessions = self.sessions.get();
         let last = |project: &Project| {
-            works.iter().filter(|work| work.projects.contains(&project.name)).map(|work| work.updated_ms).max()
+            sessions
+                .iter()
+                .filter(|session| session.projects.contains(&project.name))
+                .map(|session| session.updated_ms)
+                .max()
         };
         let mut all: Vec<(Option<u64>, usize, Project)> =
             self.projects.with(|all| all.iter().cloned().enumerate().map(|(at, p)| (last(&p), at, p)).collect());
@@ -1015,12 +1042,12 @@ impl Session {
         all.into_iter().take(most).map(|(_, _, project)| project).collect()
     }
 
-    /// Has the next new Work run in `project`, and in it alone.
+    /// Has the next new session run in `project`, and in it alone.
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.chosen.set(vec![project.clone()]);
     }
 
-    /// Ticks or unticks a project for the next new Work.
+    /// Ticks or unticks a project for the next new session.
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
         self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
             Some(at) => drop(chosen.remove(at)),
@@ -1030,20 +1057,20 @@ impl Session {
 
     /// Asks the person for a folder on this computer and has the host add it as a project.
     pub(crate) fn add_project(&self) {
-        let session = *self;
+        let host = *self;
         self.task(async move {
             let dialog = OpenDialog::folders().title("Add a folder to Tern").button_label("Add");
             match pick_paths(dialog).await {
                 Ok(Some(folders)) => {
                     for folder in folders {
-                        session.adding.set(true);
-                        if !session.ask(Call::AddProject { path: folder.to_string_lossy().into_owned() }) {
-                            session.say("The host did not hear that.");
+                        host.adding.set(true);
+                        if !host.ask(Call::AddProject { path: folder.to_string_lossy().into_owned() }) {
+                            host.say("The host did not hear that.");
                         }
                     }
                 }
                 Ok(None) => {}
-                Err(why) => session.say(format!("The folder picker could not open: {why}")),
+                Err(why) => host.say(format!("The folder picker could not open: {why}")),
             }
         });
     }
@@ -1055,63 +1082,65 @@ impl Session {
         }
     }
 
-    pub(crate) fn is_open(&self, work: &WorkId) -> bool {
-        self.open.with(|open| open.as_ref() == Some(work))
+    pub(crate) fn is_open(&self, session: &SessionId) -> bool {
+        self.open.with(|open| open.as_ref() == Some(session))
     }
 
-    /// One of the host's Works, as last heard.
-    pub(crate) fn work(&self, work: &WorkId) -> Option<WorkSummary> {
-        self.works.with(|works| works.iter().find(|known| known.id == *work).cloned())
+    /// One of the host's sessions, as last heard.
+    pub(crate) fn session(&self, session: &SessionId) -> Option<SessionSummary> {
+        self.sessions.with(|sessions| sessions.iter().find(|known| known.id == *session).cloned())
     }
 
-    /// Leaves the open Work. One that has ended is then settled: looked at, and left.
+    /// Leaves the open session. One that has ended is then settled: looked at, and left.
     fn leave(&self) {
         let Some(open) = self.open.get_untracked() else { return };
-        let ended = self.works.with_untracked(|works| {
-            works.iter().any(|work| {
-                work.id == open && !work.settled && matches!(work.state, WorkState::Done | WorkState::Stopped)
+        let ended = self.sessions.with_untracked(|sessions| {
+            sessions.iter().any(|session| {
+                session.id == open
+                    && !session.settled
+                    && matches!(session.state, SessionState::Done | SessionState::Stopped)
             })
         });
         if ended {
-            self.ask(Call::Settle { work: open });
+            self.ask(Call::Settle { session: open });
         }
         self.quote.set(None);
         self.open.set(None);
     }
 
-    /// Opens `work` and follows its steps, or closes it if it is the open one.
-    pub(crate) fn toggle(&self, work: &WorkId) {
-        let was_open = self.open.with_untracked(|open| open.as_ref() == Some(work));
+    /// Opens `session` and follows its steps, or closes it if it is the open one.
+    pub(crate) fn toggle(&self, session: &SessionId) {
+        let was_open = self.open.with_untracked(|open| open.as_ref() == Some(session));
         self.leave();
         if !was_open {
-            self.ask(Call::Watch { work: work.clone(), cursor: None });
-            self.open.set(Some(work.clone()));
+            self.ask(Call::Watch { session: session.clone(), cursor: None });
+            self.open.set(Some(session.clone()));
         }
     }
 
-    /// The person selected `words` in `work` and asked about them: they wait in the Line for
+    /// The person selected `words` in `session` and asked about them: they wait in the Line for
     /// the question.
-    pub(crate) fn ask_about(&self, work: &WorkId, words: SharedString) {
-        if !self.is_open(work) {
-            self.toggle(work);
+    pub(crate) fn ask_about(&self, session: &SessionId, words: SharedString) {
+        if !self.is_open(session) {
+            self.toggle(session);
         }
         self.quote.set(Some(words.to_string()));
     }
 
-    /// What the open Work's agent predicts will be said next, while that is worth offering: the
-    /// Work has finished, and nothing in it is being asked about.
+    /// What the open session's agent predicts will be said next, while that is worth offering: the
+    /// Session has finished, and nothing in it is being asked about.
     pub(crate) fn prediction(&self) -> Option<SharedString> {
         if self.quote.with(Option::is_some) {
             return None;
         }
-        let open = self.open_work()?;
-        (open.state == WorkState::Done).then_some(open.next).flatten().map(Into::into)
+        let open = self.open_session()?;
+        (open.state == SessionState::Done).then_some(open.next).flatten().map(Into::into)
     }
 
-    /// The person sent `text`. With a Work open it continues that Work; with none, the host
+    /// The person sent `text`. With a session open it continues that session; with none, the host
     /// starts one in the projects ticked.
-    /// What was attached goes with it, and so does each Work that was pointed at. A host
-    /// elsewhere is sent the files first, and a Work of another host is asked of that host
+    /// What was attached goes with it, and so does each session that was pointed at. A host
+    /// elsewhere is sent the files first, and a session of another host is asked of that host
     /// first: both take a moment, and until they are done the Line takes nothing more.
     pub(crate) fn send(&self, text: String) {
         let (open, chosen) = (self.open.get_untracked(), self.chosen.get_untracked());
@@ -1119,34 +1148,34 @@ impl Session {
         let about = self.quote.get_untracked();
         let (files, pointed) = (self.attached.get_untracked(), self.pointed.get_untracked());
         let home = self.place().home().clone();
-        // A Work of this host is pointed at by its id. One of another host is told by what
+        // A session of this host is pointed at by its id. One of another host is told by what
         // that host says of it, carried here by this device.
         let (here, there): (Vec<&Pointed>, Vec<&Pointed>) = pointed.iter().partition(|at| at.home == home);
-        let mentions: Vec<WorkId> = here.into_iter().map(|at| at.work.clone()).collect();
-        let there: Vec<(tern_client::Host, WorkId, String)> =
-            there.into_iter().map(|at| (at.place.host(), at.work.clone(), at.on.to_string())).collect();
-        // What was chosen for a new Work starts with it, and is then the Work's own.
+        let mentions: Vec<SessionId> = here.into_iter().map(|at| at.session.clone()).collect();
+        let there: Vec<(tern_client::Host, SessionId, String)> =
+            there.into_iter().map(|at| (at.place.host(), at.session.clone(), at.on.to_string())).collect();
+        // What was chosen for a new session starts with it, and is then the session's own.
         let preferred = if open.is_none() { self.preferred.get_untracked() } else { Vec::new() };
         self.quote.set(None);
         self.attached.set(Vec::new());
         self.pointed.set(Vec::new());
         self.preferred.set(Vec::new());
-        let session = *self;
+        let host = *self;
         // What could not be sent goes back in the Line as it was.
         let back = {
             let (text, files, preferred) = (text.clone(), files.clone(), preferred.clone());
             move |why: SharedString| {
-                session.draft.set(text);
-                session.attached.set(files);
-                session.pointed.set(pointed);
-                session.preferred.set(preferred);
-                session.say(why);
+                host.draft.set(text);
+                host.attached.set(files);
+                host.pointed.set(pointed);
+                host.preferred.set(preferred);
+                host.say(why);
             }
         };
         let said = move |files: Vec<String>, brought: Vec<Brought>| Call::Send {
             text,
             projects,
-            work: open,
+            session: open,
             about,
             files,
             mentions,
@@ -1161,26 +1190,26 @@ impl Session {
             }
             return;
         }
-        let host = self.place().host();
+        let address = self.place().host();
         self.sending.set(true);
         if crosses {
             self.say(if files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
         }
         self.task(async move {
             let fetched = off_thread(move || {
-                let files = if crosses { tern_client::attach(&host, &files)? } else { where_they_are(&files) };
-                let told = |(host, work, on): &(tern_client::Host, WorkId, String)| {
-                    let (title, text) = tern_client::describe(host, work)?;
+                let files = if crosses { tern_client::attach(&address, &files)? } else { where_they_are(&files) };
+                let told = |(other, session, on): &(tern_client::Host, SessionId, String)| {
+                    let (title, text) = tern_client::describe(other, session)?;
                     Ok(Brought { title, on: on.clone(), text })
                 };
                 let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;
                 Ok::<_, String>((files, brought))
             })
             .await;
-            session.sending.set(false);
+            host.sending.set(false);
             match fetched {
                 Some(Ok((files, brought))) => {
-                    if !session.ask(said(files, brought)) {
+                    if !host.ask(said(files, brought)) {
                         back("The host did not hear that. It is still in the line.".into());
                     }
                 }
@@ -1190,21 +1219,21 @@ impl Session {
         });
     }
 
-    /// What is chosen among the agent's own options for the Work the Line speaks of: the open
-    /// Work's own, as its host has them, or with none open what the next new Work will start
+    /// What is chosen among the agent's own options for the session the Line speaks of: the open
+    /// Session's own, as its host has them, or with none open what the next new session will start
     /// with.
     pub(crate) fn preferred(&self) -> Vec<Chosen> {
-        match self.open_work() {
+        match self.open_session() {
             Some(open) => open.chosen,
             None => self.preferred.get(),
         }
     }
 
-    /// Chooses one of the agent's own options for that Work alone: `value` is one the agent
-    /// offers, or empty to go back to what was chosen for every Work in Settings.
+    /// Chooses one of the agent's own options for that session alone: `value` is one the agent
+    /// offers, or empty to go back to what was chosen for every session in Settings.
     pub(crate) fn prefer(&self, option: &str, value: &str) {
-        if let Some(work) = self.open.get_untracked() {
-            let asks = Call::Prefer { work, option: option.to_owned(), value: value.to_owned() };
+        if let Some(session) = self.open.get_untracked() {
+            let asks = Call::Prefer { session, option: option.to_owned(), value: value.to_owned() };
             if !self.ask(asks) {
                 self.say("The host did not hear that.");
             }
@@ -1218,30 +1247,45 @@ impl Session {
         });
     }
 
-    /// The person answered what `work`'s agent asked to be allowed, with one of its choices. If
+    /// The person answered what `session`'s agent asked to be allowed, with one of its choices. If
     /// another device answered first, the host says so.
-    pub(crate) fn choose(&self, work: &WorkId, request: &str, choice: &str) {
-        if !self.ask(Call::Choose { work: work.clone(), request: request.to_owned(), choice: choice.to_owned() }) {
+    pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
+        if !self.ask(Call::Choose { session: session.clone(), request: request.to_owned(), choice: choice.to_owned() })
+        {
             self.say("The host did not hear that.");
         }
     }
 
-    pub(crate) fn stop(&self, work: &WorkId) {
-        if !self.ask(Call::Stop { work: work.clone() }) {
+    pub(crate) fn stop(&self, session: &SessionId) {
+        if !self.ask(Call::Stop { session: session.clone() }) {
             self.say("The host did not hear that.");
         }
     }
 
-    /// Takes back something said to a Work that waits to be sent, by its id.
-    pub(crate) fn withdraw(&self, work: &WorkId, held: &str) {
-        if !self.ask(Call::Withdraw { work: work.clone(), held: held.to_owned() }) {
+    /// Settles a session that is done, as looking at it and leaving does, from the list.
+    pub(crate) fn settle(&self, session: &SessionId) {
+        if !self.ask(Call::Settle { session: session.clone() }) {
             self.say("The host did not hear that.");
         }
     }
 
-    /// Sends the first thing that waits to be sent to a Work that was stopped.
-    pub(crate) fn release(&self, work: &WorkId) {
-        if !self.ask(Call::Release { work: work.clone() }) {
+    /// Puts an ended session away, out of the list on every device, or brings it back.
+    pub(crate) fn archive(&self, session: &SessionId, archived: bool) {
+        if !self.ask(Call::Archive { session: session.clone(), archived }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Takes back something said to a session that waits to be sent, by its id.
+    pub(crate) fn withdraw(&self, session: &SessionId, held: &str) {
+        if !self.ask(Call::Withdraw { session: session.clone(), held: held.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Sends the first thing that waits to be sent to a session that was stopped.
+    pub(crate) fn release(&self, session: &SessionId) {
+        if !self.ask(Call::Release { session: session.clone() }) {
             self.say("The host did not hear that.");
         }
     }

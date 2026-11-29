@@ -8,8 +8,8 @@ use tern_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, Devi
 use crate::{
     app_icon::{self, AppIcon},
     desk::Desk,
+    host::Host,
     scanner::scans,
-    session::Session,
     ui::{
         Devices, Icon, Paired, Part, Pick, Way, group_of, kept_field, listed, note, pairing, part_head, pick,
         row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
@@ -49,15 +49,15 @@ fn parts(desk: Desk) -> Vec<Part> {
 }
 
 /// What a host is called in a sentence: "this computer" on its own screen, or its name.
-fn called(session: Session) -> SharedString {
-    if session.elsewhere() { session.host_name().unwrap_or_else(|| "your host".into()) } else { "this computer".into() }
+fn called(host: Host) -> SharedString {
+    if host.elsewhere() { host.host_name().unwrap_or_else(|| "your host".into()) } else { "this computer".into() }
 }
 
-fn general(own: Session) -> impl IntoElement {
+fn general(own: Host) -> impl IntoElement {
     let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
     let named =
         kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
-    let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::session::downloads())));
+    let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::host::downloads())));
     view()
         .child(part_head("General", "This computer, as your other devices know it."))
         .child(group_of(
@@ -74,7 +74,7 @@ fn general(own: Session) -> impl IntoElement {
             "Files",
             setting(
                 "Saved to Downloads",
-                "A file a Work hands over is saved to this computer\u{2019}s Downloads folder when you press Save.",
+                "A file a session hands over is saved to this computer\u{2019}s Downloads folder when you press Save.",
                 downloads,
             ),
         ))
@@ -138,16 +138,18 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
         key: agent.id.clone().into(),
         name: agent.name.clone().into(),
         about: agent_about(agent).into(),
-        says: match (agent.installing, agent.found) {
-            (true, true) => "Updating\u{2026}".into(),
-            (true, false) => "Installing\u{2026}".into(),
-            (false, true) => "Installed".into(),
-            (false, false) => "Not installed".into(),
+        says: match (agent.installing, agent.version.is_empty(), agent.found) {
+            (true, false, _) => "Updating\u{2026}".into(),
+            (true, true, _) => "Installing\u{2026}".into(),
+            (false, _, true) => "Installed".into(),
+            (false, _, false) => "Not installed".into(),
         },
         open: changes && agent.found,
         act: match () {
             _ if !changes || agent.installing || !agent.installable => SharedString::default(),
-            _ if !agent.found => "Install".into(),
+            // Tern's own copy is used before the person's, and kept up to date: it is offered
+            // even beside one of theirs.
+            _ if agent.version.is_empty() => "Install".into(),
             _ if !agent.latest.is_empty() => "Update".into(),
             _ => SharedString::default(),
         },
@@ -163,29 +165,29 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
     std::iter::once(auto).chain(known).chain(std::iter::once(custom)).collect()
 }
 
-/// The sentence under an agent the host knows: why its install failed, or which version of
-/// the host's own copy it has and which is newer. Nothing for the person's own, which is theirs
-/// to keep.
+/// The sentence under an agent the host knows: why its install failed, or which install is
+/// used: the host's own copy, with its version and which is newer, else the person's own.
 fn agent_about(agent: &AgentOffer) -> String {
     match (agent.trouble.is_empty(), agent.version.is_empty(), agent.latest.is_empty()) {
         (false, ..) => agent.trouble.clone(),
         (true, false, false) => format!("Tern\u{2019}s own copy, {}. {} is out.", agent.version, agent.latest),
         (true, false, true) => format!("Tern\u{2019}s own copy, {}.", agent.version),
+        (true, true, _) if agent.found => "Your own install.".to_owned(),
         (true, true, _) => String::new(),
     }
 }
 
-/// Which agent takes a host's turns. `session` is the host on this machine where there is
+/// Which agent takes a host's turns. `host` is the host on this machine where there is
 /// one, which this screen may change; elsewhere it is the host on screen, read and not changed.
-fn agent(session: Session) -> impl IntoElement {
-    let changes = !session.elsewhere();
-    let settings = move || session.settings().unwrap_or_default();
+fn agent(host: Host) -> impl IntoElement {
+    let changes = !host.elsewhere();
+    let settings = move || host.settings().unwrap_or_default();
     let stands = move || {
         SharedString::from(match settings().taking {
-            Some(taking) => format!("On {} now: {taking}.", called(session)),
+            Some(taking) => format!("On {} now: {taking}.", called(host)),
             None => format!(
                 "No agent would start on {} now. Until one is installed, Tern only says back what it heard.",
-                called(session)
+                called(host)
             ),
         })
     };
@@ -197,16 +199,16 @@ fn agent(session: Session) -> impl IntoElement {
             let command = move || SharedString::from(settings().command);
             view().pt_2().gap_2().child(note("The command that starts it, as you would type it in a terminal.")).child(
                 kept_field("Agent command", command, "node /path/to/agent.js", true, move |command| {
-                    session.set("command", &command);
+                    host.set("command", &command);
                 }),
             )
         },
     );
     let whose = if changes {
-        "It is used from the next Work you start. A Work that is open keeps the agent it began with for a while."
+        "It is used from the next session you start. A session that is open keeps the agent it began with for a while."
             .to_owned()
     } else {
-        format!("This is chosen on the screen of {}.", called(session))
+        format!("This is chosen on the screen of {}.", called(host))
     };
     view()
         .child(part_head(
@@ -223,25 +225,25 @@ fn agent(session: Session) -> impl IntoElement {
                     "Agent",
                     all,
                     chosen,
-                    move |key: &SharedString| session.set("agent", key),
-                    move |key: &SharedString| session.install(key),
+                    move |key: &SharedString| host.set("agent", key),
+                    move |key: &SharedString| host.install(key),
                 ))
                 .child(own_command)
                 .child(note(whose)),
         ))
-        .child(group_of("The agent\u{2019}s own settings", agent_options(session, changes)))
+        .child(group_of("The agent\u{2019}s own settings", agent_options(host, changes)))
 }
 
 /// The choice that leaves one of an agent's options as the agent has it.
 const AS_IT_IS: &str = "";
 
 /// What the agent that takes the turns lets its owner choose, in the agent's own words: its
-/// model, how much it asks, how hard it thinks. The host hears of them when a Work of the
+/// model, how much it asks, how hard it thinks. The host hears of them when a session of the
 /// agent's starts, so the screen asks again as it opens.
-fn agent_options(session: Session, changes: bool) -> impl IntoElement {
-    session.look_settings();
-    let options = move || session.settings().map(|settings| settings.options).unwrap_or_default();
-    let agent = move || session.settings().and_then(|settings| settings.taking).unwrap_or_else(|| "the agent".into());
+fn agent_options(host: Host, changes: bool) -> impl IntoElement {
+    host.look_settings();
+    let options = move || host.settings().map(|settings| settings.options).unwrap_or_default();
+    let agent = move || host.settings().and_then(|settings| settings.taking).unwrap_or_else(|| "the agent".into());
     let row = move |option: ReadSignal<AgentOption>, _| {
         let id = stored(option.with_untracked(|option| option.id.clone()));
         let name = move || SharedString::from(option.with(|option| option.name.clone()));
@@ -270,7 +272,7 @@ fn agent_options(session: Session, changes: bool) -> impl IntoElement {
             std::iter::once(unset).chain(offered).collect::<Vec<_>>()
         };
         let chosen = move || SharedString::from(option.with(|option| option.chosen.clone()));
-        let choose = move |value: &SharedString| session.set(&format!("option:{}", id.get()), value);
+        let choose = move |value: &SharedString| host.set(&format!("option:{}", id.get()), value);
         setting(name, about, pick(name, all, chosen, choose)).into_element()
     };
     let none = when(
@@ -279,7 +281,7 @@ fn agent_options(session: Session, changes: bool) -> impl IntoElement {
             note(move || {
                 SharedString::from(format!(
                     "What {} lets you choose, such as its model and how much it asks before it acts, shows here once \
-                     it has taken a Work\u{2019}s turn.",
+                     Tern has heard from it. Tern asks it when this page opens.",
                     agent()
                 ))
             })
@@ -289,7 +291,7 @@ fn agent_options(session: Session, changes: bool) -> impl IntoElement {
         move || changes && !options().is_empty(),
         || {
             note(
-                "These are the agent\u{2019}s own, in its own words. What you choose is set before each turn, in every Work.",
+                "These are the agent\u{2019}s own, in its own words. What you choose is set before each turn, in every session.",
             )
         },
     );
@@ -331,44 +333,41 @@ fn reach_ways(owning: bool) -> Vec<Way> {
 /// The other computers this device sees, each with a way to stop seeing it, and a way to add
 /// one by the code its own screen shows.
 fn computers(desk: Desk, open: Open) -> impl IntoElement {
-    let own = desk.own().is_some();
     // Which of them this computer's agents may ask unasked is the host's to say, and may have
     // changed since: the person says so in answer to an agent's asking.
     if let Some(host) = desk.own() {
         host.look_computers();
     }
-    let adding = signal(false);
-    let code = signal(String::new());
-    let seen = move || desk.sessions();
-    let row = move |session: ReadSignal<Session>, _| {
-        let session = session.get_untracked();
+    let seen = move || desk.hosts();
+    let row = move |host: ReadSignal<Host>, _| {
+        let host = host.get_untracked();
         let name = move || {
-            if session.elsewhere() {
-                session.host_name().unwrap_or_else(|| "A computer".into())
+            if host.elsewhere() {
+                host.host_name().unwrap_or_else(|| "A computer".into())
             } else {
                 "This computer".into()
             }
         };
         // Two computers that paired see each other: that is said once, on the one row.
-        let both = session.screen().is_some();
+        let both = host.screen().is_some();
         let state = move || {
-            SharedString::from(match (session.connected(), session.elsewhere()) {
+            SharedString::from(match (host.connected(), host.elsewhere()) {
                 (true, true) if both => "Here now \u{00b7} sees this computer too",
                 (true, true) => "Here now",
                 (true, false) => "Tern\u{2019}s host is running",
-                (false, true) if !session.has_host() => "Not paired",
+                (false, true) if !host.has_host() => "Not paired",
                 (false, _) => "Away",
             })
         };
         // A computer's own host is not something it can stop seeing.
-        let end = session.elsewhere().then(|| {
+        let end = host.elsewhere().then(|| {
             row_button("Remove")
                 .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
-                .on_press(move || desk.forget(&session))
+                .on_press(move || desk.forget(&host))
         });
         // Once the person has said this computer's agents may ask that one without a word
         // to them first, here is where it is said, and taken back.
-        let id = stored(session.host_id());
+        let id = stored(host.host_id());
         let unasked = move || desk.own().zip(id.get()).is_some_and(|(host, id)| host.unasked(&id));
         let asks = when(unasked, move || {
             let first = row_button("Ask me first")
@@ -388,9 +387,21 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 .child(says.flex_1().min_w(px(0.0)))
                 .child(first)
         });
-        view().child(listed(Icon::Computer, name, state, move || session.connected(), end)).child(asks)
+        view().child(listed(Icon::Computer, name, state, move || host.connected(), end)).child(asks)
     };
-    let add = dynamic(move || {
+    let add = add_computer(desk, move || open.set(None));
+    view().gap_2().child(view().child(each(seen, |host: &Host| host.place().home().clone(), row))).child(add)
+}
+
+/// The way to add another computer by the code its own screen shows: a row to press, then the
+/// code's field and what to do on the other computer. `then` is told once the code is given and
+/// the computer is being reached: it goes on screen as it connects. Settings has it under the
+/// computers this device sees, and the bar's Devices under its own devices.
+pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElement {
+    let own = desk.own().is_some();
+    let adding = signal(false);
+    let code = signal(String::new());
+    dynamic(move || {
         if !adding.get() {
             // The same row as "Add a device": a plus on a tile, and what it adds.
             let add = tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view());
@@ -406,7 +417,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         let add = move |given: &str| {
             code.set(String::new());
             adding.set(false);
-            open.set(None);
+            then();
             desk.add(given);
         };
         let pair = move || {
@@ -425,7 +436,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         let says = if own {
             "On the other computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
              code it shows here, or paste its long code if it is on another network. Each computer then sees the \
-             other\u{2019}s Works."
+             other\u{2019}s sessions."
         } else if scans() {
             "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
              shows, or scan it. This phone needs to be on the same Wi\u{2011}Fi."
@@ -439,13 +450,12 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             .child(note(says))
             .child(pairing(code, move || desk.pairing(), pair, given))
             .into_element()
-    });
-    view().gap_2().child(view().child(each(seen, |session: &Session| session.place().home().clone(), row))).child(add)
+    })
 }
 
 /// What is paired with the host on this machine: the devices that see it, the other computers
 /// this one sees, and how it is reached away from home.
-fn paired_here(desk: Desk, own: Session, open: Open) -> impl IntoElement {
+fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
     let devices = Devices {
         devices: move || {
             let paired =
@@ -490,7 +500,7 @@ fn paired_here(desk: Desk, own: Session, open: Open) -> impl IntoElement {
     view()
         .child(part_head(
             "Devices",
-            "The phones that see this computer\u{2019}s Works, and the other computers it is paired with.",
+            "The phones that see this computer\u{2019}s sessions, and the other computers it is paired with.",
         ))
         .child(group_of("Phones and other devices", view().mx(px(-6.0)).child(devices.rows())))
         .child(group_of("Computers", computers(desk, open)))
@@ -508,27 +518,27 @@ fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
     view()
         .child(part_head(
             "Computers",
-            "The computers whose Works you see from this device. The work is done there, and goes on while this is \
+            "The computers whose sessions you see from this device. The work is done there, and goes on while this is \
              in your pocket.",
         ))
         .child(group_of("Paired with this device", computers(desk, open)))
 }
 
 fn about(desk: Desk) -> impl IntoElement {
-    let session = desk.own().unwrap_or_else(|| desk.current());
+    let host = desk.own().unwrap_or_else(|| desk.current());
     let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
-    let host = move || {
-        SharedString::from(match session.settings() {
+    let host_says = move || {
+        SharedString::from(match host.settings() {
             Some(settings) => {
                 format!("{}: Tern\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
             }
-            None if session.has_host() => "Not heard from just now.".to_owned(),
+            None if host.has_host() => "Not heard from just now.".to_owned(),
             None => "This device has no host yet.".to_owned(),
         })
     };
-    let folder = move || session.settings().map(|settings| settings.home).unwrap_or_default();
+    let folder = move || host.settings().map(|settings| settings.home).unwrap_or_default();
     let kept = when(
-        move || !session.elsewhere() && !folder().is_empty(),
+        move || !host.elsewhere() && !folder().is_empty(),
         move || {
             setting(
                 "Where the host keeps its files",
@@ -543,10 +553,10 @@ fn about(desk: Desk) -> impl IntoElement {
             "Tern keeps your work on your own computers. It has no account, and sends nothing anywhere else.",
         ))
         .child(group_of("This device", setting("Tern", SharedString::from(format!("Version {app}.")), None::<View>)))
-        .child(group_of("The host", view().child(setting("Host", host, None::<View>)).child(kept)))
+        .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
 }
 
-/// Settings, over the Works, while it is open.
+/// Settings, over the sessions, while it is open.
 pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
     when(
         move || open.with(Option::is_some),
@@ -638,8 +648,14 @@ mod tests {
             ways(failed, true),
             ("Not installed".into(), "Install".into(), "npm could not install Claude: offline.".into())
         );
-        // The person's own is theirs to keep up to date.
-        let own = AgentOffer { installable: false, ..offered("Codex", true) };
-        assert_eq!(ways(own, true), ("Installed".into(), String::new(), String::new()));
+        // The person's own is used until the host has a copy of its own, which it then uses
+        // first and keeps up to date: it is offered beside theirs.
+        let own = AgentOffer { installable: true, latest: "2.12.1".into(), ..offered("Codex", true) };
+        assert_eq!(ways(own.clone(), true), ("Installed".into(), "Install".into(), "Your own install.".into()));
+        let copying = AgentOffer { installing: true, ..own };
+        assert_eq!(ways(copying, true).0, "Installing\u{2026}");
+        // One the host does not install is the person's alone.
+        let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
+        assert_eq!(ways(theirs, true), ("Installed".into(), String::new(), "Your own install.".into()));
     }
 }

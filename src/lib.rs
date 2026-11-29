@@ -5,11 +5,11 @@
 
 mod app_icon;
 mod desk;
+mod host;
 mod notices;
 mod prefs;
 mod scanner;
 mod screens;
-mod session;
 mod ui;
 
 use nsh_core::{
@@ -37,7 +37,7 @@ fn components(components: &nsh_platform_ios::Components) {
 /// The app's root: the first window's content on a computer, the app's screen on a phone.
 #[component]
 pub fn App() -> impl IntoElement {
-    // `TERN_SHOW=gallery` opens the design system in place of the host's Works (`make shots`).
+    // `TERN_SHOW=gallery` opens the design system in place of the host's sessions (`make shots`).
     let gallery = std::env::var_os("TERN_SHOW").is_some_and(|show| show == "gallery");
     // The home screen's bar is the window's title bar: the window gives up the system's.
     let mut bar = TitleBarOptions::default();
@@ -50,7 +50,7 @@ pub fn App() -> impl IntoElement {
     app_window()
         .id("main")
         .attributes(window)
-        .content(move || if gallery { ui::gallery().into_element() } else { screens::works().into_element() })
+        .content(move || if gallery { ui::gallery().into_element() } else { screens::sessions().into_element() })
 }
 
 /// The design system on sample data, as a root of its own: what its tests mount.

@@ -54,7 +54,7 @@ fn connected(host: Host) -> (Client, Receiver<Update>) {
 /// Pairs the device whose folder is `home` with one more host, by the `code` that host's own
 /// screen shows: its digits, or its long code. The device calls itself `name` there. With
 /// `hosts`, the device is the screen of a host of its own in `home`, which it brings: each
-/// computer then sees the other's Works. The host is kept in a folder of its own under `home`
+/// computer then sees the other's sessions. The host is kept in a folder of its own under `home`
 /// (`tern_link::other`), which comes back with its name. It waits for the other host, so it is
 /// called off the thread that draws.
 pub fn join(home: &Path, code: &str, name: &str, hosts: bool) -> Result<Joined, String> {

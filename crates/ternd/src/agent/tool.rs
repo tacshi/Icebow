@@ -1,4 +1,4 @@
-//! Tern's own tools for a Work's agent, over MCP on standard input and output
+//! Tern's own tools for a session's agent, over MCP on standard input and output
 //! (`docs/agent-adapter.md`, "Tools"). The host names this program to each agent it starts.
 //! The agent runs it and calls its tools, and each call is passed to the host on this machine,
 //! which does the work and asks the person what is theirs to decide.
@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tern_proto::{Call, Computer, Errand, ErrandState, WorkId};
+use tern_proto::{Call, Computer, Errand, ErrandState, SessionId};
 
 /// What the tools are called together: an agent names each with this in front.
 pub(super) const SERVER: &str = "tern";
@@ -94,7 +94,7 @@ fn told(errand: &Errand) -> String {
         ErrandState::Working | ErrandState::Unknown => format!("{computer} is working on it. It says: {says} {again}"),
         ErrandState::NeedsYou => format!(
             "{computer}'s agent is waiting for the person to allow something there: {says} They can answer it in \
-             Tern, where that computer's Works are listed. {again}"
+             Tern, where that computer's sessions are listed. {again}"
         ),
         ErrandState::Refused | ErrandState::Failed => says.clone(),
         ErrandState::Done => {
@@ -121,10 +121,10 @@ fn listed(computers: &[Computer]) -> String {
     format!("This person's other computers:\n{}\n\nAsk one with {ASK}.", names.join("\n"))
 }
 
-/// One call of a tool, passed to the host whose folder is `home` for the agent of `work`: what
+/// One call of a tool, passed to the host whose folder is `home` for the agent of `session`: what
 /// the agent is told, and the errand it is about, if it is about one. `Err` is why it could
 /// not be done.
-fn call(home: &Path, work: &WorkId, name: &str, given: &Value) -> Result<(String, Option<Errand>), String> {
+fn call(home: &Path, session: &SessionId, name: &str, given: &Value) -> Result<(String, Option<Errand>), String> {
     let text =
         |key: &str| given[key].as_str().map(str::to_owned).ok_or_else(|| format!("{name} needs `{key}`, as text."));
     let wait = given["seconds"].as_u64().unwrap_or(0);
@@ -139,7 +139,8 @@ fn call(home: &Path, work: &WorkId, name: &str, given: &Value) -> Result<(String
             Ok((listed(&computers), None))
         }
         ASK => {
-            let asked = Call::Errand { work: work.clone(), computer: text("computer")?, text: text("request")?, wait };
+            let asked =
+                Call::Errand { session: session.clone(), computer: text("computer")?, text: text("request")?, wait };
             errand(tern_client::ask_once(home, asked)?)
         }
         WAIT => errand(tern_client::ask_once(home, Call::AwaitErrand { errand: text("errand")?, wait })?),
@@ -178,14 +179,14 @@ fn answer(message: &Value, call: impl Fn(&str, &Value) -> Result<(String, Option
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-/// Serves Tern's tools to the agent of `work` on standard input and output, a message a
+/// Serves Tern's tools to the agent of `session` on standard input and output, a message a
 /// line, until the agent closes its end. Each call is passed to the host whose folder is `home`.
-pub fn serve_tools(home: &Path, work: &str) {
-    let work = WorkId(work.to_owned());
+pub fn serve_tools(home: &Path, session: &str) {
+    let session = SessionId(session.to_owned());
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
-        if let Some(reply) = answer(&message, |name, given| call(home, &work, name, given)) {
+        if let Some(reply) = answer(&message, |name, given| call(home, &session, name, given)) {
             let mut out = std::io::stdout().lock();
             if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
                 return;

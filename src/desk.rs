@@ -1,4 +1,4 @@
-//! The hosts this device sees, each with a session of its own, their Works as one list, and
+//! The hosts this device sees, each connected on its own (`Host`), their sessions as one list, and
 //! which of them the Line speaks to. A computer that is a host sees itself first, and after it
 //! each computer it paired with. A phone sees the hosts it paired with. Which there are is kept
 //! in folders: the device's own for its first host, and one more for each other
@@ -9,14 +9,14 @@ use std::{path::PathBuf, time::Duration};
 
 use nsh_core::prelude::*;
 use tern_client::Link;
-use tern_proto::{AgentCommand, WorkId, WorkSummary};
+use tern_proto::{AgentCommand, SessionId, SessionSummary};
 
 use crate::{
+    host::{Host, Place, Pointed, Shared, device_name, off_thread},
     prefs::Prefs,
-    session::{Place, Pointed, Session, Shared, device_name, off_thread},
 };
 
-/// How many Works an "@" offers at most.
+/// How many sessions an "@" offers at most.
 const OFFERED: usize = 6;
 
 /// What is typed after an "@" that what is typed ends with, if it ends with one being typed:
@@ -39,8 +39,8 @@ fn asked_for(draft: &str) -> Option<&str> {
 pub(crate) enum Along {
     /// A file of this device's.
     File(PathBuf),
-    /// Another Work pointed at.
-    Work(Pointed),
+    /// Another session pointed at.
+    Session(Pointed),
 }
 
 impl Along {
@@ -48,11 +48,11 @@ impl Along {
     pub(crate) fn key(&self) -> String {
         match self {
             Along::File(file) => format!("file {}", file.display()),
-            Along::Work(at) => format!("work {} {}", at.home.display(), at.work.0),
+            Along::Session(at) => format!("session {} {}", at.home.display(), at.session.0),
         }
     }
 
-    /// What it is called: a file's own name, or a Work's request.
+    /// What it is called: a file's own name, or a session's request.
     pub(crate) fn name(&self) -> SharedString {
         match self {
             Along::File(file) => file
@@ -60,22 +60,29 @@ impl Along {
                 .map_or_else(|| file.to_string_lossy(), |name| name.to_string_lossy())
                 .into_owned()
                 .into(),
-            Along::Work(at) => at.title.clone(),
+            Along::Session(at) => at.title.clone(),
         }
     }
 }
 
-/// One Work among every computer's: the host it is on, and the Work as that host last said.
+/// A group of the inbox that folds away: the sessions looked at and left, and those put away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Folds {
+    Settled,
+    Archived,
+}
+
+/// One session among every computer's: the host it is on, and the session as that host last said.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Listed {
-    pub host: Session,
-    pub work: WorkSummary,
+    pub host: Host,
+    pub session: SessionSummary,
 }
 
 impl Listed {
-    /// What tells it from every other Work on screen: two hosts may give two Works one id.
-    pub(crate) fn key(&self) -> (PathBuf, WorkId) {
-        (self.host.place().home().clone(), self.work.id.clone())
+    /// What tells it from every other session on screen: two hosts may give two sessions one id.
+    pub(crate) fn key(&self) -> (PathBuf, SessionId) {
+        (self.host.place().home().clone(), self.session.id.clone())
     }
 }
 
@@ -152,14 +159,15 @@ const LOOKS: Duration = Duration::from_secs(2);
 /// Every host this device sees. `Copy`: made once, by the screen that shows them.
 #[derive(Clone, Copy)]
 pub(crate) struct Desk {
-    sessions: Signal<Vec<Session>>,
-    /// The folder of the host the Line speaks to: the open Work's, or with none open the one
-    /// the next Work will run on.
+    hosts: Signal<Vec<Host>>,
+    /// The folder of the host the Line speaks to: the open session's, or with none open the one
+    /// the next session will run on.
     shown: Signal<PathBuf>,
-    /// The one Line and the one toast, which every session has in common.
+    /// The one Line and the one toast, which every host this device sees has in common.
     shared: Shared,
-    /// Whether the settled Works are unfolded, and whether the inbox shows beside the open Work.
-    unfolded: Signal<bool>,
+    /// Whether the settled sessions are unfolded, and whether the inbox shows beside the open session.
+    /// The groups of the inbox that fold away and are unfolded now.
+    unfolded: Signal<Vec<Folds>>,
     side: Signal<bool>,
     home: Stored<PathBuf>,
     /// Whether the first host is on this machine: a computer's, unless it was told to be only
@@ -170,7 +178,7 @@ pub(crate) struct Desk {
     /// How starting the host on this machine goes, when there is none.
     starting: Signal<Starting>,
     prefs: Prefs,
-    /// What the desk was made under: sessions made later, and tasks begun by a press, last as
+    /// What the desk was made under: hosts it comes to see later, and tasks begun by a press, last as
     /// long as it does and not only as long as the view that asked.
     owner: Owner,
 }
@@ -184,10 +192,10 @@ impl Desk {
         let first = if own { Place::Here(home.clone()) } else { Place::Elsewhere { home: home.clone(), code: None } };
         let shared = Shared::new();
         let desk = Self {
-            sessions: signal(vec![Session::start(first, shared)]),
+            hosts: signal(vec![Host::start(first, shared)]),
             shown: signal(home.clone()),
             shared,
-            unfolded: signal(false),
+            unfolded: signal(Vec::new()),
             side: signal(true),
             home: stored(home.clone()),
             own,
@@ -257,12 +265,12 @@ impl Desk {
         self.prefs
     }
 
-    fn first(&self) -> Session {
-        self.sessions.with_untracked(|all| all[0])
+    fn first(&self) -> Host {
+        self.hosts.with_untracked(|all| all[0])
     }
 
     /// The host on this machine, if this device is its screen.
-    pub(crate) fn own(&self) -> Option<Session> {
+    pub(crate) fn own(&self) -> Option<Host> {
         self.own.then(|| self.first())
     }
 
@@ -270,36 +278,36 @@ impl Desk {
     /// this one sees too: each of those is listed once, as a computer.
     pub(crate) fn devices(&self) -> Vec<tern_proto::Device> {
         let Some(own) = self.own() else { return Vec::new() };
-        let computers: Vec<_> = self.sessions.with(|all| all.iter().filter_map(Session::screen).collect());
+        let computers: Vec<_> = self.hosts.with(|all| all.iter().filter_map(Host::screen).collect());
         own.devices().into_iter().filter(|device| !computers.contains(&device.id)).collect()
     }
 
     /// Every host this device sees, the first first.
-    pub(crate) fn sessions(&self) -> Vec<Session> {
-        self.sessions.get()
+    pub(crate) fn hosts(&self) -> Vec<Host> {
+        self.hosts.get()
     }
 
-    /// Whether this device sees more than one host: only then is a Work said to be on one.
+    /// Whether this device sees more than one host: only then is a session said to be on one.
     pub(crate) fn several(&self) -> bool {
-        self.sessions.with(|all| all.len() > 1)
+        self.hosts.with(|all| all.len() > 1)
     }
 
     /// The host the Line speaks to.
-    pub(crate) fn current(&self) -> Session {
+    pub(crate) fn current(&self) -> Host {
         let shown = self.shown.get();
-        self.sessions.with(|all| all.iter().copied().find(|session| *session.place().home() == shown).unwrap_or(all[0]))
+        self.hosts.with(|all| all.iter().copied().find(|host| *host.place().home() == shown).unwrap_or(all[0]))
     }
 
-    /// Has the Line speak to another host. With a Work open the Line is that Work's, so this
+    /// Has the Line speak to another host. With a session open the Line is that session's, so this
     /// is for when none is.
-    pub(crate) fn show(&self, session: &Session) {
-        self.shown.set(session.place().home().clone());
+    pub(crate) fn show(&self, host: &Host) {
+        self.shown.set(host.place().home().clone());
     }
 
-    /// What goes with what is said next: the files attached, then the Works pointed at.
+    /// What goes with what is said next: the files attached, then the sessions pointed at.
     pub(crate) fn along(&self) -> Vec<Along> {
         let files = self.shared.attached().into_iter().map(Along::File);
-        files.chain(self.shared.pointed().into_iter().map(Along::Work)).collect()
+        files.chain(self.shared.pointed().into_iter().map(Along::Session)).collect()
     }
 
     /// Takes off one of them, by its key.
@@ -307,7 +315,7 @@ impl Desk {
         for thing in self.along().into_iter().filter(|thing| thing.key() == key) {
             match thing {
                 Along::File(file) => self.shared.detach(&file),
-                Along::Work(gone) => self.shared.keep_pointed(|at| *at != gone),
+                Along::Session(gone) => self.shared.keep_pointed(|at| *at != gone),
             }
         }
     }
@@ -331,8 +339,8 @@ impl Desk {
         self.owner.run(|| drop(spawn(chooses)));
     }
 
-    /// The Works an "@" being typed may mean: those of any host this device sees whose request
-    /// has what is typed after it, the ones that moved last first. Not the Work that is open,
+    /// The sessions an "@" being typed may mean: those of any host this device sees whose request
+    /// has what is typed after it, the ones that moved last first. Not the session that is open,
     /// and not one already pointed at.
     pub(crate) fn offers(&self) -> Vec<Listed> {
         let draft = self.draft().get();
@@ -340,14 +348,15 @@ impl Desk {
         let pointed = self.shared.pointed();
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
-            let taken = pointed.iter().any(|at| at.home == home && at.work == listed.work.id);
-            !taken && !listed.host.is_open(&listed.work.id) && listed.work.title.to_lowercase().contains(&asked)
+            let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
+            let shown = !listed.session.archived && !listed.host.is_open(&listed.session.id);
+            !taken && shown && listed.session.title.to_lowercase().contains(&asked)
         };
-        self.works().into_iter().filter(offered).take(OFFERED).collect()
+        self.sessions().into_iter().filter(offered).take(OFFERED).collect()
     }
 
     /// What a computer is called to an agent on another: the name its owner gave it.
-    fn called(&self, host: &Session) -> SharedString {
+    fn called(&self, host: &Host) -> SharedString {
         let own = || host.settings().map(|settings| settings.name).filter(|name| !name.is_empty());
         match host.elsewhere() {
             true => host.host_name().unwrap_or_else(|| "another computer".into()),
@@ -355,8 +364,8 @@ impl Desk {
         }
     }
 
-    /// Points what is said next at one of the Works offered: the "@" and what was typed after
-    /// it leave the Line, and the Work goes with what is said.
+    /// Points what is said next at one of the sessions offered: the "@" and what was typed after
+    /// it leave the Line, and the session goes with what is said.
     pub(crate) fn point_at(&self, offered: &Listed) {
         let draft = self.draft().get_untracked();
         if asked_for(&draft).is_some() {
@@ -366,8 +375,8 @@ impl Desk {
         let place = offered.host.place();
         self.shared.point(Pointed {
             home: place.home().clone(),
-            work: offered.work.id.clone(),
-            title: offered.work.title.clone().into(),
+            session: offered.session.id.clone(),
+            title: offered.session.title.clone().into(),
             on: untracked(|| self.called(&offered.host)),
             place,
         });
@@ -388,7 +397,7 @@ impl Desk {
     }
 
     /// Takes the first thing offered over the Line, if anything is: what Return does while a
-    /// "/" offers commands or an "@" offers Works.
+    /// "/" offers commands or an "@" offers sessions.
     pub(crate) fn take_first(&self) -> bool {
         if let Some(command) = untracked(|| self.commands()).into_iter().next() {
             self.use_command(&command.name);
@@ -397,53 +406,54 @@ impl Desk {
         self.point_at_first()
     }
 
-    /// Points at the first Work offered, if any is: what Return does while an "@" offers some.
+    /// Points at the first session offered, if any is: what Return does while an "@" offers some.
     pub(crate) fn point_at_first(&self) -> bool {
         let first = untracked(|| self.offers()).into_iter().next();
         first.map(|offered| self.point_at(&offered)).is_some()
     }
 
-    /// Every host's Works as one list, the one that moved last first.
-    pub(crate) fn works(&self) -> Vec<Listed> {
-        let of = |host: Session| host.works().into_iter().map(move |work| Listed { host, work });
-        let mut all: Vec<Listed> = self.sessions.get().into_iter().flat_map(of).collect();
-        // Each host's own order is kept among Works that moved in the same moment.
-        all.sort_by_key(|listed| std::cmp::Reverse(listed.work.updated_ms));
+    /// Every host's sessions as one list, the one that moved last first.
+    pub(crate) fn sessions(&self) -> Vec<Listed> {
+        let of = |host: Host| host.sessions().into_iter().map(move |session| Listed { host, session });
+        let mut all: Vec<Listed> = self.hosts.get().into_iter().flat_map(of).collect();
+        // Each host's own order is kept among sessions that moved in the same moment.
+        all.sort_by_key(|listed| std::cmp::Reverse(listed.session.updated_ms));
         all
     }
 
-    pub(crate) fn has_works(&self) -> bool {
-        self.sessions.get().iter().any(Session::has_works)
+    pub(crate) fn has_sessions(&self) -> bool {
+        self.hosts.get().iter().any(Host::has_sessions)
     }
 
-    /// The Works that moved last on any host, the latest first: at most `most` of them.
-    pub(crate) fn recent_works(&self, most: usize) -> Vec<Listed> {
-        let mut all = self.works();
+    /// The sessions that moved last on any host, the latest first: at most `most` of them.
+    pub(crate) fn recent_sessions(&self, most: usize) -> Vec<Listed> {
+        let mut all = self.sessions();
+        all.retain(|listed| !listed.session.archived);
         all.truncate(most);
         all
     }
 
-    /// Opens `work` of the host whose folder on this device is `home`, as pressing its row
+    /// Opens `session` of the host whose folder on this device is `home`, as pressing its row
     /// does, unless it is open already.
-    pub(crate) fn open(&self, home: &std::path::Path, work: &WorkId) {
-        let host = self.sessions.get_untracked().into_iter().find(|session| session.place().home() == home);
-        if let Some(host) = host.filter(|host| !host.open_work().is_some_and(|open| open.id == *work)) {
-            self.toggle(&host, work);
+    pub(crate) fn open(&self, home: &std::path::Path, session: &SessionId) {
+        let host = self.hosts.get_untracked().into_iter().find(|host| host.place().home() == home);
+        if let Some(host) = host.filter(|host| !host.open_session().is_some_and(|open| open.id == *session)) {
+            self.toggle(&host, session);
         }
     }
 
-    /// Opens `work` of `host`, or closes it if it is the open one. One Work is open at a time
+    /// Opens `session` of `host`, or closes it if it is the open one. One session is open at a time
     /// whatever the number of hosts, and the Line then speaks to its host.
-    pub(crate) fn toggle(&self, host: &Session, work: &WorkId) {
-        // As one change: the pane goes from one Work to the other, with no moment of neither.
+    pub(crate) fn toggle(&self, host: &Host, session: &SessionId) {
+        // As one change: the pane goes from one session to the other, with no moment of neither.
         batch(|| {
-            for other in self.sessions.get_untracked() {
+            for other in self.hosts.get_untracked() {
                 if other != *host {
-                    other.close_work();
+                    other.close_session();
                 }
             }
             self.show(host);
-            host.toggle(work);
+            host.toggle(session);
         });
     }
 
@@ -462,16 +472,20 @@ impl Desk {
         self.shared.trouble()
     }
 
-    /// Whether the settled Works are unfolded.
-    pub(crate) fn unfolded(&self) -> bool {
-        self.unfolded.get()
+    /// Whether the settled sessions are unfolded.
+    pub(crate) fn unfolded(&self, group: Folds) -> bool {
+        self.unfolded.with(|unfolded| unfolded.contains(&group))
     }
 
-    pub(crate) fn fold(&self) {
-        self.unfolded.update(|unfolded| *unfolded = !*unfolded);
+    /// Unfolds `group`, or folds it again.
+    pub(crate) fn fold(&self, group: Folds) {
+        self.unfolded.update(|unfolded| match unfolded.iter().position(|open| *open == group) {
+            Some(at) => drop(unfolded.remove(at)),
+            None => unfolded.push(group),
+        });
     }
 
-    /// Whether the inbox shows beside the open Work, where there is room for both.
+    /// Whether the inbox shows beside the open session, where there is room for both.
     pub(crate) fn side(&self) -> bool {
         self.side.get()
     }
@@ -481,44 +495,45 @@ impl Desk {
     }
 
     fn has(&self, folder: &PathBuf) -> bool {
-        self.sessions.with_untracked(|all| all.iter().any(|session| session.place().home() == folder))
+        self.hosts.with_untracked(|all| all.iter().any(|host| host.place().home() == folder))
     }
 
-    /// Looks at the folders kept for other hosts. One this device is paired with and has no
-    /// session for gets one: a computer that paired with this one's host while the app ran.
+    /// Looks at the folders kept for other hosts. One this device is paired with and does not
+    /// see yet is seen from now on: a computer that paired with this one's host while the app
+    /// ran.
     /// A host that has let this device go leaves the list, and its folder goes with it.
     fn look(&self) {
         for folder in self.home.with(|home| tern_link::others(home)) {
             if tern_link::paired(&folder) && !self.has(&folder) {
                 let shared = self.shared;
-                let session = self.owner.run(|| Session::start(Place::Elsewhere { home: folder, code: None }, shared));
-                self.sessions.update(|all| all.push(session));
+                let host = self.owner.run(|| Host::start(Place::Elsewhere { home: folder, code: None }, shared));
+                self.hosts.update(|all| all.push(host));
             }
         }
-        let let_go: Vec<Session> = self.sessions.with_untracked(|all| {
-            all.iter().skip(1).copied().filter(|session| session.paired() == Some(false)).collect()
-        });
-        for session in let_go {
-            let name = session.host_name_kept().unwrap_or_else(|| "A computer".into());
-            self.remove(&session);
-            self.current().say(format!("{name} no longer shares its Works with this device."));
+        let let_go: Vec<Host> = self
+            .hosts
+            .with_untracked(|all| all.iter().skip(1).copied().filter(|host| host.paired() == Some(false)).collect());
+        for host in let_go {
+            let name = host.host_name_kept().unwrap_or_else(|| "A computer".into());
+            self.remove(&host);
+            self.current().say(format!("{name} no longer shares its sessions with this device."));
         }
     }
 
-    /// Stops seeing a host that is not this device's first: its session ends, and what was
+    /// Stops seeing a host that is not this device's first: its connection ends, and what was
     /// kept for it is deleted. The host goes on trusting this device until it is removed there.
-    pub(crate) fn remove(&self, session: &Session) {
-        let folder = session.place().home().clone();
+    pub(crate) fn remove(&self, host: &Host) {
+        let folder = host.place().home().clone();
         if *self.first().place().home() == folder {
             return;
         }
         // A computer that paired both ways is one computer to a person: its own screen stops
-        // seeing this one's Works as this one stops seeing its.
-        if let (Some(own), Some(screen)) = (self.own(), session.screen()) {
+        // seeing this one's sessions as this one stops seeing its.
+        if let (Some(own), Some(screen)) = (self.own(), host.screen()) {
             own.remove_device(&screen);
         }
-        session.end();
-        self.sessions.update(|all| all.retain(|kept| *kept.place().home() != folder));
+        host.end();
+        self.hosts.update(|all| all.retain(|kept| *kept.place().home() != folder));
         // Only ever a folder this app made for a host, under its own.
         if self.home.with(|home| folder.starts_with(home.join("hosts"))) {
             let _ = std::fs::remove_dir_all(&folder);
@@ -531,11 +546,11 @@ impl Desk {
     /// Stops seeing a host elsewhere. A device's first host is forgotten and its place kept:
     /// the device is then back to having none, and says where a pairing code goes. Any other
     /// leaves the list.
-    pub(crate) fn forget(&self, session: &Session) {
-        if *session == self.first() {
-            session.unpair();
+    pub(crate) fn forget(&self, host: &Host) {
+        if *host == self.first() {
+            host.unpair();
         } else {
-            self.remove(session);
+            self.remove(host);
         }
     }
 
@@ -547,7 +562,7 @@ impl Desk {
     }
 
     /// Pairs this device with one more host, by the code that host's own screen shows. A
-    /// computer that is a host brings its own: the two then see each other's Works. A device
+    /// computer that is a host brings its own: the two then see each other's sessions. A device
     /// with no host yet takes it as its first. How it went is said on whichever host is on
     /// screen; a host that was added goes on screen itself.
     pub(crate) fn add(&self, code: &str) {
@@ -567,7 +582,7 @@ impl Desk {
                     desk.show_kept(&joined.folder);
                     let name = joined.name.unwrap_or_else(|| "The other computer".to_owned());
                     let says = if hosts {
-                        format!("{name} and this computer now see each other\u{2019}s Works.")
+                        format!("{name} and this computer now see each other\u{2019}s sessions.")
                     } else {
                         format!("This device now sees {name}.")
                     };
@@ -591,7 +606,7 @@ mod tests {
     use super::asked_for;
 
     #[test]
-    fn an_at_that_begins_a_word_and_ends_what_is_typed_asks_for_a_work() {
+    fn an_at_that_begins_a_word_and_ends_what_is_typed_asks_for_a_session() {
         assert_eq!(asked_for("@"), Some(""));
         assert_eq!(asked_for("Do the same as @Buil"), Some("Buil"));
         assert_eq!(asked_for("line one\n@ti"), Some("ti"));

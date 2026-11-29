@@ -1,5 +1,5 @@
 //! The router: where the host serves a result as a page (`docs/results.md`, "The router"). It
-//! knows nothing of Works. It is given a page and something that answers the page's questions,
+//! knows nothing of sessions. It is given a page and something that answers the page's questions,
 //! and it keeps other software on the host away from both.
 //!
 //! - Each result has a port of its own on loopback, so its page is an origin of its own.

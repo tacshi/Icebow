@@ -44,7 +44,7 @@ fn scrolling() -> Scroll {
     scroll().flex_1().keyboard_dismiss_mode(KeyboardDismissMode::Interactive).keyboard_taps(KeyboardTaps::Handled)
 }
 
-/// A group of Works in the inbox under its name, with how many it holds. `empty` is what it
+/// A group of sessions in the inbox under its name, with how many it holds. `empty` is what it
 /// says with none, for a group that is always there.
 pub fn group<M>(
     name: &'static str,
@@ -77,7 +77,7 @@ pub fn group<M>(
     view().gap_0p5().child(head).child(content).child(none)
 }
 
-/// A group that folds to its name and count: the settled Works. Its content shows either way;
+/// A group that folds to its name and count: the settled sessions. Its content shows either way;
 /// its owner decides what that is while it is folded.
 pub fn fold<M>(
     name: &'static str,
@@ -159,7 +159,7 @@ fn column<M>(content: impl IntoChild<M>) -> View {
 
 /// A screen that fills its window: its bar on top ([`bar`]), and under it the inbox and the
 /// Line. In one column the inbox is the whole body and the Line its foot. In two panes the
-/// inbox stands at the side (while `side` says so) and `pane`, the open Work, takes the rest,
+/// inbox stands at the side (while `side` says so) and `pane`, the open session, takes the rest,
 /// with the Line under it. `over` floats just above the Line and takes no room: a toast.
 /// `cover` lies over everything under the bar: a result that is open ([`result_frame`]). On a
 /// phone, where `whole` says so, it lies over the bar too and has the whole screen: nothing
@@ -209,7 +209,7 @@ pub fn frame<T, I, P, O, F, C>(
     )
 }
 
-/// A result, opened: it covers the Works and the Line. A thin bar (back, what it is, what of,
+/// A result, opened: it covers the sessions and the Line. A thin bar (back, what it is, what of,
 /// and `tools` at its end) and the result under it, edge to edge. The result is a page the
 /// host serves, so the app needs no viewer of its own for it.
 pub fn result_frame<T, B>(
@@ -245,7 +245,7 @@ pub fn result_frame<T, B>(
         // bar, and a tint of its own would stop short of the status bar above it.
         .border_b(px(1.0))
         .border_color(|| theme().border)
-        .child(icon_button(Icon::Back, "Back to Works").on_press(on_back))
+        .child(icon_button(Icon::Back, "Back to sessions").on_press(on_back))
         .child(tile)
         .child(named)
         .child(tools);
@@ -259,7 +259,7 @@ pub fn result_frame<T, B>(
         .child(view().flex_1().min_h(px(0.0)).child(body))
 }
 
-/// How wide the inbox is beside the open Work.
+/// How wide the inbox is beside the open session.
 const INBOX: f32 = 300.0;
 
 /// The inbox at the side of two panes: its groups in one scrolling list, closer to its edges
@@ -335,7 +335,7 @@ fn middle(content: View) -> View {
     view().flex_1().child(scrolling().child(middle))
 }
 
-/// A frame's body with no Work open and something to go back to: the words a [`notice`] would
+/// A frame's body with no session open and something to go back to: the words a [`notice`] would
 /// say, and under them `recent`, lists ([`listing`]) set to the words' measure and read from
 /// its edge.
 pub fn home<M>(

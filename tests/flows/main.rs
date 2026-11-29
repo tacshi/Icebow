@@ -26,7 +26,7 @@ fn computer() -> Headless {
 #[test]
 fn the_gallery_shows_the_core_controls() -> Result<(), String> {
     let mut app = computer();
-    for shown in ["Buttons", "Marks", "Chips", "Works", "The Line"] {
+    for shown in ["Buttons", "Marks", "Chips", "Sessions", "The Line"] {
         app.wait_for(&format!("text:/^{shown}$/i"))?;
     }
     app.wait_for("label:Terminal")?;
@@ -36,7 +36,7 @@ fn the_gallery_shows_the_core_controls() -> Result<(), String> {
 }
 
 #[test]
-fn allowing_a_request_lets_the_work_run() -> Result<(), String> {
+fn allowing_a_request_lets_the_session_run() -> Result<(), String> {
     let mut app = computer();
     app.wait_for("Install a package?")?;
     // The first "Allow once" is the sample in the Buttons section.
@@ -48,7 +48,7 @@ fn allowing_a_request_lets_the_work_run() -> Result<(), String> {
 }
 
 #[test]
-fn denying_a_request_stops_the_work() -> Result<(), String> {
+fn denying_a_request_stops_the_session() -> Result<(), String> {
     let mut app = computer();
     app.press("text:Deny >> nth=1")?;
     app.wait_for("Stopped. You said no to installing lru-cache.")?;
@@ -57,11 +57,11 @@ fn denying_a_request_stops_the_work() -> Result<(), String> {
 }
 
 #[test]
-fn stop_stops_the_work_it_belongs_to() -> Result<(), String> {
+fn stop_stops_the_session_it_belongs_to() -> Result<(), String> {
     let mut app = computer();
-    // The running Work says so in its row and where it is open.
+    // The running session says so in its row and where it is open.
     assert_eq!(app.screen().count("text:Working")?, 2);
-    // Three Stops: the sample button, the waiting Work's, and the running Work's.
+    // Three Stops: the sample button, the waiting session's, and the running session's.
     app.press("text:Stop >> nth=2")?;
     app.wait_for("Stopped by you.")?;
     app.wait_for_gone("text:Working", GONE)?;
@@ -70,7 +70,7 @@ fn stop_stops_the_work_it_belongs_to() -> Result<(), String> {
 }
 
 #[test]
-fn a_row_pressed_anywhere_opens_its_work_and_takes_it_away() -> Result<(), String> {
+fn a_row_pressed_anywhere_opens_its_session_and_takes_it_away() -> Result<(), String> {
     let mut app = computer();
     let step = "Finding every use of postcode in the three projects";
     app.wait_for(step)?;
@@ -84,7 +84,7 @@ fn a_row_pressed_anywhere_opens_its_work_and_takes_it_away() -> Result<(), Strin
 }
 
 #[test]
-fn the_line_starts_a_work_and_empties() -> Result<(), String> {
+fn the_line_starts_a_session_and_empties() -> Result<(), String> {
     let mut app = computer();
     // The first Line is the composer with its row of controls; the second is the bare one.
     let (field, send) = ("text:Say what you want…", "label:Send >> nth=0");
@@ -103,7 +103,7 @@ fn the_line_starts_a_work_and_empties() -> Result<(), String> {
 fn a_line_with_nothing_under_it_is_a_line_of_its_own() -> Result<(), String> {
     let mut app = computer();
     assert_eq!(app.screen().count("label:Send")?, 3);
-    // It carries words a Work showed, which can be dropped before asking.
+    // It carries words a session showed, which can be dropped before asking.
     app.wait_for("went from about 310 ms to 1.9 s at 02:14")?;
     app.press("label:Ask without this")?;
     app.wait_for_gone("went from about 310 ms to 1.9 s at 02:14", GONE)?;

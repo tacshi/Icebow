@@ -1,7 +1,7 @@
 # Tern
 
 A workspace for agents that is not an IDE. One column: say what you want in
-the Line, watch Works, open what they leave behind. A terminal is one gesture
+the Line, watch sessions, open what they leave behind. A terminal is one gesture
 away, and your devices are one workspace. It was called Mayfly while it had
 no name.
 
@@ -11,20 +11,20 @@ The plan and where it stands: [docs/plan.md](docs/plan.md).
 
 ## Where it stands
 
-M1, two slices in: a daemon (`ternd`) that keeps Works and projects and
+M1, two slices in: a daemon (`ternd`) that keeps sessions and projects and
 answers on a local socket, and an app whose home screen shows them. Add a
 folder you already have, say what you want in the Line, and an agent you have
 installed (Claude Code or Codex, through its ACP adapter) works there; its
-steps and its answer are the Work. Saying more continues the open Work. What
+steps and its answer are the session. Saying more continues the open session. What
 the agent asks to be allowed reaches you as a card with its own choices. What
-a turn changed in a repository is the Work's Changes: a page the host
-serves, opened over the Works.
+a turn changed in a repository is the session's Changes: a page the host
+serves, opened over the sessions.
 A second device pairs by the 8 digits the host's own screen shows: typed on
 the phone, or scanned as a QR code (Scan in the app, or the phone's own camera).
 The digits work on the host's network, where the phone finds the host by
 Bonjour, and are checked with SPAKE2, so they cannot be guessed offline. A
 computer somewhere else pairs by a long code instead, copied on one and pasted
-on the other. Then the device is a device like any other: it sees the Works,
+on the other. Then the device is a device like any other: it sees the sessions,
 starts them, and answers what an agent asks, from anywhere. Across networks it
 is reached through a relay: iroh's public ones unless `ternd relay` names your
 own or `off`. Built and run on macOS, in
@@ -36,12 +36,12 @@ Settings (the gear in the bar, or Command and comma) hold what is chosen:
 the computer's name, light or dark and the app's icon (one of four),
 which agent takes the turns, the devices and computers it is paired
 with, and how it is reached away from home. Two
-computers pair from one code and then see each other's Works in one list:
+computers pair from one code and then see each other's sessions in one list:
 say what you want to the one you pick on the Line, and a file it hands over
 is saved to Downloads on the one in front of you. An agent on one can ask
 the other to do a piece of work and bring back what it hands over, once you
 say it may (`docs/across-hosts.md`, "Errands"). Files go with what you say
-by the paper clip or by letting them go over the Line, and another Work by
+by the paper clip or by letting them go over the Line, and another session by
 typing "@"; an agent is told it is working in Tern and what that means. A host on Windows answers its own
 screen on loopback instead of a socket; the app `scripts\build-windows.ps1`
 builds has connected to its host that way on one Windows PC.

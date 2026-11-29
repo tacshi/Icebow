@@ -32,9 +32,9 @@ pub enum ErrandState {
     NeedsYou,
     /// It finished.
     Done,
-    /// The person said no, or the Work that asked ended before they answered. Nothing was sent.
+    /// The person said no, or the session that asked ended before they answered. Nothing was sent.
     Refused,
-    /// It came to nothing: the computer was not reached, or its Work stopped.
+    /// It came to nothing: the computer was not reached, or its session stopped.
     Failed,
     /// A state this build does not know.
     #[serde(other)]
@@ -48,7 +48,7 @@ impl ErrandState {
     }
 }
 
-/// Something a Work's agent asked another computer to do, as it stands now: the answer to
+/// Something a session's agent asked another computer to do, as it stands now: the answer to
 /// `errands.ask` and `errands.wait`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Errand {
@@ -57,7 +57,7 @@ pub struct Errand {
     /// The computer that was asked, by its name.
     pub computer: String,
     pub state: ErrandState,
-    /// One sentence: what that computer's Work says now, or why this came to nothing.
+    /// One sentence: what that computer's session says now, or why this came to nothing.
     #[serde(default)]
     pub says: String,
     /// What that computer's agent said when it finished, in full.

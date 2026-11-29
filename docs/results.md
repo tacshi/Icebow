@@ -2,7 +2,7 @@
 
 Draft 1, 2026-11-28.
 
-A result is what a Work leaves for a person to open: its changes, a file, or
+A result is what a session leaves for a person to open: its changes, a file, or
 a page. Every result is served by the host over HTTP and shown in the Result
 frame, on the host's screen directly and on other devices through the
 tunnel. This file covers the three kinds, the router that serves them, how a
@@ -15,7 +15,7 @@ Related: [architecture.md](architecture.md), [protocol.md](protocol.md),
 
 | Kind | Comes from | Lives | Milestone |
 | --- | --- | --- | --- |
-| Changes | The daemon, when a turn changed files (V1) | As long as its Work | M1 |
+| Changes | The daemon, when a turn changed files (V1) | As long as its session | M1 |
 | File | The agent's `present`, or a file a turn created (V5) | The file is the person's; the result is a pointer to it | M4 |
 | Page | The agent's `present` of a folder (A1, A2) | A lifespan, unless kept (A4) | M4 |
 
@@ -23,17 +23,17 @@ All three open the same way: a web view in the Result frame, pointed at the
 result's address on the router. That is why Tern needs no diff view, file
 viewer or app runner of its own (V2).
 
-### In the Work itself
+### In the session itself
 
 Built in M1's second slice: what the agent said when a turn ended is shown in
-the open Work, in full, as Markdown drawn natively (headings, lists, tables,
-code). It is the Work's answer, not a result: nothing is kept apart from the
-Work's items, and it has no address on the router.
+the open session, in full, as Markdown drawn natively (headings, lists, tables,
+code). It is the session's answer, not a result: nothing is kept apart from the
+session's items, and it has no address on the router.
 
 A direction, not yet designed (PRD open question on what an agent can
 show): an answer should be able to be more than text. A chart, a form, a
 card a person acts on. Some of that is a typed block Tern draws itself;
-some is a small page shown inside the Work in place of opening the Result
+some is a small page shown inside the session in place of opening the Result
 frame, with the same isolation a page has. Which is which, how each agent
 hands one over, and what it may do are to be worked out before any of it is
 built.
@@ -43,7 +43,7 @@ built.
 The Changes page is a first-party page in `apps-builtin/changes`, served by
 the router with data from `projects`.
 
-- **What it shows**: the Work's request as its heading; a line saying how
+- **What it shows**: the session's request as its heading; a line saying how
   many files changed in which projects; files grouped by project (V1); the
   diff of the chosen file.
 - **Where the data comes from**: the snapshot before the turn against the
@@ -55,11 +55,11 @@ the router with data from `projects`.
 - **What it is not**: an editor, a staging area, or a place to commit. A
   commit is asked for in the Line (V6).
 
-A Work with several turns has one Changes result. It opens on the latest
+A session with several turns has one Changes result. It opens on the latest
 turn and can show any earlier one.
 
 As built (M1 slice 4): the page is one file, `apps-builtin/changes/index.html`,
-compiled into the daemon. It asks the router for `/api/turns` (the Work's
+compiled into the daemon. It asks the router for `/api/turns` (the session's
 title, and for every turn that changed files: what the person said, and the
 files by project with lines added and removed) and `/api/diff` (one file of
 one turn, as lines marked added, removed, around, or a place in the file).
@@ -99,7 +99,7 @@ app starts takes a second or two; later ones are quicker than the words.
 
 ## Files
 
-A file result is a path inside one of the Work's projects, or in its scratch
+A file result is a path inside one of the session's projects, or in its scratch
 folder. Opening it shows a preview page from `apps-builtin/file`:
 
 | Type | Preview |
@@ -115,12 +115,12 @@ says the file is gone.
 ### Attached (built 2026-11-29)
 
 What a person attaches to what they say ([agent-adapter.md](agent-adapter.md),
-"What goes along") stays with the Work. Its summary says how many files
+"What goes along") stays with the session. Its summary says how many files
 there are, and `results.attached` lists them and says where the host serves
-them: the same door as the files the Work handed over, each attached file
+them: the same door as the files the session handed over, each attached file
 asked for by the folder the host keeps it in and its name. So a picture
 attached on a phone is seen on the computer, and one dropped on the computer
-is seen on the phone: the app lists the files from the Work ("Attached"),
+is seen on the phone: the app lists the files from the session ("Attached"),
 shows a picture where it is listed, and saves any of them as it saves a
 handed file. A folder attached where it is, on the host's own machine, is
 listed too, with where it is (`place`): the host keeps no copy of it, so it
@@ -128,14 +128,14 @@ is named and not fetched.
 
 ### Handed over (built 2026-11-29)
 
-What is built is narrower, and made for one case: a Work on one computer
+What is built is narrower, and made for one case: a session on one computer
 makes something (a build, an export) and the person wants it on the device
 in their hand. Until the `present` tool exists the agent is told, in what
-Tern adds to its system prompt, a folder of the Work's own
-(`~/.tern/handed/<work>/`) to copy such a file into; that folder is among
+Tern adds to its system prompt, a folder of the session's own
+(`~/.tern/handed/<session>/`) to copy such a file into; that folder is among
 the folders it may write. When a turn ends the host looks there: the files
-in it are what the Work handed over, said on its summary (`handed`) and
-shown on the open Work as a chip (the file's name, or "3 files to save").
+in it are what the session handed over, said on its summary (`handed`) and
+shown on the open session as a chip (the file's name, or "3 files to save").
 
 Opened, they are a list in the app, not a page: each file by name and size
 with Save, and Save all for several. Save fetches the file from the host's
@@ -186,7 +186,7 @@ Life of a page:
   confines it comes with sharing (below). Until then, running pages are
   never shared.
 
-A page can put text in the Line of its Work (A6) by posting a message to
+A page can put text in the Line of its session (A6) by posting a message to
 its frame, which Tern shows as a filled Line and never sends.
 
 ## The router

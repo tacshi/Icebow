@@ -12,10 +12,10 @@ pub struct HostId(pub String);
 #[serde(transparent)]
 pub struct DeviceId(pub String);
 
-/// A Work's id, unique on its host.
+/// A session's id, unique on its host.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct WorkId(pub String);
+pub struct SessionId(pub String);
 
 /// A project's id, unique on its host. It outlives the folder's name and place.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

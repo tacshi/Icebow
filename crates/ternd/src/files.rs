@@ -1,6 +1,6 @@
 //! What a turn changed in a project's files (`docs/projects.md`, "What a turn changed"). The
 //! state of a repository's files is kept as a commit under a hidden ref before a turn and after
-//! it, and the two are compared: that comparison is the Work's Changes.
+//! it, and the two are compared: that comparison is the session's Changes.
 //!
 //! Git does the work, through its command line. A snapshot is made with an index file of
 //! Tern's own, so the repository's index, its `HEAD` and its branches are never written. It

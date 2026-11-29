@@ -1,4 +1,4 @@
-//! Settings (DESIGN.md, "The `ui` layer"): a cover over the Works with a bar of its own, its
+//! Settings (DESIGN.md, "The `ui` layer"): a cover over the sessions with a bar of its own, its
 //! sections by name, and what a section is made of. Nothing here is on a card: a section is a
 //! heading and rows with a line between them.
 
@@ -26,7 +26,7 @@ const PARTS: f32 = 196.0;
 /// The widest a section's rows get: a line of its sentences stays readable.
 const MEASURE: f32 = 560.0;
 
-/// Settings, opened: it covers the Works and the Line, as a result does. A thin bar (back, and
+/// Settings, opened: it covers the sessions and the Line, as a result does. A thin bar (back, and
 /// what this is), and under it the sections by name and the one that is `shown`: the names at
 /// the side where there is room for two panes, and in a row across the top where there is not.
 pub fn settings_frame<B>(

@@ -1,15 +1,20 @@
 //! An agent reached over ACP, the Agent Client Protocol: a program of someone else's, started as
 //! a child and spoken to in JSON-RPC over its standard input and output
-//! (`docs/agent-adapter.md`, "ACP"). One session, kept for the Work's turns.
+//! (`docs/agent-adapter.md`, "ACP"). One agent session, kept for the session's turns.
 //!
 //! The messages are written by hand, as in spikes S2 and S6: Tern uses a small part of the
 //! protocol, and reading it as plain JSON lets an agent add fields this build does not know.
 
-use std::{collections::VecDeque, process::Stdio, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tern_proto::AgentOption;
+use tern_proto::{AgentCommand, AgentOption};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -18,11 +23,14 @@ use tokio::{
 
 use super::{Ask, Did, Start, shape, tool};
 
-/// How long an agent may take to say hello, and to open a session.
+/// How often what the agent is writing is passed on while it writes.
+const SAYING: Duration = Duration::from_millis(100);
+
+/// How long an agent may take to say hello, and to open an agent session.
 const HELLO: Duration = Duration::from_secs(60);
 const OPEN: Duration = Duration::from_secs(120);
 /// How long an agent is kept with nothing asked of it. After that its process goes, and the
-/// session is picked up again if the Work continues.
+/// agent session is picked up again if the session continues.
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
 /// Added to the agent's system prompt, the same for every agent: where it is working, and what
@@ -40,7 +48,7 @@ work, which reaches you as a few lines about it after what they said. The work g
 they may come back to it later and say more. Everything else you can do, you can do here as you would anywhere: \
 your own tools, commands, skills and settings are untouched.";
 
-/// Added after it, and followed by the Work's folder for what it hands over.
+/// Added after it, and followed by the session's folder for what it hands over.
 const HANDS: &str = "When they ask you to hand over, send or share a file (a build, an export, a report), copy it \
 into the folder named next, and say that you did: Tern then offers it to them on whichever of their devices they \
 hold. Put nothing else there. The folder:";
@@ -57,7 +65,7 @@ struct Wire {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     next_id: u64,
-    /// Every line either way, when `TERN_WIRE_LOG` names a file: how a real session is
+    /// Every line either way, when `TERN_WIRE_LOG` names a file: how a real agent session is
     /// recorded, to see what an agent sends and to play it back in a test.
     log: Option<std::fs::File>,
     /// Whether the agent said it takes pictures in what it is told (`promptCapabilities.image`).
@@ -75,11 +83,12 @@ enum Heard {
 }
 
 impl Wire {
-    fn start(command: &[String], start: &Start) -> Result<Self> {
+    /// Starts the agent `command` names, in `folder` where one is given.
+    fn start(command: &[String], folder: Option<&Path>) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
         let mut child = Command::new(program);
         child.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        if let Some(folder) = start.folders.first() {
+        if let Some(folder) = folder {
             child.current_dir(folder);
         }
         let mut child = child.spawn().with_context(|| format!("`{program}` could not be started"))?;
@@ -175,7 +184,7 @@ impl Wire {
     }
 }
 
-/// An agent's session, opened: the wire to the agent, the session's id, what the agent lets
+/// An agent session, opened: the wire to the agent, its id, what the agent lets
 /// its owner choose for it as it stands, and, when the agent is starting over, a step that
 /// says so.
 struct Opened {
@@ -185,25 +194,63 @@ struct Opened {
     over: Option<String>,
 }
 
-/// Starts the agent and opens its session: the Work's earlier one where it can, a new one where
-/// it cannot.
-async fn open(command: &[String], start: &Start) -> Result<Opened> {
-    let mut wire = Wire::start(command, start)?;
-    let hello = json!({
+/// What Tern says of itself when it greets an agent.
+fn hello() -> Value {
+    json!({
         "protocolVersion": 1,
         // Tern reads and writes no files for the agent, and offers it no terminal yet. It does
         // take the agent's prediction of what the person will say next, to offer in the Line,
-        // and its word that it is summing up a long session, to say so in the Work.
+        // and its word that it is summing up a long agent session, to say so in the session.
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "session": { "promptSuggestions": {}, "compaction": {} }
         },
         "clientInfo": { "name": "tern", "title": "Tern", "version": env!("CARGO_PKG_VERSION") }
-    });
-    let agent = wire.greet(hello).await?;
+    })
+}
+
+/// How long an agent is listened to after an agent session of its opens, for the commands it says it
+/// takes: an agent says them, if at all, as soon as that session is open.
+const LISTEN: Duration = Duration::from_secs(3);
+
+/// What an agent lets its owner choose and the commands it takes, as it says when an agent
+/// session opens, with no turn taken: it is started in `folder`, an agent session is opened, and it is
+/// stopped. As T3 Code finds out what an agent offers before anything is asked of it.
+pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<(Vec<AgentOption>, Vec<AgentCommand>)> {
+    let mut wire = Wire::start(command, Some(folder))?;
+    wire.greet(hello()).await?;
+    let place = json!({ "cwd": folder, "mcpServers": [] });
+    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
+    let options = shape::options(&session);
+    let mut commands = Vec::new();
+    let heard = async {
+        loop {
+            match wire.hear().await? {
+                Heard::Told { method, params }
+                    if method == "session/update"
+                        && params["update"]["sessionUpdate"] == "available_commands_update" =>
+                {
+                    return anyhow::Ok(shape::commands(&params["update"]));
+                }
+                Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
+                Heard::Answer { .. } | Heard::Told { .. } => {}
+            }
+        }
+    };
+    if let Ok(Ok(said)) = tokio::time::timeout(LISTEN, heard).await {
+        commands = said;
+    }
+    Ok((options, commands))
+}
+
+/// Starts the agent and opens an agent session for it: the session's earlier one where it can, a new one where
+/// it cannot.
+async fn open(command: &[String], start: &Start) -> Result<Opened> {
+    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path))?;
+    let agent = wire.greet(hello()).await?;
     let can = &agent["agentCapabilities"]["sessionCapabilities"];
-    let (first, more) = start.folders.split_first().context("a Work has a folder to work in")?;
+    let (first, more) = start.folders.split_first().context("a session has a folder to work in")?;
     // Tern's own tools, where this host gives its agents any: a program the agent starts.
     let tools = start.tool.as_deref().and_then(<[String]>::split_first);
     let tools: Vec<Value> = tools
@@ -212,13 +259,13 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         .collect();
     let mut place = json!({ "cwd": first, "mcpServers": tools });
     // It may write where it hands files over, and read what another computer handed back and
-    // what the person attaches, as well as work in the Work's other folders.
+    // what the person attaches, as well as work in the session's other folders.
     let more: Vec<&std::path::PathBuf> = more.iter().chain([&start.outbox, &start.inbox, &start.attached]).collect();
     if !can["additionalDirectories"].is_null() {
         place["additionalDirectories"] = json!(more);
     }
     let mut over = None;
-    if let Some(session) = &start.session {
+    if let Some(session) = &start.agent_session {
         let method = if can["resume"].is_null() { "session/load" } else { "session/resume" };
         let mut again = place.clone();
         again["sessionId"] = json!(session);
@@ -232,8 +279,8 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         told = format!("{told} {OTHERS} {}", start.inbox.display());
     }
     place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
-    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open a session")?;
-    let id = session["sessionId"].as_str().context("The agent opened a session and gave it no id.")?.to_owned();
+    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
+    let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
     // How much the agent asks is the agent's own mode, by its own name. Until a project has that
     // setting, `TERN_MODE` names one for the host. An agent that does not know it keeps its own.
     if let Ok(mode) = std::env::var("TERN_MODE") {
@@ -242,7 +289,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
     Ok(Opened { wire, id, options: shape::options(&session), over })
 }
 
-/// Sets the agent's own options to what the host's owner chose, where the session is not at
+/// Sets the agent's own options to what the host's owner chose, where the agent session is not at
 /// that already: each by its id and a value the agent offers for it
 /// (`session/set_config_option`). True if anything changed. One the agent will not set stays
 /// as it was, and the turn goes on.
@@ -353,6 +400,8 @@ async fn turn(
 ) -> Result<bool> {
     let asked = wire.say(session, said).await?;
     let mut seen = shape::Turn::default();
+    // When what it is saying was last passed on: as it writes, every so often, not each word.
+    let mut passed: Option<std::time::Instant> = None;
     let mut open = true;
     // What the agent waits to be allowed: the request's id, and the id its answer goes back by.
     let mut pending: Option<(String, Value)> = None;
@@ -376,6 +425,12 @@ async fn turn(
                             shape::Shown::Step(step) => Did::Step(step),
                             shape::Shown::Said(words) => Did::Said(words),
                         });
+                    }
+                    let writing = params["update"]["sessionUpdate"] == "agent_message_chunk";
+                    let due = passed.is_none_or(|passed| passed.elapsed() >= SAYING);
+                    if writing && due && let Some(words) = seen.saying() {
+                        did(said.turn, Did::Saying(words.to_owned()));
+                        passed = Some(std::time::Instant::now());
                     }
                 }
                 // It asks to be allowed something: the person is asked, and it waits. One at a
@@ -432,7 +487,7 @@ const OWN: Duration = Duration::from_secs(2);
 const GUESS: usize = 160;
 
 /// Asked of an agent that predicted nothing by itself. Nothing of this exchange is shown in the
-/// Work: only the answer is kept, as an offer in the Line.
+/// Session: only the answer is kept, as an offer in the Line.
 const PREDICT: &str = "This question is from Tern, not from the person. In one line of at most twelve words, \
 write the request this person is most likely to send you next, in their own words, as they would type it. Write \
 only that line. Use no tools.";
@@ -523,12 +578,12 @@ async fn afterthought(session: &mut Option<(Wire, String)>) -> Result<Option<Did
     })
 }
 
-/// One Work's agent: opens a session at the first thing said and takes turns until it has been
+/// One session's agent: opens an agent session at the first thing said and takes turns until it has been
 /// idle for a while, or cannot go on.
-pub(super) async fn work(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
+pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
     let mut waiting = VecDeque::new();
     let mut session = None;
-    // What the agent lets its owner choose, as its open session last said.
+    // What the agent lets its owner choose, as its agent session last said.
     let mut options = Vec::new();
     let mut last = 0;
     loop {
@@ -555,7 +610,7 @@ pub(super) async fn work(command: Vec<String>, start: Start, mut asks: Unbounded
         let went = async {
             if session.is_none() {
                 let opened = open(&command, &start).await?;
-                did(said.turn, Did::Session(opened.id.clone()));
+                did(said.turn, Did::AgentSession(opened.id.clone()));
                 if let Some(over) = opened.over {
                     did(said.turn, Did::Step(over));
                 }
@@ -563,7 +618,7 @@ pub(super) async fn work(command: Vec<String>, start: Start, mut asks: Unbounded
                 did(said.turn, Did::Offers(options.clone()));
                 session = Some((opened.wire, opened.id));
             }
-            let (wire, id) = session.as_mut().context("a session was just opened")?;
+            let (wire, id) = session.as_mut().context("an agent session was just opened")?;
             // What the host's owner chose for the agent is set before it is asked anything.
             if settle(wire, id, &mut options, &said.chosen).await {
                 did(said.turn, Did::Offers(options.clone()));
@@ -582,8 +637,8 @@ pub(super) async fn work(command: Vec<String>, start: Start, mut asks: Unbounded
             match predict(wire, id, &mut asks, &mut waiting).await {
                 Ok(Some(next)) => did(said.turn, Did::Next(Some(next))),
                 Ok(None) => {}
-                // The Work is done whatever became of the prediction. The agent is started
-                // again, and picks its session up, when the Work goes on.
+                // The session is done whatever became of the prediction. The agent is started
+                // again, and picks its session up, when the session goes on.
                 Err(_) => session = None,
             }
         }

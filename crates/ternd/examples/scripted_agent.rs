@@ -2,6 +2,7 @@
 //! What it does in a turn depends on a word in what it is asked:
 //!
 //! - `slow`: starts a step and waits to be cancelled;
+//! - `ponder`: writes its answer a few words at a time, a moment between each, and ends;
 //! - `allow`: asks to be allowed a command, and says what it was told;
 //! - `crash`: goes without a word;
 //! - `quiet`: does as below, and predicts nothing afterwards;
@@ -162,7 +163,7 @@ impl Agent {
         self.folder = self.place.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
         let more: Vec<&str> =
             params["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        // Where it hands files over is no folder of the Work's, and neither is where what
+        // Where it hands files over is no folder of the session's, and neither is where what
         // another computer handed back arrives. Read with `/` between folders, as on Windows too.
         let hands = |folder: &str| folder.replace('\\', "/").contains("/handed/");
         let own = |folder: &str| {
@@ -227,6 +228,14 @@ impl Agent {
         if asked.contains("crash") {
             std::process::exit(3);
         }
+        if asked.contains("ponder") {
+            for words in ["Thinking it", " over, one", " word at a time.", " Done pondering."] {
+                self.says(words);
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         if asked.contains("slow") {
             self.tool("t-slow", "execute", "Terminal", "sleep 600");
             self.waiting = Some(id.clone());
@@ -244,7 +253,7 @@ impl Agent {
             self.waiting = Some(id.clone());
             return;
         }
-        // A session grown long: it is summed up before the turn goes on, the way Claude Code's
+        // An agent session grown long: it is summed up before the turn goes on, the way Claude Code's
         // adapter reports it to a client that takes that, and as a tool call to one that does not.
         if asked.contains("lengthy") && self.compacts {
             self.update(
@@ -344,7 +353,7 @@ impl Agent {
                 self.place(params);
                 let options = config_options(&self.model, &self.mode);
                 answer(id, json!({ "sessionId": self.session, "configOptions": options }));
-                // Its own commands, as Claude Code's adapter says them once a session is open.
+                // Its own commands, as Claude Code's adapter says them once an agent session is open.
                 let commands = [
                     json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
                     json!({ "name": "review", "description": "Review the changes", "input": { "hint": "what to review" } }),

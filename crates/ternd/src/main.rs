@@ -13,7 +13,7 @@ const USAGE: &str = "usage: ternd [serve | start | add <folder> | invite | pair 
               code for a computer on another. Either works once, for five minutes
   pair        pair the host that is running with another computer, by the code that computer's
               `invite` or its Settings shows, its digits or its long code: each then sees the
-              other's Works
+              other's sessions
   name        give the host that is running the name its devices know it by. An empty name gives
               its machine's own back
   relay       choose how devices on other networks reach this host, from its next start: iroh's
@@ -99,7 +99,7 @@ fn pair(code: &str) -> Result<String, String> {
     let name = tern_link::machine_name().unwrap_or_else(|| "Another computer".to_owned());
     let joined = tern_client::join(&tern_link::home(), code, &name, true)?;
     let other = joined.name.unwrap_or_else(|| "The other computer".to_owned());
-    Ok(format!("{other} and this computer now see each other's Works."))
+    Ok(format!("{other} and this computer now see each other's sessions."))
 }
 
 /// Asks the host running on this machine for a pairing code, to give a new device: the digits
@@ -118,9 +118,9 @@ fn invite() -> Result<String, String> {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    // Tern's tools for the agent of one Work, which the host named when it started the agent.
-    if let [command, home, folder, work, id] = arguments.as_slice()
-        && (command.as_str(), home.as_str(), work.as_str()) == ("tool", "--home", "--work")
+    // Tern's tools for the agent of one session, which the host named when it started the agent.
+    if let [command, home, folder, session, id] = arguments.as_slice()
+        && (command.as_str(), home.as_str(), session.as_str()) == ("tool", "--home", "--session")
     {
         ternd::serve_tools(std::path::Path::new(folder), id);
         return std::process::ExitCode::SUCCESS;
@@ -185,13 +185,13 @@ mod tests {
 
     #[test]
     fn the_version_names_the_protocol() {
-        assert_eq!(run(&["--version"]).unwrap(), format!("ternd {} (tern/1)", env!("CARGO_PKG_VERSION")));
+        assert_eq!(run(&["--version"]).unwrap(), format!("ternd {} (tern/2)", env!("CARGO_PKG_VERSION")));
     }
 
     #[test]
     fn the_hello_is_one_a_device_can_read() {
         let hello: Hello = serde_json::from_str(&run(&["hello"]).unwrap()).unwrap();
-        assert_eq!((hello.lowest, hello.highest), (1, 1));
+        assert_eq!((hello.lowest, hello.highest), (2, 2));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! screens are shown only what a screen is built from. Nothing here reaches a host.
 
 use nsh_core::prelude::*;
-use tern_proto::WorkState;
+use tern_proto::SessionState;
 
 use super::{
     button::{Size, Variant, button, icon_button, icon_text_button},
@@ -12,7 +12,8 @@ use super::{
     devices::{Computer, computer_chip, computer_mark},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
-    line::{Along, Choosable, Line, Offer, WORKS_OFFERED, along_row, offer_list, options_menu},
+    line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, along_row, offer_list, options_menu},
+    session::{SessionRow, Step, request_card, step_list},
     settings::{
         Pick, Way, group_of, kept_field, listed as named_row, note, pick, row_button, segmented, setting, swatches,
         ways,
@@ -20,10 +21,9 @@ use super::{
     status::{Reach, Tone, host_mark, pill, status_glyph},
     text::{Type, heading, label, mono},
     tokens::Brand,
-    work::{Step, WorkRow, request_card, step_list},
 };
 
-/// What a sample Work left behind.
+/// What a sample session left behind.
 #[derive(Clone, PartialEq)]
 struct Left {
     kind: ResultKind,
@@ -32,7 +32,7 @@ struct Left {
     says: SharedString,
 }
 
-/// A request a sample Work raised: what would run, and where.
+/// A request a sample session raised: what would run, and where.
 #[derive(Clone, PartialEq)]
 struct Asked {
     title: SharedString,
@@ -45,7 +45,7 @@ struct SampleWork {
     id: u32,
     title: SharedString,
     projects: SharedString,
-    state: WorkState,
+    state: SessionState,
     says: SharedString,
     when: SharedString,
     steps: Vec<SharedString>,
@@ -54,10 +54,10 @@ struct SampleWork {
     open: bool,
 }
 
-/// The sample Works and what is typed in the Line. `Copy`, made once by the screen.
+/// The sample sessions and what is typed in the Line. `Copy`, made once by the screen.
 #[derive(Clone, Copy)]
 struct Sample {
-    works: Signal<Vec<SampleWork>>,
+    sessions: Signal<Vec<SampleWork>>,
     draft: Signal<String>,
     next_id: Stored<u32>,
 }
@@ -68,7 +68,7 @@ impl Sample {
             id,
             title: title.into(),
             projects: "storefront".into(),
-            state: WorkState::Done,
+            state: SessionState::Done,
             says: says.into(),
             when: when.into(),
             steps: Vec::new(),
@@ -76,12 +76,12 @@ impl Sample {
             left,
             open: false,
         };
-        let works = vec![
+        let sessions = vec![
             SampleWork {
                 id: 4,
                 title: "Add a cache to the tax lookup".into(),
                 projects: "storefront".into(),
-                state: WorkState::Waiting,
+                state: SessionState::Waiting,
                 says: "Waiting for you. It wants to install a package.".into(),
                 when: "Needs you".into(),
                 steps: vec![
@@ -100,7 +100,7 @@ impl Sample {
                 id: 3,
                 title: "Rename postcode to postalCode in the API and both apps".into(),
                 projects: "storefront · storefront-web · storefront-ios".into(),
-                state: WorkState::Running,
+                state: SessionState::Running,
                 says: "storefront-web: updating the API types and the address form".into(),
                 when: "Working".into(),
                 steps: vec![
@@ -127,61 +127,61 @@ impl Sample {
                 vec![Left { kind: ResultKind::Changes, name: "Changes", says: "1 file".into() }],
             ),
         ];
-        Self { works: signal(works), draft: signal(String::new()), next_id: stored(5) }
+        Self { sessions: signal(sessions), draft: signal(String::new()), next_id: stored(5) }
     }
 
     fn change(&self, id: u32, change: impl FnOnce(&mut SampleWork)) {
-        self.works.update(|works| {
-            if let Some(work) = works.iter_mut().find(|work| work.id == id) {
-                change(work);
+        self.sessions.update(|sessions| {
+            if let Some(session) = sessions.iter_mut().find(|session| session.id == id) {
+                change(session);
             }
         });
     }
 
     fn toggle(&self, id: u32) {
-        self.change(id, |work| work.open = !work.open);
+        self.change(id, |session| session.open = !session.open);
     }
 
-    /// The person answered a Work's request.
+    /// The person answered a session's request.
     fn answer(&self, id: u32, allowed: bool) {
-        self.change(id, |work| {
-            work.asked = None;
+        self.change(id, |session| {
+            session.asked = None;
             if allowed {
-                work.state = WorkState::Running;
-                work.when = "Working".into();
-                work.says = "Allowed once. Installing lru-cache".into();
-                work.steps.push("Installing lru-cache".into());
+                session.state = SessionState::Running;
+                session.when = "Working".into();
+                session.says = "Allowed once. Installing lru-cache".into();
+                session.steps.push("Installing lru-cache".into());
             } else {
-                work.state = WorkState::Stopped;
-                work.when = "Just now".into();
-                work.says = "Stopped. You said no to installing lru-cache.".into();
+                session.state = SessionState::Stopped;
+                session.when = "Just now".into();
+                session.says = "Stopped. You said no to installing lru-cache.".into();
             }
         });
     }
 
     fn stop(&self, id: u32) {
-        self.change(id, |work| {
-            work.asked = None;
-            work.state = WorkState::Stopped;
-            work.when = "Just now".into();
-            work.says = "Stopped by you.".into();
+        self.change(id, |session| {
+            session.asked = None;
+            session.state = SessionState::Stopped;
+            session.when = "Just now".into();
+            session.says = "Stopped by you.".into();
         });
     }
 
-    /// The person sent what was in the Line: a new Work starts at the top.
+    /// The person sent what was in the Line: a new session starts at the top.
     fn send(&self, text: String) {
         let id = self.next_id.with(|next| {
             *next += 1;
             *next - 1
         });
-        self.works.update(|works| {
-            works.insert(
+        self.sessions.update(|sessions| {
+            sessions.insert(
                 0,
                 SampleWork {
                     id,
                     title: text.into(),
                     projects: "storefront".into(),
-                    state: WorkState::Running,
+                    state: SessionState::Running,
                     says: "Starting".into(),
                     when: "Working".into(),
                     steps: vec!["Starting".into()],
@@ -221,7 +221,7 @@ fn buttons() -> impl IntoElement {
 }
 
 fn marks() -> impl IntoElement {
-    let named = |state: WorkState, name: &'static str| {
+    let named = |state: SessionState, name: &'static str| {
         view()
             .flex_row()
             .items_center()
@@ -233,10 +233,10 @@ fn marks() -> impl IntoElement {
     view()
         .gap_3()
         .child(row([
-            named(WorkState::Running, "Running"),
-            named(WorkState::Waiting, "Waiting"),
-            named(WorkState::Done, "Done"),
-            named(WorkState::Stopped, "Stopped"),
+            named(SessionState::Running, "Running"),
+            named(SessionState::Waiting, "Waiting"),
+            named(SessionState::Done, "Done"),
+            named(SessionState::Stopped, "Stopped"),
         ]))
         .child(row([pill("Running", Tone::Live), pill("Gone quiet", Tone::Attention), pill("Finished", Tone::Neutral)]))
         .child(row([
@@ -254,7 +254,7 @@ fn notices() -> impl IntoElement {
             "It was started, and has not answered.",
             button(Variant::Primary, Size::Md, "Try again"),
         )))
-        .child(toast("That Work is not running."))
+        .child(toast("That session is not running."))
 }
 
 /// What Settings is made of: a way among a few, a way among several with a sentence each, a
@@ -353,7 +353,7 @@ fn chips() -> impl IntoElement {
         project_mark(move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
     // Which computer, where a device sees several: chosen and heard, chosen and not heard,
-    // and only said, for a Work that is open.
+    // and only said, for a session that is open.
     let on = |other: bool, here: bool| {
         let all =
             move || {
@@ -371,23 +371,23 @@ fn chips() -> impl IntoElement {
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([on(false, true), on(true, true), on(true, false), runs_on]))
-        // What goes with what is said: a file attached and a Work pointed at, and the Works
+        // What goes with what is said: a file attached and a session pointed at, and the sessions
         // an "@" offers.
         .child(along_row(
             || {
-                let thing = |key: &'static str, name: &'static str, work: bool| Along {
+                let thing = |key: &'static str, name: &'static str, session: bool| Along {
                     key: key.into(),
                     name: name.into(),
-                    work,
+                    session,
                 };
                 vec![
                     thing("file", "screenshot 2026-11-29 at 09.41.png", false),
-                    thing("work", "Rename postcode to postalCode in the API and both apps", true),
+                    thing("session", "Rename postcode to postalCode in the API and both apps", true),
                 ]
             },
             |_| {},
         ))
-        // The agent's own settings for one Work: the button, plain and with a choice made.
+        // The agent's own settings for one session: the button, plain and with a choice made.
         .child(row([false, true].map(|own| {
             let all = move || {
                 let one = |key: &'static str, name: &'static str, about: &'static str| Pick {
@@ -408,7 +408,7 @@ fn chips() -> impl IntoElement {
                     chosen: if own { "plan" } else { "" }.into(),
                 }]
             };
-            options_menu(|| "For this Work".into(), all, || {}, |_, _| {}).into_element()
+            options_menu(|| "For this session".into(), all, || {}, |_, _| {}).into_element()
         })))
         // What an agent said on its way stands among what it did, in its own words.
         .child(view().max_w(px(420.0)).child(step_list(
@@ -426,7 +426,7 @@ fn chips() -> impl IntoElement {
             || false,
         )))
         .child(view().max_w(px(420.0)).child(offer_list(
-            WORKS_OFFERED,
+            SESSIONS_OFFERED,
             || {
                 let offer = |key: &'static str, title: &'static str, under: &'static str| Offer {
                     key: key.into(),
@@ -451,43 +451,43 @@ fn chips() -> impl IntoElement {
         .child(mono("~/Code/storefront", Type::Meta))
 }
 
-/// What a sample Work shows wherever it is drawn.
+/// What a sample session shows wherever it is drawn.
 fn face(
-    work: ReadSignal<SampleWork>,
-) -> WorkRow<
-    impl Fn() -> WorkState + Copy + 'static,
+    session: ReadSignal<SampleWork>,
+) -> SessionRow<
+    impl Fn() -> SessionState + Copy + 'static,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
 > {
-    WorkRow {
-        state: move || work.with(|work| work.state),
-        title: move || work.with(|work| work.title.clone()),
-        projects: move || work.with(|work| work.projects.clone()),
-        says: move || work.with(|work| work.says.clone()),
-        when: move || work.with(|work| work.when.clone()),
+    SessionRow {
+        state: move || session.with(|session| session.state),
+        title: move || session.with(|session| session.title.clone()),
+        projects: move || session.with(|session| session.projects.clone()),
+        says: move || session.with(|session| session.says.clone()),
+        when: move || session.with(|session| session.when.clone()),
     }
 }
 
-/// One sample Work as its row in a list. Pressing it shows it as the open Work below, or
+/// One sample session as its row in a list. Pressing it shows it as the open session below, or
 /// takes it from there.
-fn listed(sample: Sample, work: ReadSignal<SampleWork>) -> impl IntoElement {
-    let id = work.get_untracked().id;
-    face(work).listed(move || work.with(|work| work.open), move || sample.toggle(id))
+fn listed(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
+    let id = session.get_untracked().id;
+    face(session).listed(move || session.with(|session| session.open), move || sample.toggle(id))
 }
 
-/// One sample Work as the open one.
-fn opened(sample: Sample, work: ReadSignal<SampleWork>) -> impl IntoElement {
-    let id = work.get_untracked().id;
-    let state = move || work.with(|work| work.state);
-    let running = move || state() == WorkState::Running;
-    let live = move || matches!(state(), WorkState::Running | WorkState::Waiting);
+/// One sample session as the open one.
+fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
+    let id = session.get_untracked().id;
+    let state = move || session.with(|session| session.state);
+    let running = move || state() == SessionState::Running;
+    let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
     let request = when(
-        move || work.with(|work| work.asked.is_some()),
+        move || session.with(|session| session.asked.is_some()),
         move || {
             let asked = move |part: fn(&Asked) -> SharedString| {
-                move || work.with(|work| work.asked.as_ref().map(part).unwrap_or_default())
+                move || session.with(|session| session.asked.as_ref().map(part).unwrap_or_default())
             };
             request_card(
                 asked(|asked| asked.title.clone()),
@@ -509,7 +509,7 @@ fn opened(sample: Sample, work: ReadSignal<SampleWork>) -> impl IntoElement {
         ])
     });
     let left = each(
-        move || work.with(|work| work.left.clone()),
+        move || session.with(|session| session.left.clone()),
         |left: &Left| left.says.clone(),
         |left, _| {
             let left = stored(left.get_untracked());
@@ -518,14 +518,17 @@ fn opened(sample: Sample, work: ReadSignal<SampleWork>) -> impl IntoElement {
             })
         },
     );
-    face(work).opened(
+    face(session).opened(
         || false,
         left,
         view()
             .gap_3()
             .child(request)
             .child(step_list(
-                move || work.with(|work| work.steps.iter().cloned().map(|text| Step { text, said: false }).collect()),
+                move || {
+                    session
+                        .with(|session| session.steps.iter().cloned().map(|text| Step { text, said: false }).collect())
+                },
                 running,
             ))
             .child(tools),
@@ -548,14 +551,18 @@ fn content(sample: Sample) -> impl IntoElement {
         .child(section("Notices", notices()))
         .child(section("Settings", choices()))
         .child(section(
-            "Works",
-            view().gap_1().child(each(sample.works, |work: &SampleWork| work.id, move |row, _| listed(sample, row))),
+            "Sessions",
+            view().gap_1().child(each(
+                sample.sessions,
+                |session: &SampleWork| session.id,
+                move |row, _| listed(sample, row),
+            )),
         ))
         .child(section(
-            "The open Work",
+            "The open session",
             view().gap_6().child(each(
-                move || sample.works.get().into_iter().filter(|work| work.open).collect::<Vec<_>>(),
-                |work: &SampleWork| work.id,
+                move || sample.sessions.get().into_iter().filter(|session| session.open).collect::<Vec<_>>(),
+                |session: &SampleWork| session.id,
                 move |row, _| opened(sample, row),
             )),
         ))
@@ -593,7 +600,7 @@ fn content(sample: Sample) -> impl IntoElement {
                 .child(
                     Line {
                         draft: signal(String::new()),
-                        // What a Work showed, that the next thing said is about.
+                        // What a session showed, that the next thing said is about.
                         quote: signal(Some("went from about 310 ms to 1.9 s at 02:14".to_owned())),
                         predicts: || None,
                         asks: || "Ask about this…",

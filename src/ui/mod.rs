@@ -19,11 +19,11 @@ mod layout;
 mod line;
 mod motion;
 mod open;
+mod session;
 mod settings;
 mod status;
 mod text;
 mod tokens;
-mod work;
 
 pub(crate) use button::{
     Size, Updates, Variant, button, foot_icon_button, icon_text_button, small_icon_button, tile_row, update_button,
@@ -37,10 +37,13 @@ pub(crate) use layout::{
     stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Along, COMMANDS_OFFERED, Choosable, Line, Offer, Place, ProjectPicker, WORKS_OFFERED, along_row, attach_button,
+    Along, COMMANDS_OFFERED, Choosable, Line, Offer, Place, ProjectPicker, SESSIONS_OFFERED, along_row, attach_button,
     offer_list, options_menu,
 };
 pub(crate) use open::open_in;
+pub(crate) use session::{
+    Act, SessionRow, Step, Waiting, answer, offering, picture, request_card, said, step_list, waiting_list,
+};
 pub(crate) use settings::{
     Part, Pick, Way, group_of, kept_field, listed, note, part_head, pick, row_button, segmented, setting,
     settings_frame, swatches, ways,
@@ -48,4 +51,3 @@ pub(crate) use settings::{
 pub(crate) use status::{Reach, Tone, host_mark};
 pub(crate) use text::path_line;
 pub(crate) use tokens::Brand;
-pub(crate) use work::{Step, Waiting, WorkRow, answer, picture, request_card, said, step_list, waiting_list};

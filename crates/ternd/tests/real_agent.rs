@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use common::{Person, connected, device, home};
 use tern_client::Update;
-use tern_proto::WorkState;
+use tern_proto::SessionState;
 
 /// A real agent thinks before it answers.
 const PATIENCE: Duration = Duration::from_secs(180);
@@ -51,25 +51,29 @@ fn a_real_agent_reads_a_project_and_answers_then_remembers() {
             break project;
         }
     };
-    let mut work = None;
+    let mut session = None;
     let mut turn = |said: &str| {
-        device.send(said, std::slice::from_ref(&project.id), work.as_ref(), None);
+        device.send(said, std::slice::from_ref(&project.id), session.as_ref(), None);
         loop {
             match updates.recv_timeout(PATIENCE).expect("the agent went quiet") {
-                Update::Started(id) => work = Some(id),
+                Update::Started(id) => session = Some(id),
                 Update::Steps { steps, .. } => {
                     println!("  step: {}", steps.last().map_or("", |step| step.text.as_str()))
                 }
                 Update::Message { text, .. } => println!("  message: {text}"),
-                Update::Works(works) if works.first().is_some_and(|work| work.state != WorkState::Running) => {
-                    println!("  {:?}: {}", works[0].state, works[0].says);
+                Update::Sessions(sessions)
+                    if sessions.first().is_some_and(|session| session.state != SessionState::Running) =>
+                {
+                    println!("  {:?}: {}", sessions[0].state, sessions[0].says);
                     // What it predicts comes next arrives a little after the turn, if it does.
-                    let done = works[0].clone();
+                    let done = sessions[0].clone();
                     let mut next = None;
                     while let Ok(update) = updates.recv_timeout(Duration::from_secs(25)) {
-                        if let Update::Works(works) = update
-                            && let Some(guess) =
-                                works.iter().find(|work| work.id == done.id).and_then(|work| work.next.clone())
+                        if let Update::Sessions(sessions) = update
+                            && let Some(guess) = sessions
+                                .iter()
+                                .find(|session| session.id == done.id)
+                                .and_then(|session| session.next.clone())
                         {
                             next = Some(guess);
                             break;
@@ -86,11 +90,11 @@ fn a_real_agent_reads_a_project_and_answers_then_remembers() {
     let first = turn(
         "Read the README and tides.csv. Which town is this for, and what is Tuesday's high water? Change nothing.",
     );
-    assert_eq!(first.state, WorkState::Done, "{}", first.says);
+    assert_eq!(first.state, SessionState::Done, "{}", first.says);
     assert_eq!(first.projects, ["tide-tables"]);
     println!("turn 2");
     let second = turn("Without reading anything again: what was the town?");
-    assert_eq!(second.state, WorkState::Done, "{}", second.says);
+    assert_eq!(second.state, SessionState::Done, "{}", second.says);
     assert!(second.says.contains("Whitby"), "{}", second.says);
 }
 
@@ -133,9 +137,9 @@ fn a_real_agent_asks_before_it_writes_and_goes_on_when_allowed() {
     let mut answered = false;
     loop {
         match updates.recv_timeout(PATIENCE).expect("the agent went quiet") {
-            Update::Works(works) => {
-                let work = &works[0];
-                if let Some(request) = work.request.as_ref().filter(|_| !answered) {
+            Update::Sessions(sessions) => {
+                let session = &sessions[0];
+                if let Some(request) = session.request.as_ref().filter(|_| !answered) {
                     println!("  asks: {} | {:?}", request.title, request.what);
                     for choice in &request.choices {
                         println!("    {:?}: {}", choice.kind, choice.name);
@@ -145,12 +149,12 @@ fn a_real_agent_asks_before_it_writes_and_goes_on_when_allowed() {
                         .iter()
                         .find(|choice| choice.kind == tern_proto::ChoiceKind::AllowOnce)
                         .expect("a way to allow once");
-                    assert!(device.choose(&work.id, &request.id, &yes.id));
+                    assert!(device.choose(&session.id, &request.id, &yes.id));
                     answered = true;
                 }
-                if matches!(work.state, WorkState::Done | WorkState::Stopped) {
-                    println!("  {:?}: {}", work.state, work.says);
-                    assert_eq!(work.state, WorkState::Done, "{}", work.says);
+                if matches!(session.state, SessionState::Done | SessionState::Stopped) {
+                    println!("  {:?}: {}", session.state, session.says);
+                    assert_eq!(session.state, SessionState::Done, "{}", session.says);
                     break;
                 }
             }
@@ -162,11 +166,12 @@ fn a_real_agent_asks_before_it_writes_and_goes_on_when_allowed() {
     assert_eq!(std::fs::read_to_string(repo.join("tide.txt")).unwrap().trim(), "high");
 }
 
-/// A person can tell Claude Code to sum up its session (`/compact`), which it otherwise does by
-/// itself once a session has grown long: the Work says so in plain words, however it ends.
+/// A person can tell Claude Code to sum up its own session (`/compact`), which it otherwise does
+/// by itself once that has grown long: the session in Tern says so in plain words, however it
+/// ends.
 #[test]
 #[ignore = "runs a real agent: set TERN_AGENT and pass --ignored"]
-fn a_real_agent_told_to_sum_up_says_so_in_the_work() {
+fn a_real_agent_told_to_sum_up_says_so_in_the_session() {
     let agent = std::env::var("TERN_AGENT").expect("TERN_AGENT names the agent's ACP command");
     let agent = Some(agent.split_whitespace().map(str::to_owned).collect());
     let home = home("realsum");
@@ -193,15 +198,15 @@ fn a_real_agent_told_to_sum_up_says_so_in_the_work() {
             break project;
         }
     };
-    let mut work = None;
+    let mut session = None;
     // Runs one turn to its end and returns every step it showed.
     let mut turn = |said: &str| {
         println!("said: {said}");
-        device.send(said, std::slice::from_ref(&project.id), work.as_ref(), None);
+        device.send(said, std::slice::from_ref(&project.id), session.as_ref(), None);
         let (mut ran, mut shown) = (false, Vec::new());
         loop {
             match updates.recv_timeout(PATIENCE).expect("the agent went quiet") {
-                Update::Started(id) => work = Some(id),
+                Update::Started(id) => session = Some(id),
                 Update::Steps { steps, .. } => {
                     for step in steps {
                         if !shown.contains(&step.text) {
@@ -211,10 +216,10 @@ fn a_real_agent_told_to_sum_up_says_so_in_the_work() {
                     }
                 }
                 Update::Message { text, .. } => println!("  message: {text}"),
-                Update::Works(works) => {
-                    let Some(now) = works.first() else { continue };
-                    ran |= now.state == WorkState::Running;
-                    if ran && now.state != WorkState::Running {
+                Update::Sessions(sessions) => {
+                    let Some(now) = sessions.first() else { continue };
+                    ran |= now.state == SessionState::Running;
+                    if ran && now.state != SessionState::Running {
                         println!("  {:?}: {}", now.state, now.says);
                         return shown;
                     }

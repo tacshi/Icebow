@@ -5,14 +5,14 @@ use nsh_core::prelude::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Terminal,
-    /// Stop a Work.
+    /// Stop a session.
     Stop,
     /// A plain folder.
     Folder,
     /// A repository.
     Branch,
     File,
-    /// The files a Work changed.
+    /// The files a session changed.
     Changes,
     Check,
     ChevronDown,
@@ -22,18 +22,18 @@ pub enum Icon {
     Talk,
     /// The arc of a spinner.
     Arc,
-    /// Something new: a Work, a folder.
+    /// Something new: a session, a folder.
     Plus,
     /// Take something away.
     Close,
     ChevronRight,
-    /// Back from a result to the Works.
+    /// Back from a result to the sessions.
     Back,
     /// Out of Tern, to another app.
     External,
     /// Another device: a phone.
     Phone,
-    /// The list beside the open Work: show it or fold it away.
+    /// The list beside the open session: show it or fold it away.
     Sidebar,
     /// Read a code with the camera.
     Scan,
@@ -49,13 +49,13 @@ pub enum Icon {
     Contrast,
     Sun,
     Moon,
-    /// The agent that takes a Work's turns.
+    /// The agent that takes a session's turns.
     Agent,
     /// What this is, and which build.
     About,
     /// A file that goes with what is said: a paper clip.
     Attach,
-    /// Another Work pointed at.
+    /// Another session pointed at.
     At,
 }
 

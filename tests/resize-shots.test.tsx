@@ -5,7 +5,7 @@ import { open, test } from "nsh/test";
 test("a window made narrow and wide again", async () => {
   const app = await open("..", { width: 900, height: 700, colorScheme: "dark" });
   await app.waitFor("This computer");
-  // With a Work on the host, so that the narrow window has a list to show.
+  // With a session on the host, so that the narrow window has a list to show.
   await app.type("label:Say what you want", "Look around");
   await app.press("label:Send");
   await app.waitFor("text:/^Nothing was done/");
@@ -13,7 +13,7 @@ test("a window made narrow and wide again", async () => {
   await app.waitFor("text:Say what you want…");
   await app.screenshot("out/resize-1-wide.png");
   // As a hand drags the window's edge: many sizes in a row, across the line where the list
-  // moves beside the open Work, there and back and there again.
+  // moves beside the open session, there and back and there again.
   const drag = async (from: number, to: number) => {
     const step = from < to ? 12 : -12;
     for (let width = from; step > 0 ? width <= to : width >= to; width += step) await app.setViewport(width, 700);

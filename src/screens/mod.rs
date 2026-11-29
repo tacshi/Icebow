@@ -1,6 +1,6 @@
 //! The app's screens. Each is built from `crate::ui` and layout only.
 
+mod sessions;
 mod settings;
-mod works;
 
-pub(crate) use works::works;
+pub(crate) use sessions::sessions;

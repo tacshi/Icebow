@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Arc};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tern_link::{Hears, LocalDoor, Says};
-use tern_proto::{Answer, Call, DeviceId, Event, Frame, Hello, Reader, Seq, WorkId, agree, encode};
+use tern_proto::{Answer, Call, DeviceId, Event, Frame, Hello, Reader, Seq, SessionId, agree, encode};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::broadcast::error::RecvError,
@@ -88,10 +88,10 @@ struct Connection {
     /// The errands this host's agents have started, at the host's own door.
     errands: Option<Arc<Errands>>,
     reader: Reader,
-    /// Where the device's Works list stands, once it has subscribed.
+    /// Where the device's sessions list stands, once it has subscribed.
     shell: Option<Seq>,
-    /// The Works the device watches, and the last item it has of each.
-    watching: HashMap<WorkId, Seq>,
+    /// The sessions the device watches, and the last item it has of each.
+    watching: HashMap<SessionId, Seq>,
 }
 
 impl Connection {
@@ -181,57 +181,62 @@ impl Connection {
                 }
                 Ok(json!({ "seq": seq }))
             }
-            Call::Watch { work, cursor } => {
+            Call::Watch { session, cursor } => {
                 let mut last = cursor.unwrap_or(Seq(0));
-                for (seq, item) in self.host.items_after(&work, cursor)? {
+                for (seq, item) in self.host.items_after(&session, cursor)? {
                     last = seq;
-                    self.send(&Frame::Item { work: work.clone(), seq, item }).await?;
+                    self.send(&Frame::Item { session: session.clone(), seq, item }).await?;
                 }
-                self.watching.insert(work, last);
+                self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
             }
-            Call::Send { text, projects, work, about, files, mentions, brought, chosen } => {
+            Call::Send { text, projects, session, about, files, mentions, brought, chosen } => {
                 let said = Said {
                     text: &text,
                     projects: &projects,
-                    work: work.as_ref(),
+                    session: session.as_ref(),
                     about: about.as_deref(),
                     files: &files,
                     mentions: &mentions,
                     brought: &brought,
                     chosen: &chosen,
                 };
-                Ok(json!({ "work": self.host.send(&said, self.screen())? }))
+                Ok(json!({ "session": self.host.send(&said, self.screen())? }))
             }
-            Call::Describe { work } => self.host.describe(&work),
-            Call::Prefer { work, option, value } => self.host.prefer(&work, &option, &value).map(|()| Value::Null),
-            Call::Withdraw { work, held } => self.host.withdraw(&work, &held).map(|()| Value::Null),
-            Call::Release { work } => {
-                if !self.host.release(&work)? {
+            Call::Describe { session } => self.host.describe(&session),
+            Call::Prefer { session, option, value } => {
+                self.host.prefer(&session, &option, &value).map(|()| Value::Null)
+            }
+            Call::Withdraw { session, held } => self.host.withdraw(&session, &held).map(|()| Value::Null),
+            Call::Release { session } => {
+                if !self.host.release(&session)? {
                     bail!("Nothing is waiting to be sent there, or it is still running.")
                 }
                 Ok(Value::Null)
             }
-            Call::Attached { work } => {
-                let base = self.host.open_attached(&work)?;
-                Ok(json!({ "attached": self.host.attached_files(&work), "from": base, "by": work }))
+            Call::Attached { session } => {
+                let base = self.host.open_attached(&session)?;
+                Ok(json!({ "attached": self.host.attached_files(&session), "from": base, "by": session }))
             }
             Call::Attach { id, name, at, data } => self.host.attach(id.as_deref(), &name, at, &data.0),
-            Call::Settle { work } => self.host.settle_seen(&work).map(|()| Value::Null),
-            Call::Choose { work, request, choice } => self.host.choose(&work, &request, &choice).map(|()| Value::Null),
-            Call::Open { work } => {
-                let screen = self.screen();
-                let url = self.host.open_changes(&work, screen)?;
-                let (openers, opener) = (self.host.openers(screen), self.host.opener(screen));
-                Ok(json!({ "url": url, "of": work, "openers": openers, "opener": opener }))
+            Call::Settle { session } => self.host.settle_seen(&session).map(|()| Value::Null),
+            Call::Archive { session, archived } => self.host.archive(&session, archived).map(|()| Value::Null),
+            Call::Choose { session, request, choice } => {
+                self.host.choose(&session, &request, &choice).map(|()| Value::Null)
             }
-            Call::OpenIn { work, opener } => {
+            Call::Open { session } => {
+                let screen = self.screen();
+                let url = self.host.open_changes(&session, screen)?;
+                let (openers, opener) = (self.host.openers(screen), self.host.opener(screen));
+                Ok(json!({ "url": url, "of": session, "openers": openers, "opener": opener }))
+            }
+            Call::OpenIn { session, opener } => {
                 // It waits for git, so it runs off the threads that answer devices.
                 let (host, screen) = (self.host.clone(), self.screen());
-                tokio::task::spawn_blocking(move || host.open_in(&work, &opener, screen)).await??;
+                tokio::task::spawn_blocking(move || host.open_in(&session, &opener, screen)).await??;
                 Ok(Value::Null)
             }
-            Call::Stop { work } => self.host.stop(&work).map(|()| Value::Null),
+            Call::Stop { session } => self.host.stop(&session).map(|()| Value::Null),
             Call::Invite {} => {
                 self.own_screen("Devices are added and removed")?;
                 let mut answer = self.host.invite().await?;
@@ -266,6 +271,10 @@ impl Connection {
             Call::Set { key, value } => {
                 self.own_screen("A host's settings are changed")?;
                 self.host.set(&key, &value)?;
+                // Another agent may take the turns now: what it offers is found out if unknown.
+                if key == "agent" || key == "command" {
+                    self.host.probe_agent();
+                }
                 Ok(json!({ "settings": self.host.settings() }))
             }
             Call::InstallAgent { agent } => {
@@ -287,9 +296,9 @@ impl Connection {
                 let Some(asking) = &self.device else { bail!("A host's own screen has no other host to bring.") };
                 Ok(json!({ "screen": self.host.join(asking, &host, &reach, &name)?, "name": self.host.name() }))
             }
-            Call::Files { work } => {
-                let base = self.host.open_files(&work)?;
-                Ok(json!({ "handed": self.host.handed_files(&work), "from": base, "by": work }))
+            Call::Files { session } => {
+                let base = self.host.open_files(&session)?;
+                Ok(json!({ "handed": self.host.handed_files(&session), "from": base, "by": session }))
             }
             Call::Computers {} => Ok(json!({ "computers": self.host.computers() })),
             Call::Unasked { host, unasked } => {
@@ -297,9 +306,9 @@ impl Connection {
                 self.host.set_unasked(&host, unasked)?;
                 Ok(json!({ "computers": self.host.computers() }))
             }
-            Call::Errand { work, computer, text, wait } => {
+            Call::Errand { session, computer, text, wait } => {
                 let errands = self.errands()?;
-                let errand = errands.ask(&self.host, &work, &computer, &text)?;
+                let errand = errands.ask(&self.host, &session, &computer, &text)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
             }
             Call::AwaitErrand { errand, wait } => {
@@ -354,27 +363,32 @@ impl Connection {
                     self.send(&Frame::Event(event)).await?;
                 }
             }
-            Change::Item { work, seq, item } => {
-                if self.watching.get(&work).is_some_and(|heard| seq > *heard) {
-                    self.watching.insert(work.clone(), seq);
-                    self.send(&Frame::Item { work, seq, item }).await?;
+            Change::Item { session, seq, item } => {
+                if self.watching.get(&session).is_some_and(|heard| seq > *heard) {
+                    self.watching.insert(session.clone(), seq);
+                    self.send(&Frame::Item { session, seq, item }).await?;
+                }
+            }
+            Change::Saying { session, text } => {
+                if self.watching.contains_key(&session) {
+                    self.send(&Frame::Saying { session, text }).await?;
                 }
             }
         }
         Ok(())
     }
 
-    /// After changes were dropped: the whole list again, and each watched Work's missing items.
+    /// After changes were dropped: the whole list again, and each watched session's missing items.
     async fn catch_up(&mut self) -> Result<()> {
         if self.shell.is_some() {
             let snapshot: Event = self.host.snapshot()?;
             self.shell = Some(snapshot.seq());
             self.send(&Frame::Event(snapshot)).await?;
         }
-        for (work, heard) in self.watching.clone() {
-            for (seq, item) in self.host.items_after(&work, Some(heard))? {
-                self.watching.insert(work.clone(), seq);
-                self.send(&Frame::Item { work: work.clone(), seq, item }).await?;
+        for (session, heard) in self.watching.clone() {
+            for (seq, item) in self.host.items_after(&session, Some(heard))? {
+                self.watching.insert(session.clone(), seq);
+                self.send(&Frame::Item { session: session.clone(), seq, item }).await?;
             }
         }
         Ok(())

@@ -1,5 +1,5 @@
-//! What a person sends along with what they say: files, kept where a Work's agent may read
-//! them, and other Works they point at, each told to the agent in a few lines
+//! What a person sends along with what they say: files, kept where a session's agent may read
+//! them, and other sessions they point at, each told to the agent in a few lines
 //! (`docs/agent-adapter.md`, "What goes along").
 
 use std::{
@@ -13,11 +13,11 @@ use tern_proto::HandedFile;
 
 /// The most one attached file may be.
 const MOST: u64 = 2 * 1024 * 1024 * 1024;
-/// The most of another Work's last words its card carries.
+/// The most of another session's last words its card carries.
 const LAST_WORDS: usize = 6000;
 
 /// Where the files that go with what is said are kept, under the host's folder. An agent is
-/// told it may read here when its session opens.
+/// told it may read here when the agent's session opens.
 pub(crate) fn folder(home: &Path) -> PathBuf {
     home.join("attached")
 }
@@ -38,7 +38,7 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && Path::new(name).file_name().is_some_and(|only| only == name)
 }
 
-/// The files that go with what was said, as the paths a Work's agent is given. One a device
+/// The files that go with what was said, as the paths a session's agent is given. One a device
 /// sent ahead (`put`) is where it was put. From the host's own screen (`own`) a file anywhere
 /// on the machine is copied in beside those, so that the agent may read it whatever folder it
 /// works in and it stays as it was when it was attached; a folder is given where it is.
@@ -99,7 +99,7 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
     Ok(json!({ "id": id, "path": path, "bytes": now }))
 }
 
-/// What was attached, as a Work lists it for the devices that see it. A file the host keeps:
+/// What was attached, as a session lists it for the devices that see it. A file the host keeps:
 /// its name, how much it is, and the folder it is kept in here. A folder that was attached
 /// where it is: its name and where that is, with nothing to fetch.
 pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
@@ -185,10 +185,10 @@ pub(crate) fn listed(names: &[String]) -> String {
     }
 }
 
-/// The most of what another host said of a Work that is passed on to an agent.
+/// The most of what another host said of a session that is passed on to an agent.
 const BROUGHT: usize = 12_000;
 
-/// What an agent is told of a Work on another computer called `on`, from what that
+/// What an agent is told of a session on another computer called `on`, from what that
 /// computer's host said of it (`told`): the same lines, and that none of it is here.
 pub(crate) fn elsewhere(told: &str, on: &str) -> String {
     let cut: String = told.chars().take(BROUGHT).collect();
@@ -199,7 +199,7 @@ pub(crate) fn elsewhere(told: &str, on: &str) -> String {
     )
 }
 
-/// Another Work of this host that the person pointed at, as much of it as its agent is told.
+/// Another session of this host that the person pointed at, as much of it as its agent is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pointed {
     /// The request it began with, as the person wrote it.
@@ -215,7 +215,7 @@ pub(crate) struct Pointed {
 }
 
 impl Pointed {
-    /// What the agent of the Work that points at it is told, after what the person said.
+    /// What the agent of the session that points at it is told, after what the person said.
     pub(crate) fn told(&self) -> String {
         let mut told = format!(
             "The person points at another piece of their work in Tern, which began with this request: \
@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn a_work_pointed_at_is_told_in_a_few_lines() {
+    fn a_session_pointed_at_is_told_in_a_few_lines() {
         let pointed = Pointed {
             title: "Build the Windows version".into(),
             folders: vec![PathBuf::from("/code/tide-tables")],

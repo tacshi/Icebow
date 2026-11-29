@@ -1,4 +1,4 @@
-//! Chips: where a Work runs, what it left behind, and a request someone might send.
+//! Chips: where a session runs, what it left behind, and a request someone might send.
 
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
@@ -43,7 +43,7 @@ pub fn project_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> B
         .child(icon(Icon::ChevronDown, 14.0))
 }
 
-/// Where an open Work runs. That was settled when it started, so this only says it: words in
+/// Where an open session runs. That was settled when it started, so this only says it: words in
 /// the chip's place and at its height, with nothing that looks pressable.
 pub fn project_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> View {
     let says = move || match names().as_slice() {
@@ -65,7 +65,7 @@ pub fn project_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> V
         .child(label(move || chosen(&names()), Type::Step).number_of_lines(1))
 }
 
-/// What kind of thing a Work left behind.
+/// What kind of thing a session left behind.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ResultKind {
     /// The files it changed.
@@ -105,7 +105,7 @@ fn life_ring(left: f32, kept: bool, side: f32) -> View {
         .child(svg(arc).absolute().size(px(side)).text_color(color))
 }
 
-/// A result of a Work, to open. It stands on the Work's project line, which already says where,
+/// A result of a session, to open. It stands on the session's project line, which already says where,
 /// so it says only what (`says`: "5 files", a file's name, a page's name and time left), and it
 /// is no taller than that line needs: a tag in a line of text, not a control in a bar. On a
 /// phone it is taller, for a finger. `name` is the kind, for whoever cannot see the glyph.

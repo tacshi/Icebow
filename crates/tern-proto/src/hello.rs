@@ -22,8 +22,10 @@ pub struct Hello {
 
 impl Hello {
     /// This build's hello.
+    /// Version 2: what was a Work is a session, in every method and field (`sessions.*`,
+    /// `session`). A peer that speaks only 1 cannot be understood, and is told to update.
     pub fn ours(build: impl Into<String>) -> Self {
-        Self { lowest: 1, highest: 1, build: build.into(), features: Vec::new(), name: None }
+        Self { lowest: 2, highest: 2, build: build.into(), features: Vec::new(), name: None }
     }
 
     /// The same hello, saying what this peer is called.
@@ -71,9 +73,14 @@ mod tests {
 
     #[test]
     fn a_hello_from_a_newer_peer_still_reads() {
-        let newer = r#"{"lowest":1,"highest":2,"build":"0.9.0","features":["x"],"added_later":true}"#;
+        let newer = r#"{"lowest":2,"highest":3,"build":"0.9.0","features":["x"],"added_later":true}"#;
         let hello: Hello = serde_json::from_str(newer).unwrap();
-        assert_eq!(hello.highest, 2);
-        assert_eq!(agree(&Hello::ours("0.1.0"), &hello), Some(1));
+        assert_eq!(hello.highest, 3);
+        assert_eq!(agree(&Hello::ours("0.1.0"), &hello), Some(2));
+    }
+
+    #[test]
+    fn a_peer_from_before_sessions_were_named_so_is_told_to_update() {
+        assert_eq!(agree(&Hello::ours("0.1.0"), &speaks(1, 1)), None);
     }
 }

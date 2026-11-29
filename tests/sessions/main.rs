@@ -299,7 +299,7 @@ fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), 
 }
 
 #[test]
-fn what_is_said_becomes_a_work_that_runs_to_its_last_sentence() -> Result<(), String> {
+fn what_is_said_becomes_a_session_that_runs_to_its_last_sentence() -> Result<(), String> {
     let bench = Bench::new("run");
     let _host = bench.host(60);
     let mut app = bench.app(COLUMN);
@@ -307,19 +307,19 @@ fn what_is_said_becomes_a_work_that_runs_to_its_last_sentence() -> Result<(), St
     say(&mut app, "Tidy the changelog")?;
     app.wait_for("Tidy the changelog")?;
     app.wait_for("No folder")?;
-    // The Work a person just started is open: its steps show as they happen.
+    // The session a person just started is open: its steps show as they happen.
     app.wait_for("Reading what you asked >> nth=0")?;
     app.wait_for("Finding none connected yet >> nth=0")?;
     app.wait_for("text:/^Nothing was done: no agent is connected/")?;
     app.wait_for("Just now")?;
-    // Finished: nothing left to stop, and the Line is empty, ready to hear more about this Work.
+    // Finished: nothing left to stop, and the Line is empty, ready to hear more about this session.
     app.wait_for_gone("text:Stop", GONE)?;
     app.wait_for("text:Say more…")?;
     Ok(())
 }
 
 #[test]
-fn stop_ends_a_running_work() -> Result<(), String> {
+fn stop_ends_a_running_session() -> Result<(), String> {
     let bench = Bench::new("stop");
     let _host = bench.host(3000);
     let mut app = bench.app(COLUMN);
@@ -330,13 +330,13 @@ fn stop_ends_a_running_work() -> Result<(), String> {
     app.wait_for("Stopped by you.")?;
     app.wait_for_gone("text:Stop", GONE)?;
     // Back at the list, the group is still there, and now holds nothing.
-    app.press("label:Back to Works")?;
+    app.press("label:Back to sessions")?;
     app.wait_for("Nothing is running")?;
     Ok(())
 }
 
 #[test]
-fn an_earlier_work_is_a_row_that_opens_in_the_lists_place() -> Result<(), String> {
+fn an_earlier_session_is_a_row_that_opens_in_the_lists_place() -> Result<(), String> {
     let bench = Bench::new("earlier");
     let _host = bench.host(5);
     {
@@ -349,15 +349,15 @@ fn an_earlier_work_is_a_row_that_opens_in_the_lists_place() -> Result<(), String
     app.wait_for("Asked before this window opened")?;
     // In the list it is a row: one sentence, no steps, and no way back to anywhere.
     assert_eq!(app.screen().count("Reading what you asked")?, 0);
-    assert_eq!(app.screen().count("label:Back to Works")?, 0);
+    assert_eq!(app.screen().count("label:Back to sessions")?, 0);
     // All of the row is pressed, its sentence as much as its title.
     app.press("text:/^Nothing was done/")?;
     app.wait_for("Reading what you asked")?;
     app.wait_for("Finding none connected yet")?;
-    // The open Work has the list's place: the list's own words are gone.
+    // The open session has the list's place: the list's own words are gone.
     assert_eq!(app.screen().count("Nothing is running")?, 0);
-    // The bar has the way back. Looked at and left, the Work is settled.
-    app.press("label:Back to Works")?;
+    // The bar has the way back. Looked at and left, the session is settled.
+    app.press("label:Back to sessions")?;
     app.wait_for_gone("Reading what you asked", GONE)?;
     app.wait_for("Nothing is running")?;
     app.wait_for("label:Settled: 1, folded")?;
@@ -365,7 +365,7 @@ fn an_earlier_work_is_a_row_that_opens_in_the_lists_place() -> Result<(), String
 }
 
 #[test]
-fn when_the_host_goes_its_works_stay_and_the_line_waits() -> Result<(), String> {
+fn when_the_host_goes_its_sessions_stay_and_the_line_waits() -> Result<(), String> {
     let bench = Bench::new("gone");
     let host = bench.host(5);
     let mut app = bench.app(COLUMN);
@@ -398,28 +398,28 @@ fn a_narrow_window_sends_and_does_not_offer_to_talk() -> Result<(), String> {
 }
 
 #[test]
-fn the_bar_names_the_open_work_and_plus_starts_a_new_one() -> Result<(), String> {
+fn the_bar_names_the_open_session_and_plus_starts_a_new_one() -> Result<(), String> {
     let bench = Bench::new("bar");
     let _host = bench.host(5);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
-    // With no Work open the bar carries the app's name.
+    // With no session open the bar carries the app's name.
     app.wait_for("text:Tern")?;
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
-    // The Work just started is open: its title is in the bar as well as on its row.
+    // The session just started is open: its title is in the bar as well as on its row.
     assert_eq!(app.screen().count("The first thing")?, 2);
     app.wait_for("text:Say more…")?;
-    app.press("label:New Work")?;
+    app.press("label:New session")?;
     app.wait_for("text:Say what you want…")?;
-    // Looked at and left, the first Work is settled: it folds away, and unfolds when asked.
+    // Looked at and left, the first session is settled: it folds away, and unfolds when asked.
     app.wait_for("label:Settled: 1, folded")?;
     assert_eq!(app.screen().count("The first thing")?, 0);
     say(&mut app, "The second thing")?;
     app.wait_for("text:/Tern heard: “The second thing”/")?;
     assert_eq!(app.screen().count("The second thing")?, 2);
     // Back at the list both are looked at and left.
-    app.press("label:Back to Works")?;
+    app.press("label:Back to sessions")?;
     app.press("label:Settled: 2, folded")?;
     app.wait_for("label:Settled: 2, shown")?;
     assert_eq!(app.screen().count("The first thing")?, 1);
@@ -427,7 +427,7 @@ fn the_bar_names_the_open_work_and_plus_starts_a_new_one() -> Result<(), String>
 }
 
 #[test]
-fn saying_more_continues_the_open_work() -> Result<(), String> {
+fn saying_more_continues_the_open_session() -> Result<(), String> {
     let bench = Bench::new("more");
     // Slow enough that the first turn is still going while more is typed.
     let _host = bench.host(1200);
@@ -438,7 +438,7 @@ fn saying_more_continues_the_open_work() -> Result<(), String> {
     app.wait_for("Working")?;
     say(&mut app, "Shorter, please")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
-    // Once the turn ends it is sent: it heads the steps that follow, and the same Work answers.
+    // Once the turn ends it is sent: it heads the steps that follow, and the same session answers.
     app.wait_for_gone("text:/^Next, once this turn ends$/", Duration::from_secs(10))?;
     app.wait_for("text:/Tern heard: “Shorter, please”/")?;
     assert_eq!(app.screen().count("Shorter, please")?, 1);
@@ -447,7 +447,7 @@ fn saying_more_continues_the_open_work() -> Result<(), String> {
 }
 
 #[test]
-fn a_project_is_ticked_in_the_line_and_the_work_runs_in_it() -> Result<(), String> {
+fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), String> {
     let bench = Bench::new("place");
     let _host = bench.host(5);
     let mut app = bench.app(COLUMN);
@@ -461,7 +461,7 @@ fn a_project_is_ticked_in_the_line_and_the_work_runs_in_it() -> Result<(), Strin
     app.wait_for("label:Projects: storefront")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    // The Work says where it ran, and the Line now says where this Work runs.
+    // The session says where it ran, and the Line now says where this session runs.
     assert!(app.screen().count("text:storefront")? >= 2);
     assert_eq!(app.screen().count("text:No folder")?, 0);
     Ok(())
@@ -485,7 +485,7 @@ fn a_project_is_forgotten_from_the_picker() -> Result<(), String> {
 }
 
 #[test]
-fn a_wide_window_has_the_inbox_beside_the_open_work() -> Result<(), String> {
+fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     let bench = Bench::new("panes");
     let _host = bench.host(5);
     let mut app = bench.app(PANES);
@@ -496,13 +496,13 @@ fn a_wide_window_has_the_inbox_beside_the_open_work() -> Result<(), String> {
     assert_eq!(app.screen().count("The first thing")?, 3);
     app.wait_for("Nothing is running")?;
     // The list folds away and comes back.
-    app.press("label:Hide the list of Works")?;
-    app.wait_for("label:Show the list of Works")?;
-    app.press("label:Show the list of Works")?;
-    app.wait_for("label:Hide the list of Works")?;
-    // With none open the pane says what the Line is for, and the Work left is settled: folded
+    app.press("label:Hide the list of sessions")?;
+    app.wait_for("label:Show the list of sessions")?;
+    app.press("label:Show the list of sessions")?;
+    app.wait_for("label:Hide the list of sessions")?;
+    // With none open the pane says what the Line is for, and the session left is settled: folded
     // away in the list, and still on the pane as the one to go back to.
-    app.press("label:New Work")?;
+    app.press("label:New session")?;
     app.wait_for("Say what you want")?;
     app.wait_for("label:Settled: 1, folded")?;
     assert_eq!(app.screen().count("The first thing")?, 1);
@@ -517,7 +517,7 @@ fn a_wide_window_has_the_inbox_beside_the_open_work() -> Result<(), String> {
 }
 
 #[test]
-fn with_no_work_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), String> {
+fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), String> {
     let bench = Bench::new("home");
     let _host = bench.host(5);
     let mut app = bench.app(PANES);
@@ -529,9 +529,9 @@ fn with_no_work_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), Str
     app.wait_for("label:Projects: storefront")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    // Left, that Work is settled and folded away in the list. The page with no Work open
+    // Left, that session is settled and folded away in the list. The page with no session open
     // still has it, under the project it ran in, and its row leads back into it.
-    app.press("label:New Work")?;
+    app.press("label:New session")?;
     app.wait_for("text:/^Recent$/")?;
     app.wait_for("label:Settled: 1, folded")?;
     assert_eq!(app.screen().count("Look around")?, 1);
@@ -548,7 +548,7 @@ fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String
     app.wait_for("Nothing here yet")?;
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.press("label:New Work")?;
+    app.press("label:New session")?;
     app.wait_for("text:Say what you want…")?;
     // Narrowed to one column and widened again, the bar still names the host and the app,
     // and the Line still says where the next request runs.
@@ -587,7 +587,7 @@ fn what_the_agent_asks_is_answered_from_its_pane() -> Result<(), String> {
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Please allow it")?;
-    // The Work needs you: it says what its agent would run, and offers the agent's own choices.
+    // The session needs you: it says what its agent would run, and offers the agent's own choices.
     app.wait_for("text:/^Needs you$/ >> nth=0")?;
     app.wait_for("npm install lru-cache")?;
     app.wait_for("In no folder")?;
@@ -602,7 +602,7 @@ fn what_the_agent_asks_is_answered_from_its_pane() -> Result<(), String> {
 }
 
 #[test]
-fn in_one_column_a_request_leads_its_open_work_and_no_is_an_answer() -> Result<(), String> {
+fn in_one_column_a_request_leads_its_open_session_and_no_is_an_answer() -> Result<(), String> {
     let bench = Bench::new("askcol");
     let _host = bench.host_with_agent();
     let mut app = bench.app(COLUMN);
@@ -616,7 +616,7 @@ fn in_one_column_a_request_leads_its_open_work_and_no_is_an_answer() -> Result<(
 }
 
 #[test]
-fn a_work_that_changed_files_has_changes_to_open() -> Result<(), String> {
+fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     let bench = Bench::new("changes");
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
@@ -627,17 +627,17 @@ fn a_work_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.press("label:tide-tables")?;
     app.wait_for("label:Projects: tide-tables")?;
     say(&mut app, "Please note it")?;
-    // What the turn changed is the Work's result: how many files, and where.
+    // What the turn changed is the session's result: how many files, and where.
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
-    // With the Work open, where it runs is settled: the Line says it, and offers no choosing.
+    // With the session open, where it runs is settled: the Line says it, and offers no choosing.
     app.wait_for("label:Runs in tide-tables")?;
     assert_eq!(app.screen().count("label:Projects: tide-tables")?, 0);
-    // It stands on the line that says where the Work ran, and says only how many.
+    // It stands on the line that says where the session ran, and says only how many.
     app.wait_for("label:Changes, 2 files")?;
     app.wait_for("text:/^2 files$/")?;
-    // It opens over the Works, as the page the host serves, and closes back to them.
+    // It opens over the sessions, as the page the host serves, and closes back to them.
     app.press("label:Changes, 2 files")?;
-    app.wait_for("label:Back to Works")?;
+    app.wait_for("label:Back to sessions")?;
     app.wait_for("2 files · tide-tables")?;
     // Until its page has loaded, which nothing here ever does, the frame says it is on its way.
     app.wait_for("Opening…")?;
@@ -666,8 +666,8 @@ fn a_work_that_changed_files_has_changes_to_open() -> Result<(), String> {
     assert!(asked[2].ends_with("/code/tide-tables/notes.txt:1"), "{asked:?}");
     assert!(asked[3].ends_with("/code/tide-tables/tides.csv:3"), "{asked:?}");
     assert_eq!(app.screen().count("id:result")?, 1);
-    app.press("label:Back to Works")?;
-    app.wait_for_gone("label:Back to Works", GONE)?;
+    app.press("label:Back to sessions")?;
+    app.wait_for_gone("label:Back to sessions", GONE)?;
     app.wait_for("label:Send")?;
     Ok(())
 }
@@ -839,7 +839,7 @@ fn invited(
 }
 
 #[test]
-fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_works() -> Result<(), String> {
+fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_sessions() -> Result<(), String> {
     let bench = Bench::new("pair");
     let _elsewhere = Elsewhere::new();
     // The host is somewhere else: a folder of its own, reached over the link.
@@ -848,11 +848,11 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_works() -> Result<
     let (own, heard) = device(&host_home, None);
     let mut app = bench.app(COLUMN);
     // It has no host yet, and says how to get one. There is nobody to say anything to, so
-    // the screen is the pairing and nothing else: no Line, no Work to start.
+    // the screen is the pairing and nothing else: no Line, no session to start.
     app.wait_for("Pair with your computer")?;
     app.wait_for("Not paired")?;
     assert_eq!(app.screen().count(LINE)?, 0);
-    assert_eq!(app.screen().count("label:New Work")?, 0);
+    assert_eq!(app.screen().count("label:New session")?, 0);
     // Scanning is offered where the build has a scanner: a phone's, not this computer's, which
     // may paste a long code instead.
     assert_eq!(app.screen().count("text:/^Scan$/")?, 0);
@@ -872,12 +872,12 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_works() -> Result<
     let named = tern_link::machine_name().expect("this machine has a name");
     app.wait_for(&format!("text:{named}"))?;
     assert_eq!(app.screen().count("Your host")?, 0);
-    app.wait_for("label:New Work")?;
+    app.wait_for("label:New session")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/ >> nth=0")?;
     // Devices are added on the host's own screen, not from here.
     assert_eq!(app.screen().count("label:Devices")?, 0);
-    // Let go by its host, it has nothing of that host's left to show: not the Work it had
+    // Let go by its host, it has nothing of that host's left to show: not the session it had
     // open, only where a code goes, so that it can pair again.
     assert!(own.ask(tern_proto::Call::Devices {}));
     let listed = (0..300).find_map(|_| match heard.recv_timeout(Duration::from_millis(50)) {
@@ -980,7 +980,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     // What the host says of itself, by the name it was just given.
     app.press("text:/^About$/")?;
     app.wait_for("text:/^The studio Mac: Tern\u{2019}s host /")?;
-    // Closed, the Works are as they were.
+    // Closed, the sessions are as they were.
     app.press("label:Close Settings")?;
     app.wait_for_gone("How Tern looks on this device.", GONE)?;
     app.wait_for("Nothing here yet")?;
@@ -1035,14 +1035,14 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
 }
 
 #[test]
-fn a_file_a_work_hands_over_is_saved_on_this_device() -> Result<(), String> {
+fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     let bench = Bench::new("handed");
     let downloads = Downloads::in_bench(&bench);
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Build it and deliver the build")?;
-    // The open Work says what it handed over, beside where it ran.
+    // The open session says what it handed over, beside where it ran.
     app.wait_for("label:Files, tide tables 1.txt")?;
     app.press("label:Files, tide tables 1.txt")?;
     app.wait_for("text:/^17 bytes$/ >> nth=0")?;
@@ -1051,8 +1051,8 @@ fn a_file_a_work_hands_over_is_saved_on_this_device() -> Result<(), String> {
     app.wait_for("label:Show in folder tide tables 1.txt")?;
     app.wait_for("text:/^Saved tide tables 1.txt to downloads\\.$/")?;
     assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
-    // Back at the Work, it goes on and hands over another: the two are then saved at once.
-    app.press("label:Back to Works")?;
+    // Back at the session, it goes on and hands over another: the two are then saved at once.
+    app.press("label:Back to sessions")?;
     say(&mut app, "Now deliver the second build")?;
     app.wait_for("label:Files, 2 files to save")?;
     app.press("label:Files, 2 files to save")?;
@@ -1066,7 +1066,7 @@ fn a_file_a_work_hands_over_is_saved_on_this_device() -> Result<(), String> {
 }
 
 #[test]
-fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Result<(), String> {
+fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() -> Result<(), String> {
     let bench = Bench::new("computers");
     let downloads = Downloads::in_bench(&bench);
     let _host = linked_host(&bench.home);
@@ -1101,14 +1101,14 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     app.type_text("label:Pairing code", &digits)?;
     // Settings steps aside. The bar counts the computers, and the Line speaks to the new one.
     app.wait_for("label:Computer: The studio PC")?;
-    app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s Works\\.$/")?;
+    app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s sessions\\.$/")?;
     app.wait_for("text:2 computers")?;
     // Each keeps the other: the PC's own screen will see this computer too.
     assert_eq!(tern_link::others(&pc_home).len(), 1);
     // What is said now is the other computer's to do, and what it hands over is saved here.
     say(&mut app, "Build the Windows version and deliver it")?;
     app.wait_for("label:Files, tide tables 1.txt")?;
-    // The open Work's Line says which computer it is on, and offers no other.
+    // The open session's Line says which computer it is on, and offers no other.
     app.wait_for("label:Runs on The studio PC")?;
     assert_eq!(app.screen().count("label:/^Computer: /")?, 0);
     app.press("label:Files, tide tables 1.txt")?;
@@ -1116,9 +1116,9 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     app.press("label:Save tide tables 1.txt")?;
     app.wait_for("label:Show in folder tide tables 1.txt")?;
     assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
-    app.press("label:Back to Works")?;
-    // The next Work is for this computer: chosen on the Line, with no Work open.
-    app.press("label:New Work")?;
+    app.press("label:Back to sessions")?;
+    // The next session is for this computer: chosen on the Line, with no session open.
+    app.press("label:New session")?;
     app.press("label:Computer: The studio PC")?;
     app.wait_for("label:Run on This computer")?;
     app.press("label:Run on This computer")?;
@@ -1126,26 +1126,26 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     say(&mut app, "Tidy the notes")?;
     app.wait_for("text:/^Nothing was done/")?;
     // One list has both, each row saying which computer it is on.
-    app.press("label:New Work")?;
+    app.press("label:New session")?;
     app.wait_for("label:Settled: 2, folded")?;
     app.press("label:Settled: 2, folded")?;
     app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
     app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
-    // A Work of the other computer is pointed at from this one: the device asks that computer
-    // about it and carries what it says, and the Work here says where the other one is.
+    // A session of the other computer is pointed at from this one: the device asks that computer
+    // about it and carries what it says, and the session here says where the other one is.
     app.type_text(LINE, "And the notes for @Build")?;
     app.wait_for("label:Point at Build the Windows version and deliver it")?;
     app.press("label:Point at Build the Windows version and deliver it")?;
     app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
     app.press("label:Send")?;
     app.wait_for("text:/^Pointed at \u{201c}Build the Windows version and deliver it\u{201d} on The studio PC$/")?;
-    app.press("label:New Work")?;
+    app.press("label:New session")?;
     app.wait_for("text:Say what you want…")?;
-    // The other computer's Work opens from that list, and the Line is that computer's again.
+    // The other computer's session opens from that list, and the Line is that computer's again.
     app.press("id:inbox >> Build the Windows version and deliver it")?;
     app.wait_for("label:Runs on The studio PC")?;
     app.wait_for("label:Files, tide tables 1.txt")?;
-    // Removed in Settings, it leaves the list with its Works, and nothing kept for it stays.
+    // Removed in Settings, it leaves the list with its sessions, and nothing kept for it stays.
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
     app.wait_for("text:/^Here now \u{00b7} sees this computer too$/")?;
@@ -1199,7 +1199,7 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let mut app = bench.app(PANES);
     app.wait_for("label:Computer: This computer")?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
-    // The agent's asking is the person's to answer, on the Work that asks: what would be said
+    // The agent's asking is the person's to answer, on the session that asks: what would be said
     // to which computer, and what "always" would stand for.
     app.wait_for("Ask The studio PC to do this?")?;
     app.wait_for("text:/^On this computer, in no folder$/")?;
@@ -1207,8 +1207,8 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     assert_eq!(app.screen().count("text:/^Ask$/")?, 1);
     assert_eq!(app.screen().count("text:/^Don\u{2019}t ask$/")?, 1);
     app.press("text:/^Ask, always$/")?;
-    // What was asked of whom and what came back are steps of the Work, and the other
-    // computer's own Work is in the list with it.
+    // What was asked of whom and what came back are steps of the session, and the other
+    // computer's own session is in the list with it.
     app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;
     app.wait_for("text:/^Brought a file back from The studio PC$/")?;
     app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
@@ -1236,7 +1236,7 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    // The list is beside the pane before anything is asked: the first Work moves nothing.
+    // The list is beside the pane before anything is asked: the first session moves nothing.
     app.wait_for("id:inbox >> Nothing is running")?;
     // The Line has a way to choose files, and takes files let go over it.
     app.wait_for("label:Attach files")?;
@@ -1262,10 +1262,10 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     app.drop_files(LINE, vec![file_address(&desk.join("photos"))])?;
     app.wait_for("label:Attached: photos")?;
     say(&mut app, "Read what I attached")?;
-    // The Work says what went with it, and the Line is clear for the next thing.
+    // The session says what went with it, and the Line is clear for the next thing.
     app.wait_for("text:/^Attached tide notes\\.txt, chart\\.png and photos$/")?;
     app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
-    // What was attached is the Work's, for any device that sees it: listed from the Work,
+    // What was attached is the session's, for any device that sees it: listed from the session,
     // with a picture shown and each file to save. The folder is listed with where it is,
     // and is not something to save.
     app.wait_for("label:Attached, 3 attached")?;
@@ -1279,16 +1279,16 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
 }
 
 #[test]
-fn another_work_is_pointed_at_by_typing_an_at() -> Result<(), String> {
+fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     let bench = Bench::new("point");
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Chart the tides for Whitby")?;
     app.wait_for("text:/^Looked\\./")?;
-    app.press("label:New Work")?;
+    app.press("label:New session")?;
     app.wait_for("text:Say what you want…")?;
-    // An "@" and a few letters offer the Works whose request has them.
+    // An "@" and a few letters offer the sessions whose request has them.
     app.type_text(LINE, "Do the same for Staithes @Ch")?;
     app.wait_for("label:Point at Chart the tides for Whitby")?;
     app.press("label:Point at Chart the tides for Whitby")?;
@@ -1298,7 +1298,7 @@ fn another_work_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     // What was typed after the "@" left the Line with it: the request is the sentence alone.
     app.wait_for("text:/^Pointed at \u{201c}Chart the tides for Whitby\u{201d}$/")?;
     assert_eq!(app.screen().count("text:/@Ch/")?, 0);
-    // An "@" alone offers every other Work, and never the one that is open.
+    // An "@" alone offers every other session, and never the one that is open.
     app.type_text(LINE, "@")?;
     app.wait_for("label:Point at Chart the tides for Whitby")?;
     assert_eq!(app.screen().count("label:Point at Do the same for Staithes")?, 0);
@@ -1306,24 +1306,18 @@ fn another_work_is_pointed_at_by_typing_an_at() -> Result<(), String> {
 }
 
 #[test]
-fn the_agents_own_settings_are_listed_once_it_has_worked_and_are_chosen_in_settings() -> Result<(), String> {
+fn the_agents_own_settings_are_listed_before_its_first_session_and_are_chosen_in_settings() -> Result<(), String> {
     let bench = Bench::new("options");
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
-    // Before the agent has taken a turn the host has not heard what it lets its owner choose.
-    app.press("label:Settings")?;
-    app.press("text:/^Agent$/")?;
-    app.wait_for("text:/shows here once it has taken a Work\u{2019}s turn\\.$/")?;
-    app.press("label:Close Settings")?;
-    say(&mut app, "Look around")?;
-    app.wait_for("text:/^Looked\\./")?;
-    // Now they are there, by the agent's own names, each as the agent has it.
+    // Before the agent has taken a turn, opening its settings has the host ask it what it lets
+    // its owner choose: they are there, by the agent's own names, each as the agent has it.
     app.press("label:Settings")?;
     app.press("text:/^Agent$/")?;
     app.wait_for("label:Model: As it is: Default")?;
     app.wait_for("label:Mode: As it is: Ask first")?;
-    assert_eq!(app.screen().count("text:/shows here once it has taken/")?, 0);
+    assert_eq!(app.screen().count("text:/shows here once Tern has heard from it/")?, 0);
     // One is chosen from the list behind it, and the row then says what was chosen.
     app.press("label:Model: As it is: Default")?;
     app.wait_for("text:/^Slower, for hard work$/")?;
@@ -1335,8 +1329,8 @@ fn the_agents_own_settings_are_listed_once_it_has_worked_and_are_chosen_in_setti
 }
 
 #[test]
-fn a_work_chooses_among_its_agents_settings_from_the_line() -> Result<(), String> {
-    let bench = Bench::new("per-work");
+fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), String> {
+    let bench = Bench::new("per-session");
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
@@ -1344,23 +1338,23 @@ fn a_work_chooses_among_its_agents_settings_from_the_line() -> Result<(), String
     assert_eq!(app.screen().count("label:/^The agent\u{2019}s settings/")?, 0);
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Looked\\./")?;
-    // For the next Work: each of the agent's own options, as Settings has it.
-    app.press("label:New Work")?;
+    // For the next session: each of the agent's own options, as Settings has it.
+    app.press("label:New session")?;
     app.wait_for("label:/^The agent\u{2019}s settings$/")?;
     app.press("label:/^The agent\u{2019}s settings$/")?;
-    app.wait_for("text:/^For the next Work$/")?;
+    app.wait_for("text:/^For the next session$/")?;
     app.wait_for("label:Model: As it is")?;
     app.press("label:Mode: As it is")?;
     app.wait_for("label:As in Settings")?;
     app.press("label:Plan only")?;
-    // Back at the list, it says what this Work will have, and the button says there is one.
+    // Back at the list, it says what this session will have, and the button says there is one.
     app.wait_for("label:Mode: Plan only")?;
-    app.wait_for("label:The agent\u{2019}s settings, some chosen for this Work")?;
+    app.wait_for("label:The agent\u{2019}s settings, some chosen for this session")?;
     say(&mut app, "Plan the next step")?;
     app.wait_for("text:/^Set to: model default, mode plan\\.$/")?;
-    // The Work keeps its choice, and the next Work starts with what Settings has.
-    app.wait_for("label:The agent\u{2019}s settings, some chosen for this Work")?;
-    app.press("label:New Work")?;
+    // The session keeps its choice, and the next session starts with what Settings has.
+    app.wait_for("label:The agent\u{2019}s settings, some chosen for this session")?;
+    app.press("label:New session")?;
     app.wait_for("label:/^The agent\u{2019}s settings$/")?;
     Ok(())
 }
@@ -1383,13 +1377,13 @@ fn the_agents_commands_follow_a_slash_and_what_is_said_while_it_works_waits_its_
     // What goes after it is typed after it, and the agent is sent both (here, a slow turn).
     say(&mut app, "slow")?;
     app.wait_for("text:/^\\/review slow$/")?;
-    // What is said while the Work runs waits under it, and can be taken back.
+    // What is said while the session runs waits under it, and can be taken back.
     app.wait_for("text:/^Stop$/")?;
     say(&mut app, "Then tidy up")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
     app.press("label:Take back \u{201c}Then tidy up\u{201d}")?;
     app.wait_for_gone("text:/^Next, once this turn ends$/", GONE)?;
-    // Stopped, the Work keeps what waits until it is sent.
+    // Stopped, the session keeps what waits until it is sent.
     say(&mut app, "Afterwards")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
     app.press("text:/^Stop$/")?;
@@ -1397,5 +1391,47 @@ fn the_agents_commands_follow_a_slash_and_what_is_said_while_it_works_waits_its_
     app.press("text:/^Send now$/")?;
     app.wait_for_gone("text:/^Waiting to be sent$/", GONE)?;
     app.wait_for("text:/^Looked\\./")?;
+    Ok(())
+}
+
+#[test]
+fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back() -> Result<(), String> {
+    let bench = Bench::new("menu");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Tidy the notes")?;
+    let row = "id:inbox >> text:/^Tidy the notes$/";
+    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
+    // Done and not yet looked at and left, its menu (a held finger here, a secondary click on a
+    // computer) settles it or puts it away.
+    app.long_press(row)?;
+    app.wait_for("text:/^Archive$/")?;
+    app.press("text:/^Settle$/")?;
+    app.wait_for("label:Settled: 1, folded")?;
+    // Settled, it can still be put away: out of the groups, into one of its own.
+    app.long_press(row)?;
+    app.press("text:/^Archive$/")?;
+    app.wait_for("label:Archived: 1, folded")?;
+    assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
+    // Put away, it is brought back from there.
+    app.long_press(row)?;
+    app.press("text:/^Bring back$/")?;
+    app.wait_for("label:Settled: 1, folded")?;
+    assert_eq!(app.screen().count("label:/^Archived: /")?, 0);
+    Ok(())
+}
+
+#[test]
+fn another_computer_is_added_from_the_bars_devices_as_from_settings() -> Result<(), String> {
+    let bench = Bench::new("bar-pair");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Devices")?;
+    app.wait_for("text:/^Add a device\u{2026}$/")?;
+    // Under the way to add a device, the way to add a computer: its code is typed here.
+    app.press("text:/^Add a computer\u{2026}$/")?;
+    app.wait_for("text:/^On the other computer, open Tern\u{2019}s Settings, then Devices/")?;
     Ok(())
 }

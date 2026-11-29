@@ -1,6 +1,8 @@
 //! What a device hears from its connection to a host.
 
-use tern_proto::{Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, WorkId, WorkSummary};
+use tern_proto::{
+    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, SessionId, SessionSummary,
+};
 
 /// Whether the host can be reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,12 +20,12 @@ pub enum Link {
     Lost(String),
 }
 
-/// One line of a Work's timeline.
+/// One line of a session's timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: String,
     pub by: By,
-    /// The words of the Work the person pointed at when they said this, if any.
+    /// The words of the session the person pointed at when they said this, if any.
     pub about: Option<String>,
 }
 
@@ -34,7 +36,7 @@ pub enum By {
     Agent,
     /// Something the agent said on its way, before it went on working. It may be Markdown.
     AgentSaid,
-    /// Something the person said to continue the Work.
+    /// Something the person said to continue the session.
     Person,
 }
 
@@ -44,27 +46,33 @@ pub enum Update {
     Link(Link),
     /// What the host calls itself: its machine's name, as it said when it was last reached.
     Host(String),
-    /// The host's Works, newest activity first.
-    Works(Vec<WorkSummary>),
+    /// The host's sessions, newest activity first.
+    Sessions(Vec<SessionSummary>),
     /// The host's projects, in the order they were added.
     Projects(Vec<Project>),
-    /// A watched Work's steps so far.
+    /// A watched session's steps so far.
     Steps {
-        work: WorkId,
+        session: SessionId,
         steps: Vec<Step>,
     },
-    /// What a watched Work's agent said when its last turn ended, in full. It may be Markdown.
+    /// What a watched session's agent said when its last turn ended, in full. It may be Markdown.
     Message {
-        work: WorkId,
+        session: SessionId,
         text: String,
     },
-    /// What this device sent became this Work. It is watched from here on.
-    Started(WorkId),
-    /// Where the host serves a Work's Changes, as this device asked: an address for a web view.
+    /// What a watched session's agent is saying now, so far, as it writes. Not kept: the next
+    /// steps or message of the session have the whole of it.
+    Saying {
+        session: SessionId,
+        text: String,
+    },
+    /// What this device sent became this session. It is watched from here on.
+    Started(SessionId),
+    /// Where the host serves a session's Changes, as this device asked: an address for a web view.
     /// With it, where else they can be opened on the host's own screen, and which of those a
     /// person chose last.
     Opened {
-        work: WorkId,
+        session: SessionId,
         url: String,
         openers: Vec<Opener>,
         opener: Option<String>,
@@ -97,16 +105,16 @@ pub enum Update {
     /// The other computers the host is paired with, which its agents can ask to do work, as
     /// this device asked or changed.
     Computers(Vec<Computer>),
-    /// The files that were attached in a Work, and what each one's address begins with
+    /// The files that were attached in a session, and what each one's address begins with
     /// (`address`, `save`).
     Attached {
-        work: WorkId,
+        session: SessionId,
         from: String,
         files: Vec<HandedFile>,
     },
-    /// The files a Work handed over, and what each one's address begins with (`save`).
+    /// The files a session handed over, and what each one's address begins with (`save`).
     Files {
-        work: WorkId,
+        session: SessionId,
         from: String,
         files: Vec<HandedFile>,
     },

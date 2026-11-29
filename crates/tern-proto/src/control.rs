@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Bytes, Chosen, DeviceId, Event, Hello, HostId, HostSettings, ProjectId, Seq, WorkId};
+use crate::{Bytes, Chosen, DeviceId, Event, Hello, HostId, HostSettings, ProjectId, Seq, SessionId};
 
 /// One frame on the control stream, either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,15 +24,19 @@ pub enum Frame {
         #[serde(flatten)]
         answer: Answer,
     },
-    /// Something changed in the Works list (the `shell` subscription).
+    /// Something changed in the sessions list (the `shell` subscription).
     Event(Event),
-    /// Something was added to a Work a device is watching.
+    /// Something was added to a session a device is watching.
     Item {
-        work: WorkId,
+        session: SessionId,
         seq: Seq,
         #[serde(flatten)]
         item: Item,
     },
+    /// What the agent of a session a device is watching is saying now, so far, as it writes:
+    /// the whole of it each time, a few times a second. It is not kept, and has no place in
+    /// the timeline: the `note` or `message` item with all of it follows, and replaces it.
+    Saying { session: SessionId, text: String },
     /// The host's settings changed by themselves, as they now stand: an agent finished
     /// installing, or the host heard of a newer version of one. What a device changes itself
     /// comes back in the answer instead.
@@ -45,66 +49,66 @@ pub enum Frame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Call {
-    /// The Works list from now on. With the last place the device heard, the host may skip the
+    /// The sessions list from now on. With the last place the device heard, the host may skip the
     /// snapshot; with none, or one it cannot continue from, it sends everything.
     #[serde(rename = "shell.subscribe")]
     Subscribe { cursor: Option<Seq> },
-    /// One Work's items after `cursor`, then as they are added.
-    #[serde(rename = "works.watch")]
-    Watch { work: WorkId, cursor: Option<Seq> },
-    /// Starts a Work with what the person said, in the projects named. With `work`, it continues
-    /// that Work in the projects it already has; while a turn of that Work runs, what was said
+    /// One session's items after `cursor`, then as they are added.
+    #[serde(rename = "sessions.watch")]
+    Watch { session: SessionId, cursor: Option<Seq> },
+    /// Starts a session with what the person said, in the projects named. With `session`, it continues
+    /// that session in the projects it already has; while a turn of that session runs, what was said
     /// is held, and sent once the turn ends (`held` on its summary).
-    #[serde(rename = "works.send")]
+    #[serde(rename = "sessions.send")]
     Send {
         text: String,
         #[serde(default)]
         projects: Vec<ProjectId>,
         #[serde(default)]
-        work: Option<WorkId>,
-        /// Words the Work showed that this is about, as the person selected them.
+        session: Option<SessionId>,
+        /// Words the session showed that this is about, as the person selected them.
         #[serde(default)]
         about: Option<String>,
         /// Files that go with it, each by its whole path on the host: one sent ahead with
         /// `files.put`, or, from the host's own screen, any file or folder on that machine.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
-        /// Other Works of this host the person points at: the agent is told of each.
+        /// Other sessions of this host the person points at: the agent is told of each.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        mentions: Vec<WorkId>,
-        /// Works of other hosts the person points at, as the device was told of each by the
-        /// host that has it (`works.describe`): the agent is told of these too.
+        mentions: Vec<SessionId>,
+        /// Sessions of other hosts the person points at, as the device was told of each by the
+        /// host that has it (`sessions.describe`): the agent is told of these too.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         brought: Vec<Brought>,
-        /// What is chosen for this Work alone among its agent's own options, from this turn
-        /// on: each in place of what the host's owner chose for every Work.
+        /// What is chosen for this session alone among its agent's own options, from this turn
+        /// on: each in place of what the host's owner chose for every session.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         chosen: Vec<Chosen>,
     },
-    /// Chooses one of its agent's own options for one Work alone, from its next turn on:
+    /// Chooses one of its agent's own options for one session alone, from its next turn on:
     /// `value` is one the agent offers, or empty to go back to what the host's owner chose.
-    #[serde(rename = "works.option")]
-    Prefer { work: WorkId, option: String, value: String },
-    /// Takes back something said to a Work that is held, waiting to be sent, by its id.
-    #[serde(rename = "works.withdraw")]
-    Withdraw { work: WorkId, held: String },
-    /// Sends the first thing held for a Work now: for a Work that was stopped, or whose host
-    /// stopped, with something still held. A Work still running sends it itself when its turn
+    #[serde(rename = "sessions.option")]
+    Prefer { session: SessionId, option: String, value: String },
+    /// Takes back something said to a session that is held, waiting to be sent, by its id.
+    #[serde(rename = "sessions.withdraw")]
+    Withdraw { session: SessionId, held: String },
+    /// Sends the first thing held for a session now: for a session that was stopped, or whose host
+    /// stopped, with something still held. A session still running sends it itself when its turn
     /// ends.
-    #[serde(rename = "works.release")]
-    Release { work: WorkId },
-    /// The files that were attached to what was said in a Work, and where the host serves
+    #[serde(rename = "sessions.release")]
+    Release { session: SessionId },
+    /// The files that were attached to what was said in a session, and where the host serves
     /// them.
     #[serde(rename = "results.attached")]
-    Attached { work: WorkId },
-    /// What this host would tell an agent of one of its Works that a person points at: the
+    Attached { session: SessionId },
+    /// What this host would tell an agent of one of its sessions that a person points at: the
     /// request it began with, and a few lines about it. For a device to carry to another host.
-    #[serde(rename = "works.describe")]
-    Describe { work: WorkId },
+    #[serde(rename = "sessions.describe")]
+    Describe { session: SessionId },
     /// A part of a file a device sends ahead, to attach to what is said next. The first part
     /// has no `id` and names the file; the answer's `id` goes with every later part. `at` is
     /// how much of the file the host already has, and `data` the next bytes of it.
-    /// The answer says where the file now is on the host, for `works.send`.
+    /// The answer says where the file now is on the host, for `sessions.send`.
     #[serde(rename = "files.put")]
     Attach {
         #[serde(default)]
@@ -113,23 +117,27 @@ pub enum Call {
         at: u64,
         data: Bytes,
     },
-    /// A person has looked at an ended Work and left it.
-    #[serde(rename = "works.settle")]
-    Settle { work: WorkId },
-    /// A person answers what a Work's agent asked to be allowed, with one of its choices.
+    /// A person has looked at an ended session and left it, or settled it from the list.
+    #[serde(rename = "sessions.settle")]
+    Settle { session: SessionId },
+    /// Puts an ended session away, out of the list, or with `archived` false brings it back.
+    /// It is kept on the host either way. Any device may.
+    #[serde(rename = "sessions.archive")]
+    Archive { session: SessionId, archived: bool },
+    /// A person answers what a session's agent asked to be allowed, with one of its choices.
     #[serde(rename = "requests.answer")]
-    Choose { work: WorkId, request: String, choice: String },
-    /// Where the host serves a Work's Changes, for a web view to show.
+    Choose { session: SessionId, request: String, choice: String },
+    /// Where the host serves a session's Changes, for a web view to show.
     #[serde(rename = "results.open")]
-    Open { work: WorkId },
-    /// Opens what a Work changed somewhere else on the host's own screen: `opener` is one the
+    Open { session: SessionId },
+    /// Opens what a session changed somewhere else on the host's own screen: `opener` is one the
     /// host offered in its answer to `results.open`. The host remembers the choice. An editor
     /// the host starts itself; the browser is the device's own to open, with the address it has.
     #[serde(rename = "results.openIn")]
-    OpenIn { work: WorkId, opener: String },
-    /// Stops a running Work.
-    #[serde(rename = "works.stop")]
-    Stop { work: WorkId },
+    OpenIn { session: SessionId, opener: String },
+    /// Stops a running session.
+    #[serde(rename = "sessions.stop")]
+    Stop { session: SessionId },
     /// Adds a folder that already exists on the host as a project. Nothing in it is touched.
     #[serde(rename = "projects.add")]
     AddProject { path: String },
@@ -185,13 +193,13 @@ pub enum Call {
     #[serde(rename = "host.reach")]
     Reach {},
     /// The device asking is the screen of a host of its own, `host`, reached at `reach` and
-    /// called `name`: this host's own screen is to see that one's Works too. The answer is who
+    /// called `name`: this host's own screen is to see that one's sessions too. The answer is who
     /// this host's own screen will be to that host, for it to trust.
     #[serde(rename = "hosts.join")]
     Join { host: HostId, reach: Vec<String>, name: String },
-    /// The files a Work handed over, and where the host serves them.
+    /// The files a session handed over, and where the host serves them.
     #[serde(rename = "results.files")]
-    Files { work: WorkId },
+    Files { session: SessionId },
     /// The other computers this host is paired with, which its agents can ask to do work
     /// (`Computer`). Any device may ask.
     #[serde(rename = "hosts.list")]
@@ -200,14 +208,14 @@ pub enum Call {
     /// first. Only the host's own screen may ask.
     #[serde(rename = "hosts.unasked")]
     Unasked { host: HostId, unasked: bool },
-    /// The agent of `work`, in a turn of it, asks `computer` (another computer's name, or its
+    /// The agent of `session`, in a turn of it, asks `computer` (another computer's name, or its
     /// id) to do `text`: an errand. The person is asked first, unless they said that computer
     /// may be asked unasked. The answer is the errand as it stands when it is over, or after
     /// `wait` seconds if it is not over by then. Only the host's own screen may ask: Tern's
     /// own tools for an agent do, from the machine the host is on.
     #[serde(rename = "errands.ask")]
     Errand {
-        work: WorkId,
+        session: SessionId,
         computer: String,
         text: String,
         #[serde(default)]
@@ -223,14 +231,14 @@ pub enum Call {
     },
 }
 
-/// A Work of another host that a person points at, as a device carries it to this one.
+/// A session of another host that a person points at, as a device carries it to this one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brought {
-    /// The request the Work began with.
+    /// The request the session began with.
     pub title: String,
     /// What the computer it is on is called.
     pub on: String,
-    /// What that computer's host said of it (`works.describe`).
+    /// What that computer's host said of it (`sessions.describe`).
     pub text: String,
 }
 
@@ -243,13 +251,13 @@ pub enum Answer {
     Error(String),
 }
 
-/// One entry in a Work's timeline.
+/// One entry in a session's timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum Item {
     /// One thing the agent did, in a sentence.
     Step { text: String },
-    /// What the person said to continue the Work, and the words of the Work it was about, if
+    /// What the person said to continue the session, and the words of the session it was about, if
     /// they pointed at any.
     Said {
         text: String,
@@ -280,7 +288,7 @@ mod tests {
         let call = Call::Send {
             text: "Fix the test".into(),
             projects: vec![ProjectId("p2".into())],
-            work: None,
+            session: None,
             about: None,
             files: Vec::new(),
             mentions: Vec::new(),
@@ -288,33 +296,35 @@ mod tests {
             chosen: Vec::new(),
         };
         let frame = Frame::Req { id: 7, call };
-        let params = json!({ "text": "Fix the test", "projects": ["p2"], "work": null, "about": null });
-        let json = json!({ "frame": "req", "id": 7, "method": "works.send", "params": params });
+        let params = json!({ "text": "Fix the test", "projects": ["p2"], "session": null, "about": null });
+        let json = json!({ "frame": "req", "id": 7, "method": "sessions.send", "params": params });
         assert_eq!(wire(&frame), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
     }
 
     #[test]
     fn an_answer_is_ok_or_an_error() {
-        let ok = Frame::Res { id: 7, answer: Answer::Ok(json!({ "work": "w1" })) };
-        assert_eq!(wire(&ok), json!({ "frame": "res", "id": 7, "ok": { "work": "w1" } }));
-        let error: Frame = serde_json::from_value(json!({ "frame": "res", "id": 8, "error": "no such Work" })).unwrap();
-        assert_eq!(error, Frame::Res { id: 8, answer: Answer::Error("no such Work".into()) });
+        let ok = Frame::Res { id: 7, answer: Answer::Ok(json!({ "session": "w1" })) };
+        assert_eq!(wire(&ok), json!({ "frame": "res", "id": 7, "ok": { "session": "w1" } }));
+        let error: Frame =
+            serde_json::from_value(json!({ "frame": "res", "id": 8, "error": "no such session" })).unwrap();
+        assert_eq!(error, Frame::Res { id: 8, answer: Answer::Error("no such session".into()) });
     }
 
     #[test]
     fn events_and_items_carry_their_place() {
-        let gone = Frame::Event(Event::Gone { seq: Seq(4), id: WorkId("w1".into()) });
+        let gone = Frame::Event(Event::Gone { seq: Seq(4), id: SessionId("w1".into()) });
         assert_eq!(wire(&gone), json!({ "frame": "event", "kind": "gone", "seq": 4, "id": "w1" }));
-        let step = Frame::Item { work: WorkId("w1".into()), seq: Seq(2), item: Item::Step { text: "Reading".into() } };
-        let json = json!({ "frame": "item", "work": "w1", "seq": 2, "item": "step", "text": "Reading" });
+        let step =
+            Frame::Item { session: SessionId("w1".into()), seq: Seq(2), item: Item::Step { text: "Reading".into() } };
+        let json = json!({ "frame": "item", "session": "w1", "seq": 2, "item": "step", "text": "Reading" });
         assert_eq!(wire(&step), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), step);
     }
 
     #[test]
     fn an_item_of_a_kind_added_later_is_skipped_not_refused() {
-        let later = json!({ "frame": "item", "work": "w1", "seq": 3, "item": "terminal_mark", "at": 12 });
+        let later = json!({ "frame": "item", "session": "w1", "seq": 3, "item": "terminal_mark", "at": 12 });
         let Frame::Item { item, .. } = serde_json::from_value::<Frame>(later).unwrap() else { panic!("an item") };
         assert_eq!(item, Item::Unknown);
     }

@@ -6,15 +6,15 @@ Tern drives agents that already exist; it is not one. The daemon talks to
 every agent through one interface, the adapter. The first adapter speaks ACP,
 which reaches Claude Code, Codex, Gemini CLI and others (H4). This file
 defines the adapter, how ACP maps onto it, the small tool server Tern adds
-to each session, and what happens to requests.
+to each agent session, and what happens to requests.
 
 Related: [architecture.md](architecture.md), [projects.md](projects.md),
 [results.md](results.md), [threat-model.md](threat-model.md).
 
 ## The adapter
 
-The shape follows T3 Code's provider adapter: say what you can do, open a
-session, take turns, emit events.
+The shape follows T3 Code's provider adapter: say what you can do, open an
+agent session, take turns, emit events.
 
 ```rust
 trait AgentAdapter {
@@ -28,7 +28,7 @@ trait AgentSession {
     async fn steer(&mut self, text: Prompt) -> Result<()>;      // only if capabilities.steer
     async fn interrupt(&mut self) -> Result<()>;
     async fn answer(&mut self, request: RequestId, choice: Answer) -> Result<()>;
-    fn reference(&self) -> Option<SessionRef>;           // what resume needs, stored on the Work
+    fn reference(&self) -> Option<SessionRef>;           // what resume needs, stored on the session
 }
 ```
 
@@ -39,7 +39,7 @@ add to the system prompt, how much the agent should ask (P10), and a
 | Capability | Meaning | If absent |
 | --- | --- | --- |
 | `folders: Many \| One` | The agent takes several folders | One parent folder of links ([projects.md](projects.md)) |
-| `resume` | A session can be reopened later | A new session, given a short summary of the Work's items |
+| `resume` | An agent session can be reopened later | A new agent session, given a short summary of the session's items |
 | `steer` | Text can be added while a turn runs (L5) | The text waits and starts the next turn |
 | `system_prompt` | Text can be added to the system prompt | The same text is put ahead of the first request, and in the tool server's own instructions |
 | `client_terminals` | The agent runs commands in terminals the daemon creates | See "The terminal" |
@@ -54,16 +54,16 @@ none and renames none.
 
 | Event | Becomes |
 | --- | --- |
-| Plan updated | The Work's steps and status sentence |
+| Plan updated | The session's steps and status sentence |
 | Tool call started or updated | A step. A command's output comes from the daemon's own terminal, or from the call when the agent uses its own shell |
-| Message from the agent | An item. What it says before it goes on working (it reaches for a tool, begins to sum up, or takes up the next thing on its plan) is a `note`, kept whole among the steps where it said it, and its opening is the Work's sentence for the moment. What it says last is the turn's `message` |
+| Message from the agent | An item. What it says before it goes on working (it reaches for a tool, begins to sum up, or takes up the next thing on its plan) is a `note`, kept whole among the steps where it said it, and its opening is the session's sentence for the moment. What it says last is the turn's `message` |
 | Request raised | A request ([below](#requests)) |
-| Turn ended | The Work's state; `projects` looks for changes |
-| Session failed | The Work is interrupted, with the agent's message |
+| Turn ended | The session's state; `projects` looks for changes |
+| Agent session failed | The session is interrupted, with the agent's message |
 
 ### Status sentences
 
-A Work shows one sentence a person can read (W2). Tern runs no model of
+A session shows one sentence a person can read (W2). Tern runs no model of
 its own to write it. In order:
 
 1. While a turn runs: the plan entry in progress, if the agent keeps a plan.
@@ -82,18 +82,19 @@ process and speaks over its standard input and output.
 As built (M1, slice 2, `ternd::acp`): the messages are written by hand, as
 in spikes S2 and S6, not through the `agent-client-protocol` crate. Tern
 uses a small part of the protocol, and reading it as plain JSON lets an
-agent add fields this build does not know. A real session can be recorded
+agent add fields this build does not know. A real agent session can be recorded
 with `TERN_WIRE_LOG=<file>`; what it shows is pinned in the tests of
 `ternd::shape`.
 
 - **Which agent.** `TERN_AGENT` names the command (a command line, or a
-  JSON list when a part has a space); otherwise the first of
-  `claude-agent-acp` and `codex-acp` on the path, or else of the copies the
-  host installed ([below](#finding-agents)). A host with neither has a
-  stand-in that takes each turn, does nothing and says so.
-- **One session per Work**, kept while the daemon runs and for fifteen
-  minutes after the last turn. Its id is stored on the Work. When a Work
-  continues with its agent gone, the session is picked up by that id
+  JSON list when a part has a space); otherwise the first of Claude Code and
+  Codex that is installed: the host's own copy of each where it has one
+  ([below](#finding-agents)), or else `claude-agent-acp` or `codex-acp` on
+  the path. A host with neither has a stand-in that takes each turn, does
+  nothing and says so.
+- **One agent session per session**, kept while the daemon runs and for
+  fifteen minutes after the last turn. Its id is stored on the session. When a
+  session continues with its agent gone, the agent session is picked up by that id
   (`session/resume`, or `session/load`); if that fails the agent starts
   over, and a step says that it does not remember what came before.
 - **Steps.** A tool call is one step, in the agent's own title. A command
@@ -104,32 +105,32 @@ with `TERN_WIRE_LOG=<file>`; what it shows is pinned in the tests of
 - **Predictions.** Tern tells the agent it takes predictions of the next
   prompt (`clientCapabilities.session.promptSuggestions`). An agent that
   makes them sends `prompt_suggestions_update` after a turn ends; the first
-  suggestion is kept on the Work and offered in the Line, where Tab takes
+  suggestion is kept on the session and offered in the Line, where Tab takes
   it. An empty list takes it back. Claude Code's adapter accepts the
   capability; in the runs so far it has sent none.
 - **Asking for one.** When a turn runs to its end and no prediction comes
   within two seconds, the host asks the agent one question of its own in the
-  same session: in one line, what is this person most likely to send next.
+  same agent session: in one line, what is this person most likely to send next.
   The first line of the answer is kept as the prediction. Nothing of the
-  exchange is shown in the Work, and a thing the person says first calls it
+  exchange is shown in the session, and a thing the person says first calls it
   off. It costs one more request a turn and stays in the agent's session;
   `TERN_PREDICT=off` turns it off.
 - **Requests reach the person.** `session/request_permission` becomes a
-  request on the Work, with the agent's own choices unchanged, and the turn
+  request on the session, with the agent's own choices unchanged, and the turn
   waits for the answer. One at a time: a second request while one waits is
   told no. A stop calls the request off with the turn. How much an agent
   asks is its own mode: `TERN_MODE` names one for the host
   (`session/set_mode`) until a project has that setting; without it an
   agent keeps the mode it is set to, and one set to ask about nothing acts
   as it would in a terminal.
-- **Summing up a long session.** An agent makes a long session shorter by
+- **Summing up a long agent session.** An agent makes a long agent session shorter by
   itself to go on (compaction), and goes quiet for a minute or two while it
   does. Tern tells the agent it takes word of that
   (`clientCapabilities.session.compaction`), and a `compaction_update` is one
   step in plain words when it starts ("The agent is summing up the work so
   far so that it can go on. This can take a minute or two"), nothing more
   when it ends well, and a step that says why when it fails. The summary the
-  agent keeps is its own: Tern does not show or store it, and the Work's
+  agent keeps is its own: Tern does not show or store it, and the session's
   own record is untouched. An agent that reports it as a tool call instead
   shows that call's title as a step, like any other.
 - **Its own shell, for now.** Commands run in the agent's own shell, the
@@ -145,16 +146,16 @@ with `TERN_WIRE_LOG=<file>`; what it shows is pinned in the tests of
 
 | Adapter need | ACP | Note |
 | --- | --- | --- |
-| Open a session | `session/new` with the folder and tool servers | Stdio tool servers are always accepted. HTTP ones only if the agent says so, so the shim is stdio |
-| Continue a session | `session/load` or `session/resume` | Offered only by some agents: `resume` capability |
-| Add to the system prompt | A session option | Offered only by some agents: `system_prompt` capability |
+| Open an agent session | `session/new` with the folder and tool servers | Stdio tool servers are always accepted. HTTP ones only if the agent says so, so the shim is stdio |
+| Continue an agent session | `session/load` or `session/resume` | Offered only by some agents: `resume` capability |
+| Add to the system prompt | An agent session option | Offered only by some agents: `system_prompt` capability |
 | A turn | `session/prompt`, updates as notifications | |
 | Stop | `session/cancel` | |
 | Approval | `session/request_permission` from the agent | Its options go through unchanged |
 | Commands in our terminals | `terminal/*` requests from the agent | `client_terminals` capability |
 
 The crate ships several releases a month. The version is pinned, and each
-agent's behaviour is held in place by replay tests: real sessions recorded
+agent's behaviour is held in place by replay tests: real agent sessions recorded
 once and played back against the adapter, as T3 Code does.
 
 A second adapter, for Codex's own app-server protocol, comes at M5 where ACP
@@ -176,16 +177,16 @@ project, and the fallback (T10).
 
 ### Commands in Tern's terminal
 
-- When a session opens, the adapter turns the agent's own shell off and
+- When an agent session opens, the adapter turns the agent's own shell off and
   offers `shell` on the `tern` tool server.
 - A `shell` call goes from the tool server to the daemon. The daemon checks
   the folder, applies the write limit (T7, [below](#the-write-limit)) and
-  runs the command in a PTY of its own, in the Work's first folder or the one
+  runs the command in a PTY of its own, in the session's first folder or the one
   the call names.
 - Each command gets a fresh shell in the first version. Nothing carries from
   one command to the next.
 - The daemon appends the command, its folder, its output and how it ended to
-  the Work's log. That record is the Work's terminal on every device. It is
+  the session's log. That record is the session's terminal on every device. It is
   the same for every agent and needs no shaping.
 - While a command runs, any device may type into it (T2). What was typed
   shows in the record with the device's name, and the tool's answer tells
@@ -193,7 +194,7 @@ project, and the fallback (T10).
 - The tool answers with the output, cut to a size with the rest kept in the
   record, and how the command ended: an exit code, a signal, or its time
   limit.
-- Stopping the Work ends its running command first, then cancels the turn.
+- Stopping the session ends its running command first, then cancels the turn.
 
 | | Claude Code | Codex |
 | --- | --- | --- |
@@ -208,7 +209,7 @@ What every adapter owes this design:
 - **Proof that the shell is off.** Both switches are the adapters' own, not
   part of ACP, and can change with a release. If an agent reports a command
   it ran itself, the adapter records it as in the fallback below, and the
-  Work says that a command ran outside Tern's terminal.
+  session says that a command ran outside Tern's terminal.
 - **Requests for the tool, narrowed.** An agent's choice to stop asking
   about every command is left out (R6). If one of the person's own rules
   covers the command, the adapter gives the agent's narrowest allow itself
@@ -228,13 +229,13 @@ Spike S7 settled what it is on macOS (its report: `spikes/s7-limit/README.md` in
 commit `9ec40cb`). A
 command in Tern's terminal can do anything except write outside:
 
-- the Work's folders;
+- the session's folders;
 - temporary folders, and the user's own temporary and cache folders;
 - the terminal's own devices;
 - caches that tools keep outside a project: `~/Library/Caches`, `~/.cache`,
   `~/.npm`, cargo's registry and lock files, Go's module cache. Never a
   folder of programs;
-- the Git folder of the Work's repository, when that lies outside the Work's
+- the Git folder of the session's repository, when that lies outside the session's
   folder: a project that is one folder of a bigger repository, or a second
   checkout.
 
@@ -274,29 +275,29 @@ agent whose shell Tern does not know how to turn off.
   Claude Code sends it when the command ends, so the interface must say that
   a long command is running rather than look stalled.
 - Nobody can type into those commands. To intervene, a person stops or
-  steers the Work, then uses their own shell.
+  steers the session, then uses their own shell.
 - The agent's own sandbox, modes and remembered rules apply unchanged, and
   its requests are shown as they are (R1).
 
 ### The person's own shell
 
 In either design a person has a shell of their own (T5): a PTY the daemon
-owns, in the Work's folders, seen and typed into by every paired device.
+owns, in the session's folders, seen and typed into by every paired device.
 This is the shared terminal of spike S1.
 
 ### Still to design, at M2
 
 - Programs that must keep running across calls (T9): start, read and stop,
   beside `shell`.
-- A fresh shell per command, or one that lasts for the Work and that the
+- A fresh shell per command, or one that lasts for the session and that the
   person shares. The second needs the shell to mark where output ends.
 - How much output goes back to the agent, and the default time limit.
 - The write limit on Linux, and inside a PTY with a long-running program.
-- Shared tool caches, or one per Work.
+- Shared tool caches, or one per session.
 
 ## The `tern` tool server
 
-Every session gets one extra tool server: `tern mcp --work <id>`, a small
+Every session gets one extra tool server: `tern mcp --session <id>`, a small
 stdio program the agent starts. It connects to the daemon's local socket and
 proves itself with a token read from a file only the user can read. The
 token is never put on a command line or in the environment, because some
@@ -304,14 +305,14 @@ agent wrappers print both.
 
 | Tool | Does |
 | --- | --- |
-| `shell(command, cwd?, timeout_ms?, outside_limit?, reason?)` | Runs a command in the Work's terminal, which the daemon owns, under the write limit, and returns what it printed and how it ended ([above](#commands-in-terns-terminal)). With `outside_limit` the person is asked first. Not offered when the project uses the agent's own shell |
+| `shell(command, cwd?, timeout_ms?, outside_limit?, reason?)` | Runs a command in the session's terminal, which the daemon owns, under the write limit, and returns what it printed and how it ended ([above](#commands-in-terns-terminal)). With `outside_limit` the person is asked first. Not offered when the project uses the agent's own shell |
 | `present(path, title?)` | Hands back a file or a folder as a result. A folder with an `index.html` or a `tern.toml` is a page ([results.md](results.md)) |
 | `ask(question, choices?)` | Asks the person something and waits (R2) |
-| `app_logs(result)` | Reads the log of a page this Work made, so the agent can fix it |
+| `app_logs(result)` | Reads the log of a page this session made, so the agent can fix it |
 
-As built (2026-11-29): `ternd tool --home <folder> --work <id>`, the
-host's own program, named to the agent in `mcpServers` when its session
-opens. It speaks MCP over its standard input and output (`initialize`,
+As built (2026-11-29): `ternd tool --home <folder> --session <id>`, the
+host's own program, named to the agent in `mcpServers` when its agent
+session opens. It speaks MCP over its standard input and output (`initialize`,
 `tools/list`, `tools/call`, `ping`), and passes each call to the host at its
 local door, as the host's own screen would: it needs no token, since that
 door is already the user's alone ([protocol.md](protocol.md), "The local
@@ -328,7 +329,7 @@ that is not its own, as `mcp__tern__<tool>`) is told yes by the host
 itself, for that once: what is the person's to decide, the tool asks them,
 and they would otherwise be asked twice. The name must be the tool's and
 nothing else, so a command that only mentions one is still asked about. A
-call of these tools is no step of the Work: the host writes the steps
+call of these tools is no step of the session: the host writes the steps
 itself. The system prompt says in two sentences that other computers can be
 asked and where what they hand back arrives.
 
@@ -338,7 +339,7 @@ Not tools, on purpose:
   ([projects.md](projects.md)).
 - **Sharing.** Only a person shares (S1). An agent that could publish a
   link could send anything out.
-- **Adding a surface.** A Work in Tern's own project writes files; the
+- **Adding a surface.** A session in Tern's own project writes files; the
   daemon raises the request and signs after a person approves
   ([growing.md](growing.md)).
 
@@ -351,7 +352,7 @@ agent is given both in forms every agent takes.
   `resource_link`, a `file:` address and the file's name), which every agent
   must take; it reads the file with its own tools. The files are kept under
   `attached/` in the host's folder, which the agent is told it may read when
-  its session opens, so reading one asks the person nothing. From the host's
+  its agent session opens, so reading one asks the person nothing. From the host's
   own screen a file is copied there, and stays as it was when it was
   attached; a folder is linked where it is. A device elsewhere sends the
   file first, in parts over the control stream (`files.put`), and can name
@@ -362,16 +363,16 @@ agent is given both in forms every agent takes.
   agent's own file tool reads pictures, a step later. Claude Code's adapter
   (0.113) turns a link into the file's address in words and a picture into a
   picture for the model.
-- **Other Works.** A Work pointed at with "@" reaches the agent as a few
+- **Other sessions.** A session pointed at with "@" reaches the agent as a few
   lines after the words: the request it began with, what the person went on
   to say, its folders, its one sentence if it has not finished, and its
   agent's last words (6000 characters at most). Its agent's own session is
-  not read or shared. A Work on another computer is told the same way: the
-  device asks the host that has it for those lines (`works.describe`) and
+  not read or shared. A session on another computer is told the same way: the
+  device asks the host that has it for those lines (`sessions.describe`) and
   carries them with what is said (`brought`), and the agent is told too that
   the work is on that computer, by name, and that its folders are there.
 
-The Work says both as steps in the host's words: "Attached notes.txt",
+The session says both as steps in the host's words: "Attached notes.txt",
 "Pointed at “Chart the tides for Whitby”", "Pointed at “Build the Windows
 version” on The studio PC".
 
@@ -384,33 +385,44 @@ from any device, often a phone; that they see one sentence, the steps with
 what it says between them, and its last message in full, and no terminal,
 so the last message opens with what happened; that its changes are shown as Changes without it
 pasting them; that what it asks reaches them on whichever device they hold;
-that files and other Works may come with what they say; that the work goes
+that files and other sessions may come with what they say; that the work goes
 on while they are away; and that everything else it can do, it can do here
 as anywhere, with its own tools, commands, skills and settings untouched.
 After it: where a file goes to be handed over, and, where the agent is given
 Tern's tools, that other computers can be asked and where what they hand
 back arrives.
 
-A person sees what was attached, on any of their devices, from the Work it
+A person sees what was attached, on any of their devices, from the session it
 was attached in ([results.md](results.md), "Attached").
+
+## What the agent writes, as it writes
+
+Built 2026-11-29, as T3 Code streams a turn. The agent's words arrive in
+pieces (`agent_message_chunk`). The host passes on what it has written so
+far, all of it each time and at most every tenth of a second, to the devices
+watching that session (`saying`); the open session shows it as its last
+step, growing. Nothing of it is kept: once the agent goes on to a tool, its
+words are a `note`, and at the end of the turn its `message`, as before, and
+those replace it. The hidden question that predicts what the person says
+next is not passed on.
 
 ## What is said while it works
 
 Built 2026-11-29, as T3 Code queues a follow-up. What a person says to a
-Work while a turn of it runs is held by the host, in the store, all of it
-as it came (`works.send`), and sent once the turn ends well, one turn
-each, in order. Every device shows it under the Work's steps ("Next, once
-this turn ends"), where any of them can take it back (`works.withdraw`).
-A Work that is stopped, or whose host stops, keeps it ("Waiting to be
-sent") until the person sends the Work something or presses Send now
-(`works.release`). Steering a running turn (L5) is for agents that take it,
+session while a turn of it runs is held by the host, in the store, all of it
+as it came (`sessions.send`), and sent once the turn ends well, one turn
+each, in order. Every device shows it under the session's steps ("Next, once
+this turn ends"), where any of them can take it back (`sessions.withdraw`).
+A session that is stopped, or whose host stops, keeps it ("Waiting to be
+sent") until the person sends the session something or presses Send now
+(`sessions.release`). Steering a running turn (L5) is for agents that take it,
 later.
 
 ## The agent's own commands
 
 Built 2026-11-29. An agent says which commands it takes
-(`available_commands_update`, as Claude Code's adapter does once a session
-is open): `/compact`, `/review` and the like. The host keeps the last list
+(`available_commands_update`, as Claude Code's adapter does once an agent
+session is open): `/compact`, `/review` and the like. The host keeps the last list
 per agent, as it keeps the agent's options, and gives it in its settings
 (`commands`). Typing a `/` at the start of the Line offers those whose names
 begin with what follows it; pressing one, or Return, puts it in the Line for
@@ -419,23 +431,26 @@ adds none of its own.
 
 ## The agent's own options
 
-Built 2026-11-29. An agent says what it lets its owner choose when a
-session opens (`configOptions`, as Claude Code's adapter 0.113 sends them):
+Built 2026-11-29. An agent says what it lets its owner choose when an
+agent session opens (`configOptions`, as Claude Code's adapter 0.113 sends them):
 its model, how hard it thinks, how much it asks before it acts, and whatever
 else it has, each one thing among a list, by the agent's own names. Tern
 hard-codes none of them.
 
 - The host keeps what the agent last said, per agent, and gives it with
-  `host.settings` (`options`), each with what its owner chose. So there are
-  none to show until a Work of that agent's has started.
+  `host.settings` (`options`), each with what its owner chose. Where it has
+  heard nothing, the host asks the agent when a screen opens the settings, or
+  it is chosen or installed: as T3 Code probes one, it starts the agent on its
+  own in a folder of the host's, opens an agent session, reads what it offers
+  and its commands, and stops it. Once an agent while the host runs.
 - The owner chooses on the host's own screen (`host.set`, `option:<id>`):
   a value the agent offers, or nothing, which leaves it as the agent has it.
-- A Work may have its own choice of any of them (`works.option`, or
-  `chosen` on the `works.send` that starts it), kept with the Work and shown
-  by every device. It stands in place of the owner's for that Work's turns.
-- What was chosen goes with every turn: the Work's own where it has one,
-  and otherwise the owner's. Where the session is
-  not at that value already, the adapter sets it before the prompt
+- A session may have its own choice of any of them (`sessions.option`, or
+  `chosen` on the `sessions.send` that starts it), kept with the session and shown
+  by every device. It stands in place of the owner's for that session's turns.
+- What was chosen goes with every turn: the session's own where it has one,
+  and otherwise the owner's. Where the agent session
+  is not at that value already, the adapter sets it before the prompt
   (`session/set_config_option`), and takes the agent's answer as how all of
   them now stand, since setting one may change another.
 - When the agent changes one itself (`config_option_update`), the host
@@ -457,13 +472,13 @@ with a real agent.
 | Outside the limit | The daemon, when `shell` is called with `outside_limit` | The command, the agent's reason, and what the limit stopped | Run it once without the limit, or no |
 | Grow | The daemon | What the new part is and what it may read and write | Add it, or not ([growing.md](growing.md)) |
 
-A request is a row in the store and an item on the Work. Any device may
+A request is a row in the store and an item on the session. Any device may
 answer; the first answer wins and every device sees it at once (R3). The
 answer records which device it came from.
 
-As built, a Work waits on one request at a time, whoever raised it. The host
+As built, a session waits on one request at a time, whoever raised it. The host
 raises one of its own before an errand (`Host::raise`), and its answer goes
-to the host and not to the agent. What the agent asks while the Work already
+to the host and not to the agent. What the agent asks while the session already
 waits is told no, with the agent's own choice for no.
 
 ### When a request cannot be answered
@@ -472,10 +487,10 @@ A request belongs to a live agent process. If that process is gone, the
 request cannot be answered, whatever the store says.
 
 - When the daemon starts, every request left open is marked expired, and
-  the Work is marked interrupted (R5).
-- The person chooses Continue. The adapter reopens the session if it can
+  the session is marked interrupted (R5).
+- The person chooses Continue. The adapter reopens the agent session if it can
   (H8); the agent asks again if it still needs to.
-- An agent with no `resume` starts a new session with a summary. The
+- An agent with no `resume` starts a new agent session with a summary. The
   interface says that the agent is starting over, not continuing.
 - A request is never answered automatically, and an expired one is never
   shown as answerable.
@@ -483,8 +498,8 @@ request cannot be answered, whatever the store says.
 ## How much the agent asks
 
 Set per project (P10), in the agent's own words: the names of its
-permission modes. Tern stores the chosen name and passes it at session
-start. It has no permission system of its own, with one narrow exception:
+permission modes. Tern stores the chosen name and passes it when an agent
+session starts. It has no permission system of its own, with one narrow exception:
 for commands in its terminal it can remember "always allow" for commands
 that start the same way in a project (R7). Such a rule only answers a
 question the agent asked. For an agent that exposes no modes the setting
@@ -515,13 +530,20 @@ installed, the host installs itself, on a press in Settings
 - **The host's alone.** A copy goes in `agents/<id>/<version>` under the
   host's folder, with a receipt (`agents/<id>/installed.json`) naming the
   version that is whole and the command that starts it. Nothing is
-  installed for the whole computer, and the person's own install, where
-  there is one, is always the one used and is theirs to update.
+  installed for the whole computer.
+- **Used first.** Where the host has a copy, it is the one used, before an
+  install of the person's own on their path: such an install, made once and
+  never updated, would otherwise keep an old adapter in use where the host
+  could keep one current. Theirs is used while the host has none, Settings
+  says which is used ("Tern's own copy, 0.113.0", or "Your own install"),
+  and Install is offered beside theirs. The person's own is never updated
+  by the host; to use a build of their own on purpose, they choose Another
+  agent with its command.
 - **Kept up to date.** When a screen opens the settings, the host reads the
   registry if it has not for an hour and offers a newer version (`latest`).
   Install again, or `agents.update` (the button at the foot of the list of
-  Works), brings it; so does the host by itself, a minute after it starts
-  and every six hours. The version before stays on disk, for a Work whose
+  sessions), brings it; so does the host by itself, a minute after it starts
+  and every six hours. The version before stays on disk, for a session whose
   agent still runs from it, and the one before that goes.
 
 Tern's own updates are M6, with signed releases: the same button is to

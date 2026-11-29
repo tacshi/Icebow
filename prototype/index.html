@@ -14,7 +14,7 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500..800&family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: a quiet stage holding two live devices. Inside each device: one column of Works,
+/* Layout: a quiet stage holding two live devices. Inside each device: one column of sessions,
    one Line, and two overlays (the App frame and the Terminal drawer). */
 :root {
   --stage: #EEECE6;
@@ -57,7 +57,7 @@
   /* Inner radius = outer radius minus the gap between them, so nested corners stay concentric. */
   --radius-sm: 7px;              /* inset parts: a glyph's tile, a command */
   --radius: 10px;                /* controls */
-  --radius-lg: 14px;             /* containers: the open Work, a result, a request, sheets */
+  --radius-lg: 14px;             /* containers: the open session, a result, a request, sheets */
   --radius-xl: 20px;             /* the Line */
 
   --font-display: "Archivo", "Geist", system-ui, sans-serif;
@@ -169,8 +169,8 @@ fieldset { border: 0; min-width: 0; }
 .dev { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--background); overflow: clip; box-shadow: var(--shadow-float); height: clamp(540px, calc(100dvh - 232px), 700px); }
 .dev--desk { flex: 1 1 620px; max-width: 900px; border-radius: 12px; border: 1px solid var(--border); container: dev / inline-size; }
 @container dev (max-width: 819px) { .sidebtn { display: none; } }
-/* A narrow window shows the list or the open Work, not both: where the toggle would be is the
-   way back from the Work to the list. */
+/* A narrow window shows the list or the open session, not both: where the toggle would be is the
+   way back from the session to the list. */
 .dev__title .backbtn { margin-inline: -4px -6px; }
 @container dev (min-width: 820px) { .dev__title .backbtn { display: none; } }
 .dev__title { position: relative; flex: none; height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 14px; }
@@ -178,7 +178,7 @@ fieldset { border: 0; min-width: 0; }
 .sidebtn { margin-inline: -4px -6px; }
 .sidebtn[aria-pressed="true"] { color: var(--foreground); }
 .dev__lights i { width: 11px; height: 11px; border-radius: 50%; background: var(--border); }
-/* The open Work's title, in the middle of the window whatever stands at the bar's ends. */
+/* The open session's title, in the middle of the window whatever stands at the bar's ends. */
 .dev__now { position: absolute; left: 50%; translate: -50% 0; max-width: calc(100% - 470px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; pointer-events: none; }
 .dev__now.is-quiet { color: var(--muted-foreground); font-weight: 500; }
 .dev__title .top__right { margin-left: auto; }
@@ -215,10 +215,10 @@ fieldset { border: 0; min-width: 0; }
 .presence__d.is-me { background: var(--live-wash); color: var(--live); }
 .presence__d.is-away { opacity: .3; }
 
-/* ---------- Works ---------- */
+/* ---------- sessions ---------- */
 .works { flex: 1; min-height: 0; overflow-y: auto; padding: 4px var(--inset) 20px; scrollbar-width: thin; mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); }
 .works .col { display: flex; flex-direction: column; gap: 4px; }
-/* A Work is drawn in two places: as a row of the list, and, open, with the pane or the whole
+/* A session is drawn in two places: as a row of the list, and, open, with the pane or the whole
    body to itself. It is never a card that unfolds in the list. */
 .work { border-radius: var(--radius-lg); transition: background var(--t-base), opacity var(--t-base), translate var(--t-base) var(--ease-out); }
 @starting-style { .work { opacity: 0; translate: 0 -10px; } }
@@ -233,7 +233,7 @@ fieldset { border: 0; min-width: 0; }
 .work.is-running .work__says, .work.is-waiting .work__says { color: var(--foreground); }
 .work__body { margin: 12px 0 0 30px; display: flex; flex-direction: column; gap: 12px; }
 /* A row of the list, in a narrow window as beside a pane: its title, where it runs and one
-   sentence, each on a line. What it left to open and what it asks are in the open Work. */
+   sentence, each on a line. What it left to open and what it asks are in the open session. */
 .works .work { position: relative; padding: 8px 10px 9px; }
 .works .work.is-open { background: var(--muted); }
 /* All of a row is pressed, not its title alone: the head is the button, and it reaches over
@@ -246,7 +246,7 @@ fieldset { border: 0; min-width: 0; }
 .works .work__when, .works .glyph { line-height: 20px; height: 20px; }
 .works .work__says { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The inbox: Works grouped by what they ask of you. */
+/* The inbox: sessions grouped by what they ask of you. */
 .group { display: flex; flex-direction: column; gap: 2px; }
 .group + .group { margin-top: 10px; }
 .group__head { display: flex; align-items: center; gap: 6px; padding: 4px 14px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
@@ -259,7 +259,7 @@ fieldset { border: 0; min-width: 0; }
 .group__toggle svg { transition: rotate var(--t-fast); rotate: -90deg; }
 .group__toggle[aria-expanded="true"] svg { rotate: 0deg; }
 
-/* The list and the open Work: side by side on a wide window, one at a time on a narrow one. */
+/* The list and the open session: side by side on a wide window, one at a time on a narrow one. */
 .panes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .side { flex: none; min-height: 0; display: flex; flex-direction: column; }
 .detail { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 14px var(--inset) 24px; scrollbar-width: thin; mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); }
@@ -271,8 +271,8 @@ fieldset { border: 0; min-width: 0; }
 .detail .work.has-answer .work__says { display: none; }
 .home h2 { font-family: var(--font-display); font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
 .home p { margin-top: 6px; color: var(--muted-foreground); max-width: 46ch; text-wrap: pretty; }
-/* A narrow window has room for one of the two: the list, until a Work is opened, and then that
-   Work with the body to itself. The bar's back control returns to the list. */
+/* A narrow window has room for one of the two: the list, until a session is opened, and then that
+   session with the body to itself. The bar's back control returns to the list. */
 @container app (width < 820px) {
   .panes.has-open .works { display: none; }
   .panes.has-open .side { flex: 1; }
@@ -282,7 +282,7 @@ fieldset { border: 0; min-width: 0; }
   .panes { flex-direction: row; }
   .works { flex: 0 0 300px; padding: 6px 8px 20px 12px; border-right: 1px solid var(--border); mask-image: none; }
   .works .surfaces { display: none; }
-  /* The list folded away: the open Work has the window. */
+  /* The list folded away: the open session has the window. */
   .panes.is-solo .works { display: none; }
   .side { flex: 1; min-width: 0; }
   .detail { display: block; }
@@ -300,7 +300,7 @@ fieldset { border: 0; min-width: 0; }
 /* What an agent shows: its words, and cards among them. */
 .answer { display: flex; flex-direction: column; gap: 10px; line-height: 1.5; }
 .answer > p { text-wrap: pretty; }
-/* A card never pushes its Work wider: a table too wide for a phone scrolls inside its card. */
+/* A card never pushes its session wider: a table too wide for a phone scrolls inside its card. */
 .answer > * { min-width: 0; max-width: 100%; }
 @container app (max-width: 520px) {
   .top__right { --bar-h: 34px; }
@@ -688,7 +688,7 @@ fieldset { border: 0; min-width: 0; }
       pairing: null, works: [], results: {}, surfaces: [],
       // The person's own shell on the host, shared by every paired device.
       shell: { lines: [], last: null },
-      // Folders that already exist on the host. A Work runs in none, one or several of them.
+      // Folders that already exist on the host. A session runs in none, one or several of them.
       projects: [
         { id: 'storefront', path: '~/code/storefront', git: true },
         { id: 'storefront-web', path: '~/code/storefront-web', git: true },
@@ -710,7 +710,7 @@ fieldset { border: 0; min-width: 0; }
     S.host.works.unshift(w);
     return w;
   }
-  // A result is what a Work leaves behind: its changes, a file, or a small page.
+  // A result is what a session leaves behind: its changes, a file, or a small page.
   function give(w, spec) {
     const r = Object.assign({ id: 'r' + keySeq++, work: w.id, type: 'page', life: 1440, usedAt: S.host.now, kept: false, share: null }, spec);
     S.host.results[r.id] = r; w.results.push(r.id);
@@ -730,10 +730,10 @@ fieldset { border: 0; min-width: 0; }
     if (L.length > 220) L.splice(0, L.length - 220);
   }
   function openBoth(id) { S.ui.desk.open = id; S.ui.phone.open = id; }
-  // Whether a device shows the list and the open Work side by side now: the test its styles make.
+  // Whether a device shows the list and the open session side by side now: the test its styles make.
   const wide = (dev) => { const app = document.querySelector('.dev--' + dev + ' .app'); return !!app && app.clientWidth >= 820; };
   // A narrow window starts on its list, as an app does when it opens: what the seed left open
-  // is one press away. Only two panes have the room to start with a Work beside the list. A
+  // is one press away. Only two panes have the room to start with a session beside the list. A
   // computer whose window is not on screen keeps what it had for when it is.
   function seat() {
     for (const dev of ['desk', 'phone']) {
@@ -767,7 +767,7 @@ fieldset { border: 0; min-width: 0; }
     c.do(() => { w.says = text; w.steps.push({ k: keySeq++, text }); });
     await c.wait(ms);
   }
-  // What the agent ran goes into the Work's own record. Agents run their own commands: a
+  // What the agent ran goes into the session's own record. Agents run their own commands: a
   // person can read this, and cannot type into it.
   async function agent(c, w, t, text, ms) {
     if (w.state === 'stopped') throw new Cancel();
@@ -775,7 +775,7 @@ fieldset { border: 0; min-width: 0; }
     await c.wait(ms == null ? 260 : ms);
   }
   // A command that stops to ask something. The agent cannot answer it; a person can, because the
-  // command runs in a terminal Tern owns. Tern cannot tell waiting from hanging, so the Work
+  // command runs in a terminal Tern owns. Tern cannot tell waiting from hanging, so the session
   // only says the command has gone quiet. Returns what was typed, or null if it was stopped.
   async function held(c, w, name, text) {
     const was = w.says;
@@ -822,7 +822,7 @@ fieldset { border: 0; min-width: 0; }
     await agent(c, w, 'ok', 'Executed 94 tests, with 0 failures', 600);
     c.do(() => { changes(w, 'rename', '5 files · 3 projects'); complete(w, SAYS_RENAME); });
   }
-  // Runs beside another Work; it reports steps only, so the two do not share a terminal.
+  // Runs beside another session; it reports steps only, so the two do not share a terminal.
   async function flowUpgrade(c, w) {
     await say(c, w, 'Reading the Node 24 release notes against the code', 3500);
     await say(c, w, 'Replacing one deprecated call, url.parse', 4000);
@@ -919,19 +919,19 @@ fieldset { border: 0; min-width: 0; }
     await say(c, w, 'Drawing a chart so you can see it', 1400);
     c.do(() => {
       give(w, { type: 'page', kind: 'latency', name: 'Checkout latency', addr: 'latency.tern.localhost' }); complete(w, SAYS_LAT);
-      // The page it made is also shown in the Work itself, as a card.
+      // The page it made is also shown in the session itself, as a card.
       w.answer = [{ t: 'p', text: SAYS_LAT }, { t: 'page', result: w.results[w.results.length - 1] }];
     });
   }
-  // Tern changing itself: a Work in its own project, approved by a person, undoable like any change.
+  // Tern changing itself: a session in its own project, approved by a person, undoable like any change.
   async function flowGrow(c, w) {
-    await say(c, w, 'Reading how the Works list is put together', 900);
+    await say(c, w, 'Reading how the sessions list is put together', 900);
     await agent(c, w, 'cmd', 'ls ~/.tern/self/surfaces | wc -l', 500);
     await agent(c, w, 'out', '0');
     await say(c, w, 'Finding open pull requests in your projects', 1200);
     await agent(c, w, 'cmd', 'for p in ~/code/storefront* ~/code/pricing-rules; do (cd $p && gh pr list); done | wc -l', 700);
     await agent(c, w, 'out', '4');
-    await say(c, w, 'Writing a small surface for the top of your Works', 1300);
+    await say(c, w, 'Writing a small surface for the top of your sessions', 1300);
     c.do(() => {
       w.state = 'waiting'; w.says = 'Waiting for you. It wants to add a part to this app.';
       w.request = { title: 'Add this to Tern?', cmd: 'surface   open-pull-requests\nreads     your projects, github.com\nwrites    nothing', where: 'It becomes part of this app on every device. You can remove it at any time.', answer: null, by: null,
@@ -949,7 +949,7 @@ fieldset { border: 0; min-width: 0; }
     c.do(() => {
       S.host.surfaces.push({ id: 'prs', title: 'Open pull requests', rows: [['storefront', 'Cache tax rates for five minutes', 'Checks pass'], ['storefront-web', 'Address form uses postalCode', 'Review requested'], ['storefront-ios', 'Fix the cart badge on iPad', '2 comments'], ['pricing-rules', 'Run on Node 24', 'Checks running']] });
       changes(w, 'grow', '1 file · tern');
-      complete(w, 'Open pull requests now sit above your Works on every device. Say “remove the pull requests list” to take it away.');
+      complete(w, 'Open pull requests now sit above your sessions on every device. Say “remove the pull requests list” to take it away.');
     });
   }
   function pickFlow(text) {
@@ -999,12 +999,12 @@ fieldset { border: 0; min-width: 0; }
   const anyOpen = () => S.ui.desk.app || S.ui.phone.app;
   const fresh = (fn) => S.host.works.some((w) => w.fresh && (!fn || fn(w)));
   const scenarios = [
-    { key: 'project', tab: 'In a project', name: 'Work in a project', flow: flowRound,
+    { key: 'project', tab: 'In a project', name: 'session in a project', flow: flowRound,
       setup() { base(); S.suggest = 'Tax totals are sometimes a cent short. Find out why and fix it.'; S.suggestScope = ['storefront']; },
       async run(c) {
         c.coach('storefront is a repository already on this Mac. The Line says where it will work. Send the suggested request from either device.');
         await c.until(() => fresh());
-        c.coach('The Work reports in plain sentences. There is no transcript to read.');
+        c.coach('The session reports in plain sentences. There is no transcript to read.');
         await c.until(() => fresh((w) => w.state === 'done'));
         c.coach('Done, in your own repository. The result is the change itself. Open Changes.');
         await c.until(anyOpen);
@@ -1017,9 +1017,9 @@ fieldset { border: 0; min-width: 0; }
       async run(c) {
         let bg; c.do(() => { bg = addWork({ title: 'Upgrade to Node 24', where: ['pricing-rules'], says: 'Starting' }); });
         launch((cc) => flowUpgrade(cc, bg));
-        c.coach('A Work is already running in pricing-rules. Use the suggestion: it sets the request and the three projects it needs. Or pick projects yourself from the chip in the Line.');
+        c.coach('A session is already running in pricing-rules. Use the suggestion: it sets the request and the three projects it needs. Or pick projects yourself from the chip in the Line.');
         await c.until(() => fresh());
-        c.coach('One Work across three repositories, while another runs in a fourth.');
+        c.coach('One session across three repositories, while another runs in a fourth.');
         await c.until(() => fresh((w) => w.state === 'done'));
         finish(c, 'Its changes are one review page, grouped by project. Next, a request arrives.');
       } },
@@ -1027,13 +1027,13 @@ fieldset { border: 0; min-width: 0; }
       setup() { base(); },
       async run(c) {
         let w; c.do(() => { w = addWork({ title: 'Add a cache to the tax lookup', says: 'Starting' }); openBoth(w.id); });
-        c.coach('A Work is running. Watch for the request.');
+        c.coach('A session is running. Watch for the request.');
         launch((cc) => flowCache(cc, w));
         await c.until(() => w.request);
         c.coach(narrow() ? 'The agent needs an answer. Choose one.' : 'The agent needs an answer. Approve it on the phone.');
         await c.until(() => w.state === 'stopped' || w.request.answer);
-        if (w.state === 'stopped') { finish(c, 'You stopped the Work. Restart to play it again.'); return; }
-        if (w.request.answer === 'deny') { finish(c, 'You said no, and the Work stopped. Restart to try the other answer.'); return; }
+        if (w.state === 'stopped') { finish(c, 'You stopped the session. Restart to play it again.'); return; }
+        if (w.request.answer === 'deny') { finish(c, 'You said no, and the session stopped. Restart to try the other answer.'); return; }
         c.coach('The computer carried on at once. Both devices agree.');
         await c.until(() => w.state === 'done');
         finish(c, 'Requests reach whichever device you are holding. Next, the terminal.');
@@ -1043,7 +1043,7 @@ fieldset { border: 0; min-width: 0; }
       async run(c) {
         let w; c.do(() => { w = addWork({ title: 'Run the full test suite and fix what fails', says: 'Starting' }); openBoth(w.id); });
         launch((cc) => flowTests(cc, w, { asks: true }));
-        c.coach(narrow() ? 'Open the terminal with the button on the Work.' : 'Open the terminal: the button on the Work, or Ctrl+' + TICK + ' on the computer.');
+        c.coach(narrow() ? 'Open the terminal with the button on the session.' : 'Open the terminal: the button on the session, or Ctrl+' + TICK + ' on the computer.');
         await c.until(() => S.ui.desk.term || S.ui.phone.term);
         c.coach('The agent' + APOS + 's commands run here, in a terminal Tern owns, so you see each one as it runs. Watch for the last test run.');
         await c.until(() => holding(w) || w.state === 'done' || w.state === 'stopped');
@@ -1051,7 +1051,7 @@ fieldset { border: 0; min-width: 0; }
           c.coach('npm test has stopped to ask a question, and the agent cannot answer it. You can. On the Agent tab, type y. (^C would stop just this command.)');
           await c.until(() => !holding(w));
           const stopped = w.ran.some((l) => l.t === 'user' && l.text === '^C');
-          c.coach((stopped ? 'You stopped that one command, and the Work carried on.' : 'What you typed went to the command, and the agent carried on.') + ' Now switch to Your shell.');
+          c.coach((stopped ? 'You stopped that one command, and the session carried on.' : 'What you typed went to the command, and the agent carried on.') + ' Now switch to Your shell.');
         } else c.coach('Now switch to Your shell.');
         await c.until(() => ['desk', 'phone'].some((d) => S.ui[d].term && S.ui[d].termTab === 'shell'));
         c.coach('This shell is only yours, in the same folder, and every device shares it. Type a command. Try git status.');
@@ -1064,8 +1064,8 @@ fieldset { border: 0; min-width: 0; }
       setup() { baseDone(); },
       async run(c) {
         const ch = Object.values(S.host.results).find((r) => r.set === 'rename'); const w = S.host.works.find((x) => x.id === ch.work);
-        // Two panes start with the newest Work open beside the list; a narrow window starts on the list.
-        c.coach(wide('desk') ? 'Open Changes on the newest Work.' : 'Open the newest Work, then its Changes.');
+        // Two panes start with the newest session open beside the list; a narrow window starts on the list.
+        c.coach(wide('desk') ? 'Open Changes on the newest session.' : 'Open the newest session, then its Changes.');
         await c.until(() => S.ui.desk.app === ch.id || S.ui.phone.app === ch.id);
         c.coach('Five files in three repositories, grouped by project. Pick a file. Undo the turn if you do not like it.');
         await c.until(() => w.undone || (S.ui.desk.app !== ch.id && S.ui.phone.app !== ch.id));
@@ -1081,7 +1081,7 @@ fieldset { border: 0; min-width: 0; }
         c.coach('The result is a file in your folder. Open it to check.');
         await c.until(anyOpen);
         await c.until(() => !anyOpen());
-        finish(c, 'A Work can be anything a folder and a shell can do. Next, when showing beats telling.');
+        finish(c, 'A session can be anything a folder and a shell can do. Next, when showing beats telling.');
       } },
     { key: 'show', tab: 'Show me', name: 'A page when showing helps', flow: flowLatency,
       setup() { base(); S.suggest = 'Why did checkout latency jump last night? Show me.'; S.suggestScope = ['storefront']; },
@@ -1089,7 +1089,7 @@ fieldset { border: 0; min-width: 0; }
         c.coach('Some answers are better seen than read. Send the suggested request.');
         await c.until(() => fresh());
         await c.until(() => fresh((w) => w.results.length > 0));
-        c.coach('This time the Work also handed back a small page, served by your Mac. Open it.');
+        c.coach('This time the session also handed back a small page, served by your Mac. Open it.');
         await c.until(anyOpen);
         c.coach('A page like this expires in a day. Keep it, share a link, or let it go. Or just go back.');
         await c.until(() => !anyOpen());
@@ -1115,7 +1115,7 @@ fieldset { border: 0; min-width: 0; }
         }
         c.coach(narrow() ? 'The code would be on your computer’s screen. Tap “Scan the code”.' : 'Now scan the code with the phone.');
         await c.until(() => S.host.devices.phone.paired);
-        finish(c, 'Paired. The phone shows the same Works, live. No account and no typing.');
+        finish(c, 'Paired. The phone shows the same sessions, live. No account and no typing.');
       } },
   ];
 
@@ -1133,8 +1133,8 @@ fieldset { border: 0; min-width: 0; }
   function useSuggestion(dev) { const v = S.ui[dev]; v.draft = S.suggest; if (S.suggestScope) v.scope = S.suggestScope.slice(); bump(); }
   function send(dev) {
     const v = S.ui[dev]; const text = v.draft.trim(); if (!text) return;
-    // Asked about something selected in a Work: the question and what it points at continue
-    // that Work. Here the agent is scripted; a real one answers about exactly those words.
+    // Asked about something selected in a session: the question and what it points at continue
+    // that session. Here the agent is scripted; a real one answers about exactly those words.
     if (v.quote) {
       const quote = v.quote; const w = S.host.works.find((x) => x.id === quote.work);
       v.quote = null; v.draft = '';
@@ -1166,17 +1166,17 @@ fieldset { border: 0; min-width: 0; }
     v.listening = true; bump();
     launch(async (c) => { await c.wait(1500); c.do(() => { v.listening = false; if (S.suggest) { v.draft = S.suggest; if (S.suggestScope) v.scope = S.suggestScope.slice(); } else v.draft = 'Run the tests'; }); });
   }
-  // A Work that has ended is settled once someone has looked at it and moved on.
+  // A session that has ended is settled once someone has looked at it and moved on.
   function settle(id) { const w = S.host.works.find((x) => x.id === id); if (w && (w.state === 'done' || w.state === 'stopped')) w.settled = true; }
   function toggleWork(dev, id) { const v = S.ui[dev]; if (v.open) settle(v.open); v.open = v.open === id ? null : id; bump(); }
-  // A row was pressed. Where the list gives way to the Work it opened, the focus goes with it,
+  // A row was pressed. Where the list gives way to the session it opened, the focus goes with it,
   // to the way back.
   function pressRow(dev, id) {
     toggleWork(dev, id);
     if (S.ui[dev].open && !wide(dev)) { const back = document.querySelector('.dev--' + dev + ' .backbtn'); if (back) back.focus(); }
   }
-  // Back to the list from the open Work, on a narrow window: it closes as its pressed row would.
-  // The focus returns to that row, or, if the Work has settled out of sight, to the fold it is in.
+  // Back to the list from the open session, on a narrow window: it closes as its pressed row would.
+  // The focus returns to that row, or, if the session has settled out of sight, to the fold it is in.
   function backToWorks(dev) {
     const id = S.ui[dev].open; if (!id) return;
     toggleWork(dev, id);
@@ -1230,7 +1230,7 @@ fieldset { border: 0; min-width: 0; }
   }
   function toggleTerm(dev) { const v = S.ui[dev]; v.term = !v.term; if (v.term) v.termWork = null; bump(); }
   function openTermFor(dev, workId) { const v = S.ui[dev]; v.term = true; v.termTab = 'agent'; v.termWork = workId; bump(); }
-  // Whose record the drawer shows: the Work it was opened from, else the open Work, else the latest that ran anything.
+  // Whose record the drawer shows: the session it was opened from, else the open session, else the latest that ran anything.
   function termWork(dev) {
     const v = S.ui[dev], works = S.host.works;
     return works.find((w) => w.id === v.termWork) || works.find((w) => w.id === v.open && w.ran.length) || works.find((w) => w.ran.length) || null;
@@ -1294,7 +1294,7 @@ fieldset { border: 0; min-width: 0; }
   function scan() {
     if (!S.host.pairing) return;
     S.host.pairing = null; S.host.devices.phone.paired = true;
-    // A phone just paired starts where the app does: on the list of the host's Works.
+    // A phone just paired starts where the app does: on the list of the host's sessions.
     S.ui.phone = freshUi();
     toast('phone', 'Paired with ' + S.host.name + '.'); toast('desk', 'iPhone paired.'); bump();
   }
@@ -1390,7 +1390,7 @@ fieldset { border: 0; min-width: 0; }
   function BarButtons({ id }) {
     const h = S.host;
     return html`<div class="top__right">
-      <button class="iconbtn iconbtn--sm" aria-label="New Work" onClick=${() => newWork(id)}>${icon('plus', 16)}</button>
+      <button class="iconbtn iconbtn--sm" aria-label="New session" onClick=${() => newWork(id)}>${icon('plus', 16)}</button>
       <button class="btn btn--sm" aria-label=${'Projects: ' + h.projects.length} onClick=${() => openSheet(id, 'projects')}>${icon('folder', 14)}<span>Projects</span><span class="count">${h.projects.length}</span></button>
       <button class="presence" aria-label="Devices" onClick=${() => openSheet(id, 'devices')}>
         <span class=${'presence__d' + (id === 'desk' ? ' is-me' : '')}>${icon('laptop', 14)}</span>
@@ -1398,24 +1398,24 @@ fieldset { border: 0; min-width: 0; }
       </button>
     </div>`;
   }
-  // The way back from the open Work to the list, where a window shows one of them at a time.
-  const Back = ({ id, small }) => html`<button class=${'iconbtn backbtn' + (small ? ' iconbtn--sm' : '')} aria-label="Back to Works" onClick=${() => backToWorks(id)}>${icon('back', small ? 16 : 18)}</button>`;
+  // The way back from the open session to the list, where a window shows one of them at a time.
+  const Back = ({ id, small }) => html`<button class=${'iconbtn backbtn' + (small ? ' iconbtn--sm' : '')} aria-label="Back to sessions" onClick=${() => backToWorks(id)}>${icon('back', small ? 16 : 18)}</button>`;
   const opened = (id) => S.host.works.some((w) => w.id === S.ui[id].open);
   // A phone's top row. On a computer the same things are in the window's title bar. With a
-  // Work open the way back stands where the host's name does.
+  // session open the way back stands where the host's name does.
   function TopBar({ id }) {
     return html`<div class="top"><div class="col">
       <div class="top__host">${opened(id) ? html`<${Back} id=${id} />` : html`<span class="dot"></span><b>${S.host.name}</b>`}</div>
       <${BarButtons} id=${id} />
     </div></div>`;
   }
-  // The computer's window: its title bar holds the host, the Work the Line continues, and the
+  // The computer's window: its title bar holds the host, the session the Line continues, and the
   // buttons that a phone has in its top row.
   function TitleBar() {
     const open = S.host.works.find((w) => w.id === S.ui.desk.open);
     return html`<div class="dev__title">
       <span class="dev__lights" aria-hidden="true"><i></i><i></i><i></i></span>
-      <button class="iconbtn iconbtn--sm sidebtn" aria-label=${S.ui.desk.side ? 'Hide the list of Works' : 'Show the list of Works'} aria-pressed=${S.ui.desk.side ? 'true' : 'false'} onClick=${() => { S.ui.desk.side = !S.ui.desk.side; bump(); }}>${icon('side', 16)}</button>
+      <button class="iconbtn iconbtn--sm sidebtn" aria-label=${S.ui.desk.side ? 'Hide the list of sessions' : 'Show the list of sessions'} aria-pressed=${S.ui.desk.side ? 'true' : 'false'} onClick=${() => { S.ui.desk.side = !S.ui.desk.side; bump(); }}>${icon('side', 16)}</button>
       ${open && html`<${Back} id="desk" small=${true} />`}
       <div class="top__host"><span class="dot"></span><b>${S.host.name}</b></div>
       <span class=${'dev__now' + (open ? '' : ' is-quiet')}>${open ? open.title : 'Tern'}</span>
@@ -1432,7 +1432,7 @@ fieldset { border: 0; min-width: 0; }
       <div class="req__acts">${r.options.map((o) => html`<button key=${o.id} class=${'btn' + (o.primary ? ' btn--primary' : '') + (o.id === 'deny' ? ' btn--danger' : '')} onClick=${() => answer(id, w, o.id)}>${o.label}</button>`)}</div>
     </div>`;
   }
-  // A result, on the line that says where its Work ran: so it says only what it is.
+  // A result, on the line that says where its session ran: so it says only what it is.
   function ResultChip({ r, id }) {
     const kind = r.type === 'changes' ? 'Changes' : r.type === 'page' ? 'Page' : 'File';
     const says = r.type === 'changes' ? r.sub.split(' · ')[0] : r.type === 'page' ? r.name + ' · ' + lifeLabel(r) : r.name;
@@ -1470,9 +1470,9 @@ fieldset { border: 0; min-width: 0; }
       return null;
     })}</div>`;
   }
-  // A Work, as a row of the list or, in its `pane`, open. A row is its head and two lines; what
-  // the Work left to open, what it asks and what it did are in the pane.
-  function Work({ w, id, open, pane }) {
+  // A session, as a row of the list or, in its `pane`, open. A row is its head and two lines; what
+  // the session left to open, what it asks and what it did are in the pane.
+  function session({ w, id, open, pane }) {
     const results = pane ? w.results.map((x) => S.host.results[x]).filter(Boolean) : [];
     const when = w.state === 'running' ? 'Working' : w.state === 'waiting' ? 'Needs you' : w.state === 'stopped' ? 'Stopped' : w.ago;
     const pending = w.request && !w.request.answer;
@@ -1503,9 +1503,9 @@ fieldset { border: 0; min-width: 0; }
       <ul>${s.rows.map((r) => html`<li key=${r[1]}><span class="surface__where">${r[0]}</span><span class="surface__what">${r[1]}</span><span class="surface__state">${r[2]}</span></li>`)}</ul>
     </section>`)}</div>`;
   }
-  // The inbox: Works by what they ask of you. What needs you is first; what you have looked at
+  // The inbox: sessions by what they ask of you. What needs you is first; what you have looked at
   // and left is settled, and folds away.
-  function Works({ id }) {
+  function sessions({ id }) {
     const v = S.ui[id]; const all = S.host.works;
     const ended = (w) => w.state === 'done' || w.state === 'stopped';
     const groups = [
@@ -1516,9 +1516,9 @@ fieldset { border: 0; min-width: 0; }
     const settled = all.filter((w) => ended(w) && w.settled);
     // Working is always there, so that "is anything running?" has an answer to read. The others
     // show only when they hold something.
-    // Folded, the settled Works still show the one that is open.
+    // Folded, the settled sessions still show the one that is open.
     const shown = v.settledOpen ? settled : settled.filter((w) => w.id === v.open);
-    const row = (w) => html`<${Work} key=${w.id} w=${w} id=${id} open=${v.open === w.id} />`;
+    const row = (w) => html`<${session} key=${w.id} w=${w} id=${id} open=${v.open === w.id} />`;
     return html`<div class="works"><div class="col">
       <${Surfaces} id=${id} />
       ${groups.map(([key, name, works]) => (works.length > 0 || key === 'working') && html`<section class=${'group group--' + key} key=${key} aria-label=${name}>
@@ -1532,15 +1532,15 @@ fieldset { border: 0; min-width: 0; }
       </section>`}
     </div></div>`;
   }
-  // The open Work: beside the inbox on a wide window, in its place on a narrow one. With none
+  // The open session: beside the inbox on a wide window, in its place on a narrow one. With none
   // open a wide window says what the app is for; a narrow one shows the inbox.
   function Detail({ id }) {
     const open = S.host.works.find((w) => w.id === S.ui[id].open);
     return html`<div class="detail"><div class="col">
       <${Surfaces} id=${id} />
       ${open
-        ? html`<${Work} key=${open.id} w=${open} id=${id} open=${true} pane=${true} />`
-        : html`<div class="home"><h2>Say what you want</h2><p>It runs on ${S.host.name} and keeps going when this window is closed. A Work that needs you comes to the top of the list.</p></div>`}
+        ? html`<${session} key=${open.id} w=${open} id=${id} open=${true} pane=${true} />`
+        : html`<div class="home"><h2>Say what you want</h2><p>It runs on ${S.host.name} and keeps going when this window is closed. A session that needs you comes to the top of the list.</p></div>`}
     </div></div>`;
   }
   function Line({ id }) {
@@ -1552,7 +1552,7 @@ fieldset { border: 0; min-width: 0; }
     return html`<div class="linewrap"><div class="col">
       <form class=${'line' + (v.quote ? ' has-quote' : '')} onSubmit=${(e) => { e.preventDefault(); send(id); }}>
         ${v.quote && html`<div class="line__quote"><div class="quoted">${v.quote.text}</div><button type="button" class="iconbtn iconbtn--sm" aria-label="Ask without this" onClick=${() => { v.quote = null; bump(); }}>${icon('x', 14)}</button></div>`}
-        <button type="button" class="line__space" aria-label=${'Works in ' + label + '. Change'} onClick=${() => openSheet(id, 'scope')}><span>${label}</span>${icon('down', 14)}</button>
+        <button type="button" class="line__space" aria-label=${'sessions in ' + label + '. Change'} onClick=${() => openSheet(id, 'scope')}><span>${label}</span>${icon('down', 14)}</button>
         <div class="line__say"><div class="line__field">
           ${ghost && html`<span class="line__ghost" aria-hidden="true"><i>${v.draft}</i>${ghost}</span>`}
           <input class="line__input" id=${'line-' + id} value=${v.draft} placeholder=${ghost ? '' : v.listening ? 'Listening…' : v.quote ? 'Ask about this…' : 'Say what you want…'} aria-description=${ghost ? 'Predicted: ' + predicted + '. Press Tab to take it.' : null} onKeyDown=${(e) => { if (e.key === 'Tab' && !e.shiftKey && ghost) { e.preventDefault(); useSuggestion(id); } }} aria-label="The Line: say what you want" autocomplete="off" enterkeyhint="send" onInput=${(e) => { v.draft = e.target.value; bump(); }} /></div>
@@ -1636,7 +1636,7 @@ fieldset { border: 0; min-width: 0; }
       F('src/feed.ts', 1, 1, [['hunk', '@@ -14,3 +14,3 @@'], ['', ' export function feedHost(raw: string) {'], ['del', '-  return url.parse(raw).hostname;'], ['add', '+  return new URL(raw).hostname;'], ['', ' }']]),
     ] }],
     grow: [{ project: 'tern', files: [
-      F('surfaces/open-pull-requests.tsx', 14, 0, [['hunk', '@@ -0,0 +1,14 @@'], ['add', '+import { projects, surface } from "tern";'], ['add', '+import { List, Row } from "tern/ui";'], ['add', '+'], ['add', '+// Open pull requests in every project, above the Works.'], ['add', '+export default surface({ slot: "above-works", title: "Open pull requests" }, () => {'], ['add', '+  const pulls = projects().flatMap((p) => p.pullRequests({ state: "open" }));'], ['add', '+  return ('], ['add', '+    <List>'], ['add', '+      {pulls.map((pr) => ('], ['add', '+        <Row key={pr.url} lead={pr.project} title={pr.title} trail={pr.status} />'], ['add', '+      ))}'], ['add', '+    </List>'], ['add', '+  );'], ['add', '+});']]),
+      F('surfaces/open-pull-requests.tsx', 14, 0, [['hunk', '@@ -0,0 +1,14 @@'], ['add', '+import { projects, surface } from "tern";'], ['add', '+import { List, Row } from "tern/ui";'], ['add', '+'], ['add', '+// Open pull requests in every project, above the sessions.'], ['add', '+export default surface({ slot: "above-works", title: "Open pull requests" }, () => {'], ['add', '+  const pulls = projects().flatMap((p) => p.pullRequests({ state: "open" }));'], ['add', '+  return ('], ['add', '+    <List>'], ['add', '+      {pulls.map((pr) => ('], ['add', '+        <Row key={pr.url} lead={pr.project} title={pr.title} trail={pr.status} />'], ['add', '+      ))}'], ['add', '+    </List>'], ['add', '+  );'], ['add', '+});']]),
     ] }],
   };
   function ChangesPage({ a, id }) {
@@ -1699,7 +1699,7 @@ fieldset { border: 0; min-width: 0; }
     const Body = a && KINDS[a.kind]; const page = a && a.type === 'page';
     return html`<div class=${'frame' + (open ? ' is-open' : '')} role="dialog" aria-label=${a ? a.name : 'Result'} inert=${!open} ref=${ref}>
       ${a && html`<div class="frame__bar">
-        <button class="iconbtn" data-autofocus aria-label="Back to Works" onClick=${() => closeApp(id)}>${icon('back', 18)}</button>
+        <button class="iconbtn" data-autofocus aria-label="Back to sessions" onClick=${() => closeApp(id)}>${icon('back', 18)}</button>
         ${page ? html`<${Ring} a=${a} />` : html`<span class="chip__ic" aria-hidden="true">${icon(a.type === 'changes' ? 'diff' : 'file', 15)}</span>`}
         <div class="frame__name"><b>${a.name}</b><small>${page ? a.addr + ' · ' + lifeLabel(a) : a.sub || a.addr}</small></div>
         ${!page && id === 'desk' && html`<${OpenIn} id=${id} a=${a} />`}
@@ -1748,7 +1748,7 @@ fieldset { border: 0; min-width: 0; }
       </div>
       ${agentTab ? html`
         <div class="term__body" ref=${body} tabindex="0" aria-label="The agent's commands">
-          <div class="tl tl--dim"><span>${w ? w.title : 'No Work has run a command yet.'}</span></div>
+          <div class="tl tl--dim"><span>${w ? w.title : 'No session has run a command yet.'}</span></div>
           ${w && w.ran.map((l) => html`<div key=${l.k} class=${'tl tl--' + l.t}><span>${l.text}</span>${l.who && html`<small>${l.who}</small>`}</div>`)}
         </div>
         ${asks ? html`
@@ -1820,7 +1820,7 @@ fieldset { border: 0; min-width: 0; }
   function ScopeBody({ id }) {
     const v = S.ui[id];
     return html`
-      <p class="sheet__p">A Work can run in one project, in several at once, or in no folder at all.</p>
+      <p class="sheet__p">A session can run in one project, in several at once, or in no folder at all.</p>
       <ul class="picks">${S.host.projects.map((p) => html`<li key=${p.id}><label class="pick">
         <input type="checkbox" id=${'scope-' + id + '-' + p.id} checked=${v.scope.includes(p.id)} onChange=${() => toggleScope(id, p.id)} />
         <span class="pick__ic">${icon(p.git ? 'branch' : 'folder', 16)}</span>
@@ -1865,7 +1865,7 @@ fieldset { border: 0; min-width: 0; }
     return html`<div class="app" key="main" onKeyDown=${(e) => onKey(e, id)}>
       <div class="app__main" inert=${!!(v.app || v.sheet)}>
         ${id === 'phone' && html`<${TopBar} id=${id} />`}
-        <div class=${'panes' + (v.side ? '' : ' is-solo') + (opened(id) ? ' has-open' : '')}><${Works} id=${id} /><div class="side"><${Detail} id=${id} /><${Line} id=${id} /></div></div>
+        <div class=${'panes' + (v.side ? '' : ' is-solo') + (opened(id) ? ' has-open' : '')}><${sessions} id=${id} /><div class="side"><${Detail} id=${id} /><${Line} id=${id} /></div></div>
       </div>
       ${S.sel && S.sel.dev === id && html`<button class="askbtn" style=${{ left: S.sel.x + 'px', top: S.sel.y + 'px' }} onMouseDown=${(e) => e.preventDefault()} onClick=${() => askAbout(id)}>${icon('up', 14)}<span>Ask about this</span></button>`}
       <${AppFrame} id=${id} /><${TermDrawer} id=${id} /><${Sheet} id=${id} /><${Banner} id=${id} /><${Toast} id=${id} />

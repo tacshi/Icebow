@@ -63,7 +63,7 @@ pub fn host_name(home: &Path) -> Option<String> {
 }
 
 /// Keeps what that host calls itself: a device may next start with its host away, and still
-/// say whose Works these are.
+/// say whose sessions these are.
 pub fn keep_host_name(home: &Path, name: &str) {
     let _ = std::fs::write(named(home), name.trim());
 }

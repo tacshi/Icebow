@@ -1,8 +1,8 @@
-//! The host's Works and projects: starting Works, what happens to them, and telling whoever
+//! The host's sessions and projects: starting sessions, what happens to them, and telling whoever
 //! listens.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
@@ -16,8 +16,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOption, Brought, Call, Changes, ChoiceKind, Chosen, Computer, Device,
-    DeviceId, Event, Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq, WorkId,
-    WorkState,
+    DeviceId, Event, Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq,
+    SessionId, SessionState,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -57,34 +57,37 @@ pub(crate) enum Screen {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Said<'a> {
     pub text: &'a str,
-    /// The projects a new Work runs in.
+    /// The projects a new session runs in.
     pub projects: &'a [ProjectId],
-    /// The Work it continues, if it continues one.
-    pub work: Option<&'a WorkId>,
-    /// Words the Work showed that it is about.
+    /// The session it continues, if it continues one.
+    pub session: Option<&'a SessionId>,
+    /// Words the session showed that it is about.
     pub about: Option<&'a str>,
     /// Files that go with it, by their paths on this host.
     pub files: &'a [String],
-    /// Other Works of this host it points at.
-    pub mentions: &'a [WorkId],
-    /// Works of other hosts it points at, as the device was told of them there.
+    /// Other sessions of this host it points at.
+    pub mentions: &'a [SessionId],
+    /// Sessions of other hosts it points at, as the device was told of them there.
     pub brought: &'a [Brought],
-    /// What is chosen for this Work alone among its agent's own options, from this turn on.
+    /// What is chosen for this session alone among its agent's own options, from this turn on.
     pub chosen: &'a [Chosen],
 }
 
 /// Something a connected device may want to hear.
 #[derive(Debug, Clone)]
 pub(crate) enum Change {
-    /// The Works list or the projects changed.
+    /// The sessions list or the projects changed.
     Shell(Event),
-    /// A Work's timeline grew.
-    Item { work: WorkId, seq: Seq, item: Item },
+    /// A session's timeline grew.
+    Item { session: SessionId, seq: Seq, item: Item },
     /// A device is no longer trusted: its connections end.
     Untrusted(DeviceId),
     /// The host's settings changed by themselves: an agent finished installing, or the host
     /// heard of a newer version of one.
     Settings,
+    /// What a session's agent is saying now, so far, for the devices that watch it. Not kept:
+    /// the item with the whole of it follows.
+    Saying { session: SessionId, text: String },
 }
 
 /// The longest name a device is given: one that fits its row in the list.
@@ -113,13 +116,13 @@ const OPTION: &str = "option:";
 /// that computer with no word to the person first.
 const UNASKED: &str = "unasked:";
 
-/// Something the host itself asked the person on a Work, and where their answer goes.
+/// Something the host itself asked the person on a session, and where their answer goes.
 struct Raised {
     request: String,
     answer: oneshot::Sender<String>,
 }
 
-/// A Work's agent while its process is there to be asked.
+/// A session's agent while its process is there to be asked.
 struct Live {
     /// Which start of an agent this is, so one that ends late does not take a later one's place.
     id: u64,
@@ -134,7 +137,7 @@ pub(crate) struct Host {
     home: PathBuf,
     store: Mutex<Store>,
     changes: broadcast::Sender<Change>,
-    live: Mutex<HashMap<WorkId, Live>>,
+    live: Mutex<HashMap<SessionId, Live>>,
     starts: AtomicU64,
     /// A command named for this run that starts an agent, speaking ACP: used unless the host's
     /// owner chose an agent.
@@ -143,10 +146,10 @@ pub(crate) struct Host {
     agents: Arc<Agents>,
     /// How long the stand-in takes over each step.
     pace: Duration,
-    /// Where each Work's Changes page is served to each kind of screen, once one has opened it.
-    doors: Mutex<HashMap<(WorkId, Screen), router::Door>>,
-    /// Where the files each Work handed over are served, once a device has asked for them.
-    handed: Mutex<HashMap<WorkId, router::Door>>,
+    /// Where each session's Changes page is served to each kind of screen, once one has opened it.
+    doors: Mutex<HashMap<(SessionId, Screen), router::Door>>,
+    /// Where the files each session handed over are served, once a device has asked for them.
+    handed: Mutex<HashMap<SessionId, router::Door>>,
     /// The editors a result can be opened in on this host.
     editors: Vec<Editor>,
     /// Who this host is on the link, once it answers there.
@@ -155,8 +158,11 @@ pub(crate) struct Host {
     here: Mutex<HashMap<DeviceId, u32>>,
     /// The command that starts Tern's own tools for an agent, if agents here are given any.
     tool: Option<Vec<String>>,
-    /// What the host itself has asked the person, on the Works that wait for it.
-    raised: Mutex<HashMap<WorkId, Raised>>,
+    /// What the host itself has asked the person, on the sessions that wait for it.
+    raised: Mutex<HashMap<SessionId, Raised>>,
+    /// The agents, by name, the host has started on their own once while it runs, to hear what
+    /// they offer before any session of theirs.
+    probed: Mutex<HashSet<String>>,
 }
 
 impl Host {
@@ -169,7 +175,7 @@ impl Host {
         tool: Option<Vec<String>>,
     ) -> Result<Arc<Self>> {
         let mut store = Store::open(&home.join("state.sqlite"))?;
-        // Agents are children of the daemon: a Work that was running when it stopped is not now.
+        // Agents are children of the daemon: a session that was running when it stopped is not now.
         store.interrupt("Interrupted: the host stopped while this was running.")?;
         Ok(Arc::new(Self {
             home: home.to_path_buf(),
@@ -187,6 +193,7 @@ impl Host {
             here: Mutex::new(HashMap::new()),
             tool,
             raised: Mutex::new(HashMap::new()),
+            probed: Mutex::new(HashSet::new()),
         }))
     }
 
@@ -194,7 +201,7 @@ impl Host {
         self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn live(&self) -> MutexGuard<'_, HashMap<WorkId, Live>> {
+    fn live(&self) -> MutexGuard<'_, HashMap<SessionId, Live>> {
         self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -241,7 +248,7 @@ impl Host {
         name.map_or(line, |name| name.to_string_lossy().into_owned())
     }
 
-    /// What takes a Work's turns now: what a person calls it, and the command that starts it.
+    /// What takes a session's turns now: what a person calls it, and the command that starts it.
     /// What the host's owner chose comes first; left to the host, the command named for this
     /// run, or else the first agent found here. `None` when nothing would start.
     fn taking(&self) -> Option<(String, Vec<String>)> {
@@ -260,7 +267,8 @@ impl Host {
     }
 
     /// What the agent that takes the turns lets its owner choose, as it last said, each with
-    /// what the owner chose for it. None until a Work of that agent's has started.
+    /// what the owner chose for it. None until the host has asked it, or a session of that agent's has
+    /// started.
     fn options(&self) -> Vec<AgentOption> {
         let Some((agent, _)) = self.taking() else { return Vec::new() };
         let store = self.store();
@@ -281,8 +289,8 @@ impl Host {
         self.store().set(&format!("{OFFERS}{agent}"), &serde_json::to_string(said)?)
     }
 
-    /// The commands the agent that takes the turns last said it takes. None until a Work of
-    /// that agent's has started.
+    /// The commands the agent that takes the turns last said it takes. None until the host has
+    /// asked it, or a session of that agent's has started.
     fn commands(&self) -> Vec<AgentCommand> {
         let Some((agent, _)) = self.taking() else { return Vec::new() };
         let said = self.store().setting(&format!("{COMMANDS}{agent}")).ok().flatten();
@@ -344,13 +352,45 @@ impl Host {
     pub(crate) fn look_for_agents(self: &Arc<Self>) {
         let host = self.clone();
         self.agents.look(move || host.tell(Change::Settings));
+        self.probe_agent();
+    }
+
+    /// Finds out what the agent that takes the turns lets its owner choose, and the commands it
+    /// takes, where the host has heard nothing of either: as T3 Code does, it is started on its
+    /// own in a folder of the host's, an agent session opened and nothing asked, and stopped.
+    /// Once an agent while the host runs: one that would not say is not asked again until it
+    /// takes a session's turn. Every device is told the settings once it has said.
+    pub(crate) fn probe_agent(self: &Arc<Self>) {
+        let Some((name, command)) = self.taking() else { return };
+        let heard = self.store().setting(&format!("{OFFERS}{name}")).ok().flatten().is_some();
+        if heard || !self.probed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(name.clone()) {
+            return;
+        }
+        let host = self.clone();
+        tokio::spawn(async move {
+            let folder = host.home.join("probe");
+            let _ = tokio::fs::create_dir_all(&folder).await;
+            let Ok((options, commands)) = agent::probe(&command, &folder).await else { return };
+            let keep = |key: &str, said: String| drop(host.store().set(&format!("{key}{name}"), &said));
+            if !options.is_empty() {
+                keep(OFFERS, serde_json::to_string(&options).unwrap_or_default());
+            }
+            if !commands.is_empty() {
+                keep(COMMANDS, serde_json::to_string(&commands).unwrap_or_default());
+            }
+            host.tell(Change::Settings);
+        });
     }
 
     /// Installs the host's own copy of the agent known as `id`, or updates it, in the
-    /// background. Every device is told the settings again once it has ended.
+    /// background. Every device is told the settings again once it has ended, and the agent,
+    /// if it now takes the turns, is asked what it offers.
     pub(crate) fn install_agent(self: &Arc<Self>, id: &str) -> Result<()> {
         let host = self.clone();
-        self.agents.install(id, move || host.tell(Change::Settings))
+        self.agents.install(id, move || {
+            host.tell(Change::Settings);
+            host.probe_agent();
+        })
     }
 
     /// Finds out now which of the agents the host installed have newer versions and updates
@@ -373,7 +413,7 @@ impl Host {
 
     /// Keeps one thing the host's owner chose for it: its `name` (none gives its machine's
     /// back), which `agent` takes turns, the `command` of an agent of their own, or its
-    /// `relays`. An agent takes the turns of Works that start or go on after this; a name is
+    /// `relays`. An agent takes the turns of sessions that start or go on after this; a name is
     /// said to devices as they next connect; relays are used when the host next starts.
     pub(crate) fn set(&self, key: &str, value: &str) -> Result<()> {
         let value = value.trim();
@@ -525,25 +565,25 @@ impl Host {
         doors.values().chain(handed.values()).any(|door| door.port() == port)
     }
 
-    /// Where a Work's agent puts a file to hand it to the person. It is made if it is not there.
-    fn outbox(&self, work: &WorkId) -> Result<PathBuf> {
-        let outbox = self.home.join("handed").join(&work.0);
+    /// Where a session's agent puts a file to hand it to the person. It is made if it is not there.
+    fn outbox(&self, session: &SessionId) -> Result<PathBuf> {
+        let outbox = self.home.join("handed").join(&session.0);
         std::fs::create_dir_all(&outbox).with_context(|| format!("could not make {}", outbox.display()))?;
         Ok(outbox)
     }
 
-    /// Where what another computer handed back to a Work is put, for its agent to use. It is
+    /// Where what another computer handed back to a session is put, for its agent to use. It is
     /// made if it is not there.
-    pub(crate) fn inbox(&self, work: &WorkId) -> Result<PathBuf> {
-        let inbox = self.home.join("received").join(&work.0);
+    pub(crate) fn inbox(&self, session: &SessionId) -> Result<PathBuf> {
+        let inbox = self.home.join("received").join(&session.0);
         std::fs::create_dir_all(&inbox).with_context(|| format!("could not make {}", inbox.display()))?;
         Ok(inbox)
     }
 
-    /// The files a Work has handed over, by name: the files in its outbox, and nothing inside
+    /// The files a session has handed over, by name: the files in its outbox, and nothing inside
     /// a folder there.
-    pub(crate) fn handed_files(&self, work: &WorkId) -> Vec<HandedFile> {
-        let Ok(kept) = std::fs::read_dir(self.home.join("handed").join(&work.0)) else { return Vec::new() };
+    pub(crate) fn handed_files(&self, session: &SessionId) -> Vec<HandedFile> {
+        let Ok(kept) = std::fs::read_dir(self.home.join("handed").join(&session.0)) else { return Vec::new() };
         let file = |entry: std::fs::DirEntry| {
             let about = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -554,40 +594,40 @@ impl Host {
         files
     }
 
-    /// Looks at what a Work has handed over, when a turn of its has ended, and says so on the
-    /// Work if that has changed.
-    fn look_handed(&self, work: &WorkId) {
-        let files = self.handed_files(work);
+    /// Looks at what a session has handed over, when a turn of its has ended, and says so on the
+    /// Session if that has changed.
+    fn look_handed(&self, session: &SessionId) {
+        let files = self.handed_files(session);
         let handed = files.first().map(|first| Handed {
             files: files.len() as u32,
             bytes: files.iter().map(|file| file.bytes).sum(),
             name: first.name.clone(),
         });
-        if let Ok(Some(event)) = self.store().handed(work, handed.as_ref()) {
+        if let Ok(Some(event)) = self.store().handed(session, handed.as_ref()) {
             self.tell(Change::Shell(event));
         }
     }
 
-    /// Where a Work's files are served: what each one's address begins with. A file it
+    /// Where a session's files are served: what each one's address begins with. A file it
     /// handed over is asked for by its name, and one that was attached to it by the folder
     /// it is kept in and its name. The first asking opens a door for them, which stays for
     /// as long as the host runs.
-    fn files_door(self: &Arc<Self>, work: &WorkId) -> Result<String> {
+    fn files_door(self: &Arc<Self>, session: &SessionId) -> Result<String> {
         let mut doors = self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(door) = doors.get(work) {
+        if let Some(door) = doors.get(session) {
             return Ok(door.files());
         }
-        let (host, of) = (Arc::downgrade(self), work.clone());
+        let (host, of) = (Arc::downgrade(self), session.clone());
         let told = move |path: &str, asked: &HashMap<String, String>| {
             let host = host.upgrade()?;
             let name = asked.get("name").filter(|_| path == router::GET)?;
             match name.split_once('/') {
-                // Only a file the Work handed over, by its own name.
+                // Only a file the session handed over, by its own name.
                 None => {
                     host.handed_files(&of).iter().any(|file| file.name == *name).then_some(())?;
                     Some(Told::File(host.home.join("handed").join(&of.0).join(name)))
                 }
-                // Only a file that was attached to this Work, where the host keeps it.
+                // Only a file that was attached to this session, where the host keeps it.
                 Some((at, name)) => {
                     let attached = host.attached_files(&of);
                     attached.iter().any(|file| file.at == at && file.name == name).then_some(())?;
@@ -597,32 +637,32 @@ impl Host {
         };
         let door = router::open("", Arc::new(told))?;
         let files = door.files();
-        doors.insert(work.clone(), door);
+        doors.insert(session.clone(), door);
         Ok(files)
     }
 
-    /// Where the files a Work handed over are served.
-    pub(crate) fn open_files(self: &Arc<Self>, work: &WorkId) -> Result<String> {
-        if self.handed_files(work).is_empty() {
-            bail!("That Work has handed over no files.")
+    /// Where the files a session handed over are served.
+    pub(crate) fn open_files(self: &Arc<Self>, session: &SessionId) -> Result<String> {
+        if self.handed_files(session).is_empty() {
+            bail!("That session has handed over no files.")
         }
-        self.files_door(work)
+        self.files_door(session)
     }
 
-    /// The files that were attached to what was said in a Work, in the order they were.
-    pub(crate) fn attached_files(&self, work: &WorkId) -> Vec<HandedFile> {
-        self.store().attached(work).unwrap_or_default()
+    /// The files that were attached to what was said in a session, in the order they were.
+    pub(crate) fn attached_files(&self, session: &SessionId) -> Vec<HandedFile> {
+        self.store().attached(session).unwrap_or_default()
     }
 
-    /// Where the files attached in a Work are served, for any device that sees the Work.
-    pub(crate) fn open_attached(self: &Arc<Self>, work: &WorkId) -> Result<String> {
-        if self.attached_files(work).is_empty() {
-            bail!("Nothing was attached in that Work.")
+    /// Where the files attached in a session are served, for any device that sees the session.
+    pub(crate) fn open_attached(self: &Arc<Self>, session: &SessionId) -> Result<String> {
+        if self.attached_files(session).is_empty() {
+            bail!("Nothing was attached in that session.")
         }
-        self.files_door(work)
+        self.files_door(session)
     }
 
-    /// One of the agent's own options and a value for it, as a Work may choose them: an
+    /// One of the agent's own options and a value for it, as a session may choose them: an
     /// option the agent offers, and a value it offers for it, or none to go back to what the
     /// host's owner chose.
     fn offered(&self, option: &str, value: &str) -> Result<()> {
@@ -636,11 +676,11 @@ impl Host {
         Ok(())
     }
 
-    /// Chooses one of the agent's own options for one Work alone, from its next turn on.
-    pub(crate) fn prefer(&self, work: &WorkId, option: &str, value: &str) -> Result<()> {
+    /// Chooses one of the agent's own options for one session alone, from its next turn on.
+    pub(crate) fn prefer(&self, session: &SessionId, option: &str, value: &str) -> Result<()> {
         self.offered(option, value)?;
         let value = Some(value).filter(|value| !value.is_empty());
-        if let Some(event) = self.store().prefer(work, option, value)? {
+        if let Some(event) = self.store().prefer(session, option, value)? {
             self.tell(Change::Shell(event));
         }
         Ok(())
@@ -660,8 +700,8 @@ impl Host {
         self.store().snapshot()
     }
 
-    pub(crate) fn items_after(&self, work: &WorkId, cursor: Option<Seq>) -> Result<Vec<(Seq, Item)>> {
-        self.store().items_after(work, cursor)
+    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<(Seq, Item)>> {
+        self.store().items_after(session, cursor)
     }
 
     /// A folder on this host becomes a project. Nothing in it is read or changed.
@@ -683,28 +723,28 @@ impl Host {
         Ok(())
     }
 
-    /// A Work the person pointed at, as much of it as another Work's agent is told.
-    fn pointed(&self, work: &WorkId) -> Result<Pointed> {
+    /// A session the person pointed at, as much of it as another session's agent is told.
+    fn pointed(&self, session: &SessionId) -> Result<Pointed> {
         let store = self.store();
-        let Event::Snapshot { works, .. } = store.snapshot()? else { bail!("a snapshot is a snapshot") };
-        let known = works.into_iter().find(|known| known.id == *work);
-        let known = known.context("A Work that was pointed at is not on this host.")?;
+        let Event::Snapshot { sessions, .. } = store.snapshot()? else { bail!("a snapshot is a snapshot") };
+        let known = sessions.into_iter().find(|known| known.id == *session);
+        let known = known.context("A session that was pointed at is not on this host.")?;
         let (mut more, mut last) = (Vec::new(), None);
-        for (_, item) in store.items_after(work, None)? {
+        for (_, item) in store.items_after(session, None)? {
             match item {
                 Item::Said { text, .. } => more.push(text),
                 Item::Message { text } => last = Some(text),
                 Item::Step { .. } | Item::Note { .. } | Item::Unknown => {}
             }
         }
-        let unfinished = (known.state != WorkState::Done).then_some(known.says);
-        Ok(Pointed { title: known.title, folders: store.folders(work)?, more, last, unfinished })
+        let unfinished = (known.state != SessionState::Done).then_some(known.says);
+        Ok(Pointed { title: known.title, folders: store.folders(session)?, more, last, unfinished })
     }
 
-    /// What this host would tell an agent of one of its Works, for a device to carry to
-    /// another host whose Work points at it.
-    pub(crate) fn describe(&self, work: &WorkId) -> Result<Value> {
-        let pointed = self.pointed(work)?;
+    /// What this host would tell an agent of one of its sessions, for a device to carry to
+    /// another host whose session points at it.
+    pub(crate) fn describe(&self, session: &SessionId) -> Result<Value> {
+        let pointed = self.pointed(session)?;
         Ok(json!({ "title": pointed.title, "told": pointed.told() }))
     }
 
@@ -713,59 +753,61 @@ impl Host {
         attached::put(&self.home, id, name, at, data)
     }
 
-    /// The person said something. With a Work, that Work continues; with none, a Work starts in
+    /// The person said something. With a session, that session continues; with none, a session starts in
     /// the projects named. Either way an agent takes the turn, and is given what was sent
-    /// along: the words of the Work that were pointed at, the files attached, and a few lines
-    /// about each other Work pointed at. `screen` is whose screen it was said on, which
+    /// along: the words of the session that were pointed at, the files attached, and a few lines
+    /// about each other session pointed at. `screen` is whose screen it was said on, which
     /// decides what files it may name.
-    pub(crate) fn send(self: &Arc<Self>, said: &Said<'_>, screen: Screen) -> Result<WorkId> {
+    pub(crate) fn send(self: &Arc<Self>, said: &Said<'_>, screen: Screen) -> Result<SessionId> {
         let text = said.text.trim();
         if text.is_empty() {
             bail!("There was nothing to do: the request was empty.")
         }
         let about = said.about.map(str::trim).filter(|words| !words.is_empty());
-        // What goes along is settled before the Work is touched: a file that is not there, or
-        // a Work that is not this host's, stops it here.
+        // What goes along is settled before the session is touched: a file that is not there, or
+        // a session that is not this host's, stops it here.
         for chosen in said.chosen {
             self.offered(&chosen.id, &chosen.value)?;
         }
-        let pointed: Vec<Pointed> = said.mentions.iter().map(|work| self.pointed(work)).collect::<Result<_>>()?;
-        // Said to a Work while a turn of it runs, it waits for the turn to end, all of it as it
+        let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
+        // Said to a session while a turn of it runs, it waits for the turn to end, all of it as it
         // came: its files are taken when it is sent.
-        if let Some(work) = said.work
-            && self.hold(work, said, screen)?
+        if let Some(session) = said.session
+            && self.hold(session, said, screen)?
         {
-            return Ok(work.clone());
+            return Ok(session.clone());
         }
         let files = attached::taken(&self.home, said.files, screen == Screen::Own)?;
-        let work = match said.work {
-            Some(work) => self.again(work, text, about)?,
+        let session = match said.session {
+            Some(session) => self.again(session, text, about)?,
             None => self.begin(text, said.projects)?,
         };
         for chosen in said.chosen {
-            self.prefer(&work, &chosen.id, &chosen.value)?;
+            self.prefer(&session, &chosen.id, &chosen.value)?;
         }
-        // What was attached is the Work's from now on: any device that sees it may look.
+        // What was attached is the session's from now on: any device that sees it may look.
         let kept: Vec<HandedFile> = files.iter().filter_map(|file| attached::listed_file(&self.home, file)).collect();
-        if let Some(event) = self.store().attach(&work, &kept)? {
+        if let Some(event) = self.store().attach(&session, &kept)? {
             self.tell(Change::Shell(event));
         }
-        // It is said in the Work too, in the host's words: a person sees what went with it.
+        // It is said in the session too, in the host's words: a person sees what went with it.
         let names: Vec<String> =
             files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         if !names.is_empty() {
-            self.step(&work, &format!("Attached {}", attached::listed(&names)));
+            self.step(&session, &format!("Attached {}", attached::listed(&names)));
         }
-        // A Work of another computer is said to be there: its folders are not on this one.
-        let here = pointed.iter().map(|work| format!("\u{201c}{}\u{201d}", work.title));
-        let there =
-            said.brought.iter().map(|work| format!("\u{201c}{}\u{201d} on {}", work.title.trim(), work.on.trim()));
+        // A session of another computer is said to be there: its folders are not on this one.
+        let here = pointed.iter().map(|session| format!("\u{201c}{}\u{201d}", session.title));
+        let there = said
+            .brought
+            .iter()
+            .map(|session| format!("\u{201c}{}\u{201d} on {}", session.title.trim(), session.on.trim()));
         let titles: Vec<String> = here.chain(there).collect();
         if !titles.is_empty() {
-            self.step(&work, &format!("Pointed at {}", attached::listed(&titles)));
+            self.step(&session, &format!("Pointed at {}", attached::listed(&titles)));
         }
         // The agent reads what was pointed at as a quotation, then what was said about it,
-        // then each other Work that was pointed at.
+        // then each other session that was pointed at.
         let quoted = |words: &str| words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
         let mut asked = match about {
             Some(words) => format!("About this, from what you showed me:\n\n{}\n\n{text}", quoted(words)),
@@ -777,17 +819,17 @@ impl Host {
         for other in said.brought {
             asked = format!("{asked}\n\n{}", attached::elsewhere(&other.text, &other.on));
         }
-        self.ask(&work, &asked, files)?;
-        Ok(work)
+        self.ask(&session, &asked, files)?;
+        Ok(session)
     }
 
-    /// Holds what was said to a Work, if a turn of it runs, to be sent when the turn ends.
+    /// Holds what was said to a session, if a turn of it runs, to be sent when the turn ends.
     /// False if none runs, and it is to be sent now.
-    fn hold(&self, work: &WorkId, said: &Said<'_>, screen: Screen) -> Result<bool> {
+    fn hold(&self, session: &SessionId, said: &Said<'_>, screen: Screen) -> Result<bool> {
         let sent = Call::Send {
             text: said.text.to_owned(),
             projects: Vec::new(),
-            work: Some(work.clone()),
+            session: Some(session.clone()),
             about: said.about.map(str::to_owned),
             files: said.files.to_vec(),
             mentions: said.mentions.to_vec(),
@@ -795,33 +837,33 @@ impl Host {
             chosen: said.chosen.to_vec(),
         };
         let sent = json!({ "own": screen == Screen::Own, "call": sent });
-        let Some(event) = self.store().hold(work, said.text.trim(), sent)? else { return Ok(false) };
+        let Some(event) = self.store().hold(session, said.text.trim(), sent)? else { return Ok(false) };
         self.tell(Change::Shell(event));
         Ok(true)
     }
 
-    /// Takes back something said to a Work that waits to be sent.
-    pub(crate) fn withdraw(&self, work: &WorkId, held: &str) -> Result<()> {
-        let Some(event) = self.store().withdraw(work, held)? else { bail!("That is no longer waiting to be sent.") };
+    /// Takes back something said to a session that waits to be sent.
+    pub(crate) fn withdraw(&self, session: &SessionId, held: &str) -> Result<()> {
+        let Some(event) = self.store().withdraw(session, held)? else { bail!("That is no longer waiting to be sent.") };
         self.tell(Change::Shell(event));
         Ok(())
     }
 
-    /// Sends the first thing held for a Work whose turn has ended, as it would have been sent
-    /// when it was said. False if there was nothing to send, or the Work still runs.
-    pub(crate) fn release(self: &Arc<Self>, work: &WorkId) -> Result<bool> {
-        let Some((sent, event)) = self.store().unhold(work)? else { return Ok(false) };
+    /// Sends the first thing held for a session whose turn has ended, as it would have been sent
+    /// when it was said. False if there was nothing to send, or the session still runs.
+    pub(crate) fn release(self: &Arc<Self>, session: &SessionId) -> Result<bool> {
+        let Some((sent, event)) = self.store().unhold(session)? else { return Ok(false) };
         self.tell(Change::Shell(event));
         let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
-        let Ok(Call::Send { text, work: Some(continued), about, files, mentions, brought, chosen, .. }) =
+        let Ok(Call::Send { text, session: Some(continued), about, files, mentions, brought, chosen, .. }) =
             serde_json::from_value(sent["call"].clone())
         else {
-            bail!("What was held for that Work could not be read.")
+            bail!("What was held for that session could not be read.")
         };
         let said = Said {
             text: &text,
             projects: &[],
-            work: Some(&continued),
+            session: Some(&continued),
             about: about.as_deref(),
             files: &files,
             mentions: &mentions,
@@ -831,15 +873,24 @@ impl Host {
         self.send(&said, screen).map(|_| true)
     }
 
-    /// A person has looked at an ended Work and left it. Saying so twice is not a mistake.
-    pub(crate) fn settle_seen(&self, work: &WorkId) -> Result<()> {
-        if let Some(event) = self.store().settled(work)? {
+    /// A person has looked at an ended session and left it. Saying so twice is not a mistake.
+    pub(crate) fn settle_seen(&self, session: &SessionId) -> Result<()> {
+        if let Some(event) = self.store().settled(session)? {
             self.tell(Change::Shell(event));
         }
         Ok(())
     }
 
-    fn begin(&self, text: &str, projects: &[ProjectId]) -> Result<WorkId> {
+    /// Puts an ended session away, out of the list on every device, or brings it back. Saying
+    /// so twice is not a mistake.
+    pub(crate) fn archive(&self, session: &SessionId, archived: bool) -> Result<()> {
+        if let Some(event) = self.store().archive(session, archived)? {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    fn begin(&self, text: &str, projects: &[ProjectId]) -> Result<SessionId> {
         let agent = self.taking().map(|(name, _)| name).unwrap_or_default();
         let mut store = self.store();
         let known = store.projects()?;
@@ -855,43 +906,43 @@ impl Host {
             .collect::<Result<_>>()?;
         let started = store.start(text, "Starting", &chosen, &agent)?;
         drop(store);
-        let Event::Work { work, .. } = &started else { bail!("a new Work is a Work") };
-        let id = work.id.clone();
+        let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
+        let id = session.id.clone();
         self.tell(Change::Shell(started));
         Ok(id)
     }
 
-    fn again(&self, work: &WorkId, said: &str, about: Option<&str>) -> Result<WorkId> {
-        // An agent that is there keeps the Work's turns; else whichever would start now.
-        let live = self.live().get(work).map(|agent| agent.name.clone());
+    fn again(&self, session: &SessionId, said: &str, about: Option<&str>) -> Result<SessionId> {
+        // An agent that is there keeps the session's turns; else whichever would start now.
+        let live = self.live().get(session).map(|agent| agent.name.clone());
         let agent = live.or_else(|| self.taking().map(|(name, _)| name)).unwrap_or_default();
-        let Some((seq, item, event)) = self.store().again(work, said, about, "Starting", &agent)? else {
-            bail!("That Work is still going. Stop it first, or wait for it to finish.")
+        let Some((seq, item, event)) = self.store().again(session, said, about, "Starting", &agent)? else {
+            bail!("That session is still going. Stop it first, or wait for it to finish.")
         };
-        self.tell(Change::Item { work: work.clone(), seq, item });
+        self.tell(Change::Item { session: session.clone(), seq, item });
         self.tell(Change::Shell(event));
-        Ok(work.clone())
+        Ok(session.clone())
     }
 
-    /// Where a Work's agent works: its projects' folders, or a folder of its own if it has none.
-    fn folders(&self, work: &WorkId) -> Result<Vec<PathBuf>> {
-        let folders = self.store().folders(work)?;
+    /// Where a session's agent works: its projects' folders, or a folder of its own if it has none.
+    fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
+        let folders = self.store().folders(session)?;
         if !folders.is_empty() {
             return Ok(folders);
         }
-        let own = self.home.join("scratch").join(&work.0);
+        let own = self.home.join("scratch").join(&session.0);
         std::fs::create_dir_all(&own).with_context(|| format!("could not make {}", own.display()))?;
         Ok(vec![own])
     }
 
-    /// Hands what was said, and the files that go with it, to the Work's agent, starting one if
+    /// Hands what was said, and the files that go with it, to the session's agent, starting one if
     /// none is there.
-    fn ask(self: &Arc<Self>, work: &WorkId, text: &str, files: Vec<PathBuf>) -> Result<()> {
-        // A turn is known by its place in the Work, which outlasts any one agent's process.
-        let turn = self.store().turn(work)?;
-        // What was chosen for the agent's own options goes with every turn: for this Work
-        // alone where something was, and otherwise what the owner chose for every Work.
-        let own = self.store().preferred(work)?;
+    fn ask(self: &Arc<Self>, session: &SessionId, text: &str, files: Vec<PathBuf>) -> Result<()> {
+        // A turn is known by its place in the session, which outlasts any one agent's process.
+        let turn = self.store().turn(session)?;
+        // What was chosen for the agent's own options goes with every turn: for this session
+        // alone where something was, and otherwise what the owner chose for every session.
+        let own = self.store().preferred(session)?;
         let chosen: Vec<(String, String)> = self
             .options()
             .into_iter()
@@ -903,24 +954,24 @@ impl Host {
             })
             .collect();
         let mut live = self.live();
-        if let Some(agent) = live.get_mut(work) {
+        if let Some(agent) = live.get_mut(session) {
             agent.turn = turn;
             let ask = Ask::Turn { turn, text: text.to_owned(), files: files.clone(), chosen: chosen.clone() };
             if agent.asks.send(ask).is_ok() {
                 return Ok(());
             }
         }
-        // Tern's own tools are told which host they are for, and which Work's agent calls.
+        // Tern's own tools are told which host they are for, and which session's agent calls.
         let tool = self.tool.clone().map(|mut tool| {
             tool.extend(["--home".to_owned(), self.home.to_string_lossy().into_owned()]);
-            tool.extend(["--work".to_owned(), work.0.clone()]);
+            tool.extend(["--session".to_owned(), session.0.clone()]);
             tool
         });
         let start = Start {
-            folders: self.folders(work)?,
-            session: self.store().session(work)?,
-            outbox: self.outbox(work)?,
-            inbox: self.inbox(work)?,
+            folders: self.folders(session)?,
+            agent_session: self.store().agent_session(session)?,
+            outbox: self.outbox(session)?,
+            inbox: self.inbox(session)?,
             attached: attached::folder(&self.home),
             tool,
         };
@@ -928,28 +979,28 @@ impl Host {
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(Ask::Turn { turn, text: text.to_owned(), files, chosen });
         let (name, command) = self.taking().unzip();
-        live.insert(work.clone(), Live { id, name: name.unwrap_or_default(), asks, turn });
+        live.insert(session.clone(), Live { id, name: name.unwrap_or_default(), asks, turn });
         drop(live);
-        let (host, work) = (self.clone(), work.clone());
+        let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
-            host.attend(&work, id, command, start, asked).await;
-            // The agent's process has gone. The Work continues with a new one when asked.
+            host.attend(&session, id, command, start, asked).await;
+            // The agent's process has gone. The session continues with a new one when asked.
             let mut live = host.live();
-            if live.get(&work).is_some_and(|agent| agent.id == id) {
-                live.remove(&work);
+            if live.get(&session).is_some_and(|agent| agent.id == id) {
+                live.remove(&session);
             }
         });
         Ok(())
     }
 
-    /// Stands between a Work and its agent for as long as the agent's process lasts. What the
-    /// person says reaches the agent once the Work's repositories have been kept as they are,
+    /// Stands between a session and its agent for as long as the agent's process lasts. What the
+    /// person says reaches the agent once the session's repositories have been kept as they are,
     /// and when the agent says a turn is over they are kept again and compared. So what a turn
     /// changed is known without the agent telling, and one thing at a time: a turn does not
     /// begin while the one before is still being looked at.
     async fn attend(
         self: &Arc<Self>,
-        work: &WorkId,
+        session: &SessionId,
         id: u64,
         command: Option<Vec<String>>,
         start: Start,
@@ -958,7 +1009,7 @@ impl Host {
         let (to_agent, asks) = mpsc::unbounded_channel();
         let (reports, mut reported) = mpsc::unbounded_channel();
         let report = move |turn: u64, did: Did| drop(reports.send((turn, did)));
-        let agent = agent::work(command, self.pace, start, asks, report);
+        let agent = agent::run(command, self.pace, start, asks, report);
         tokio::pin!(agent);
         // Whether the agent is still there to be asked, and whether anyone can still ask.
         let (mut there, mut open) = (true, true);
@@ -967,7 +1018,7 @@ impl Host {
                 () = &mut agent, if there => there = false,
                 ask = asked.recv(), if there && open => match ask {
                     Some(Ask::Turn { turn, text, files, chosen }) => {
-                        self.keep_before(work, turn).await;
+                        self.keep_before(session, turn).await;
                         let _ = to_agent.send(Ask::Turn { turn, text, files, chosen });
                     }
                     Some(other) => drop(to_agent.send(other)),
@@ -976,10 +1027,10 @@ impl Host {
                 report = reported.recv() => match report {
                     Some((turn, did)) => {
                         if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
-                            self.keep_after(work, turn).await;
-                            self.look_handed(work);
+                            self.keep_after(session, turn).await;
+                            self.look_handed(session);
                         }
-                        self.did(work, id, turn, did);
+                        self.did(session, id, turn, did);
                     }
                     // The agent has gone, and all it said has been heard.
                     None => break,
@@ -988,17 +1039,17 @@ impl Host {
         }
     }
 
-    /// Keeps each of the Work's repositories as it is, before `turn` touches it. One that
+    /// Keeps each of the session's repositories as it is, before `turn` touches it. One that
     /// cannot be kept is left out of the turn's Changes, and the turn goes on.
-    async fn keep_before(&self, work: &WorkId, turn: u64) {
-        let places = self.store().places(work).unwrap_or_default();
+    async fn keep_before(&self, session: &SessionId, turn: u64) {
+        let places = self.store().places(session).unwrap_or_default();
         for mut place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
             let (scratch, folder) = (self.home.join("tmp"), place.path.clone());
-            let name = format!("refs/tern/turns/{}/{turn}/before", work.0);
+            let name = format!("refs/tern/turns/{}/{turn}/before", session.0);
             match tokio::task::spawn_blocking(move || files::record(&scratch, &folder, &name)).await {
                 Ok(Ok(commit)) => {
                     place.before = commit;
-                    let _ = self.store().keep_before(work, turn, &place);
+                    let _ = self.store().keep_before(session, turn, &place);
                 }
                 Ok(Err(why)) => eprintln!("ternd: {} was not kept before a turn: {why:#}", place.path.display()),
                 Err(_) => {}
@@ -1006,14 +1057,14 @@ impl Host {
         }
     }
 
-    /// Keeps the same repositories as `turn` left them and compares. If files differ, the Work
+    /// Keeps the same repositories as `turn` left them and compares. If files differ, the session
     /// has Changes, and every device hears of it.
-    async fn keep_after(&self, work: &WorkId, turn: u64) {
-        let kept = self.store().kept(work, Some(turn)).unwrap_or_default();
+    async fn keep_after(&self, session: &SessionId, turn: u64) {
+        let kept = self.store().kept(session, Some(turn)).unwrap_or_default();
         let (mut files, mut projects) = (0, Vec::new());
         for (_, repository) in kept {
             let (scratch, folder, before) = (self.home.join("tmp"), repository.path.clone(), repository.before.clone());
-            let name = format!("refs/tern/turns/{}/{turn}/after", work.0);
+            let name = format!("refs/tern/turns/{}/{turn}/after", session.0);
             let compared = tokio::task::spawn_blocking(move || {
                 let after = files::record(&scratch, &folder, &name)?;
                 let differ = files::changed(&folder, &before, &after)?.len() as u32;
@@ -1021,7 +1072,7 @@ impl Host {
             });
             match compared.await {
                 Ok(Ok((after, differ))) => {
-                    let _ = self.store().keep_after(work, turn, repository.position, &after, differ);
+                    let _ = self.store().keep_after(session, turn, repository.position, &after, differ);
                     if differ > 0 {
                         files += differ;
                         projects.push(repository.name);
@@ -1032,25 +1083,25 @@ impl Host {
             }
         }
         if files > 0
-            && let Ok(Some(event)) = self.store().changes(work, &Changes { turn, files, projects })
+            && let Ok(Some(event)) = self.store().changes(session, &Changes { turn, files, projects })
         {
             self.tell(Change::Shell(event));
         }
     }
 
-    /// Where this Work's Changes page is served to `screen`. The first asking opens a door for
+    /// Where this session's Changes page is served to `screen`. The first asking opens a door for
     /// it, which stays for as long as the host runs. The two kinds of screen have a door each,
     /// since the page offers them different things.
-    pub(crate) fn open_changes(self: &Arc<Self>, work: &WorkId, screen: Screen) -> Result<String> {
-        if self.store().kept(work, None)?.is_empty() {
-            bail!("That Work has changed no files.")
+    pub(crate) fn open_changes(self: &Arc<Self>, session: &SessionId, screen: Screen) -> Result<String> {
+        if self.store().kept(session, None)?.is_empty() {
+            bail!("That session has changed no files.")
         }
         let mut doors = self.doors.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let shown = (work.clone(), screen);
+        let shown = (session.clone(), screen);
         if let Some(door) = doors.get(&shown) {
             return Ok(door.address());
         }
-        let (host, of) = (Arc::downgrade(self), work.clone());
+        let (host, of) = (Arc::downgrade(self), session.clone());
         let told = move |path: &str, asked: &HashMap<String, String>| {
             host.upgrade()?.told(&of, screen, path, asked).map(Told::Json)
         };
@@ -1094,17 +1145,17 @@ impl Host {
         (repository.path.join(file), line)
     }
 
-    /// Opens what the Work's latest turn changed in `opener`, and remembers that choice for the
+    /// Opens what the session's latest turn changed in `opener`, and remembers that choice for the
     /// host. An editor is started here, on the files as they are now, each where it first
     /// differs. The browser is the device's own to open. It waits for git.
-    pub(crate) fn open_in(&self, work: &WorkId, opener: &str, screen: Screen) -> Result<()> {
+    pub(crate) fn open_in(&self, session: &SessionId, opener: &str, screen: Screen) -> Result<()> {
         if !self.openers(screen).iter().any(|offered| offered.id == opener) {
             bail!("This host cannot open things there.")
         }
         self.store().set(OPEN_IN, opener)?;
         let Some(editor) = self.editors.iter().find(|editor| editor.id == opener) else { return Ok(()) };
-        let kept = self.store().kept(work, None)?;
-        let Some(latest) = kept.first().map(|(turn, _)| *turn) else { bail!("That Work has changed no files.") };
+        let kept = self.store().kept(session, None)?;
+        let Some(latest) = kept.first().map(|(turn, _)| *turn) else { bail!("That session has changed no files.") };
         for (_, repository) in kept.into_iter().filter(|(turn, _)| *turn == latest) {
             let Some(after) = repository.after.as_deref() else { continue };
             let changed = files::changed(&repository.path, &repository.before, after)?;
@@ -1115,12 +1166,12 @@ impl Host {
         Ok(())
     }
 
-    /// What a Work's Changes page asks: which files each turn changed, and how one differs.
+    /// What a session's Changes page asks: which files each turn changed, and how one differs.
     /// Under `/api/do/` it asks for something to be done: a file opened in the person's editor.
-    fn told(&self, work: &WorkId, screen: Screen, path: &str, asked: &HashMap<String, String>) -> Option<String> {
+    fn told(&self, session: &SessionId, screen: Screen, path: &str, asked: &HashMap<String, String>) -> Option<String> {
         match path {
             "/api/turns" => {
-                let kept = self.store().kept(work, None).ok()?;
+                let kept = self.store().kept(session, None).ok()?;
                 let mut turns: Vec<(u64, Vec<Value>)> = Vec::new();
                 for (turn, repository) in kept {
                     let Some(after) = repository.after.as_deref() else { continue };
@@ -1146,18 +1197,18 @@ impl Host {
                 let turns: Vec<Value> = turns
                     .into_iter()
                     .map(|(turn, projects)| {
-                        let said = self.store().said(work, turn).unwrap_or_default();
+                        let said = self.store().said(session, turn).unwrap_or_default();
                         json!({ "turn": turn, "said": said, "projects": projects })
                     })
                     .collect();
                 // The editor a file would open in, for the page to offer it by name.
                 let editor = self.editor(screen).map(|editor| json!({ "id": editor.id, "name": editor.name }));
-                let title = self.store().said(work, 1).ok()?;
+                let title = self.store().said(session, 1).ok()?;
                 Some(json!({ "title": title, "turns": turns, "editor": editor }).to_string())
             }
             "/api/do/open" => {
                 let (turn, at) = (asked.get("turn")?.parse().ok()?, asked.get("at")?.parse::<u32>().ok()?);
-                let kept = self.store().kept(work, Some(turn)).ok()?;
+                let kept = self.store().kept(session, Some(turn)).ok()?;
                 let (_, repository) = kept.into_iter().find(|(_, kept)| kept.position == at)?;
                 let after = repository.after.as_deref()?;
                 // Only a file that turn changed, and that is still there to open.
@@ -1170,7 +1221,7 @@ impl Host {
             }
             "/api/diff" => {
                 let (turn, at) = (asked.get("turn")?.parse().ok()?, asked.get("at")?.parse::<u32>().ok()?);
-                let kept = self.store().kept(work, Some(turn)).ok()?;
+                let kept = self.store().kept(session, Some(turn)).ok()?;
                 let (_, repository) = kept.into_iter().find(|(_, kept)| kept.position == at)?;
                 let (shown, cut) =
                     files::diff(&repository.path, &repository.before, repository.after.as_deref()?, asked.get("path")?)
@@ -1191,146 +1242,150 @@ impl Host {
         }
     }
 
-    /// What an agent reported about a turn becomes the Work's record.
-    fn did(self: &Arc<Self>, work: &WorkId, agent: u64, turn: u64, did: Did) {
-        if !self.live().get(work).is_some_and(|live| live.id == agent && live.turn == turn) {
+    /// What an agent reported about a turn becomes the session's record.
+    fn did(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, did: Did) {
+        if !self.live().get(session).is_some_and(|live| live.id == agent && live.turn == turn) {
             return;
         }
-        // A Work that is over takes no more, so none of these can fail in a way worth telling.
+        // A session that is over takes no more, so none of these can fail in a way worth telling.
         let _ = match did {
-            Did::Step(text) => self.record(work, Item::Step { text: text.clone() }, Some(&text)),
-            // Its words on the way are kept whole, and the Work's sentence is their opening.
+            Did::Step(text) => self.record(session, Item::Step { text: text.clone() }, Some(&text)),
+            // Its words on the way are kept whole, and the session's sentence is their opening.
             Did::Said(text) => {
                 let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
-                self.record(work, Item::Note { text }, says.as_deref())
+                self.record(session, Item::Note { text }, says.as_deref())
             }
-            Did::Session(session) => self.store().keep_session(work, &session),
+            Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::Offers(options) => self.keep_options(&options),
             Did::Commands(commands) => self.keep_commands(&commands),
             // What was said while it ran is sent now, a turn at a time.
             Did::Finished(message) => {
                 let says = agent::opening(&message);
                 let says = if says.is_empty() { "Done." } else { &says };
-                self.record(work, Item::Message { text: message.clone() }, None)
-                    .and_then(|()| self.settle(work, WorkState::Done, says).map(drop))
-                    .and_then(|()| self.release(work).map(drop))
+                self.record(session, Item::Message { text: message.clone() }, None)
+                    .and_then(|()| self.settle(session, SessionState::Done, says).map(drop))
+                    .and_then(|()| self.release(session).map(drop))
             }
-            // The Work waits, and every device shows what is asked.
+            // The session waits, and every device shows what is asked.
             Did::Asked(request) => {
                 let says = format!("Waiting for you. {}", request.title);
-                self.store().ask(work, &request, &says).map(|asked| match asked {
+                self.store().ask(session, &request, &says).map(|asked| match asked {
                     Some(event) => self.tell(Change::Shell(event)),
-                    // The Work already waits on something else: one thing is asked at a time,
+                    // The session already waits on something else: one thing is asked at a time,
                     // and the agent is told no to this, with its own word for it.
-                    None => self.decline(work, &request),
+                    None => self.decline(session, &request),
                 })
             }
-            // An offer to the person, kept on the Work for whichever device they pick up.
-            Did::Next(next) => self.store().predict(work, next.as_deref()).map(|predicted| {
+            // An offer to the person, kept on the session for whichever device they pick up.
+            Did::Saying(text) => {
+                self.tell(Change::Saying { session: session.clone(), text });
+                Ok(())
+            }
+            Did::Next(next) => self.store().predict(session, next.as_deref()).map(|predicted| {
                 if let Some(event) = predicted {
                     self.tell(Change::Shell(event));
                 }
             }),
             Did::Stopped => Ok(()),
-            Did::Failed(why) => self.settle(work, WorkState::Stopped, &why).map(drop),
+            Did::Failed(why) => self.settle(session, SessionState::Stopped, &why).map(drop),
         };
     }
 
-    /// Tells a Work's agent no to something it asked to be allowed, where it offered a no.
-    fn decline(&self, work: &WorkId, request: &Request) {
+    /// Tells a session's agent no to something it asked to be allowed, where it offered a no.
+    fn decline(&self, session: &SessionId, request: &Request) {
         let no = |kind| request.choices.iter().find(|offered| offered.kind == kind);
         let Some(no) = no(ChoiceKind::RejectOnce).or_else(|| no(ChoiceKind::RejectAlways)) else { return };
-        if let Some(agent) = self.live().get(work) {
+        if let Some(agent) = self.live().get(session) {
             let _ = agent.asks.send(Ask::Answer { request: request.id.clone(), choice: no.id.clone() });
         }
     }
 
-    /// Whether a Work was stopped, by a person or because it could not go on, as it stands now.
-    pub(crate) fn was_stopped(&self, work: &WorkId) -> bool {
-        let Ok(Event::Snapshot { works, .. }) = self.store().snapshot() else { return false };
-        works.iter().any(|known| known.id == *work && known.state == WorkState::Stopped)
+    /// Whether a session was stopped, by a person or because it could not go on, as it stands now.
+    pub(crate) fn was_stopped(&self, session: &SessionId) -> bool {
+        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return false };
+        sessions.iter().any(|known| known.id == *session && known.state == SessionState::Stopped)
     }
 
-    /// Whether a Work's agent is there now, with a turn of the Work in hand or just ended.
-    pub(crate) fn attended(&self, work: &WorkId) -> bool {
-        self.live().contains_key(work)
+    /// Whether a session's agent is there now, with a turn of the session in hand or just ended.
+    pub(crate) fn attended(&self, session: &SessionId) -> bool {
+        self.live().contains_key(session)
     }
 
-    /// The host itself asks the person something on a running Work, as its agent would: the
-    /// Work waits, and every device shows the request. What comes back is their answer, one
-    /// of the request's own choices by its id, or nothing if the Work ends first. It cannot
-    /// be asked of a Work that is not running: one that has ended, or waits on something else.
-    pub(crate) fn raise(&self, work: &WorkId, request: Request) -> Result<oneshot::Receiver<String>> {
+    /// The host itself asks the person something on a running session, as its agent would: the
+    /// Session waits, and every device shows the request. What comes back is their answer, one
+    /// of the request's own choices by its id, or nothing if the session ends first. It cannot
+    /// be asked of a session that is not running: one that has ended, or waits on something else.
+    pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         let says = format!("Waiting for you. {}", request.title);
         let (answer, answered) = oneshot::channel();
-        // Kept before the Work is seen to wait, so an answer cannot arrive unexpected.
+        // Kept before the session is seen to wait, so an answer cannot arrive unexpected.
         let mut raised = self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(event) = self.store().ask(work, &request, &says)? else {
-            bail!("That Work is not running, or already waits for the person.")
+        let Some(event) = self.store().ask(session, &request, &says)? else {
+            bail!("That session is not running, or already waits for the person.")
         };
-        raised.insert(work.clone(), Raised { request: request.id, answer });
+        raised.insert(session.clone(), Raised { request: request.id, answer });
         drop(raised);
         self.tell(Change::Shell(event));
         Ok(answered)
     }
 
-    /// Adds a step of the host's own to a running Work: something done for its agent.
-    pub(crate) fn step(&self, work: &WorkId, text: &str) {
-        let _ = self.record(work, Item::Step { text: text.to_owned() }, Some(text));
+    /// Adds a step of the host's own to a running session: something done for its agent.
+    pub(crate) fn step(&self, session: &SessionId, text: &str) {
+        let _ = self.record(session, Item::Step { text: text.to_owned() }, Some(text));
     }
 
-    /// Adds an item to a running Work's timeline, with the sentence it now shows if it has one.
-    fn record(&self, work: &WorkId, item: Item, says: Option<&str>) -> Result<()> {
-        if let Some((seq, event)) = self.store().append(work, &item, says)? {
-            self.tell(Change::Item { work: work.clone(), seq, item });
+    /// Adds an item to a running session's timeline, with the sentence it now shows if it has one.
+    fn record(&self, session: &SessionId, item: Item, says: Option<&str>) -> Result<()> {
+        if let Some((seq, event)) = self.store().append(session, &item, says)? {
+            self.tell(Change::Item { session: session.clone(), seq, item });
             self.tell(Change::Shell(event));
         }
         Ok(())
     }
 
-    /// The Work is over, one way or another. False if it already was.
-    fn settle(&self, work: &WorkId, state: WorkState, says: &str) -> Result<bool> {
+    /// The session is over, one way or another. False if it already was.
+    fn settle(&self, session: &SessionId, state: SessionState, says: &str) -> Result<bool> {
         // What the host asked the person on it will not be answered now: whoever waits for
         // the answer hears that there is none.
-        self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(work);
-        let ended = self.store().settle(work, state, says)?;
+        self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
+        let ended = self.store().settle(session, state, says)?;
         Ok(ended.map(|event| self.tell(Change::Shell(event))).is_some())
     }
 
-    /// A person answered what a Work's agent asked, with one of the agent's choices. The first
+    /// A person answered what a session's agent asked, with one of the agent's choices. The first
     /// answer is the answer: a later one, from any device, is told so.
-    pub(crate) fn choose(&self, work: &WorkId, request: &str, choice: &str) -> Result<()> {
-        let Some((chosen, event)) = self.store().answer(work, request, choice)? else {
+    pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) -> Result<()> {
+        let Some((chosen, event)) = self.store().answer(session, request, choice)? else {
             bail!("That has already been answered.")
         };
         self.tell(Change::Shell(event));
-        self.record(work, Item::Step { text: format!("You chose \u{201c}{}\u{201d}", chosen.name) }, None)?;
+        self.record(session, Item::Step { text: format!("You chose \u{201c}{}\u{201d}", chosen.name) }, None)?;
         // What the host itself asked is the host's to hear, and no business of the agent's.
         let mut raised = self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let own = raised.get(work).is_some_and(|raised| raised.request == request);
-        let own = own.then(|| raised.remove(work)).flatten();
+        let own = raised.get(session).is_some_and(|raised| raised.request == request);
+        let own = own.then(|| raised.remove(session)).flatten();
         drop(raised);
         if let Some(own) = own {
             let _ = own.answer.send(choice.to_owned());
             return Ok(());
         }
-        let asked = self.live().get(work).map(|agent| agent.asks.clone());
+        let asked = self.live().get(session).map(|agent| agent.asks.clone());
         let heard = asked.is_some_and(|asks| {
             asks.send(Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }).is_ok()
         });
         if !heard {
             // Its agent went between the asking and the answer: there is nobody to tell.
-            self.settle(work, WorkState::Stopped, "The agent that asked is no longer there. Say more to go on.")?;
+            self.settle(session, SessionState::Stopped, "The agent that asked is no longer there. Say more to go on.")?;
         }
         Ok(())
     }
 
-    /// The person stopped a Work.
-    pub(crate) fn stop(&self, work: &WorkId) -> Result<()> {
-        if !self.settle(work, WorkState::Stopped, "Stopped by you.")? {
-            bail!("That Work is not running.")
+    /// The person stopped a session.
+    pub(crate) fn stop(&self, session: &SessionId) -> Result<()> {
+        if !self.settle(session, SessionState::Stopped, "Stopped by you.")? {
+            bail!("That session is not running.")
         }
-        if let Some(agent) = self.live().get(work) {
+        if let Some(agent) = self.live().get(session) {
             let _ = agent.asks.send(Ask::Stop);
         }
         Ok(())

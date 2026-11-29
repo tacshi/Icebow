@@ -1,13 +1,13 @@
 //! Two computers, each a host with a screen of its own: one pairs with the other by a code, and
-//! from then on each one's screen sees the other's Works. Both are in this process, on loopback.
+//! from then on each one's screen sees the other's sessions. Both are in this process, on loopback.
 
 mod common;
 
 use std::{path::Path, sync::mpsc::Receiver, time::Duration};
 
-use common::{Person, connected, device, elsewhere, home, invited, until, works_when};
+use common::{Person, connected, device, elsewhere, home, invited, sessions_when, until};
 use tern_client::Update;
-use tern_proto::{Call, DeviceId, HostId, WorkState, WorkSummary};
+use tern_proto::{Call, DeviceId, HostId, SessionState, SessionSummary};
 use ternd::{Config, Running};
 
 fn computer(home: &Path, agent: Option<Vec<String>>) -> Running {
@@ -24,8 +24,8 @@ fn computer(home: &Path, agent: Option<Vec<String>>) -> Running {
     .unwrap()
 }
 
-fn ended(works: &[WorkSummary]) -> bool {
-    works.first().is_some_and(|work| work.state == WorkState::Done)
+fn ended(sessions: &[SessionSummary]) -> bool {
+    sessions.first().is_some_and(|session| session.state == SessionState::Done)
 }
 
 /// Who a host is on the link and where it is, as its own screen is told.
@@ -38,7 +38,7 @@ fn whereabouts(own: &tern_client::Client, updates: &Receiver<Update>) -> (HostId
 }
 
 #[test]
-fn two_computers_pair_with_one_code_and_each_sees_the_others_works() {
+fn two_computers_pair_with_one_code_and_each_sees_the_others_sessions() {
     let (mac_home, pc_home) = (home("pair-mac"), home("pair-pc"));
     let _mac = computer(&mac_home, None);
     let _pc = computer(&pc_home, Some(common::scripted_agent()));
@@ -90,26 +90,28 @@ fn two_computers_pair_with_one_code_and_each_sees_the_others_works() {
     // The PC's screen dials the Mac with no code, by what was kept for it.
     let (to_mac, to_mac_updates) = elsewhere(&mac_at_pc, "The PC", None);
     connected(&to_mac_updates);
-    // From the Mac: a Work on the PC, which runs with the PC's agent and hands a file back
+    // From the Mac: a session on the PC, which runs with the PC's agent and hands a file back
     // across the link.
     assert!(to_pc.send("Build the Windows version and deliver it", &[], None, None));
-    let built = works_when(&to_pc_updates, |works| ended(works) && works[0].handed.is_some()).remove(0);
+    let built = sessions_when(&to_pc_updates, |sessions| ended(sessions) && sessions[0].handed.is_some()).remove(0);
     assert!(built.says.starts_with("Looked."), "{}", built.says);
-    assert!(to_pc.does(Call::Files { work: built.id.clone() }));
+    assert!(to_pc.does(Call::Files { session: built.id.clone() }));
     let (from, files) = until(&to_pc_updates, |update| match update {
         Update::Files { from, files, .. } => Some((from.clone(), files.clone())),
         _ => None,
     });
     let saved = tern_client::save(&from, &files[0].name, &mac_home.join("downloads")).unwrap();
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "Built in turn 1.\n");
-    // The PC's own screen saw that Work start and end: it is the PC's, to go on with there.
-    let seen = works_when(&pc_updates, ended);
+    // The PC's own screen saw that session start and end: it is the PC's, to go on with there.
+    let seen = sessions_when(&pc_updates, ended);
     assert_eq!(seen[0].title, "Build the Windows version and deliver it");
     assert!(pc_own.send("And once more", &[], Some(&seen[0].id), None));
-    works_when(&to_pc_updates, |works| works.first().is_some_and(|work| work.state == WorkState::Running));
-    // From the PC: a Work on the Mac, which the Mac's own screen sees.
+    sessions_when(&to_pc_updates, |sessions| {
+        sessions.first().is_some_and(|session| session.state == SessionState::Running)
+    });
+    // From the PC: a session on the Mac, which the Mac's own screen sees.
     assert!(to_mac.send("Check the Mac build", &[], None, None));
-    assert_eq!(works_when(&mac_updates, ended)[0].title, "Check the Mac build");
+    assert_eq!(sessions_when(&mac_updates, ended)[0].title, "Check the Mac build");
     // A computer cannot be joined to itself.
     assert!(to_pc.does(Call::Join { host: pc_id, reach: Vec::new(), name: "Itself".into() }));
     let refused = until(&to_pc_updates, |update| match update {
@@ -153,14 +155,14 @@ fn one_call_pairs_two_computers_both_ways_and_says_why_when_it_cannot() {
     let said = String::from_utf8_lossy(&paired.stdout);
     assert!(paired.status.success(), "{said}{}", String::from_utf8_lossy(&paired.stderr));
     let pc_name = tern_link::machine_name().unwrap_or_else(|| "The other computer".into());
-    assert_eq!(said.trim(), format!("{pc_name} and this computer now see each other's Works."));
+    assert_eq!(said.trim(), format!("{pc_name} and this computer now see each other's sessions."));
     assert_eq!(tern_link::others(&mac_home), [tern_link::other(&mac_home, &pc_id)]);
     let mac_at_pc = tern_link::other(&pc_home, &mac_id);
     assert_eq!(tern_link::others(&pc_home), std::slice::from_ref(&mac_at_pc));
     let (to_mac, to_mac_updates) = elsewhere(&mac_at_pc, "The PC", None);
     connected(&to_mac_updates);
     assert!(to_mac.send("Check the Mac build", &[], None, None));
-    assert_eq!(works_when(&mac_updates, ended)[0].title, "Check the Mac build");
+    assert_eq!(sessions_when(&mac_updates, ended)[0].title, "Check the Mac build");
     // A computer already seen is not added twice: its long code names it.
     let again = tern_client::join(&mac_home, &long, "The Mac", true).unwrap_err();
     assert_eq!(again, "This device already sees that computer.");

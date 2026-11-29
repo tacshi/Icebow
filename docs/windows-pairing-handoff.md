@@ -93,7 +93,7 @@ It prints the digits (`1234 5678`), and a long code under them.
 On a Mac running `ternd serve` on the same network:
 
 - On the PC, `cargo run -p ternd -- pair 1234 5678` with the Mac's digits. Expected: "… and this
-  computer now see each other's Works."
+  computer now see each other's sessions."
 - The other way round: a new code on the PC, then `ternd pair` with its digits on the Mac.
 - Each computer's Settings, under Devices, should then show the other.
 
@@ -173,7 +173,7 @@ After the fixes, on this PC:
 
 Then the rest of CI's Windows job, which has nothing to do with pairing, also fixed:
 
-- A file attached to a Work reached the agent as `file://C%3A%5CUsers…`, an address no agent
+- A file attached to a session reached the agent as `file://C%3A%5CUsers…`, an address no agent
   can follow. It is `file:///C:/Users/…` now, and `file://nas/share/…` for a shared folder.
   Paths the host resolves lose the `\\?\` Windows begins them with, so a folder attached where
   it is reads as `C:\…` to the agent and to devices. The scripted agent reads a `file:` address

@@ -1,4 +1,4 @@
-//! Turns what an agent reports over ACP into what a Work shows: steps a person can read, and the
+//! Turns what an agent reports over ACP into what a session shows: steps a person can read, and the
 //! agent's last message (`docs/agent-adapter.md`, "Events"). No model writes these; they are the
 //! agent's own titles, tidied.
 
@@ -9,15 +9,15 @@ use tern_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, Re
 
 /// The longest a step is shown at.
 const STEP: usize = 140;
-/// The longest a Work's one sentence is.
+/// The longest a session's one sentence is.
 const SENTENCE: usize = 240;
-/// What a Work says while its agent makes a long session shorter (agents call it compaction):
+/// What a session says while its agent makes a long agent session shorter (agents call it compaction):
 /// the agent goes quiet for a while, and a person should know why.
 const SUMS_UP: &str = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
 /// The same, heard only once it was over.
 const SUMMED_UP: &str = "The agent summed up the work so far so that it could go on";
 
-/// What an update from the agent adds to what a Work shows.
+/// What an update from the agent adds to what a session shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
     /// Something it did, as a sentence.
@@ -88,7 +88,13 @@ impl Turn {
         Some(said.trim()).filter(|said| !said.is_empty()).map(|said| Shown::Said(said.to_owned()))
     }
 
-    /// One `session/update` from the agent: what it adds to what the Work shows, in order.
+    /// What the agent is saying now, so far: its words since its last tool call, which it has
+    /// not finished. `None` while it says nothing.
+    pub(super) fn saying(&self) -> Option<&str> {
+        Some(self.message.trim()).filter(|said| !said.is_empty())
+    }
+
+    /// One `session/update` from the agent: what it adds to what the session shows, in order.
     pub(super) fn shown(&mut self, update: &Value) -> Vec<Shown> {
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let step = self.step(update);
@@ -175,7 +181,7 @@ impl Turn {
     }
 }
 
-/// The opening of what an agent said, as the one sentence a Work shows: its first paragraph
+/// The opening of what an agent said, as the one sentence a session shows: its first paragraph
 /// without Markdown's marks, cut after two sentences.
 pub(crate) fn opening(message: &str) -> String {
     let parts = || message.split("\n\n").map(str::trim).filter(|part| !part.is_empty() && !part.starts_with("```"));
@@ -231,7 +237,7 @@ pub(super) fn commands(said: &Value) -> Vec<AgentCommand> {
 }
 
 /// What an agent lets its owner choose for it, from what it says of that (`configOptions`, in
-/// its answer to a session being opened, to one of them being set, and in a
+/// its answer to an agent session being opened, to one of them being set, and in a
 /// `config_option_update`): each thing to choose among a list, by the agent's own names. Its
 /// lists may be in groups, which are read as one list. Empty if it says nothing of the kind.
 pub(super) fn options(said: &Value) -> Vec<AgentOption> {
@@ -391,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_works_sentence_is_the_opening_of_the_message() {
+    fn a_sessions_sentence_is_the_opening_of_the_message() {
         assert_eq!(
             opening("**Fixed.** The timer in `cart.spec.ts` was the cause. I ran it 50 times.\n\n- one\n- two"),
             "Fixed. The timer in cart.spec.ts was the cause."
@@ -417,7 +423,7 @@ mod tests {
 
     /// What Claude Code's adapter sent in spike S2, shortened.
     #[test]
-    fn summing_up_a_long_session_is_one_step_in_plain_words() {
+    fn summing_up_a_long_agent_session_is_one_step_in_plain_words() {
         let mut turn = Turn::default();
         turn.shown(
             &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }),

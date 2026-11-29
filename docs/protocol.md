@@ -116,7 +116,7 @@ add another device.
 - **A device keeps its host** in `host.json` in its own folder: who the host
   is and where it was reached. Beside it, `host.name` is what the host last
   called itself, so a device that starts with its host away still says whose
-  Works it shows. A phone's own folder is the app's data folder, the one
+  sessions it shows. A phone's own folder is the app's data folder, the one
   place it may write (its home folder is not its own to make folders in: a
   simulator allows that and a real iPhone does not). A device says its own
   name when it pairs: a computer its machine's name, a phone what kind of
@@ -231,13 +231,13 @@ Each host also keeps, beside the other, who the other's screen is as its own dev
 so that an app shows the pair as one computer and removes both halves together. The app on
 each computer then holds one connection per host: its own on this machine, and one over the
 link to each other. Nothing passes between the two daemons, and no agent's session spans two
-machines: a Work belongs to the host it was started on, and either computer's screen can
+machines: a session belongs to the host it was started on, and either computer's screen can
 start one there, follow it, answer it and go on with it.
 
 Since then a host also dials the other itself, with that same key, for an errand
 ([across-hosts.md](across-hosts.md), "Errands"): one of its agents asked the other computer to
 do something, and the person said it may. To the host that is dialed it is the other's screen
-asking, and nothing new: `works.send`, `works.watch`, `results.files`, `works.stop`.
+asking, and nothing new: `sessions.send`, `sessions.watch`, `results.files`, `sessions.stop`.
 
 ### The local door (built 2026-11-29)
 
@@ -250,8 +250,10 @@ been compiled or run on Windows.
 
 ## Encoding and versions
 
-- The link's protocol name is `tern/1`. A change that an old peer cannot
-  survive raises the number.
+- The link's protocol name is `tern/2`. A change that an old peer cannot
+  survive raises the number. Version 2 (2026-11-29): what was a Work is a
+  session, in every method and field (`sessions.*`, `session`); a peer that
+  speaks only 1 is told to update.
 - The control stream carries frames: a 4-byte length, then one JSON object.
   JSON because a phone's app and a host's daemon update at different times,
   and a self-describing format lets each ignore fields it does not know.
@@ -279,35 +281,37 @@ object whose `frame` field names its kind. After `hello`:
 | --- | --- | --- |
 | `req` `{id, method, params}` | device → host | Ask for something |
 | `res` `{id, ok \| error}` | host → device | The answer to one `req`. `error` is a sentence a person can read |
-| `event` `{kind, seq, …}` | host → device | Something changed in `shell`: `snapshot` (every Work and every project), `work` (one Work as it is now), `gone` (a Work's id), `projects` (all the host's projects) |
-| `item` `{work, seq, item, …}` | host → device | The next item of a watched Work: `step` (something the agent did), `said` (what the person said to continue it), `note` (what the agent said on its way, before it went on working, in full), `message` (what the agent said when a turn ended, in full). A device skips an `item` kind it does not know |
+| `event` `{kind, seq, …}` | host → device | Something changed in `shell`: `snapshot` (every session and every project), `session` (one session as it is now), `gone` (a session's id), `projects` (all the host's projects) |
+| `item` `{session, seq, item, …}` | host → device | The next item of a watched session: `step` (something the agent did), `said` (what the person said to continue it), `note` (what the agent said on its way, before it went on working, in full), `message` (what the agent said when a turn ended, in full). A device skips an `item` kind it does not know |
+| `saying` `{session, text}` | host → device | What the agent of a watched session is saying now, so far, as it writes: all of it each time, at most ten times a second. Not kept, and no item: the `note` or `message` item with the whole of it follows and replaces it, and a session that stops running drops it. Built |
 | `settings` `{…}` | host → device | The host's settings as they now stand (as `host.settings` gives them, beside `frame`), when they changed by themselves: an agent it was installing or updating is done, or it heard of a newer version of one. Sent to every device. A device that does not know the frame skips it, and is not out of step for that |
 | `bye` `{reason}` | either | The connection is ending, and why, in words a person can act on |
 
 Methods, first set. The first six are built (M1, slices 1 and 2).
-`works.send` answers with the id of the Work it started or continued, and a
-device follows that Work without asking again. With `work` it continues that
-Work, which must have ended; its projects are the ones it started in.
+`sessions.send` answers with the id of the session it started or continued, and a
+device follows that session without asking again. With `session` it continues that
+session, which must have ended; its projects are the ones it started in.
 
 | Method | Does | Requirement |
 | --- | --- | --- |
 | `shell.subscribe` `{cursor}` | Subscribes to `shell` from a cursor, or from nothing | W1, W6, W7 |
-| `works.watch` `{work, cursor}` | Subscribes to one Work's items from a cursor, or from its start | W4, W7 |
-| `works.send` `{text, projects, work, about, files, mentions}` | Starts a Work in `projects` (ids), or continues `work`, with text. `about` is words the Work showed that the person selected: the agent is sent them as a quotation, and the `said` item keeps them. `files` are files that go with it, each by its whole path on the host: one sent ahead with `files.put`, or, from the host's own screen, any file or folder on that machine (a file is copied in beside the others, a folder is given where it is). `mentions` are other Works of this host the person points at: the agent is told of each in a few lines. `brought` are Works of other hosts they point at, each `{title, on, text}`: what the host that has it said of it (`works.describe`), and what its computer is called. `chosen` is what is chosen for this Work alone among its agent's own options, each `{id, value}`, from this turn on. All four are left out when empty. Said to a Work while a turn of it runs, all of it is held, in order, and sent as it came once the turn ends well: the Work's summary lists what is held (`held`, each `{id, text}`), and its files are taken when it is sent. A Work that is stopped, or whose host stops, keeps what is held until it is sent something or `works.release`. Built | L2, L3, L9, L5 |
-| `works.withdraw` `{work, held}` | Takes back what is held for a Work, by its id: it is not sent. Any device the host trusts. Built | L5 |
-| `works.release` `{work}` | Sends the first thing held for a Work whose turn has ended (one that was stopped): refused if nothing is held or a turn still runs. Any device the host trusts. Built | L5 |
-| `works.option` `{work, option, value}` | Chooses one of its agent's own options for one Work alone, from its next turn on: a value the agent offers, or empty to go back to what the host's owner chose for every Work (`host.set`). The Work's summary carries what was chosen (`chosen`), so every device shows it. Any device the host trusts. Built | N5 |
-| `results.attached` `{work}` | The files that were attached to what was said in a Work: answers `{attached: [{name, bytes, at, place}], from, by}`, as `results.files` does. One with a `place` is a folder that was attached where it is on the host: it is listed, and has no address. A file's address is `from`, then `at` (the folder the host keeps it in), a slash, and its name. A picture is answered as one (`image/png` and the like, to be shown where it is listed); anything else as a file to save. Refused if nothing was attached. The Work's summary says how many there are (`attached`). Any device the host trusts, whichever device attached them. Built | V5 |
-| `works.describe` `{work}` | What this host would tell an agent of one of its Works: answers `{title, told}`, the request it began with and a few lines about it, for a device to carry to another host in `brought`. Any device the host trusts. Built | L9 |
-| `files.put` `{id, name, at, data}` | A part of a file a device sends ahead of what it says. The first part has no `id` and names the file, by its own name alone; the answer `{id, path, bytes}` gives the `id` for the parts that follow and the path for `works.send`. `at` is how much of the file the host should have, so a part sent twice is refused, and `data` the next bytes as base64, 256 KB a part from Tern's own app. Kept under `attached/` in the host's folder, 2 GB a file at most. Any device the host trusts. Built | L9 |
-| `works.stop` `{work}` | Stops a running Work. Its agent's session stays, for the next thing said | W5 |
-| `works.settle` `{work}` | A person has looked at an ended Work and left it: it is settled on every device until it goes on | W10 |
+| `sessions.watch` `{session, cursor}` | Subscribes to one session's items from a cursor, or from its start | W4, W7 |
+| `sessions.send` `{text, projects, session, about, files, mentions}` | Starts a session in `projects` (ids), or continues `session`, with text. `about` is words the session showed that the person selected: the agent is sent them as a quotation, and the `said` item keeps them. `files` are files that go with it, each by its whole path on the host: one sent ahead with `files.put`, or, from the host's own screen, any file or folder on that machine (a file is copied in beside the others, a folder is given where it is). `mentions` are other sessions of this host the person points at: the agent is told of each in a few lines. `brought` are sessions of other hosts they point at, each `{title, on, text}`: what the host that has it said of it (`sessions.describe`), and what its computer is called. `chosen` is what is chosen for this session alone among its agent's own options, each `{id, value}`, from this turn on. All four are left out when empty. Said to a session while a turn of it runs, all of it is held, in order, and sent as it came once the turn ends well: the session's summary lists what is held (`held`, each `{id, text}`), and its files are taken when it is sent. A session that is stopped, or whose host stops, keeps what is held until it is sent something or `sessions.release`. Built | L2, L3, L9, L5 |
+| `sessions.withdraw` `{session, held}` | Takes back what is held for a session, by its id: it is not sent. Any device the host trusts. Built | L5 |
+| `sessions.release` `{session}` | Sends the first thing held for a session whose turn has ended (one that was stopped): refused if nothing is held or a turn still runs. Any device the host trusts. Built | L5 |
+| `sessions.option` `{session, option, value}` | Chooses one of its agent's own options for one session alone, from its next turn on: a value the agent offers, or empty to go back to what the host's owner chose for every session (`host.set`). The session's summary carries what was chosen (`chosen`), so every device shows it. Any device the host trusts. Built | N5 |
+| `results.attached` `{session}` | The files that were attached to what was said in a session: answers `{attached: [{name, bytes, at, place}], from, by}`, as `results.files` does. One with a `place` is a folder that was attached where it is on the host: it is listed, and has no address. A file's address is `from`, then `at` (the folder the host keeps it in), a slash, and its name. A picture is answered as one (`image/png` and the like, to be shown where it is listed); anything else as a file to save. Refused if nothing was attached. The session's summary says how many there are (`attached`). Any device the host trusts, whichever device attached them. Built | V5 |
+| `sessions.describe` `{session}` | What this host would tell an agent of one of its sessions: answers `{title, told}`, the request it began with and a few lines about it, for a device to carry to another host in `brought`. Any device the host trusts. Built | L9 |
+| `files.put` `{id, name, at, data}` | A part of a file a device sends ahead of what it says. The first part has no `id` and names the file, by its own name alone; the answer `{id, path, bytes}` gives the `id` for the parts that follow and the path for `sessions.send`. `at` is how much of the file the host should have, so a part sent twice is refused, and `data` the next bytes as base64, 256 KB a part from Tern's own app. Kept under `attached/` in the host's folder, 2 GB a file at most. Any device the host trusts. Built | L9 |
+| `sessions.stop` `{session}` | Stops a running session. Its agent's session stays, for the next thing said | W5 |
+| `sessions.settle` `{session}` | A person has looked at an ended session and left it, or settled it from its row's menu: it is settled on every device until it goes on | W10 |
+| `sessions.archive` `{session, archived}` | Puts an ended session away (`archived` true), out of the list's groups on every device into a folded "Archived" one, or brings it back. Refused for a session that is going. The host keeps all of it, and a session that goes on is back in the list. The summary says `archived`. Any device the host trusts. Built | W9 |
 | `projects.add` `{path}` | Adds a folder that exists on the host as a project | P1 |
 | `projects.remove` `{project}` | Forgets a project; the folder is left alone | P9 |
-| `requests.answer` `{work, request, choice}` | Answers what a Work's agent asked to be allowed, with one of its own choices. The first answer is the answer. Built (slice 3); questions in words are not | R3 |
+| `requests.answer` `{session, request, choice}` | Answers what a session's agent asked to be allowed, with one of its own choices. The first answer is the answer. Built (slice 3); questions in words are not | R3 |
 | `projects.suggest` | Folders the host could add (the list itself comes on `shell`) | P2 |
-| `results.open` `{work}` | Asked when a result is opened, and again by a device each time it finds its host again while one is open, since a host that restarted serves it at a new address. Where the host's router serves the Work's Changes: answers `{url, of}`, the first address for a web view on the host itself (a key that is exchanged for a cookie). Refused if the Work changed no files. A device elsewhere reaches its address through a tunnel (slice 5), and is given a page of its own, on a port of its own, that offers nothing the host would open on its own screen. Built (slice 4) | V1, V2 |
-| `results.openIn` `{work, opener}` | Opens what the Work's latest turn changed somewhere else on the host's own screen, and remembers the choice for the host. `opener` is one of those the answer to `results.open` listed (`openers`: `{id, name}`, the browser first, then the editors found on the host; `opener`: the one chosen last). An editor the host starts itself; `browser` the host only remembers, and the device opens the address it has. The host's own screen only: a device elsewhere is listed no openers and is refused. Built | V7 |
+| `results.open` `{session}` | Asked when a result is opened, and again by a device each time it finds its host again while one is open, since a host that restarted serves it at a new address. Where the host's router serves the session's Changes: answers `{url, of}`, the first address for a web view on the host itself (a key that is exchanged for a cookie). Refused if the session changed no files. A device elsewhere reaches its address through a tunnel (slice 5), and is given a page of its own, on a port of its own, that offers nothing the host would open on its own screen. Built (slice 4) | V1, V2 |
+| `results.openIn` `{session, opener}` | Opens what the session's latest turn changed somewhere else on the host's own screen, and remembers the choice for the host. `opener` is one of those the answer to `results.open` listed (`openers`: `{id, name}`, the browser first, then the editors found on the host; `opener`: the one chosen last). An editor the host starts itself; `browser` the host only remembers, and the device opens the address it has. The host's own screen only: a device elsewhere is listed no openers and is refused. Built | V7 |
 | `results.keep`, `.letGo`, `.undo` | Acts on a result | A3, V3 |
 | `terminal.open` | Names a terminal; the device then opens a terminal stream | T1 |
 | `tunnel.open` | Names a result; the device then opens tunnel streams to it | D4 |
@@ -321,17 +325,17 @@ Work, which must have ended; its projects are the ones it started in.
 | `devices.remove` `{device}` | Stops trusting a device and ends its connections. The host's own screen only. Built | D3 |
 | `devices.name` `{device, name}` | Gives a device the name its owner knows it by, in place of the one it said when it paired; an empty name gives the device's own back. Kept by the host until the device is removed, 40 characters at most. The host's own screen only. Built | D3 |
 | `host.relays` `{relays}` | Chooses the relays the host is reached through: `public`, `off`, or a relay's address. Kept, and used from the host's next start. The host's own screen only. Built | D2, D6 |
-| `host.settings` | What the host says of itself and what its owner chose for it: answers `{settings}` with its `name`, the `agents` it knows (`{id, name, found, version, latest, installable, installing, trouble}`: whether one is installed, the person's own or the host's copy; the version of the host's copy; a newer one it can install, or with no copy the one it would; whether it can install one; whether it is now; and why the last install failed), whether it is `updating` them, which is chosen (`agent`: `auto`, an agent's id, or `custom`), the `command` written for `custom`, what that comes to now (`taking`, a name, or none when a stand-in would take the turn), its `relays`, `build`, `system` and `home`, `options`: what the agent that takes the turns lets its owner choose, as the host last heard from it (`{id, name, about, choices: [{value, name, about}], current, chosen}`; none until a Work of that agent's has started), and `commands`: that agent's own commands, typed after a `/` at the start of what is said (`{name, about, hint}`, from ACP's `available_commands_update`; none until a Work of its has started). Any device may ask, and a device asks each time it finds its host again. Built | N5 |
-| `host.set` `{key, value}` | Changes one of them: `name` (empty gives the machine's own back; said to devices as they next connect), `agent`, `command` (used by Works that start or go on after it), `relays` (as `host.relays`), or `option:<id>` for one of the agent's own options (a value it offers, or empty to leave it as the agent has it; set at the start of each turn). Answers with the settings as they now stand. The host's own screen only. Built | N5 |
+| `host.settings` | What the host says of itself and what its owner chose for it: answers `{settings}` with its `name`, the `agents` it knows (`{id, name, found, version, latest, installable, installing, trouble}`: whether one is installed, the person's own or the host's copy; the version of the host's copy; a newer one it can install, or with no copy the one it would; whether it can install one; whether it is now; and why the last install failed), whether it is `updating` them, which is chosen (`agent`: `auto`, an agent's id, or `custom`), the `command` written for `custom`, what that comes to now (`taking`, a name, or none when a stand-in would take the turn), its `relays`, `build`, `system` and `home`, `options`: what the agent that takes the turns lets its owner choose, as the host last heard from it (`{id, name, about, choices: [{value, name, about}], current, chosen}`; none until a session of that agent's has started), and `commands`: that agent's own commands, typed after a `/` at the start of what is said (`{name, about, hint}`, from ACP's `available_commands_update`; none until a session of its has started). Any device may ask, and a device asks each time it finds its host again. Built | N5 |
+| `host.set` `{key, value}` | Changes one of them: `name` (empty gives the machine's own back; said to devices as they next connect), `agent`, `command` (used by sessions that start or go on after it), `relays` (as `host.relays`), or `option:<id>` for one of the agent's own options (a value it offers, or empty to leave it as the agent has it; set at the start of each turn). Answers with the settings as they now stand. The host's own screen only. Built | N5 |
 | `agents.install` `{agent}` | Installs the host's own copy of one of the agents it knows, by its id, or brings the copy up to the newest version: from the ACP Registry, into a folder of the host's ([agent-adapter.md](agent-adapter.md), "Finding agents"). Answers at once with the settings, that agent `installing`, and sends `settings` once it is done. Refused for an agent the person has installed themselves. The host's own screen only. Built | H3 |
 | `agents.update` | Finds out now which of the host's copies have newer versions, and updates those; answers at once with the settings, `updating`, and sends `settings` once it is done. The host also does this by itself, a minute after it starts and every six hours. The host's own screen only. Built | H3 |
 | `host.reach` | Who the host is on the link and where it can be reached now: `{host, reach, name}`, what a long code says without the secret. The host's own screen only. Built | X1 |
 | `hosts.join` `{host, reach, name}` | Asked by a device that is the screen of a host of its own: this host keeps that one among the computers its own screen sees (a folder under its own, as a device keeps a host), and answers `{screen, name}`, who its own screen will be when it dials there. Refused from a host's own screen, and for the host itself. Built | X1 |
 | `devices.trust` `{device, name}` | Trusts a device by its key, with no code: the other half of `hosts.join`, asked by the screen of the host that was joined to. The host's own screen only. Built | X1 |
-| `results.files` `{work}` | The files a Work handed over: answers `{handed: [{name, bytes}], from, by}`. `from` is what each file's address begins with on the host's router (`http://127.0.0.1:<port>/get/<key>/`, the file's name after it); a device elsewhere reaches that port through a tunnel, as it does a result's page. Refused if the Work handed over nothing. Built | V5 |
+| `results.files` `{session}` | The files a session handed over: answers `{handed: [{name, bytes}], from, by}`. `from` is what each file's address begins with on the host's router (`http://127.0.0.1:<port>/get/<key>/`, the file's name after it); a device elsewhere reaches that port through a tunnel, as it does a result's page. Refused if the session handed over nothing. Built | V5 |
 | `hosts.list` | The other computers this host is paired with, which its agents can ask to do work: answers `{computers: [{id, name, unasked}]}`. `unasked` is whether its agents ask that one with no word to the person first. Any device may ask. Built | X4 |
 | `hosts.unasked` `{host, unasked}` | Keeps whether they may, and answers as `hosts.list`. The person's "always" in answer to an errand's request sets it; Settings takes it back. The host's own screen only. Built | X6 |
-| `errands.ask` `{work, computer, text, wait}` | The agent of `work`, in a turn of it, asks `computer` (a name from `hosts.list`, however capitalised, or an id) to do `text`. Answers `{errand: {id, computer, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said, in full; `files` where what it handed over now is on this host. Asked at the host's own door by Tern's tools for an agent; refused over the link. Built | X4, X5 |
+| `errands.ask` `{session, computer, text, wait}` | The agent of `session`, in a turn of it, asks `computer` (a name from `hosts.list`, however capitalised, or an id) to do `text`. Answers `{errand: {id, computer, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said, in full; `files` where what it handed over now is on this host. Asked at the host's own door by Tern's tools for an agent; refused over the link. Built | X4, X5 |
 | `errands.wait` `{errand, wait}` | The same answer for an errand already asked. Built | X4 |
 
 ### Subscriptions and resume
@@ -340,8 +344,8 @@ There are two subscriptions.
 
 | Subscription | Carries | Cursor |
 | --- | --- | --- |
-| `shell` | The Works list (one summary per Work), open requests, results, who is present, which surfaces exist. A Work's summary carries `changes` once a turn has changed files: `{turn, files, projects}` for the latest turn that did. It carries `handed` once the Work has handed files over: `{files, bytes, name}`, how many, how much, and the first by name | `shell_seq`, one counter for the host |
-| `work:<id>` | The items of one Work | `seq`, one counter per Work |
+| `shell` | The sessions list (one summary per session), open requests, results, who is present, which surfaces exist. A session's summary carries `changes` once a turn has changed files: `{turn, files, projects}` for the latest turn that did. It carries `handed` once the session has handed files over: `{files, bytes, name}`, how many, how much, and the first by name | `shell_seq`, one counter for the host |
+| `session:<id>` | The items of one session | `seq`, one counter per session |
 
 A device subscribes with the last cursor it saw, or none.
 
@@ -356,7 +360,7 @@ and takes the snapshot.
 
 A device keeps one connection and makes it again by itself, once a second,
 when it ends. After each reconnect it subscribes to `shell` from its cursor
-and watches again every Work it was watching, each from its last item
+and watches again every session it was watching, each from its last item
 (`tern-client`).
 
 Presence: the host counts a device as present while its control stream is
@@ -379,15 +383,15 @@ of its own, with no screen, so it always knows the current screen (T3).
   buffer fills, the daemon drops that buffer and sends a fresh snapshot when
   the device can take it. A sleeping phone costs the program nothing.
 
-A Work has two terminals a device can open. Its own, where the agent's
+A session has two terminals a device can open. Its own, where the agent's
 commands run one after another, each in a PTY the daemon owns: the stream
 carries the command that is running, and finished commands are items in the
-Work's log. And the person's shell, one PTY that lasts. A device may type
+session's log. And the person's shell, one PTY that lasts. A device may type
 into either: into the running command, or at its own prompt (T2, T5).
 
 Which device typed last is a field on the terminal. The host tells every
 device through `shell`. Any paired device may type, and nothing is locked.
-When a project uses the agent's own shell (T10), the Work's terminal is
+When a project uses the agent's own shell (T10), the session's terminal is
 items only and takes no typing ([agent-adapter.md](agent-adapter.md)).
 
 The daemon's emulator is libghostty-vt. Devices draw with NSH's `Terminal`
@@ -458,10 +462,10 @@ short line and no content that matters (R4, N2). Opening the app reconnects
 and resumes; the request arrives through `shell` like anything else.
 
 Built 2026-11-29, as T3 Code does: an app that is running and not in front
-tells the person itself, from what `shell` already says. A Work that comes
+tells the person itself, from what `shell` already says. A session that comes
 to need them ("Needs you") or whose turn ends well ("Done") is a system
-notification on that device, with the Work's request and its sentence;
-pressing it opens the Work. The app's icon counts the Works that need them
+notification on that device, with the session's request and its sentence;
+pressing it opens the session. The app's icon counts the sessions that need them
 and those that ended while it was not in front, until it is again. Nothing
 of it leaves the device, and the system asks the person once whether Tern
 may notify.

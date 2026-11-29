@@ -1,5 +1,5 @@
 //! One connection to a host, kept. It reconnects by itself and picks up where it left off: the
-//! Works list from its cursor, each watched Work from its last item.
+//! Sessions list from its cursor, each watched session from its last item.
 
 use std::{
     collections::HashMap,
@@ -13,12 +13,12 @@ use std::{
 };
 
 use tern_link::{Code, DialError, Given, Invitation};
-use tern_proto::{Answer, Call, Frame, Hello, Item, Reader, Seq, WorkId, agree, encode};
+use tern_proto::{Answer, Call, Frame, Hello, Item, Reader, Seq, SessionId, agree, encode};
 
 use crate::{
     link::{By, Link, Step, Update},
     pair,
-    works::{Heard, Works},
+    sessions::{Heard, Sessions},
 };
 
 /// How long to wait before trying a host again.
@@ -53,8 +53,8 @@ struct Shared {
     /// A pairing code a person gave, for the next try at a host over the link.
     code: Mutex<Option<String>>,
     next_id: AtomicU64,
-    /// The Works this device watches. They are asked for again after a reconnect.
-    watched: Mutex<Vec<WorkId>>,
+    /// The sessions this device watches. They are asked for again after a reconnect.
+    watched: Mutex<Vec<SessionId>>,
     /// The requests still unanswered whose answer a person is waiting to see.
     asked: Mutex<Vec<u64>>,
     closed: AtomicBool,
@@ -87,20 +87,20 @@ impl Shared {
         }
     }
 
-    /// Sends something a person did. Its answer is heard: the Work it started, or why not.
+    /// Sends something a person did. Its answer is heard: the session it started, or why not.
     fn act(&self, call: Call) -> bool {
         // Held across the write, so the answer cannot arrive before its id is noted.
         let mut asked = self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.ask_with_id(call).map(|id| asked.push(id)).is_some()
     }
 
-    /// Follows a Work's timeline, and again after every reconnect.
-    fn watch(&self, work: &WorkId) {
+    /// Follows a session's timeline, and again after every reconnect.
+    fn watch(&self, session: &SessionId) {
         let mut watched = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !watched.contains(work) {
-            watched.push(work.clone());
+        if !watched.contains(session) {
+            watched.push(session.clone());
             drop(watched);
-            self.ask(Call::Watch { work: work.clone(), cursor: None });
+            self.ask(Call::Watch { session: session.clone(), cursor: None });
         }
     }
 }
@@ -131,7 +131,7 @@ impl Client {
             host: host.clone(),
             shared: shared.clone(),
             hear: Box::new(hear),
-            works: Works::default(),
+            sessions: Sessions::default(),
             timelines: HashMap::new(),
         };
         std::thread::spawn(move || keeper.keep());
@@ -146,19 +146,19 @@ impl Client {
     }
 
     /// Asks the host for something, in the protocol's own words (`tern_proto::Call`): what a
-    /// person did (said something, answered a request, stopped a Work, added a folder, opened a
-    /// result), or a Work to follow (`Call::Watch`, which is kept up across reconnects). How it
-    /// went is heard as an `Update`: the Work it started and now follows, the address it asked
+    /// person did (said something, answered a request, stopped a session, added a folder, opened a
+    /// result), or a session to follow (`Call::Watch`, which is kept up across reconnects). How it
+    /// went is heard as an `Update`: the session it started and now follows, the address it asked
     /// for, or why not. False if the host is not connected: nothing here is worth doing late.
     pub fn ask(&self, call: Call) -> bool {
         match call {
-            // The Works list is the connection's own to ask for.
+            // The sessions list is the connection's own to ask for.
             Call::Subscribe { .. } => false,
-            Call::Watch { work, .. } => {
-                self.shared.watch(&work);
+            Call::Watch { session, .. } => {
+                self.shared.watch(&session);
                 true
             }
-            // Nothing is heard back about a Work looked at and left.
+            // Nothing is heard back about a session looked at and left.
             Call::Settle { .. } => self.shared.ask(call),
             call => self.shared.act(call),
         }
@@ -197,7 +197,7 @@ impl Drop for Client {
     }
 }
 
-/// A watched Work's steps, and the last item heard of it.
+/// A watched session's steps, and the last item heard of it.
 #[derive(Default)]
 struct Timeline {
     cursor: Option<Seq>,
@@ -208,8 +208,8 @@ struct Keeper {
     host: Host,
     shared: Arc<Shared>,
     hear: Box<dyn FnMut(Update) + Send>,
-    works: Works,
-    timelines: HashMap<WorkId, Timeline>,
+    sessions: Sessions,
+    timelines: HashMap<SessionId, Timeline>,
 }
 
 impl Keeper {
@@ -226,7 +226,7 @@ impl Keeper {
     }
 
     /// The host said what it is called. A device whose host is elsewhere keeps the name: it
-    /// may next start with the host away, and still say whose Works these are.
+    /// may next start with the host away, and still say whose sessions these are.
     fn named(&mut self, name: Option<String>) {
         let Some(name) = name.filter(|name| !name.trim().is_empty()) else { return };
         if let Some(home) = self.kept() {
@@ -242,7 +242,7 @@ impl Keeper {
         (self.hear)(Update::Link(Link::Connecting));
         let mut last = None;
         while !self.closed() {
-            let link = self.session().unwrap_or_else(Link::Lost);
+            let link = self.connection().unwrap_or_else(Link::Lost);
             *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             if self.closed() {
                 return;
@@ -279,7 +279,7 @@ impl Keeper {
                     Err(DialError::Unpaired) => {
                         // What its last host said is nothing of the next one's: the host it
                         // pairs with next is asked from the start.
-                        self.works = Works::default();
+                        self.sessions = Sessions::default();
                         self.timelines.clear();
                         Err(Link::Unpaired)
                     }
@@ -292,7 +292,7 @@ impl Keeper {
     }
 
     /// One connection, from hello until it ends. Returns where that leaves the link.
-    fn session(&mut self) -> Result<Link, String> {
+    fn connection(&mut self) -> Result<Link, String> {
         let gone = |_| "The connection to the host was lost.".to_owned();
         let (mut stream, mut out) = match self.reach() {
             Ok(reached) => reached,
@@ -311,23 +311,23 @@ impl Keeper {
         self.shared.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
         *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(out);
         (self.hear)(Update::Link(Link::Connected));
-        self.shared.ask(Call::Subscribe { cursor: self.works.cursor() });
+        self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
         // Which devices the host has is not part of the list: it is asked for.
         self.shared.act(Call::Devices {});
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        for work in watched {
-            let cursor = self.timelines.get(&work).and_then(|timeline| timeline.cursor);
-            self.shared.ask(Call::Watch { work, cursor });
+        for session in watched {
+            let cursor = self.timelines.get(&session).and_then(|timeline| timeline.cursor);
+            self.shared.ask(Call::Watch { session, cursor });
         }
         loop {
             match next(&mut stream, &mut reader)? {
-                Frame::Event(event) => match self.works.hear(event) {
-                    Heard::Works => (self.hear)(Update::Works(self.works.list().to_vec())),
-                    Heard::Projects => (self.hear)(Update::Projects(self.works.projects().to_vec())),
+                Frame::Event(event) => match self.sessions.hear(event) {
+                    Heard::Sessions => (self.hear)(Update::Sessions(self.sessions.list().to_vec())),
+                    Heard::Projects => (self.hear)(Update::Projects(self.sessions.projects().to_vec())),
                     Heard::Devices(devices) => (self.hear)(Update::Devices(devices)),
                     Heard::Everything => {
-                        (self.hear)(Update::Projects(self.works.projects().to_vec()));
-                        (self.hear)(Update::Works(self.works.list().to_vec()));
+                        (self.hear)(Update::Projects(self.sessions.projects().to_vec()));
+                        (self.hear)(Update::Sessions(self.sessions.list().to_vec()));
                     }
                     Heard::Stale => {}
                     // Something was missed: ask for everything.
@@ -335,8 +335,8 @@ impl Keeper {
                         self.shared.ask(Call::Subscribe { cursor: None });
                     }
                 },
-                Frame::Item { work, seq, item } => {
-                    let timeline = self.timelines.entry(work.clone()).or_default();
+                Frame::Item { session, seq, item } => {
+                    let timeline = self.timelines.entry(session.clone()).or_default();
                     if timeline.cursor.is_none_or(|heard| seq > heard) {
                         timeline.cursor = Some(seq);
                         match item {
@@ -344,14 +344,15 @@ impl Keeper {
                             Item::Said { text, about } => timeline.steps.push(Step { text, by: By::Person, about }),
                             Item::Note { text } => timeline.steps.push(Step { text, by: By::AgentSaid, about: None }),
                             Item::Message { text } => {
-                                (self.hear)(Update::Message { work, text });
+                                (self.hear)(Update::Message { session, text });
                                 continue;
                             }
                             Item::Unknown => continue,
                         }
-                        (self.hear)(Update::Steps { work, steps: timeline.steps.clone() });
+                        (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
                     }
                 }
+                Frame::Saying { session, text } => (self.hear)(Update::Saying { session, text }),
                 Frame::Res { id, answer } => self.answered(id, answer),
                 // What changed in the host's settings without this device asking.
                 Frame::Settings(settings) => (self.hear)(Update::Settings(settings)),
@@ -369,18 +370,23 @@ impl Keeper {
         drop(asked);
         match answer {
             Answer::Ok(value) => {
-                // A send answers with the Work it started.
-                if let Some(work) = value.get("work").and_then(|work| work.as_str()) {
-                    let work = WorkId(work.to_owned());
-                    self.shared.watch(&work);
-                    (self.hear)(Update::Started(work));
+                // A send answers with the session it started.
+                if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
+                    let session = SessionId(session.to_owned());
+                    self.shared.watch(&session);
+                    (self.hear)(Update::Started(session));
                 }
-                // Asking for a Work's Changes answers with where they are served.
+                // Asking for a session's Changes answers with where they are served.
                 if let (Some(of), Some(url)) = (value["of"].as_str(), value["url"].as_str()) {
                     self.shared.reach_result(url);
                     let openers = serde_json::from_value(value["openers"].clone()).unwrap_or_default();
                     let opener = value["opener"].as_str().map(str::to_owned);
-                    (self.hear)(Update::Opened { work: WorkId(of.to_owned()), url: url.to_owned(), openers, opener });
+                    (self.hear)(Update::Opened {
+                        session: SessionId(of.to_owned()),
+                        url: url.to_owned(),
+                        openers,
+                        opener,
+                    });
                 }
                 // Asking about devices answers with them, and with a pairing if one was offered.
                 if let Ok(devices) = serde_json::from_value(value["devices"].clone()) {
@@ -407,23 +413,23 @@ impl Keeper {
                 if let Ok(screen) = serde_json::from_value(value["screen"].clone()) {
                     (self.hear)(Update::Joined { screen, name: value["name"].as_str().map(str::to_owned) });
                 }
-                // Asking for what was attached in a Work answers the same way.
+                // Asking for what was attached in a session answers the same way.
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["attached"].clone()))
                 {
                     self.shared.reach_result(from);
-                    (self.hear)(Update::Attached { work: WorkId(by.to_owned()), from: from.to_owned(), files });
+                    (self.hear)(Update::Attached { session: SessionId(by.to_owned()), from: from.to_owned(), files });
                 }
                 // Asked which other computers it can ask, a host lists them.
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     (self.hear)(Update::Computers(computers));
                 }
-                // Asking for a Work's files answers with them, and where they are served.
+                // Asking for a session's files answers with them, and where they are served.
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
                 {
                     self.shared.reach_result(from);
-                    (self.hear)(Update::Files { work: WorkId(by.to_owned()), from: from.to_owned(), files });
+                    (self.hear)(Update::Files { session: SessionId(by.to_owned()), from: from.to_owned(), files });
                 }
             }
             Answer::Error(why) => (self.hear)(Update::Refused(why)),

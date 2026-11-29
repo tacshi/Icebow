@@ -144,7 +144,7 @@ impl Offered {
             Installed { version: self.version.clone(), command: std::iter::once(program).chain(args).collect() };
         let before = Installed::kept(folder).map(|before| before.version);
         keep_receipt(folder, &installed).await?;
-        // The version before stays, for a Work whose agent still runs from it.
+        // The version before stays, for a session whose agent still runs from it.
         forget_all_but(folder, &[Some(self.version.as_str()), before.as_deref()]).await;
         Ok(installed)
     }

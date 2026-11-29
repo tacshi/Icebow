@@ -14,9 +14,9 @@ const MONO: FontAsset = asset!("fonts/jetbrains-mono/JetBrainsMono.ttf");
 /// A step of the type scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
-    /// The open Work's title where it has a pane to itself: 20pt semibold.
+    /// The open session's title where it has a pane to itself: 20pt semibold.
     Head,
-    /// A Work's title in a phone's list, where a thumb picks the row: 16pt semibold.
+    /// A session's title in a phone's list, where a thumb picks the row: 16pt semibold.
     Title,
     /// Reading text: 14pt.
     Body,
@@ -67,7 +67,7 @@ pub fn code_tile(content: impl IntoReactive<SharedString>) -> View {
         .child(mono(content, Type::Meta).selectable(true))
 }
 
-/// Words taken from somewhere else: something a Work showed, that a question is about. Two
+/// Words taken from somewhere else: something a session showed, that a question is about. Two
 /// lines at most, with a bar at their edge.
 pub fn quoted(content: impl IntoReactive<SharedString>) -> View {
     view()

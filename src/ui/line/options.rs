@@ -1,6 +1,6 @@
-//! What an agent lets its owner choose, for one Work: a button on the Line and, behind it,
+//! What an agent lets its owner choose, for one session: a button on the Line and, behind it,
 //! each of the agent's own options with what it is at, and the list to choose from
-//! (DESIGN.md, "The `ui` layer"). What is chosen in Settings stands unless a Work says otherwise.
+//! (DESIGN.md, "The `ui` layer"). What is chosen in Settings stands unless a session says otherwise.
 
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
@@ -14,15 +14,15 @@ use crate::ui::{
     tokens::{self, Corner, Ink},
 };
 
-/// One of an agent's own options, as a Work may choose it.
+/// One of an agent's own options, as a session may choose it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choosable {
     /// What the agent knows it by, and what it calls it.
     pub key: SharedString,
     pub name: SharedString,
-    /// What it is at for this Work, in a few words.
+    /// What it is at for this session, in a few words.
     pub says: SharedString,
-    /// Whether this Work has a choice of its own for it.
+    /// Whether this session has a choice of its own for it.
     pub own: bool,
     /// What it can be set to. The first leaves it as it is in Settings.
     pub choices: Vec<Pick>,
@@ -51,9 +51,9 @@ fn heading(says: impl IntoReactive<SharedString>) -> Text {
 }
 
 /// The button, as tall as the Line's other controls, and the list behind it. `title` says
-/// which Work this is for. The list names each option with what it is at; pressing one shows
+/// which session this is for. The list names each option with what it is at; pressing one shows
 /// what it can be set to, and choosing there goes back to the list. The button stands out
-/// while the Work has a choice of its own. It takes no room while the agent offers nothing.
+/// while the session has a choice of its own. It takes no room while the agent offers nothing.
 /// `on_open` hears that the list was opened, for whoever keeps it fresh.
 pub fn options_menu(
     title: impl Fn() -> SharedString + Copy + 'static,
@@ -78,7 +78,7 @@ pub fn options_menu(
             .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
-                let says = if any_own() { ", some chosen for this Work" } else { "" };
+                let says = if any_own() { ", some chosen for this session" } else { "" };
                 Some(SharedString::from(format!("The agent\u{2019}s settings{says}")))
             })
             .style_with(move |s| {

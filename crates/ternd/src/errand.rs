@@ -1,7 +1,7 @@
-//! Errands: what a Work's agent asks another computer to do (`docs/across-hosts.md`,
-//! "Errands"). The person is asked first, on the Work that asks. Then this host reaches the
+//! Errands: what a session's agent asks another computer to do (`docs/across-hosts.md`,
+//! "Errands"). The person is asked first, on the session that asks. Then this host reaches the
 //! other computer as its own screen does, says the request there as a person would, follows
-//! the Work that starts, and brings back what its agent said and the files it handed over.
+//! the session that starts, and brings back what its agent said and the files it handed over.
 
 use std::{
     collections::HashMap,
@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use tern_client::{Client, Link, Update};
 use tern_proto::{
-    Call, Choice, ChoiceKind, Computer, Errand, ErrandState, Event, Request, WorkId, WorkState, WorkSummary,
+    Call, Choice, ChoiceKind, Computer, Errand, ErrandState, Event, Request, SessionId, SessionState, SessionSummary,
 };
 use tokio::sync::{
     broadcast::{self, error::RecvError},
@@ -27,8 +27,8 @@ use crate::host::{Change, Host};
 /// How long another computer is given to be reached and to take the request, and to say
 /// which files it handed over.
 const REACH: Duration = Duration::from_secs(20);
-/// How long its agent's last words are waited for once its Work is seen to be done. They are
-/// sent before that is, and sent again to a device that began to follow the Work late.
+/// How long its agent's last words are waited for once its session is seen to be done. They are
+/// sent before that is, and sent again to a device that began to follow the session late.
 const LAST_WORDS: Duration = Duration::from_secs(3);
 /// How long one asking waits for an errand when it does not say, and the longest it may.
 const USUAL: u64 = 50;
@@ -41,9 +41,9 @@ const ASK: &str = "ask";
 const ALWAYS: &str = "always";
 const NO: &str = "no";
 
-/// One errand: the Work that asked, and how it stands, for whoever waits to hear.
+/// One errand: the session that asked, and how it stands, for whoever waits to hear.
 struct Entry {
-    work: WorkId,
+    session: SessionId,
     now: watch::Sender<Errand>,
 }
 
@@ -105,14 +105,14 @@ fn request(errand: &str, to: &Computer, text: &str) -> Request {
 }
 
 /// Whether the person lets `to` be asked: at once if they said it may be asked unasked, or
-/// else by their answer to being asked now, on the Work that asks. `Err` is why not.
+/// else by their answer to being asked now, on the session that asks. `Err` is why not.
 async fn allowed(host: &Host, entry: &Entry, to: &Computer, text: &str) -> Result<(), String> {
     if host.unasked(&to.id) {
         return Ok(());
     }
     let id = entry.now.borrow().id.clone();
     let answered = host
-        .raise(&entry.work, request(&id, to, text))
+        .raise(&entry.session, request(&id, to, text))
         .map_err(|why| format!("The person could not be asked, so {} was not: {why}", to.name))?;
     match answered.await.as_deref() {
         Ok(ASK) => Ok(()),
@@ -122,28 +122,28 @@ async fn allowed(host: &Host, entry: &Entry, to: &Computer, text: &str) -> Resul
             Ok(())
         }
         Ok(_) => Err(format!("The person said no: {} was not asked.", to.name)),
-        Err(_) => Err(format!("The Work ended before the person answered: {} was not asked.", to.name)),
+        Err(_) => Err(format!("The session ended before the person answered: {} was not asked.", to.name)),
     }
 }
 
-/// Whether `change` is the Work that asked being stopped.
-fn stopped(change: &Change, work: &WorkId) -> bool {
-    matches!(change, Change::Shell(Event::Work { work: now, .. }) if now.id == *work && now.state == WorkState::Stopped)
+/// Whether `change` is the session that asked being stopped.
+fn stopped(change: &Change, session: &SessionId) -> bool {
+    matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped)
 }
 
-/// Stops `work` on the other computer, and waits until that computer says it has ended: the
+/// Stops `session` on the other computer, and waits until that computer says it has ended: the
 /// connection is let go after this, and a request still on its way would go with it.
-async fn halted(work: &WorkId, there: &Client, updates: &mut mpsc::UnboundedReceiver<Update>) {
-    if !there.ask(Call::Stop { work: work.clone() }) {
+async fn halted(session: &SessionId, there: &Client, updates: &mut mpsc::UnboundedReceiver<Update>) {
+    if !there.ask(Call::Stop { session: session.clone() }) {
         return;
     }
-    let ended = |works: &[WorkSummary]| {
-        works.iter().any(|now| now.id == *work && matches!(now.state, WorkState::Stopped | WorkState::Done))
+    let ended = |sessions: &[SessionSummary]| {
+        sessions.iter().any(|now| now.id == *session && matches!(now.state, SessionState::Stopped | SessionState::Done))
     };
     let said = async {
         loop {
             match updates.recv().await {
-                Some(Update::Works(works)) if ended(&works) => return,
+                Some(Update::Sessions(sessions)) if ended(&sessions) => return,
                 // It had ended already, or the connection went: either way there is no more to wait for.
                 Some(Update::Refused(_)) | None => return,
                 Some(_) => {}
@@ -153,13 +153,13 @@ async fn halted(work: &WorkId, there: &Client, updates: &mut mpsc::UnboundedRece
     drop(tokio::time::timeout(REACH, said).await);
 }
 
-/// The Work the other computer made of what was just said to it, once it says which: asked
+/// The session the other computer made of what was just said to it, once it says which: asked
 /// for when the asking is called off before this end has heard. `None` if it made none.
-async fn started(updates: &mut mpsc::UnboundedReceiver<Update>) -> Option<WorkId> {
+async fn started(updates: &mut mpsc::UnboundedReceiver<Update>) -> Option<SessionId> {
     let said = async {
         loop {
             match updates.recv().await? {
-                Update::Started(work) => return Some(work),
+                Update::Started(session) => return Some(session),
                 Update::Refused(_) => return None,
                 _ => {}
             }
@@ -168,9 +168,9 @@ async fn started(updates: &mut mpsc::UnboundedReceiver<Update>) -> Option<WorkId
     tokio::time::timeout(REACH, said).await.ok().flatten()
 }
 
-/// Says the request on the other computer and follows the Work it starts there to its end:
-/// that Work as it ended, with what its agent said last. `Err` is why it came to nothing.
-/// `here` is what this host says of its own Works, listened to since before the Work that asks
+/// Says the request on the other computer and follows the session it starts there to its end:
+/// that session as it ended, with what its agent said last. `Err` is why it came to nothing.
+/// `here` is what this host says of its own sessions, listened to since before the session that asks
 /// was last seen going: a stop of it is heard whenever it comes.
 async fn carried(
     host: &Host,
@@ -180,25 +180,25 @@ async fn carried(
     there: &Client,
     updates: &mut mpsc::UnboundedReceiver<Update>,
     here: &mut broadcast::Receiver<Change>,
-) -> Result<(WorkSummary, Option<String>)> {
+) -> Result<(SessionSummary, Option<String>)> {
     let reached = tokio::time::sleep(REACH);
     let last_words = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(reached, last_words);
-    let (mut sent, mut theirs, mut latest, mut answer) = (false, None::<WorkId>, Vec::<WorkSummary>::new(), None);
-    let mut done = None::<WorkSummary>;
+    let (mut sent, mut theirs, mut latest, mut answer) = (false, None::<SessionId>, Vec::<SessionSummary>::new(), None);
+    let mut done = None::<SessionSummary>;
     loop {
         tokio::select! {
             // A stop is heard before anything more is said to the other computer.
             biased;
             change = here.recv() => {
                 let called_off = match change {
-                    Ok(change) => stopped(&change, &entry.work),
-                    // Some of what was said went unheard: the Work is looked at itself.
-                    Err(RecvError::Lagged(_)) => host.was_stopped(&entry.work),
+                    Ok(change) => stopped(&change, &entry.session),
+                    // Some of what was said went unheard: the session is looked at itself.
+                    Err(RecvError::Lagged(_)) => host.was_stopped(&entry.session),
                     Err(RecvError::Closed) => bail!("This computer\u{2019}s host is stopping."),
                 };
                 if called_off {
-                    // What was said may already be a Work there that this end has not heard
+                    // What was said may already be a session there that this end has not heard
                     // of yet: it is waited for, so that it is stopped too.
                     let theirs = match theirs {
                         None if sent => started(updates).await,
@@ -207,7 +207,7 @@ async fn carried(
                     if let Some(theirs) = &theirs {
                         halted(theirs, there, updates).await;
                     }
-                    bail!("It was stopped with the Work that asked.")
+                    bail!("It was stopped with the session that asked.")
                 }
             },
             update = updates.recv() => match update.context("The connection to the other computer went.")? {
@@ -215,7 +215,7 @@ async fn carried(
                     sent = there.ask(Call::Send {
                         text: text.to_owned(),
                         projects: Vec::new(),
-                        work: None,
+                        session: None,
                         about: None,
                         files: Vec::new(),
                         mentions: Vec::new(),
@@ -223,11 +223,11 @@ async fn carried(
                         chosen: Vec::new(),
                     });
                 }
-                Update::Link(Link::Unpaired) => bail!("{} no longer shares its Works with this computer.", to.name),
+                Update::Link(Link::Unpaired) => bail!("{} no longer shares its sessions with this computer.", to.name),
                 Update::Refused(why) => bail!("{} would not take it: {why}", to.name),
-                Update::Started(work) => theirs = Some(work),
-                Update::Works(works) => latest = works,
-                Update::Message { work, text } if theirs.as_ref() == Some(&work) => answer = Some(text),
+                Update::Started(session) => theirs = Some(session),
+                Update::Sessions(sessions) => latest = sessions,
+                Update::Message { session, text } if theirs.as_ref() == Some(&session) => answer = Some(text),
                 _ => {}
             },
             () = &mut reached, if theirs.is_none() => {
@@ -235,35 +235,37 @@ async fn carried(
             }
             () = &mut last_words, if done.is_some() => break,
         }
-        let Some(work) = theirs.as_ref().and_then(|id| latest.iter().find(|work| work.id == *id)) else { continue };
-        match work.state {
-            WorkState::Running => entry.stands(ErrandState::Working, work.says.clone()),
-            WorkState::Waiting => entry.stands(ErrandState::NeedsYou, work.says.clone()),
-            WorkState::Stopped => bail!("{} stopped: {}", to.name, work.says),
-            WorkState::Done if answer.is_some() => {
-                done = Some(work.clone());
+        let Some(session) = theirs.as_ref().and_then(|id| latest.iter().find(|session| session.id == *id)) else {
+            continue;
+        };
+        match session.state {
+            SessionState::Running => entry.stands(ErrandState::Working, session.says.clone()),
+            SessionState::Waiting => entry.stands(ErrandState::NeedsYou, session.says.clone()),
+            SessionState::Stopped => bail!("{} stopped: {}", to.name, session.says),
+            SessionState::Done if answer.is_some() => {
+                done = Some(session.clone());
                 break;
             }
-            WorkState::Done if done.is_none() => {
-                done = Some(work.clone());
+            SessionState::Done if done.is_none() => {
+                done = Some(session.clone());
                 last_words.as_mut().reset(tokio::time::Instant::now() + LAST_WORDS);
             }
-            WorkState::Done => {}
+            SessionState::Done => {}
         }
     }
     Ok((done.context("it was seen to be done")?, answer))
 }
 
-/// Brings what `work` on the other computer handed over to this one, into the inbox of the
-/// Work that asked: where each file now is.
+/// Brings what `session` on the other computer handed over to this one, into the inbox of the
+/// Session that asked: where each file now is.
 async fn fetched(
     host: &Host,
     entry: &Entry,
-    work: &WorkId,
+    session: &SessionId,
     there: &Client,
     updates: &mut mpsc::UnboundedReceiver<Update>,
 ) -> Result<Vec<String>> {
-    if !there.ask(Call::Files { work: work.clone() }) {
+    if !there.ask(Call::Files { session: session.clone() }) {
         bail!("The connection to the other computer went.")
     }
     let said = async {
@@ -278,7 +280,7 @@ async fn fetched(
     };
     let (from, files) =
         tokio::time::timeout(REACH, said).await.context("It did not say which files it handed over.")??;
-    let inbox = host.inbox(&entry.work)?;
+    let inbox = host.inbox(&entry.session)?;
     let mut kept = Vec::new();
     for file in files {
         let (from, folder) = (from.clone(), inbox.clone());
@@ -294,14 +296,14 @@ async fn run(host: Arc<Host>, entry: Arc<Entry>, to: Computer, text: String) {
     if let Err(why) = allowed(&host, &entry, &to, &text).await {
         return entry.stands(ErrandState::Refused, why);
     }
-    // Listened to first and then looked at: a stop of the Work that asks is either seen now
+    // Listened to first and then looked at: a stop of the session that asks is either seen now
     // or heard later, and never falls between the two.
     let mut here = host.listen();
-    if host.was_stopped(&entry.work) {
+    if host.was_stopped(&entry.session) {
         return entry
-            .stands(ErrandState::Refused, format!("The Work that asked was stopped: {} was not asked.", to.name));
+            .stands(ErrandState::Refused, format!("The session that asked was stopped: {} was not asked.", to.name));
     }
-    host.step(&entry.work, &format!("Asked {}: {}", to.name, brief(&text)));
+    host.step(&entry.session, &format!("Asked {}: {}", to.name, brief(&text)));
     entry.stands(ErrandState::Reaching, format!("Reaching {}.", to.name));
     let (heard, mut updates) = mpsc::unbounded_channel();
     // This host is to the other computer what its own screen is: the device that paired.
@@ -319,10 +321,10 @@ async fn run(host: Arc<Host>, entry: Arc<Entry>, to: Computer, text: String) {
     };
     match went.await {
         Ok((says, answer, files)) => {
-            host.step(&entry.work, &format!("{} finished: {}", to.name, brief(&says)));
+            host.step(&entry.session, &format!("{} finished: {}", to.name, brief(&says)));
             if !files.is_empty() {
                 let what = if files.len() == 1 { "a file".to_owned() } else { format!("{} files", files.len()) };
-                host.step(&entry.work, &format!("Brought {what} back from {}", to.name));
+                host.step(&entry.session, &format!("Brought {what} back from {}", to.name));
             }
             entry.now.send_modify(|errand| {
                 errand.answer = answer;
@@ -332,23 +334,23 @@ async fn run(host: Arc<Host>, entry: Arc<Entry>, to: Computer, text: String) {
         }
         Err(why) => {
             let why = format!("{why:#}");
-            host.step(&entry.work, &brief(&why));
+            host.step(&entry.session, &brief(&why));
             entry.stands(ErrandState::Failed, why);
         }
     }
 }
 
 impl Errands {
-    /// The agent of `work` asks the computer called `computer` to do `text`. The errand runs
+    /// The agent of `session` asks the computer called `computer` to do `text`. The errand runs
     /// from here on by itself, and is waited for by the id that comes back.
-    pub(crate) fn ask(&self, host: &Arc<Host>, work: &WorkId, computer: &str, text: &str) -> Result<String> {
+    pub(crate) fn ask(&self, host: &Arc<Host>, session: &SessionId, computer: &str, text: &str) -> Result<String> {
         let text = text.trim();
         if text.is_empty() {
             bail!("There was nothing to ask: the request was empty.")
         }
-        // Only an agent in a turn of a Work asks: the request to the person stands on it.
-        if !host.attended(work) {
-            bail!("Only the agent of a Work that is running can ask another computer.")
+        // Only an agent in a turn of a session asks: the request to the person stands on it.
+        if !host.attended(session) {
+            bail!("Only the agent of a session that is running can ask another computer.")
         }
         let to = named(host.computers(), computer)?;
         let id = format!("e{}", self.made.fetch_add(1, Ordering::Relaxed) + 1);
@@ -360,7 +362,7 @@ impl Errands {
             answer: None,
             files: Vec::new(),
         };
-        let entry = Arc::new(Entry { work: work.clone(), now: watch::channel(first).0 });
+        let entry = Arc::new(Entry { session: session.clone(), now: watch::channel(first).0 });
         self.all.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.clone(), entry.clone());
         tokio::spawn(run(host.clone(), entry, to, text.to_owned()));
         Ok(id)

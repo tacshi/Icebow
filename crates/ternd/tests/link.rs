@@ -5,9 +5,9 @@ mod common;
 
 use std::{path::Path, sync::mpsc::Receiver};
 
-use common::{Person, connected, device, elsewhere, home, invited, link_when, until, works_when};
+use common::{Person, connected, device, elsewhere, home, invited, link_when, sessions_when, until};
 use tern_client::{Link, Update};
-use tern_proto::{Call, Device, WorkState};
+use tern_proto::{Call, Device, SessionState};
 use ternd::{Config, Running};
 
 /// A host that answers other devices.
@@ -49,11 +49,12 @@ fn a_device_pairs_with_a_code_and_is_a_device_like_the_hosts_own() {
     link_when(&phone_updates, Link::Connected);
     let trusted = devices_when(&own_updates, |devices| devices.iter().any(|device| device.here));
     assert_eq!((trusted.len(), trusted[0].name.as_str()), (1, "Ada's phone"));
-    // What it says starts a Work on the host, and both devices see it through to its end.
+    // What it says starts a session on the host, and both devices see it through to its end.
     assert!(phone.send("Look around", &[], None, None));
-    let ended = |works: &[tern_proto::WorkSummary]| works.iter().any(|work| work.state == WorkState::Done);
-    assert_eq!(works_when(&phone_updates, ended)[0].title, "Look around");
-    assert_eq!(works_when(&own_updates, ended)[0].title, "Look around");
+    let ended =
+        |sessions: &[tern_proto::SessionSummary]| sessions.iter().any(|session| session.state == SessionState::Done);
+    assert_eq!(sessions_when(&phone_updates, ended)[0].title, "Look around");
+    assert_eq!(sessions_when(&own_updates, ended)[0].title, "Look around");
     // It sees which devices there are, and may not add or remove any.
     assert!(phone.does(Call::Invite {}));
     let refused = until(&phone_updates, |update| match update {
@@ -77,7 +78,7 @@ fn a_device_pairs_with_a_code_and_is_a_device_like_the_hosts_own() {
     devices_when(&own_updates, |devices| devices.iter().all(|device| !device.here));
     let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", None);
     link_when(&phone_updates, Link::Connected);
-    assert_eq!(works_when(&phone_updates, |works| !works.is_empty())[0].title, "Look around");
+    assert_eq!(sessions_when(&phone_updates, |sessions| !sessions.is_empty())[0].title, "Look around");
     // The host's own screen names it, since a phone can say only what kind of phone it is.
     // The name is the host's to keep: the device coming back does not undo it, an empty one
     // gives the device's own back, and the device itself may not give one.
@@ -220,7 +221,7 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     let _host = ternd::start(config).unwrap();
     let (own, own_updates) = device(&host_home);
     connected(&own_updates);
-    // A repository in which the agent changes files: the Work has Changes, served by the host.
+    // A repository in which the agent changes files: the session has Changes, served by the host.
     let repo = host_home.join("code/tide-tables");
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
@@ -243,14 +244,14 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
         _ => None,
     });
     own.send("Please note it", std::slice::from_ref(&project.id), None, None);
-    let changed = works_when(&own_updates, |works| works.iter().any(|work| work.changes.is_some()));
-    let work = changed[0].id.clone();
+    let changed = sessions_when(&own_updates, |sessions| sessions.iter().any(|session| session.changes.is_some()));
+    let session = changed[0].id.clone();
 
     // The phone pairs, and asks where the Changes are, as the host's own screen would.
     assert!(own.does(Call::Invite {}));
     let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(invited(&own_updates)));
     link_when(&phone_updates, Link::Connected);
-    phone.open_changes(&work);
+    phone.open_changes(&session);
     let (address, openers, opener) = until(&phone_updates, |update| match update {
         Update::Opened { url, openers, opener, .. } => Some((url.clone(), openers.clone(), opener.clone())),
         _ => None,
@@ -265,15 +266,15 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     assert_eq!(turns["editor"], serde_json::Value::Null);
     let open = "/api/do/open?turn=1&at=0&path=tides.csv";
     assert!(common::send("POST", &address, open, &entered.asking()).starts_with("HTTP/1.1 404"));
-    assert!(phone.does(Call::OpenIn { work: work.clone(), opener: "quill".into() }));
+    assert!(phone.does(Call::OpenIn { session: session.clone(), opener: "quill".into() }));
     let refused = until(&phone_updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
         _ => None,
     });
     assert_eq!(refused, "This host cannot open things there.");
     assert!(!host_home.join("opened.txt").exists());
-    // The host's own screen is offered them for the same Work, on a page of its own.
-    own.open_changes(&work);
+    // The host's own screen is offered them for the same session, on a page of its own.
+    own.open_changes(&session);
     let (own_address, offered) = until(&own_updates, |update| match update {
         Update::Opened { url, openers, .. } => Some((url.clone(), openers.clone())),
         _ => None,

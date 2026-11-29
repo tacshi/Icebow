@@ -95,7 +95,7 @@ The request a person approves (G3) shows, for the example above:
 
 ```
 Add this to Tern?
-  surface   open-pull-requests, above your Works
+  surface   open-pull-requests, above your sessions
   may call  tern.data.read, tern.line.fill
   host runs gh pr list --json …   in 4 repositories, every 5 minutes
   writes    nothing
@@ -109,14 +109,14 @@ Version 1, kept small on purpose. The names are a public contract.
 | --- | --- |
 | `tern.version` | The interface version and the app's build |
 | `tern.projects.list` | The host's projects: id, name, whether a repository |
-| `tern.works.list` | Summaries of Works, optionally for one project or state |
+| `tern.sessions.list` | Summaries of sessions, optionally for one project or state |
 | `tern.data.read(name)` | The latest output of one of this surface's own data sources, and when it was fetched |
-| `tern.works.show(id)` | Brings a Work into view |
+| `tern.sessions.show(id)` | Brings a session into view |
 | `tern.results.open(id)` | Opens a result |
 | `tern.line.fill(text, projects?)` | Puts text in the Line. It never sends |
 
 Events from Tern to a surface: `tern.data.changed(name)` and
-`tern.works.changed`.
+`tern.sessions.changed`.
 
 What is absent, deliberately: sending a request to an agent, answering a
 request, reading a file, reading another surface's data, reaching the
@@ -140,7 +140,7 @@ planned and becomes part of the same contract. M3 decides its first shape.
 
 | Slot | Where | Milestone |
 | --- | --- | --- |
-| `above-works` | A card above the Works, in the same column | M3 |
+| `above-sessions` | A card above the sessions, in the same column | M3 |
 | `result:<kind>` | The page for a kind of result, in the Result frame | M3 (G8) |
 | `line-command` | A named command in the Line that opens the surface in a sheet | M3 (G8) |
 
@@ -150,7 +150,7 @@ height limit, the dashed edge and "Made for you" mark, and the remove control
 
 ## From asking to running
 
-1. The person asks for something Tern lacks. The Work runs in Tern's
+1. The person asks for something Tern lacks. The session runs in Tern's
    own project (G1), with any agent, which writes a folder under `surfaces/`
    using its normal file tools. There is no tool for adding a surface.
 2. When the turn ends, the daemon sees the change. It type checks and builds
@@ -159,9 +159,9 @@ height limit, the dashed edge and "Made for you" mark, and the remove control
 4. On approval the daemon commits the change in Tern's own project, raises
    the build number, signs the package, and writes the growth log.
 5. Devices learn of it through the `shell` subscription, fetch the package,
-   check it, and show it (G4). Its source is the Work's Changes result (G6).
+   check it, and show it (G4). Its source is the session's Changes result (G6).
 
-A refusal leaves the files as the Work's uncommitted changes, undoable like
+A refusal leaves the files as the session's uncommitted changes, undoable like
 any others. The daemon must be able to compile TSX on the host; whether it
 carries the NSH tool or links its crates is decided at M3.
 
@@ -177,7 +177,7 @@ carries the NSH tool or links its crates is decided at M3.
   stays in the history of Tern's own project.
 - **The growth log** is a table in the store and `CHANGELOG.md` in Tern's
   own project. Each entry has an id (`G-2026-11-28-1`), the date, what
-  changed, the grant, and the Work that asked for it. "Undo G-2026-11-28-1"
+  changed, the grant, and the session that asked for it. "Undo G-2026-11-28-1"
   works in the Line. The id, the evidence and the one-step revert are
   borrowed from how Noop records its own evolution.
 
@@ -195,7 +195,7 @@ the limits, or signing. Those are compiled into the daemon and the app.
 
 **Suggestions** (G10, M5): the daemon may notice a request repeated in the
 same shape and offer to add something for it. Accepting starts an ordinary
-Work in Tern's own project, which still ends in a Grow request. Tern
+session in Tern's own project, which still ends in a Grow request. Tern
 never changes itself unasked, and the counting never leaves the host.
 
 ## Limits and failure

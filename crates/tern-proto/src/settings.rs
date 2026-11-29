@@ -40,8 +40,8 @@ pub struct AgentOffer {
 }
 
 /// Something an agent lets its owner choose for it, in the agent's own words: its model, how
-/// much it asks before it acts, how hard it thinks. A host learns these from the agent when a
-/// session opens, so there are none until its first Work has started.
+/// much it asks before it acts, how hard it thinks. A host learns these from the agent when an
+/// agent session opens: when the host asks it, or when its first session starts.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AgentOption {
     /// What the agent knows it by.
@@ -57,7 +57,7 @@ pub struct AgentOption {
     #[serde(default)]
     pub current: String,
     /// What the host's owner chose for it, or empty where they left it to the agent. It is
-    /// set at the start of each turn, in every Work.
+    /// set at the start of each turn, in every session.
     #[serde(default)]
     pub chosen: String,
 }
@@ -98,7 +98,7 @@ pub struct HostSettings {
     /// updating those (`agents.update`, and on its own every few hours).
     #[serde(default)]
     pub updating: bool,
-    /// Which takes its Works' turns: [`AGENT_AUTO`], one of `agents` by its id, or
+    /// Which takes its sessions' turns: [`AGENT_AUTO`], one of `agents` by its id, or
     /// [`AGENT_CUSTOM`].
     #[serde(default)]
     pub agent: String,
@@ -114,7 +114,7 @@ pub struct HostSettings {
     #[serde(default)]
     pub options: Vec<AgentOption>,
     /// The commands of the agent that takes the turns, as the host last heard from it: none
-    /// until a Work of that agent's has started.
+    /// until the host has asked it, or a session of that agent's has started.
     #[serde(default)]
     pub commands: Vec<AgentCommand>,
     /// The relays it is reached through across networks: `public`, `off`, or an address.
@@ -130,7 +130,7 @@ pub struct HostSettings {
     pub home: String,
 }
 
-/// One file of a Work's, for a person to see or save on the device in their hand: one it
+/// One file of a session's, for a person to see or save on the device in their hand: one it
 /// handed over, or one that was attached to what was said in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedFile {

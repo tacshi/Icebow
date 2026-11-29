@@ -1,8 +1,8 @@
-//! A Work: its row in a list, the open one with the room to itself, its steps, and a request
+//! A session: its row in a list, the open one with the room to itself, its steps, and a request
 //! it raised.
 
 use std::time::Duration;
-use tern_proto::WorkState;
+use tern_proto::SessionState;
 
 use nsh_base::{ButtonElement, TextViewSelectionEvent, text_view, theme};
 use nsh_core::{element::IntoChild, prelude::*};
@@ -16,11 +16,11 @@ use super::{
     tokens::{self, Corner, Ink},
 };
 
-/// From a Work's glyph to everything under its title: the glyph's slot and the gap after it.
+/// From a session's glyph to everything under its title: the glyph's slot and the gap after it.
 const UNDER_TITLE: f32 = 30.0;
 
-/// What every drawing of a Work shows. Each can follow a signal.
-pub struct WorkRow<State, Title, Where, Says, When> {
+/// What every drawing of a session shows. Each can follow a signal.
+pub struct SessionRow<State, Title, Where, Says, When> {
     pub state: State,
     /// The request, as the person wrote it.
     pub title: Title,
@@ -32,9 +32,9 @@ pub struct WorkRow<State, Title, Where, Says, When> {
     pub when: When,
 }
 
-impl<State, Title, Where, Says, When> WorkRow<State, Title, Where, Says, When>
+impl<State, Title, Where, Says, When> SessionRow<State, Title, Where, Says, When>
 where
-    State: Fn() -> WorkState + Copy + 'static,
+    State: Fn() -> SessionState + Copy + 'static,
     Title: IntoReactive<SharedString>,
     Where: IntoReactive<SharedString>,
     Says: IntoReactive<SharedString>,
@@ -42,10 +42,10 @@ where
 {
     /// What both drawings are made of: the head (the glyph, the request, when it last moved),
     /// and to go under it where it runs and its one sentence. `listed` is a row's size and
-    /// single lines; otherwise the open Work's, whole.
+    /// single lines; otherwise the open session's, whole.
     fn parts(self, listed: bool) -> (View, View, Text) {
         let Self { state, title, projects, says, when } = self;
-        let live = move || matches!(state(), WorkState::Running | WorkState::Waiting);
+        let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
         // A phone's rows are a step larger than a sidebar's: they are read at arm's length.
         let phone = tokens::compact();
         let (step, line) = match (listed, phone) {
@@ -62,11 +62,11 @@ where
             .number_of_lines(lines);
         let time =
             label(when, Type::Meta).line_height(px(line)).number_of_lines(1).style_with(move |s| match state() {
-                WorkState::Running => s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::Live)),
-                WorkState::Waiting => {
+                SessionState::Running => s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::Live)),
+                SessionState::Waiting => {
                     s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::AttentionText))
                 }
-                WorkState::Done | WorkState::Stopped => s.text_color(|| theme().muted_foreground),
+                SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
             });
         let glyph = view().h(px(line)).justify_center().child(status_glyph(state));
         let head = view().flex_row().items_start().gap_2p5().child(glyph).child(name).child(time);
@@ -87,8 +87,8 @@ where
         (head, place, sentence)
     }
 
-    /// The Work in a list, beside the open Work or as the whole of a narrow window: a short row,
-    /// pressed anywhere on it, that never opens in place. `open` marks the row of the Work that
+    /// The session in a list, beside the open session or as the whole of a narrow window: a short row,
+    /// pressed anywhere on it, that never opens in place. `open` marks the row of the session that
     /// is open.
     pub fn listed(self, open: impl Fn() -> bool + 'static, on_press: impl Fn() + 'static) -> ButtonElement {
         let (head, place, sentence) = self.parts(true);
@@ -108,7 +108,7 @@ where
             .child(view().pl(px(UNDER_TITLE)).child(place).child(sentence))
     }
 
-    /// The Work with the room to itself: the open one. Nothing of it is pressed. `results`
+    /// The session with the room to itself: the open one. Nothing of it is pressed. `results`
     /// (what it left to open) stand on the line that says where it ran, and `detail` (the
     /// answer, steps, a request, tools) under its sentence. While `full` (what the detail shows
     /// says the sentence again, and more: the agent's answer in full, or a request's card), the
@@ -132,7 +132,47 @@ where
     }
 }
 
-/// What the person said to continue a Work, in their own words, under the words of the Work
+/// Something a row offers to do from its menu: what the menu calls it, and what it is known by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Act {
+    pub key: &'static str,
+    pub name: &'static str,
+}
+
+/// `row` with what it offers to do behind it, in the menu the system has for a row: a
+/// secondary click opens it on a computer, a held finger on a phone. `on_act` is told which was
+/// chosen. A row that offers nothing has no menu.
+pub fn offering(
+    row: impl IntoElement + 'static,
+    acts: impl Fn() -> Vec<Act> + Copy + 'static,
+    on_act: impl Fn(&'static str) + Copy + 'static,
+) -> impl IntoElement {
+    let act = move |act: ReadSignal<Act>, _| {
+        let Act { key, name } = act.get_untracked();
+        nsh_base::menu_item()
+            .on_select(move || on_act(key))
+            .px_3()
+            .py_2()
+            .rounded(|| tokens::corner(Corner::Small))
+            .hover(|s| s.bg(|| theme().muted))
+            .child(label(name, Type::Step))
+    };
+    nsh_base::context_menu()
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(180.0))
+                .rounded(|| tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+        })
+        .disabled(move || acts().is_empty())
+        .trigger(row)
+        .child(each(acts, |act: &Act| act.key, act))
+}
+
+/// What the person said to continue a session, in their own words, under the words of the session
 /// they pointed at, if any: it heads what the agent then said and did.
 pub fn said(
     text: impl IntoReactive<SharedString>,
@@ -144,16 +184,16 @@ pub fn said(
         .child(label(text, Type::Body).font_weight(FontWeight::SEMIBOLD).text_pretty())
 }
 
-/// Something said to a Work that waits to be sent, and what it is known by.
+/// Something said to a session that waits to be sent, and what it is known by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub key: SharedString,
     pub text: SharedString,
 }
 
-/// What was said to a Work while it ran, waiting to be sent: under a line that says when it
+/// What was said to a session while it ran, waiting to be sent: under a line that says when it
 /// goes, each in the person's words with a way to take it back, and `send` under them, for a
-/// Work that waits for the person to send it.
+/// Session that waits for the person to send it.
 pub fn waiting_list<S>(
     heading: impl Fn() -> SharedString + 'static,
     all: impl Fn() -> Vec<Waiting> + Copy + 'static,
@@ -178,7 +218,7 @@ pub fn waiting_list<S>(
         .child(send)
 }
 
-/// One line of what a Work's agent did in a turn.
+/// One line of what a session's agent did in a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: SharedString,
@@ -187,7 +227,7 @@ pub struct Step {
 }
 
 /// What the agent did and said on its way, in the order it happened. What it did is a sentence
-/// a step, quiet, behind a dot; the last one is live while the Work runs. What it said between
+/// a step, quiet, behind a dot; the last one is live while the session runs. What it said between
 /// steps stands in its own words, as its last message does, and may be Markdown.
 pub fn step_list(
     steps: impl Fn() -> Vec<Step> + Copy + 'static,
@@ -238,7 +278,7 @@ pub fn step_list(
     ))
 }
 
-/// A picture of a Work's, shown where it is listed: whole, never cropped, as wide as its
+/// A picture of a session's, shown where it is listed: whole, never cropped, as wide as its
 /// column and no taller than 320pt, on the muted ground until it has loaded. `name` is what
 /// it is called, for whoever cannot see it.
 pub fn picture(src: impl Fn() -> SharedString + 'static, name: impl Fn() -> SharedString + 'static) -> View {

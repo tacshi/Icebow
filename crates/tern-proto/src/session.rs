@@ -1,13 +1,13 @@
-//! A Work as the `shell` subscription carries it: one summary per Work.
+//! A session as the `shell` subscription carries it: one summary per session.
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{DeviceId, ProjectId, Seq, WorkId};
+use crate::id::{DeviceId, ProjectId, Seq, SessionId};
 
-/// Where a Work stands.
+/// Where a session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WorkState {
+pub enum SessionState {
     /// The agent is working.
     Running,
     /// The agent needs an answer from a person.
@@ -17,11 +17,11 @@ pub enum WorkState {
     Stopped,
 }
 
-/// Something a Work's agent asks to be allowed before it goes on. The choices are the agent's
+/// Something a session's agent asks to be allowed before it goes on. The choices are the agent's
 /// own, passed through as it gave them: Tern adds none and renames none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
-    /// Unique among its Work's requests.
+    /// Unique among its session's requests.
     pub id: String,
     /// What is asked, in a sentence.
     pub title: String,
@@ -53,25 +53,25 @@ pub enum ChoiceKind {
     Other,
 }
 
-/// What was chosen for one Work alone among its agent's own options (`AgentOption`): the
-/// option by its id, and the value it is to be at for this Work's turns, in place of what its
-/// host's owner chose for every Work.
+/// What was chosen for one session alone among its agent's own options (`AgentOption`): the
+/// option by its id, and the value it is to be at for this session's turns, in place of what its
+/// host's owner chose for every session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chosen {
     pub id: String,
     pub value: String,
 }
 
-/// What the Works list shows of one Work.
+/// What the sessions list shows of one session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkSummary {
-    pub id: WorkId,
+pub struct SessionSummary {
+    pub id: SessionId,
     /// The request, as the person wrote it.
     pub title: String,
     /// The names of the projects it runs in, in the order chosen.
     #[serde(default)]
     pub projects: Vec<String>,
-    pub state: WorkState,
+    pub state: SessionState,
     /// One sentence a person can read.
     pub says: String,
     /// When it last changed, in milliseconds since 1970.
@@ -99,13 +99,13 @@ pub struct WorkSummary {
     /// picture among them, whichever device attached it.
     #[serde(default)]
     pub attached: Option<Handed>,
-    /// What was chosen for this Work alone among its agent's own options.
+    /// What was chosen for this session alone among its agent's own options.
     #[serde(default)]
     pub chosen: Vec<Chosen>,
     /// What a person said to it while a turn ran, waiting to be sent, in order: each starts a
-    /// turn of its own once the one before has ended well. A Work that was stopped, or whose
+    /// turn of its own once the one before has ended well. A session that was stopped, or whose
     /// host stopped, keeps them until it is sent something, or one is sent now
-    /// (`works.release`).
+    /// (`sessions.release`).
     #[serde(default)]
     pub held: Vec<Held>,
     /// What a person calls the agent that took its latest turn: empty for the stand-in.
@@ -114,17 +114,21 @@ pub struct WorkSummary {
     /// When its latest turn began, in milliseconds since 1970.
     #[serde(default)]
     pub since_ms: u64,
+    /// It was put away: it is out of the list, kept on the host, and can be brought back. A
+    /// session that goes on is back in the list.
+    #[serde(default)]
+    pub archived: bool,
 }
 
-/// Something said to a Work while a turn ran, waiting to be sent: what the person wrote, and
-/// what the Work knows it by, to take it back.
+/// Something said to a session while a turn ran, waiting to be sent: what the person wrote, and
+/// what the session knows it by, to take it back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     pub id: String,
     pub text: String,
 }
 
-/// The files a Work handed over, as its list shows them: how many, how much, and the first by
+/// The files a session handed over, as its list shows them: how many, how much, and the first by
 /// name. `results.files` gives them all, and where the host serves them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handed {
@@ -137,7 +141,7 @@ pub struct Handed {
     pub name: String,
 }
 
-/// The files a Work changed in its projects, as of its latest turn that changed any
+/// The files a session changed in its projects, as of its latest turn that changed any
 /// (`docs/results.md`, "Changes"). The host serves them as a page: `results.open` gives the
 /// page's address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +150,7 @@ pub struct Changes {
     pub turn: u64,
     /// How many files that turn changed, added or removed.
     pub files: u32,
-    /// The projects those files are in, in the Work's order.
+    /// The projects those files are in, in the session's order.
     #[serde(default)]
     pub projects: Vec<String>,
 }
@@ -177,7 +181,7 @@ pub struct Opener {
     pub name: String,
 }
 
-/// A folder on the host that Works may run in (`docs/projects.md`). It is worked in where it is.
+/// A folder on the host that sessions may run in (`docs/projects.md`). It is worked in where it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: ProjectId,
@@ -197,15 +201,15 @@ pub enum Event {
     /// Everything, sent when the host cannot continue from the device's cursor.
     Snapshot {
         seq: Seq,
-        works: Vec<WorkSummary>,
+        sessions: Vec<SessionSummary>,
         #[serde(default)]
         projects: Vec<Project>,
     },
-    /// One Work was added or changed. It is by far the largest thing an event carries, so it
+    /// One session was added or changed. It is by far the largest thing an event carries, so it
     /// is kept apart from the event itself.
-    Work { seq: Seq, work: Box<WorkSummary> },
-    /// One Work left the list.
-    Gone { seq: Seq, id: WorkId },
+    Session { seq: Seq, session: Box<SessionSummary> },
+    /// One session left the list.
+    Gone { seq: Seq, id: SessionId },
     /// The host's projects changed: all of them, in the order they were added.
     Projects { seq: Seq, projects: Vec<Project> },
     /// The devices the host trusts changed, or one came or went: all of them. A device that
@@ -218,7 +222,7 @@ impl Event {
     pub fn seq(&self) -> Seq {
         match self {
             Event::Snapshot { seq, .. }
-            | Event::Work { seq, .. }
+            | Event::Session { seq, .. }
             | Event::Gone { seq, .. }
             | Event::Projects { seq, .. }
             | Event::Devices { seq, .. } => *seq,
@@ -233,14 +237,14 @@ mod tests {
     #[test]
     fn a_summary_reads_with_fields_it_does_not_know() {
         let wire = r#"{"id":"w1","title":"Fix the test","state":"waiting","says":"Waiting for you","later":1}"#;
-        let work: WorkSummary = serde_json::from_str(wire).unwrap();
-        assert_eq!(work.state, WorkState::Waiting);
-        assert!(work.projects.is_empty());
+        let session: SessionSummary = serde_json::from_str(wire).unwrap();
+        assert_eq!(session.state, SessionState::Waiting);
+        assert!(session.projects.is_empty());
     }
 
     #[test]
     fn an_event_says_what_kind_it_is() {
-        let event = Event::Gone { seq: Seq(7), id: WorkId("w1".into()) };
+        let event = Event::Gone { seq: Seq(7), id: SessionId("w1".into()) };
         let wire = serde_json::to_string(&event).unwrap();
         assert_eq!(wire, r#"{"kind":"gone","seq":7,"id":"w1"}"#);
         assert_eq!(serde_json::from_str::<Event>(&wire).unwrap().seq(), Seq(7));

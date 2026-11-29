@@ -1,4 +1,4 @@
-//! What the host asks of whatever works on a Work, and what that reports back
+//! What the host asks of whatever works on a session, and what that reports back
 //! (`docs/agent-adapter.md`). An agent knows nothing of the host: it says what it did, a thing
 //! at a time, and the host decides what that becomes.
 //!
@@ -25,11 +25,11 @@ pub use known::{KnownAgent, Listing};
 pub(crate) use shape::opening;
 pub use tool::serve_tools;
 
-/// Takes a Work's turns for as long as there is something to ask: the agent `command` starts,
+/// Takes a session's turns for as long as there is something to ask: the agent `command` starts,
 /// which speaks ACP, or with no command a stand-in that takes `pace` over each step and does
 /// nothing. It is told what the person says through `asks`, and reports through `did`, each
 /// thing with the turn it is about.
-pub(crate) async fn work(
+pub(crate) async fn run(
     command: Option<Vec<String>>,
     pace: Duration,
     start: Start,
@@ -37,9 +37,18 @@ pub(crate) async fn work(
     did: impl Fn(u64, Did),
 ) {
     match command {
-        Some(command) => acp::work(command, start, asks, did).await,
-        None => stand_in::work(pace, asks, did).await,
+        Some(command) => acp::run(command, start, asks, did).await,
+        None => stand_in::run(pace, asks, did).await,
     }
+}
+
+/// What the agent `command` starts lets its owner choose, and the commands it takes, as it says
+/// when an agent session opens: it is started in `folder` for that alone, and stopped.
+pub(crate) async fn probe(
+    command: &[String],
+    folder: &std::path::Path,
+) -> anyhow::Result<(Vec<AgentOption>, Vec<AgentCommand>)> {
+    acp::probe(command, folder).await
 }
 
 /// Where an agent works, and what it can pick up again.
@@ -47,8 +56,9 @@ pub(crate) async fn work(
 pub(crate) struct Start {
     /// The folders it may work in. It starts in the first.
     pub folders: Vec<PathBuf>,
-    /// What an earlier agent of this Work gave to continue its session by, if any.
-    pub session: Option<String>,
+    /// What an earlier agent of this session gave to continue the agent's own session by, if
+    /// any.
+    pub agent_session: Option<String>,
     /// The folder a file goes in to be handed to the person: the host offers what is there to
     /// every device of theirs.
     pub outbox: PathBuf,
@@ -61,7 +71,7 @@ pub(crate) struct Start {
     pub tool: Option<Vec<String>>,
 }
 
-/// What the host asks of a Work's agent, in order.
+/// What the host asks of a session's agent, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// Something the person said, and the files they attached to it, where each is on this
@@ -69,7 +79,7 @@ pub(crate) enum Ask {
     /// id and the value it is to be at for this turn. `turn` comes back with everything
     /// reported about it.
     Turn { turn: u64, text: String, files: Vec<PathBuf>, chosen: Vec<(String, String)> },
-    /// Stop the turn that is running. The session stays, for the next one.
+    /// Stop the turn that is running. The agent's session stays, for the next one.
     Stop,
     /// The person answered what the agent asked to be allowed, with one of its own choices.
     Answer { request: String, choice: String },
@@ -82,14 +92,14 @@ pub(crate) enum Did {
     Step(String),
     /// What it said on its way, before it went on working: its own words, in full.
     Said(String),
-    /// What this agent's session can be continued by, should this process go.
-    Session(String),
+    /// What this agent's own session can be continued by, should this process go.
+    AgentSession(String),
     /// The turn ended, and this is what the agent said last, in full.
     Finished(String),
-    /// What it lets its owner choose for it, as it stands: said when its session opens, and
+    /// What it lets its owner choose for it, as it stands: said when the agent's session opens, and
     /// again whenever one of them changes.
     Offers(Vec<AgentOption>),
-    /// The commands it takes, typed after a `/`: said when its session opens, and again when
+    /// The commands it takes, typed after a `/`: said when the agent's session opens, and again when
     /// they change.
     Commands(Vec<AgentCommand>),
     /// It asks to be allowed something, and waits. An `Ask::Answer` lets it go on.
@@ -97,6 +107,9 @@ pub(crate) enum Did {
     /// After a turn ended: what the agent predicts the person will say next, in their words,
     /// or `None` to take back what it predicted.
     Next(Option<String>),
+    /// What it is saying now, so far, as it writes: words it has not finished. A `Said` or
+    /// `Finished` with the whole of them follows.
+    Saying(String),
     /// The turn ended because it was stopped.
     Stopped,
     /// The agent cannot go on, and why, in words a person can act on. Nothing follows.

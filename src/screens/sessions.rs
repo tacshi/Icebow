@@ -1,4 +1,4 @@
-//! The home screen: the Works of every host this device sees as one list, newest activity
+//! The home screen: the sessions of every host this device sees as one list, newest activity
 //! first, and the Line under them (DESIGN.md, "Structure"). Everything it shows is what a host
 //! last said.
 
@@ -7,23 +7,23 @@ use std::time::Duration;
 use nsh_core::prelude::*;
 use tern_client::Link;
 use tern_proto::{
-    AgentCommand, Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, ProjectId, Request, WorkId,
-    WorkState, WorkSummary,
+    AgentCommand, Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, ProjectId, Request, SessionId,
+    SessionState, SessionSummary,
 };
 
 use super::settings::{self, Open};
 use crate::{
-    desk::{self, Desk, Listed},
+    desk::{self, Desk, Folds, Listed},
+    host::{Host, Saved},
     scanner::scans,
-    session::{Saved, Session},
     ui::{
-        Along, COMMANDS_OFFERED, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, ProjectPicker,
-        Reach, ResultKind, Size, Step, Tone, Updates, Variant, WORKS_OFFERED, Waiting, WorkRow, along_row, answer,
-        attach_button, bar, button, computer_chip, computer_mark, feed, fold, foot_icon_button, for_form, frame, group,
-        home, host_mark, icon_text_button, listed as named_row, listing, note, notice, offer_list, open_in,
-        options_menu, pairing, panes, path_line, picture, project_chip, project_mark, request_card, result_chip,
-        result_frame, row, row_button, said, side_list, small_icon_button, stack, stacked, step_list, suggestion,
-        tile_row, toast, update_button, waiting, waiting_list,
+        Act, Along, COMMANDS_OFFERED, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place,
+        ProjectPicker, Reach, ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Tone, Updates, Variant, Waiting,
+        along_row, answer, attach_button, bar, button, computer_chip, computer_mark, feed, fold, foot_icon_button,
+        for_form, frame, group, home, host_mark, icon_text_button, listed as named_row, listing, note, notice,
+        offer_list, offering, open_in, options_menu, pairing, panes, path_line, picture, project_chip, project_mark,
+        request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button, stack, stacked,
+        step_list, suggestion, tile_row, toast, update_button, waiting, waiting_list,
     },
 };
 
@@ -35,7 +35,7 @@ const PAGE_DRAWS: Duration = Duration::from_millis(300);
 /// What fills the middle of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Showing {
-    Works,
+    Sessions,
     /// A host, and nothing asked of it yet.
     Nothing,
     /// Still finding out whether there is a host.
@@ -48,12 +48,12 @@ enum Showing {
     Unreachable,
 }
 
-fn showing(session: Session) -> Showing {
-    // Works heard before the host went stay on screen: they are still what it last said.
-    if session.has_works() {
-        return Showing::Works;
+fn showing(host: Host) -> Showing {
+    // Sessions heard before the host went stay on screen: they are still what it last said.
+    if host.has_sessions() {
+        return Showing::Sessions;
     }
-    match session.link() {
+    match host.link() {
         Link::Connected => Showing::Nothing,
         Link::Connecting => Showing::Reaching,
         Link::NoHost => Showing::NoHost,
@@ -63,7 +63,7 @@ fn showing(session: Session) -> Showing {
     }
 }
 
-/// How long ago `then_ms` was, in a Work row's words.
+/// How long ago `then_ms` was, in a session row's words.
 fn ago(now_ms: f64, then_ms: u64) -> String {
     let minutes = ((now_ms - then_ms as f64) / 60_000.0).max(0.0) as u64;
     match minutes {
@@ -74,7 +74,7 @@ fn ago(now_ms: f64, then_ms: u64) -> String {
     }
 }
 
-/// How long a turn that began at `since_ms` has run, in a Work row's words: nothing for the
+/// How long a turn that began at `since_ms` has run, in a session row's words: nothing for the
 /// first minute, or a turn whose start the host did not say.
 fn for_how_long(now_ms: f64, since_ms: u64) -> String {
     if since_ms == 0 {
@@ -89,13 +89,13 @@ fn for_how_long(now_ms: f64, since_ms: u64) -> String {
     }
 }
 
-/// A Work's corner: that it is working, and for how long, or needs someone, or else when it
+/// A session's corner: that it is working, and for how long, or needs someone, or else when it
 /// last moved.
-fn when_line(work: &WorkSummary, now_ms: f64) -> SharedString {
-    match work.state {
-        WorkState::Running => format!("Working{}", for_how_long(now_ms, work.since_ms)).into(),
-        WorkState::Waiting => "Needs you".into(),
-        WorkState::Done | WorkState::Stopped => ago(now_ms, work.updated_ms).into(),
+fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
+    match session.state {
+        SessionState::Running => format!("Working{}", for_how_long(now_ms, session.since_ms)).into(),
+        SessionState::Waiting => "Needs you".into(),
+        SessionState::Done | SessionState::Stopped => ago(now_ms, session.updated_ms).into(),
     }
 }
 
@@ -120,23 +120,23 @@ fn link_note(desk: Desk, link: &Link) -> &'static str {
 /// What a host is called in the bar. The host on this machine is "This computer". A host
 /// elsewhere goes by the name it gave, its machine's: until it has said, and on a device with
 /// no host yet, it is only "your host".
-fn host_name(session: Session) -> SharedString {
-    match session.elsewhere() {
-        true => session.host_name().unwrap_or_else(|| "Your host".into()),
+fn host_name(host: Host) -> SharedString {
+    match host.elsewhere() {
+        true => host.host_name().unwrap_or_else(|| "Your host".into()),
         false => "This computer".into(),
     }
 }
 
-/// Where a Work runs, as it says under its title: its folders and the agent that took its
+/// Where a session runs, as it says under its title: its folders and the agent that took its
 /// latest turn, and before them its computer on a device that sees several.
-fn place_line(desk: Desk, host: Session, projects: &[String], agent: &str) -> SharedString {
+fn place_line(desk: Desk, host: Host, projects: &[String], agent: &str) -> SharedString {
     let folders = projects_line(projects);
     let with = if agent.is_empty() { folders.to_string() } else { format!("{folders} \u{00b7} {agent}") };
     if desk.several() { format!("{} \u{00b7} {with}", host_name(host)).into() } else { with.into() }
 }
 
-/// Where a request's Work runs, as its card says.
-fn request_place(desk: Desk, host: Session, projects: &[String]) -> SharedString {
+/// Where a request's session runs, as its card says.
+fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     let folders = projects_line(projects).to_lowercase();
     if !desk.several() {
         return format!("In {folders}").into();
@@ -148,11 +148,11 @@ fn request_place(desk: Desk, host: Session, projects: &[String]) -> SharedString
 /// What the bar says of the computers this device sees: the one by its name, or how many there
 /// are; whether each is heard; and a few words when one is not.
 fn seen(desk: Desk) -> (SharedString, bool, SharedString) {
-    let all = desk.sessions();
+    let all = desk.hosts();
     if let [only] = all.as_slice() {
         return (host_name(*only), only.connected(), link_note(desk, &only.link()).into());
     }
-    let links: Vec<Link> = all.iter().map(Session::link).collect();
+    let links: Vec<Link> = all.iter().map(Host::link).collect();
     let away = links.iter().filter(|link| !matches!(link, Link::Connected | Link::Connecting)).count();
     let note = match away {
         0 if links.contains(&Link::Connecting) => link_note(desk, &Link::Connecting).to_owned(),
@@ -163,41 +163,44 @@ fn seen(desk: Desk) -> (SharedString, bool, SharedString) {
 }
 
 /// The screen's bar: the list's toggle where there are two panes, the computers this device
-/// sees and whether they are heard, the Work the Line continues, Settings, and a way to start
-/// a new Work.
+/// sees and whether they are heard, the session the Line continues, Settings, and a way to start
+/// a new session.
 fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
-    // The host the Line speaks to: the open Work's, or the one the next Work will run on.
-    let session = move || desk.current();
+    // The host the Line speaks to: the open session's, or the one the next session will run on.
+    let host = move || desk.current();
     // While that host cannot be heard its name says so, and needs the room.
-    let title = move || match session().open_work() {
-        _ if !session().connected() => SharedString::default(),
-        Some(work) => work.title.into(),
+    let title = move || match host().open_session() {
+        _ if !host().connected() => SharedString::default(),
+        Some(session) => session.title.into(),
         None => "Tern".into(),
     };
     let toggle = panes().then(|| {
-        let name =
-            move || SharedString::from(if desk.side() { "Hide the list of Works" } else { "Show the list of Works" });
+        let name = move || {
+            SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
+        };
         small_icon_button(Icon::Sidebar, name).mr_1().on_press(move || desk.toggle_side())
     });
-    // In one column the open Work stands where the list was: this is the way back to it. A
+    // In one column the open session stands where the list was: this is the way back to it. A
     // result that is open has its own bar and its own way back, and one arrow is enough.
     let back = (!panes()).then(|| {
         when(
             move || {
-                let session = session();
-                session.open_work().is_some() && session.shown().is_none() && session.files().is_none()
+                let host = host();
+                host.open_session().is_some() && host.shown().is_none() && host.files().is_none()
             },
             move || {
-                small_icon_button(Icon::Back, || "Back to Works".into()).mr_1().on_press(move || session().close_work())
+                small_icon_button(Icon::Back, || "Back to sessions".into())
+                    .mr_1()
+                    .on_press(move || host().close_session())
             },
         )
     });
-    // A device with no host yet has no Work to start.
+    // A device with no host yet has no session to start.
     let new = when(
-        move || session().has_host(),
+        move || host().has_host(),
         move || {
-            small_icon_button(Icon::Plus, || "New Work".into()).on_press(move || {
-                session().close_work();
+            small_icon_button(Icon::Plus, || "New session".into()).on_press(move || {
+                host().close_session();
                 field.focus();
             })
         },
@@ -218,7 +221,8 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
             },
             on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
         }
-        .build()
+        // Another computer is added here too, as in Settings: its code, and it joins the list.
+        .build(move || settings::add_computer(desk, || {}).into_element())
     });
     let mark = host_mark(
         move || seen(desk).0,
@@ -236,15 +240,15 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
     let lead = view().flex_row().items_center().child(toggle).child(back).child(mark);
     // What starts something leads; what is only looked at now and then follows it.
     let trail = view().flex_row().items_center().gap_0p5().child(new).child(devices).child(gear);
-    bar(lead, title, move || session().open_work().is_none(), trail)
+    bar(lead, title, move || host().open_session().is_none(), trail)
 }
 
-/// Whether the Works are listed at the side: in two panes, unless the person folded the list
-/// away. It is there as soon as there is a host to say something to, with Works or without: a
-/// column that came in with the first Work would push what was just said across the window.
+/// Whether the sessions are listed at the side: in two panes, unless the person folded the list
+/// away. It is there as soon as there is a host to say something to, with sessions or without: a
+/// column that came in with the first session would push what was just said across the window.
 /// Only a screen with no host to hear has no list beside it.
 fn beside(desk: Desk) -> bool {
-    panes() && desk.side() && (desk.has_works() || showing(desk.current()) == Showing::Nothing)
+    panes() && desk.side() && (desk.has_sessions() || showing(desk.current()) == Showing::Nothing)
 }
 
 /// The foot of the list at the side: Settings, and on a computer that is a host, the button
@@ -270,13 +274,13 @@ fn side_foot(desk: Desk, open: Open) -> impl IntoElement {
     view().flex_1().flex_row().items_center().justify_between().child(gear).child(update)
 }
 
-/// What a Work that is gone from the list is drawn from, for the moment before it is not drawn.
-fn gone(id: &WorkId) -> WorkSummary {
-    WorkSummary {
+/// What a session that is gone from the list is drawn from, for the moment before it is not drawn.
+fn gone(id: &SessionId) -> SessionSummary {
+    SessionSummary {
         id: id.clone(),
         title: String::new(),
         projects: Vec::new(),
-        state: WorkState::Stopped,
+        state: SessionState::Stopped,
         says: String::new(),
         updated_ms: 0,
         settled: true,
@@ -289,12 +293,13 @@ fn gone(id: &WorkId) -> WorkSummary {
         held: Vec::new(),
         agent: String::new(),
         since_ms: 0,
+        archived: false,
     }
 }
 
-/// What a Work's agent asks to be allowed, with the agent's own choices as buttons: the first
+/// What a session's agent asks to be allowed, with the agent's own choices as buttons: the first
 /// that allows is the one to press, a refusal is marked as one, and the rest are plain.
-fn asks(session: Session, work: WorkId, request: Request, place: SharedString) -> impl IntoElement {
+fn asks(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
     let first_yes = request
         .choices
         .iter()
@@ -312,8 +317,8 @@ fn asks(session: Session, work: WorkId, request: Request, place: SharedString) -
                 _ if Some(at) == first_yes => Variant::Primary,
                 _ => Variant::Default,
             };
-            let (work, asked, chosen) = (work.clone(), request.id.clone(), offered.id.clone());
-            button(variant, Size::Lg, name).on_press(move || session.choose(&work, &asked, &chosen))
+            let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
+            button(variant, Size::Lg, name).on_press(move || host.choose(&session, &asked, &chosen))
         })
         .collect();
     request_card(
@@ -378,7 +383,7 @@ fn files(changes: &Changes) -> String {
     if changes.files == 1 { "1 file".to_owned() } else { format!("{} files", changes.files) }
 }
 
-/// How many files a Work changed, beside the names of its `projects` projects: "5 files", or
+/// How many files a session changed, beside the names of its `projects` projects: "5 files", or
 /// "2 files in storefront-web" when they are not in every one of them.
 fn files_of(changes: &Changes, projects: usize) -> SharedString {
     let files = files(changes);
@@ -391,7 +396,7 @@ fn files_of(changes: &Changes, projects: usize) -> SharedString {
     }
 }
 
-/// How many files a Work changed, and where: "2 files · tide-tables", "5 files · 3 projects".
+/// How many files a session changed, and where: "2 files · tide-tables", "5 files · 3 projects".
 fn files_in(changes: &Changes) -> SharedString {
     let files = files(changes);
     match changes.projects.as_slice() {
@@ -415,7 +420,7 @@ fn size(bytes: u64) -> String {
     if amount >= 100.0 { format!("{amount:.0} {}", UNITS[unit]) } else { format!("{amount:.1} {}", UNITS[unit]) }
 }
 
-/// What a Work handed over, beside the names of its projects: the file's name when there is
+/// What a session handed over, beside the names of its projects: the file's name when there is
 /// one, or how many there are to save.
 fn handed_says(handed: &Handed) -> SharedString {
     if handed.files == 1 { handed.name.clone().into() } else { format!("{} files to save", handed.files).into() }
@@ -427,17 +432,17 @@ fn is_picture(name: &str) -> bool {
     matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic")
 }
 
-/// Files of a Work, open over the Works: the ones it handed over, or the ones that were
+/// Files of a session, open over the sessions: the ones it handed over, or the ones that were
 /// attached to what was said in it. Each by name with how much it is, and a way to save it on
 /// this device. A picture among them is shown, whichever device it came from.
-fn handed(session: Session) -> impl IntoElement {
+fn handed(host: Host) -> impl IntoElement {
     when(
-        move || session.files().is_some(),
+        move || host.files().is_some(),
         move || {
-            let open = move || session.files();
+            let open = move || host.files();
             let files = move || open().map(|open| open.files).unwrap_or_default();
             // Which of the two they are does not change while they are open.
-            let attached = session.files().is_some_and(|open| open.attached);
+            let attached = host.files().is_some_and(|open| open.attached);
             let of = move || {
                 let files = files();
                 let all: u64 = files.iter().map(|file| file.bytes).sum();
@@ -460,7 +465,7 @@ fn handed(session: Session) -> impl IntoElement {
                 }
                 // What the host is asked for it by, which tells two attached files of one name apart.
                 let key = stored(file.with_untracked(tern_client::asked_by));
-                let state = computed(move || session.saved(&key.get()));
+                let state = computed(move || host.saved(&key.get()));
                 // What it offers follows what became of saving it.
                 let end = dynamic(move || {
                     let state = state.get();
@@ -475,11 +480,7 @@ fn handed(session: Session) -> impl IntoElement {
                         let saved = matches!(state, Some(Saved::At(_)));
                         row_button(says)
                             .accessibility_label(move || Some(SharedString::from(format!("{says} {}", name.get()))))
-                            .on_press(
-                                move || {
-                                    if saved { session.show_saved(&key.get()) } else { session.save(&key.get()) }
-                                },
-                            )
+                            .on_press(move || if saved { host.show_saved(&key.get()) } else { host.save(&key.get()) })
                             .into_element()
                     })
                 });
@@ -521,9 +522,9 @@ fn handed(session: Session) -> impl IntoElement {
             let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
             let words = match (attached, phone) {
-                (true, true) => "What was attached to what was said in this Work. Save puts a file on this phone.",
+                (true, true) => "What was attached to what was said in this session. Save puts a file on this phone.",
                 (true, false) => {
-                    "What was attached to what was said in this Work. Save puts a file in this computer\u{2019}s \
+                    "What was attached to what was said in this session. Save puts a file in this computer\u{2019}s \
                      Downloads folder."
                 }
                 (false, true) => "Save puts a file on this phone and offers where it goes from there.",
@@ -538,28 +539,28 @@ fn handed(session: Session) -> impl IntoElement {
                     button(Variant::Default, Size::Sm, "Save all").on_press(move || {
                         for file in to_save() {
                             let key = tern_client::asked_by(&file);
-                            if !matches!(session.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
-                                session.save(&key);
+                            if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
+                                host.save(&key);
                             }
                         }
                     })
                 },
             );
             let (glyph, called) = if attached { (Icon::Attach, "Attached") } else { (Icon::File, "Files") };
-            result_frame(glyph, called, of, move || session.close_files(), all, body)
+            result_frame(glyph, called, of, move || host.close_files(), all, body)
         },
     )
 }
 
-/// The result that is open, over the Works: a Work's Changes, as the page its host serves.
-fn result(session: Session) -> impl IntoElement {
+/// The result that is open, over the sessions: a session's Changes, as the page its host serves.
+fn result(host: Host) -> impl IntoElement {
     when(
-        move || session.shown().is_some(),
+        move || host.shown().is_some(),
         move || {
-            let of = move || session.shown().and_then(|shown| session.work(&shown.work));
-            let address = move || session.shown().and_then(|shown| shown.address);
+            let of = move || host.shown().and_then(|shown| host.session(&shown.session));
+            let address = move || host.shown().and_then(|shown| shown.address);
             let files =
-                move || of().and_then(|work| work.changes).map(|changes| files_in(&changes)).unwrap_or_default();
+                move || of().and_then(|session| session.changes).map(|changes| files_in(&changes)).unwrap_or_default();
             // A page that cannot be shown says so, with the web view's own reason: a blank
             // frame tells a person nothing.
             let failed = signal(None::<SharedString>);
@@ -607,7 +608,7 @@ fn result(session: Session) -> impl IntoElement {
             );
             let page = view().flex_1().child(trouble).child(page).child(waits);
             // Where else it opens: the host says, once it has said where the page is.
-            let shown = move || session.shown();
+            let shown = move || host.shown();
             let places = move || {
                 let openers = shown().map(|shown| shown.openers).unwrap_or_default();
                 openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
@@ -617,81 +618,105 @@ fn result(session: Session) -> impl IntoElement {
             // none to a device elsewhere.
             let elsewhere = when(
                 move || !places().is_empty(),
-                move || open_in(places, chosen, move |opener: &SharedString| session.open_in(opener)),
+                move || open_in(places, chosen, move |opener: &SharedString| host.open_in(opener)),
             );
-            result_frame(Icon::Changes, "Changes", files, move || session.close_result(), elsewhere, page)
+            result_frame(Icon::Changes, "Changes", files, move || host.close_result(), elsewhere, page)
         },
     )
 }
 
-/// What a Work shows wherever it is drawn. `of` is the Work as its host last said.
+/// What a session shows wherever it is drawn. `of` is the session as its host last said.
 fn face(
     desk: Desk,
-    host: Session,
-    of: impl Fn() -> WorkSummary + Copy + 'static,
-) -> WorkRow<
-    impl Fn() -> WorkState + Copy + 'static,
+    host: Host,
+    of: impl Fn() -> SessionSummary + Copy + 'static,
+) -> SessionRow<
+    impl Fn() -> SessionState + Copy + 'static,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
 > {
-    WorkRow {
+    SessionRow {
         state: move || of().state,
         title: move || SharedString::from(of().title),
         projects: move || {
-            let work = of();
-            place_line(desk, host, &work.projects, &work.agent)
+            let session = of();
+            place_line(desk, host, &session.projects, &session.agent)
         },
         says: move || SharedString::from(of().says),
         when: move || when_line(&of(), host.now_ms()),
     }
 }
 
-/// One of a host's Works as a row of the list. Pressing it opens the Work, and pressing the
+/// One of a host's sessions as a row of the list. Pressing it opens the session, and pressing the
 /// open one's leaves it.
-fn listed(desk: Desk, host: Session, id: WorkId) -> impl IntoElement {
-    // A copy for each closure that needs it: what they call may come back to this Work.
+fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
+    // A copy for each closure that needs it: what they call may come back to this session.
     let id = stored(id);
     let id = move || id.get();
-    let of = move || host.work(&id()).unwrap_or_else(|| gone(&id()));
-    face(desk, host, of).listed(move || host.is_open(&id()), move || desk.toggle(&host, &id()))
+    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
+    let row = face(desk, host, of).listed(move || host.is_open(&id()), move || desk.toggle(&host, &id()));
+    let act = move |key: &'static str| match key {
+        SETTLE => host.settle(&id()),
+        ARCHIVE => host.archive(&id(), true),
+        _ => host.archive(&id(), false),
+    };
+    offering(row, move || acts(&of()), act)
 }
 
-/// A Work of the list as its row: what the list is made of, whichever group it is in.
+/// What a row's menu says it settles, puts away and brings back by.
+const SETTLE: &str = "settle";
+const ARCHIVE: &str = "archive";
+const RESTORE: &str = "restore";
+
+/// What a session's row offers to do from its menu: one that is done and not yet looked at is
+/// settled or put away, one that is settled is put away, and one that was put away is brought
+/// back. A session that is going offers nothing there.
+fn acts(session: &SessionSummary) -> Vec<Act> {
+    let act = |key, name| Act { key, name };
+    match (session.archived, ended(session), session.settled) {
+        (true, ..) => vec![act(RESTORE, "Bring back")],
+        (false, true, false) => vec![act(SETTLE, "Settle"), act(ARCHIVE, "Archive")],
+        (false, true, true) => vec![act(ARCHIVE, "Archive")],
+        (false, false, _) => Vec::new(),
+    }
+}
+
+/// A session of the list as its row: what the list is made of, whichever group it is in.
 fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
-    move |row, _| row.with_untracked(|known| listed(desk, known.host, known.work.id.clone()).into_element())
+    move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
 }
 
-/// The open Work, with the room to itself: beside the list, or in its place.
-fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
-    // A copy for each closure that needs it: what they call may come back to this Work.
+/// The open session, with the room to itself: beside the list, or in its place.
+fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
+    // A copy for each closure that needs it: what they call may come back to this session.
     let id = stored(id);
     let id = move || id.get();
-    let of = move || session.work(&id()).unwrap_or_else(|| gone(&id()));
+    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
     let state = move || of().state;
-    let live = move || matches!(state(), WorkState::Running | WorkState::Waiting);
+    let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
     // What its agent waits to be allowed. One request at a time, so the card is made when the
-    // Work starts to wait and goes when it is answered.
+    // Session starts to wait and goes when it is answered.
     let waits = move || of().request.is_some();
     // It shows its latest turn: what the person said to continue it, if they did, what
     // the agent answered, and what it did to get there.
-    let turn = move || session.turn(&id());
+    let turn = move || host.turn(&id());
     let more = move || turn().said;
     let steps = move || turn().steps.into_iter().map(|did| Step { text: did.text, said: did.said }).collect::<Vec<_>>();
     // What the agent said in full takes the sentence's place once the turn has ended, when it
     // says more than the sentence does.
-    let answered = move || session.answer(&id()).filter(|_| !live());
+    let answered = move || host.answer(&id()).filter(|_| !live());
     let full = move || answered().is_some_and(|said| said.len() > of().says.len());
     let request = move || {
         when(waits, move || {
-            let work = of();
-            let place = request_place(desk, session, &work.projects);
-            work.request.map(|request| asks(session, work.id, request, place))
+            let session = of();
+            let place = request_place(desk, host, &session.projects);
+            session.request.map(|request| asks(host, session.id, request, place))
         })
     };
     let tools = when(live, move || {
-        row(icon_text_button(Variant::Default, Size::Sm, Icon::Stop, "Stop").on_press(move || session.stop(&id())))
+        row(icon_text_button(Variant::Default, Size::Sm, Icon::Stop, "Stop").on_press(move || host.stop(&id())))
     });
     // What it left behind: the files it changed, as a page the host serves.
     let changed = move || of().changes;
@@ -701,7 +726,7 @@ fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
             // The line it stands on names the projects, so it says only how many files, unless
             // they are not in all of them.
             let says = move || changed().map(|changes| files_of(&changes, of().projects.len())).unwrap_or_default();
-            result_chip(ResultKind::Changes, "Changes", says).on_press(move || session.open_changes(&id()))
+            result_chip(ResultKind::Changes, "Changes", says).on_press(move || host.open_changes(&id()))
         },
     );
     // And what it handed over for the person to keep: files to save on the device in hand.
@@ -710,10 +735,10 @@ fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
         move || gave().is_some(),
         move || {
             let says = move || gave().map(|handed| handed_says(&handed)).unwrap_or_default();
-            result_chip(ResultKind::File, "Files", says).on_press(move || session.open_files(&id(), false))
+            result_chip(ResultKind::File, "Files", says).on_press(move || host.open_files(&id(), false))
         },
     );
-    // And what was attached to what was said in it: for any device that sees the Work to look at.
+    // And what was attached to what was said in it: for any device that sees the session to look at.
     let went = move || of().attached;
     let attached = when(
         move || went().is_some(),
@@ -726,7 +751,7 @@ fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
                     })
                     .unwrap_or_default()
             };
-            result_chip(ResultKind::Attached, "Attached", says).on_press(move || session.open_files(&id(), true))
+            result_chip(ResultKind::Attached, "Attached", says).on_press(move || host.open_files(&id(), true))
         },
     );
     let results =
@@ -745,26 +770,26 @@ fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
             },
         ))
         .child(when(full, move || {
-            answer(move || answered().unwrap_or_default(), move |words| session.ask_about(&id(), words))
+            answer(move || answered().unwrap_or_default(), move |words| host.ask_about(&id(), words))
         }))
         // Until the first step is heard, the list takes no room.
-        .child(when(move || !steps().is_empty(), move || step_list(steps, move || state() == WorkState::Running)))
-        .child(queued(session, id, live))
+        .child(when(move || !steps().is_empty(), move || step_list(steps, move || state() == SessionState::Running)))
+        .child(queued(host, id, live))
         .child(tools);
     // Its answer in full and a request's card say what the sentence says.
-    face(desk, session, of).opened(move || full() || waits(), results, detail)
+    face(desk, host, of).opened(move || full() || waits(), results, detail)
 }
 
-/// What was said to a Work while it ran: it waits under the steps, to be sent when the turn
-/// ends. A Work that was stopped keeps it until the person sends it.
+/// What was said to a session while it ran: it waits under the steps, to be sent when the turn
+/// ends. A session that was stopped keeps it until the person sends it.
 fn queued(
-    session: Session,
-    id: impl Fn() -> WorkId + Copy + 'static,
+    host: Host,
+    id: impl Fn() -> SessionId + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let held = move || {
-        let work = session.work(&id()).map(|work| work.held).unwrap_or_default();
-        work.into_iter().map(|held| Waiting { key: held.id.into(), text: held.text.into() }).collect::<Vec<_>>()
+        let session = host.session(&id()).map(|session| session.held).unwrap_or_default();
+        session.into_iter().map(|held| Waiting { key: held.id.into(), text: held.text.into() }).collect::<Vec<_>>()
     };
     when(
         move || !held().is_empty(),
@@ -773,34 +798,40 @@ fn queued(
                 move || SharedString::from(if live() { "Next, once this turn ends" } else { "Waiting to be sent" });
             let send = when(
                 move || !live(),
-                move || row(button(Variant::Default, Size::Sm, "Send now").on_press(move || session.release(&id()))),
+                move || row(button(Variant::Default, Size::Sm, "Send now").on_press(move || host.release(&id()))),
             );
-            waiting_list(heading, held, move |key: &SharedString| session.withdraw(&id(), key), send)
+            waiting_list(heading, held, move |key: &SharedString| host.withdraw(&id(), key), send)
         },
     )
 }
 
-/// Which Works a group of the inbox holds.
+/// Which sessions a group of the inbox holds.
 type Holds = fn(Desk, &Listed) -> bool;
 
-fn ended(work: &WorkSummary) -> bool {
-    matches!(work.state, WorkState::Done | WorkState::Stopped)
+fn ended(session: &SessionSummary) -> bool {
+    matches!(session.state, SessionState::Done | SessionState::Stopped)
 }
 
-/// The inbox: the Works of every host this device sees, by what they ask of a person. What
+/// The inbox: the sessions of every host this device sees, by what they ask of a person. What
 /// needs them is first; what they have looked at and left is settled, and folds away.
 fn inbox(desk: Desk) -> impl IntoElement {
-    let held =
-        move |holds: Holds| move || desk.works().into_iter().filter(|listed| holds(desk, listed)).collect::<Vec<_>>();
+    let held = move |holds: Holds| {
+        move || desk.sessions().into_iter().filter(|listed| holds(desk, listed)).collect::<Vec<_>>()
+    };
     let rows = move |holds: Holds| each(held(holds), Listed::key, listed_row(desk));
     let count = move |holds: Holds| move || held(holds)().len();
-    let needs: Holds = |_, listed| listed.work.state == WorkState::Waiting;
-    let working: Holds = |_, listed| listed.work.state == WorkState::Running;
-    let done: Holds = |_, listed| ended(&listed.work) && !listed.work.settled;
-    let settled: Holds = |_, listed| ended(&listed.work) && listed.work.settled;
-    // Folded, the settled Works still show the one that is open.
+    let needs: Holds = |_, listed| listed.session.state == SessionState::Waiting;
+    let working: Holds = |_, listed| listed.session.state == SessionState::Running;
+    let done: Holds = |_, listed| ended(&listed.session) && !listed.session.settled && !listed.session.archived;
+    let settled: Holds = |_, listed| ended(&listed.session) && listed.session.settled && !listed.session.archived;
+    let archived: Holds = |_, listed| listed.session.archived;
+    // Folded, a group still shows the session that is open.
     let settled_shown: Holds = |desk, listed| {
-        ended(&listed.work) && listed.work.settled && (desk.unfolded() || listed.host.is_open(&listed.work.id))
+        let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
+        ended(&listed.session) && listed.session.settled && !listed.session.archived && open
+    };
+    let archived_shown: Holds = |desk, listed| {
+        listed.session.archived && (desk.unfolded(Folds::Archived) || listed.host.is_open(&listed.session.id))
     };
     view()
         .gap_3()
@@ -813,7 +844,18 @@ fn inbox(desk: Desk) -> impl IntoElement {
         .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))))
         .child(when(
             move || count(settled)() > 0,
-            move || fold("Settled", count(settled), move || desk.unfolded(), move || desk.fold(), rows(settled_shown)),
+            move || {
+                let open = move || desk.unfolded(Folds::Settled);
+                fold("Settled", count(settled), open, move || desk.fold(Folds::Settled), rows(settled_shown))
+            },
+        ))
+        // What was put away, kept to be brought back: folded until it is looked for.
+        .child(when(
+            move || count(archived)() > 0,
+            move || {
+                let open = move || desk.unfolded(Folds::Archived);
+                fold("Archived", count(archived), open, move || desk.fold(Folds::Archived), rows(archived_shown))
+            },
         ))
 }
 
@@ -826,9 +868,9 @@ const TRY: [&str; 3] = [
 ];
 
 /// What the screen says in place of the inbox when there is nothing to list.
-fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) -> AnyElement {
+fn nothing(desk: Desk, host: Host, field: ElementRef, showing: Showing) -> AnyElement {
     match showing {
-        Showing::Works | Showing::Reaching => view().flex_1().into_element(),
+        Showing::Sessions | Showing::Reaching => view().flex_1().into_element(),
         Showing::Nothing => {
             // Pressed, one of them is in the Line to change or send: nothing is sent for it.
             let offer = move |says: &'static str| {
@@ -844,7 +886,7 @@ fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) ->
                 .child(TRY.into_iter().map(offer).collect::<Vec<_>>());
             notice(
                 "Nothing here yet",
-                if session.elsewhere() {
+                if host.elsewhere() {
                     "Say what you want in the line below. It keeps going on your host when you put this down."
                 } else {
                     "Say what you want in the line below. It keeps going on this computer when you close this window."
@@ -865,7 +907,7 @@ fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) ->
         .into_element(),
         Showing::Lost => notice(
             "The host cannot be reached",
-            move || match session.link() {
+            move || match host.link() {
                 Link::Lost(why) => SharedString::from(why),
                 _ => SharedString::default(),
             },
@@ -886,10 +928,10 @@ fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) ->
                  it shows. On another network, paste its long code instead."
             },
             pairing(
-                session.pairing(),
-                move || session.pairing_now(),
-                move || session.pair(),
-                move |text: &str| session.given(text),
+                host.pairing(),
+                move || host.pairing_now(),
+                move || host.pair(),
+                move |text: &str| host.given(text),
             ),
         )
         .into_element(),
@@ -903,49 +945,49 @@ fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) ->
     }
 }
 
-/// What fills the middle of the screen: the list while any host has Works, or else where
+/// What fills the middle of the screen: the list while any host has sessions, or else where
 /// things stand with the host the Line speaks to.
 fn filling(desk: Desk) -> Showing {
-    if desk.has_works() { Showing::Works } else { showing(desk.current()) }
+    if desk.has_sessions() { Showing::Sessions } else { showing(desk.current()) }
 }
 
-/// One column's body: the inbox as a list, and over it the open Work as a page of its own.
+/// One column's body: the inbox as a list, and over it the open session as a page of its own.
 /// The pages are the system's, so the way back is the system's too, as well as the bar's.
 fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
     let host = computed(move || desk.current());
-    let open = computed(move || desk.current().open_work().map(|work| work.id));
+    let open = computed(move || desk.current().open_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
     let list = dynamic(move || {
         let now = filling.get();
         // The list is every host's: which of them the Line speaks to does not build it again.
-        if now == Showing::Works {
+        if now == Showing::Sessions {
             return untracked(|| feed(inbox(desk)).into_element());
         }
-        let session = host.get();
-        untracked(|| nothing(desk, session, field, now))
+        let host = host.get();
+        untracked(|| nothing(desk, host, field, now))
     });
-    let work = dynamic(move || {
-        let (session, open) = (host.get(), open.get());
+    let session = dynamic(move || {
+        let (host, open) = (host.get(), open.get());
         untracked(|| {
             open.map(|id| {
-                // Two hosts may give two Works one id: the page is named for both.
-                let key = format!("{}/{}", session.place().home().display(), id.0);
-                stacked(key, move || session.close_work(), feed(opened(desk, session, id)))
+                // Two hosts may give two sessions one id: the page is named for both.
+                let key = format!("{}/{}", host.place().home().display(), id.0);
+                stacked(key, move || host.close_session(), feed(opened(desk, host, id)))
             })
         })
     });
-    stack(list, work)
+    stack(list, session)
 }
 
-/// How many projects and how many Works the page with no Work open offers to go back to.
+/// How many projects and how many sessions the page with no session open offers to go back to.
 const RECENT_PROJECTS: usize = 3;
-const RECENT_WORKS: usize = 4;
+const RECENT_SESSIONS: usize = 4;
 
-/// The pane with no Work open, on a host that has something to go back to: what the Line is
-/// for, and under it the projects worked in last, each a way to start in it, and the Works
+/// The pane with no session open, on a host that has something to go back to: what the Line is
+/// for, and under it the projects worked in last, each a way to start in it, and the sessions
 /// that moved last, each a way back into it.
-fn start(desk: Desk, session: Session, field: ElementRef) -> impl IntoElement {
-    let projects = move || session.recent_projects(RECENT_PROJECTS);
+fn start(desk: Desk, host: Host, field: ElementRef) -> impl IntoElement {
+    let projects = move || host.recent_projects(RECENT_PROJECTS);
     let project = move |project: ReadSignal<tern_proto::Project>, _| {
         let known = project.get_untracked();
         let glyph = if known.repository { Icon::Branch } else { Icon::Folder };
@@ -953,14 +995,14 @@ fn start(desk: Desk, session: Session, field: ElementRef) -> impl IntoElement {
         let row = tile_row(glyph, name.clone(), path_line(SharedString::from(known.path)), view())
             .accessibility_label(SharedString::from(format!("Work in {name}")))
             .on_press(move || {
-                session.close_work();
-                session.work_in(&known.id);
+                host.close_session();
+                host.work_in(&known.id);
                 field.focus();
             });
-        // Its tile stands under the list's name, as a Work's glyph does under its own.
+        // Its tile stands under the list's name, as a session's glyph does under its own.
         view().px_1().child(row)
     };
-    let works = move || desk.recent_works(RECENT_WORKS);
+    let sessions = move || desk.recent_sessions(RECENT_SESSIONS);
     let recent = view()
         .gap_5()
         .child(when(
@@ -968,49 +1010,49 @@ fn start(desk: Desk, session: Session, field: ElementRef) -> impl IntoElement {
             move || listing("Projects", each(projects, |project: &tern_proto::Project| project.id.clone(), project)),
         ))
         .child(when(
-            move || !works().is_empty(),
-            move || listing("Recent", each(works, Listed::key, listed_row(desk))),
+            move || !sessions().is_empty(),
+            move || listing("Recent", each(sessions, Listed::key, listed_row(desk))),
         ));
     // Which computer that is, by its name where it is another, and what the person holds.
     let words = move || {
-        let on = match session.elsewhere() {
-            true => session.host_name().unwrap_or_else(|| "your host".into()),
+        let on = match host.elsewhere() {
+            true => host.host_name().unwrap_or_else(|| "your host".into()),
             false => "this computer".into(),
         };
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let leaves = if phone { "when you put this down" } else { "when this window is closed" };
         SharedString::from(format!(
-            "It runs on {on} and keeps going {leaves}. A Work that needs you comes to the top of the list."
+            "It runs on {on} and keeps going {leaves}. A session that needs you comes to the top of the list."
         ))
     };
     home("Say what you want", words, recent)
 }
 
-/// Beside the inbox: the open Work, or, with none open, what the Line is for, what there is to
+/// Beside the inbox: the open session, or, with none open, what the Line is for, what there is to
 /// go back to, and where things stand with the host the Line speaks to.
 fn pane(desk: Desk, field: ElementRef) -> impl IntoElement {
     let host = computed(move || desk.current());
-    let open = computed(move || desk.current().open_work().map(|work| work.id));
+    let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
     // A host with nothing asked of it yet may still have projects to start in, and another
-    // host may have Works to go back to.
-    let offers = computed(move || desk.has_works() || !desk.current().recent_projects(1).is_empty());
+    // host may have sessions to go back to.
+    let offers = computed(move || desk.has_sessions() || !desk.current().recent_projects(1).is_empty());
     dynamic(move || {
-        let (session, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
+        let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
         untracked(|| match (open, showing) {
-            (Some(id), _) => feed(opened(desk, session, id)).into_element(),
-            (None, Showing::Works | Showing::Nothing) if offers => start(desk, session, field).into_element(),
-            (None, other) => nothing(desk, session, field, other),
+            (Some(id), _) => feed(opened(desk, host, id)).into_element(),
+            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field).into_element(),
+            (None, other) => nothing(desk, host, field, other),
         })
     })
 }
 
-/// Which folders the next thing said will run in. With no Work open it opens the picker; with
-/// one open it only says where that Work runs, which was settled when it started.
-fn folders(session: Session, continuing: bool) -> AnyElement {
+/// Which folders the next thing said will run in. With no session open it opens the picker; with
+/// one open it only says where that session runs, which was settled when it started.
+fn folders(host: Host, continuing: bool) -> AnyElement {
     if continuing {
         let names = move || {
-            let of = session.open_work().map(|work| work.projects).unwrap_or_default();
+            let of = host.open_session().map(|session| session.projects).unwrap_or_default();
             of.into_iter().map(SharedString::from).collect::<Vec<_>>()
         };
         return project_mark(names).into_element();
@@ -1023,35 +1065,35 @@ fn folders(session: Session, continuing: bool) -> AnyElement {
             repository: project.repository,
             chosen,
         };
-        session.projects().into_iter().map(place).collect::<Vec<_>>()
+        host.projects().into_iter().map(place).collect::<Vec<_>>()
     };
     ProjectPicker {
         places,
-        on_toggle: move |key: &SharedString| session.toggle_project(&ProjectId(key.to_string())),
-        on_remove: move |key: &SharedString| session.remove_project(&ProjectId(key.to_string())),
+        on_toggle: move |key: &SharedString| host.toggle_project(&ProjectId(key.to_string())),
+        on_remove: move |key: &SharedString| host.remove_project(&ProjectId(key.to_string())),
         // A folder is picked on the host's own screen: its files are not this device's.
-        on_add: (!session.elsewhere()).then_some(move || session.add_project()),
+        on_add: (!host.elsewhere()).then_some(move || host.add_project()),
     }
-    .build(project_chip(move || session.chosen_names()))
+    .build(project_chip(move || host.chosen_names()))
     .into_element()
 }
 
-/// Which computer the next thing said will run on, on a device that sees several. With no Work
-/// open it is chosen here; with one open this only says which computer that Work is on.
+/// Which computer the next thing said will run on, on a device that sees several. With no session
+/// open it is chosen here; with one open this only says which computer that session is on.
 fn computer(desk: Desk, open: Open, continuing: bool) -> AnyElement {
     if continuing {
         return computer_mark(move || host_name(desk.current())).into_element();
     }
     let all = move || {
         let chosen = desk.current();
-        let seen = |host: Session| Computer {
+        let seen = |host: Host| Computer {
             key: host.place().home().to_string_lossy().into_owned().into(),
             name: host_name(host),
             here: host.connected(),
             says: link_note(desk, &host.link()).into(),
             chosen: host == chosen,
         };
-        desk.sessions().into_iter().map(seen).collect::<Vec<_>>()
+        desk.hosts().into_iter().map(seen).collect::<Vec<_>>()
     };
     computer_chip(
         all,
@@ -1065,39 +1107,39 @@ fn computer(desk: Desk, open: Open, continuing: bool) -> AnyElement {
 /// which folders.
 fn scope(desk: Desk, open: Open) -> impl IntoElement {
     let host = computed(move || desk.current());
-    let continuing = computed(move || desk.current().open_work().is_some());
+    let continuing = computed(move || desk.current().open_session().is_some());
     let several = computed(move || desk.several());
     let on = dynamic(move || {
         let (several, continuing) = (several.get(), continuing.get());
         untracked(|| several.then(|| computer(desk, open, continuing)))
     });
     let within = dynamic(move || {
-        let (session, continuing) = (host.get(), continuing.get());
-        untracked(|| folders(session, continuing))
+        let (host, continuing) = (host.get(), continuing.get());
+        untracked(|| folders(host, continuing))
     });
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(on).child(within)
 }
 
-/// What stands over what is typed in the Line: the files and Works that go with it, each
-/// with a way to take it off, and the Works an "@" being typed may mean.
+/// What stands over what is typed in the Line: the files and sessions that go with it, each
+/// with a way to take it off, and the sessions an "@" being typed may mean.
 fn goes_along(desk: Desk) -> impl IntoElement {
     let all = move || {
         let thing = |thing: desk::Along| Along {
             key: thing.key().into(),
             name: thing.name(),
-            work: matches!(thing, desk::Along::Work(_)),
+            session: matches!(thing, desk::Along::Session(_)),
         };
         desk.along().into_iter().map(thing).collect::<Vec<_>>()
     };
-    // An offer is known by its host and its Work's id: two hosts may give two Works one id.
-    let known = |offered: &Listed| format!("{} {}", offered.host.place().home().display(), offered.work.id.0);
+    // An offer is known by its host and its session's id: two hosts may give two sessions one id.
+    let known = |offered: &Listed| format!("{} {}", offered.host.place().home().display(), offered.session.id.0);
     let offers = move || {
         let several = desk.several();
         let offer = |offered: Listed| {
-            let when = when_line(&offered.work, offered.host.now_ms());
+            let when = when_line(&offered.session, offered.host.now_ms());
             // Which computer it is on, where there is more than one it could be.
             let under = if several { format!("{} \u{00b7} {when}", host_name(offered.host)).into() } else { when };
-            Offer { key: known(&offered).into(), title: offered.work.title.clone().into(), under }
+            Offer { key: known(&offered).into(), title: offered.session.title.clone().into(), under }
         };
         desk.offers().into_iter().map(offer).collect::<Vec<_>>()
     };
@@ -1122,22 +1164,22 @@ fn goes_along(desk: Desk) -> impl IntoElement {
     view()
         .gap_1p5()
         .child(offer_list(COMMANDS_OFFERED, commands, using))
-        .child(offer_list(WORKS_OFFERED, offers, pick))
+        .child(offer_list(SESSIONS_OFFERED, offers, pick))
         .child(along_row(all, move |key: &SharedString| desk.take_off(key)))
 }
 
-/// What stands at the end of the Line before Send: the agent's own options for this Work,
+/// What stands at the end of the Line before Send: the agent's own options for this session,
 /// where its agent offers any, and the way to attach files.
 fn line_tools(desk: Desk) -> impl IntoElement {
-    let session = move || desk.current();
+    let host = move || desk.current();
     let all = move || {
-        let session = session();
-        let preferred = session.preferred();
+        let host = host();
+        let preferred = host.preferred();
         let option = |option: tern_proto::AgentOption| {
             let named =
                 |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
             let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
-            // What Settings has for every Work: the owner's choice, or nothing chosen there.
+            // What Settings has for every session: the owner's choice, or nothing chosen there.
             let usual = named(&option.chosen);
             let unset = Pick {
                 key: SharedString::default(),
@@ -1159,21 +1201,16 @@ fn line_tools(desk: Desk) -> impl IntoElement {
                 chosen: own.unwrap_or_default().into(),
             }
         };
-        session
-            .settings()
-            .map(|settings| settings.options)
-            .unwrap_or_default()
-            .into_iter()
-            .map(option)
-            .collect::<Vec<_>>()
+        host.settings().map(|settings| settings.options).unwrap_or_default().into_iter().map(option).collect::<Vec<_>>()
     };
-    let title =
-        move || SharedString::from(if session().open_work().is_some() { "For this Work" } else { "For the next Work" });
+    let title = move || {
+        SharedString::from(if host().open_session().is_some() { "For this session" } else { "For the next session" })
+    };
     let options = options_menu(
         title,
         all,
-        move || session().look_settings(),
-        move |option: &SharedString, value: &SharedString| session().prefer(option, value),
+        move || host().look_settings(),
+        move |option: &SharedString, value: &SharedString| host().prefer(option, value),
     );
     view()
         .flex_row()
@@ -1185,30 +1222,33 @@ fn line_tools(desk: Desk) -> impl IntoElement {
 
 fn screen(desk: Desk, open: Open) -> impl IntoElement {
     let field = element_ref();
-    // The host the Line speaks to: the open Work's, or the one the next Work will run on.
-    let session = move || desk.current();
+    // The host the Line speaks to: the open session's, or the one the next session will run on.
+    let host = move || desk.current();
     let trouble = when(move || desk.trouble().is_some(), move || toast(move || desk.trouble().unwrap_or_default()));
-    // What is said to an open Work that is going waits for its turn to end.
-    let going =
-        move || session().open_work().is_some_and(|work| matches!(work.state, WorkState::Running | WorkState::Waiting));
+    // What is said to an open session that is going waits for its turn to end.
+    let going = move || {
+        host()
+            .open_session()
+            .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
+    };
     // The Line is there whenever there is a host to say something to, heard just now or not.
     // A device that has not paired has none: its screen is the pairing, and nothing else.
     let line = when(
-        move || session().has_host(),
+        move || host().has_host(),
         move || {
             Line {
                 draft: desk.draft(),
                 quote: desk.quote(),
-                predicts: move || session().prediction(),
-                asks: move || match (desk.quote().with(Option::is_some), session().open_work().is_some()) {
+                predicts: move || host().prediction(),
+                asks: move || match (desk.quote().with(Option::is_some), host().open_session().is_some()) {
                     (true, _) => "Ask about this…",
                     (false, true) if going() => "Say what to do next…",
                     (false, true) => "Say more…",
                     (false, false) => "Say what you want…",
                 },
                 field,
-                ready: move || session().can_send(),
-                on_send: move |text: String| session().send(text),
+                ready: move || host().can_send(),
+                on_send: move |text: String| host().send(text),
                 on_talk: None,
                 over: Some(goes_along(desk).into_element()),
                 on_drop: Some(Box::new(move |files| desk.attach(files))),
@@ -1217,30 +1257,30 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
             .build(Some(scope(desk, open)), Some(line_tools(desk)))
         },
     );
-    // What lies over the Works: a result that is open, of the host the Line speaks to, and
+    // What lies over the sessions: a result that is open, of the host the Line speaks to, and
     // over that Settings.
-    let host = computed(move || desk.current());
-    let over = move |part: fn(Session) -> AnyElement| {
+    let speaks_to = computed(move || desk.current());
+    let over = move |part: fn(Host) -> AnyElement| {
         dynamic(move || {
-            let session = host.get();
-            untracked(|| part(session))
+            let host = speaks_to.get();
+            untracked(|| part(host))
         })
     };
     let cover = view()
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
-        .child(over(|session| result(session).into_element()))
-        .child(over(|session| handed(session).into_element()))
+        .child(over(|host| result(host).into_element()))
+        .child(over(|host| handed(host).into_element()))
         .child(settings::settings(desk, open));
-    // In two panes the inbox is a list at the side and the open Work has the pane. In one
-    // column the inbox is the body, and the open Work takes its place.
+    // In two panes the inbox is a list at the side and the open session has the pane. In one
+    // column the inbox is the body, and the open session takes its place.
     if panes() {
         let (bar, pane) = (top(desk, field, open), pane(desk, field));
         let side = side_list(inbox(desk), side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
     } else {
-        // On a phone what lies over the Works takes the whole screen, the app's bar with it:
+        // On a phone what lies over the sessions takes the whole screen, the app's bar with it:
         // its own bar is the only one. A computer's bar is its window's own, and stays.
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let bar = top(desk, field, open);
@@ -1250,7 +1290,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
 
 /// The home screen. It connects once, whatever form the window takes, and is one screen for
 /// every host the device sees: built again only for another form.
-pub(crate) fn works() -> impl IntoElement {
+pub(crate) fn sessions() -> impl IntoElement {
     let desk = Desk::start();
     crate::notices::watch(desk);
     let open: Open = signal(None);
@@ -1279,10 +1319,11 @@ mod tests {
     }
 
     #[test]
-    fn a_running_work_says_how_long_its_turn_has_run() {
+    fn a_running_session_says_how_long_its_turn_has_run() {
         let now = 1_000_000_000.0;
         let since = |minutes: f64| (now - minutes * 60_000.0) as u64;
-        let running = |since_ms: u64| WorkSummary { state: WorkState::Running, since_ms, ..gone(&WorkId("w1".into())) };
+        let running =
+            |since_ms: u64| SessionSummary { state: SessionState::Running, since_ms, ..gone(&SessionId("w1".into())) };
         assert_eq!(when_line(&running(since(0.5)), now), "Working");
         assert_eq!(when_line(&running(since(12.0)), now), "Working 12 min");
         assert_eq!(when_line(&running(since(60.0)), now), "Working 1 h");
@@ -1320,8 +1361,8 @@ mod tests {
             [("Yes".into(), None), ("Yes, always".into(), Some(always.into())), ("No".into(), None)]
         );
         // With no plain choice to go further than, it is named for what it is.
-        let alone = [offered("Allow every edit for the rest of this session", ChoiceKind::AllowAlways)];
-        let whole = "Always allow: Allow every edit for the rest of this session";
+        let alone = [offered("Allow every edit for the rest of this host", ChoiceKind::AllowAlways)];
+        let whole = "Always allow: Allow every edit for the rest of this host";
         assert_eq!(names(&alone), [("Always allow".into(), Some(whole.into()))]);
     }
 
@@ -1344,14 +1385,14 @@ mod tests {
     }
 
     #[test]
-    fn a_works_changes_say_how_many_files_and_where() {
+    fn a_sessions_changes_say_how_many_files_and_where() {
         let changes = |files, projects: &[&str]| Changes {
             turn: 1,
             files,
             projects: projects.iter().map(|name| (*name).to_owned()).collect(),
         };
         assert_eq!(files_in(&changes(1, &["storefront"])), "1 file · storefront");
-        // Beside the names of the Work's projects, only what the names do not say.
+        // Beside the names of the session's projects, only what the names do not say.
         assert_eq!(files_of(&changes(1, &["storefront"]), 1), "1 file");
         assert_eq!(files_of(&changes(5, &["storefront", "storefront-web", "storefront-ios"]), 3), "5 files");
         assert_eq!(files_of(&changes(2, &["storefront-web"]), 3), "2 files in storefront-web");
@@ -1360,7 +1401,7 @@ mod tests {
     }
 
     #[test]
-    fn a_work_with_no_project_says_so() {
+    fn a_session_with_no_project_says_so() {
         assert_eq!(projects_line(&[]), "No folder");
         assert_eq!(projects_line(&["storefront".into(), "storefront-web".into()]), "storefront · storefront-web");
     }

@@ -5,7 +5,7 @@ Draft 1, 2026-11-28.
 Tern is two programs. A daemon on the host owns everything that must keep
 running: agents, terminals, results and state. An app on each device shows
 that state and sends what the person says. This file says what runs where,
-what each crate owns, how one Work flows through, what is stored, and how the
+what each crate owns, how one session flows through, what is stored, and how the
 daemon starts, stays up and restarts.
 
 Related: [protocol.md](protocol.md), [agent-adapter.md](agent-adapter.md),
@@ -30,20 +30,20 @@ Related: [protocol.md](protocol.md), [agent-adapter.md](agent-adapter.md),
 
 | Process | Where | Owns |
 | --- | --- | --- |
-| `ternd` | The host, one per user | Works, agents, terminals, projects, results, the store, the link, pairing, signing surfaces, notifications |
-| Agent | Child of `ternd`, one per Work that is running | The agent's own session. It is someone else's program ([agent-adapter.md](agent-adapter.md)) |
+| `ternd` | The host, one per user | Sessions, agents, terminals, projects, results, the store, the link, pairing, signing surfaces, notifications |
+| Agent | Child of `ternd`, one per session that is running | The agent's own session. It is someone else's program ([agent-adapter.md](agent-adapter.md)) |
 | `tern mcp` | Child of the agent | A stdio shim that carries the agent's `present`, `ask` and `app_logs` calls to the daemon |
 | Page process | Child of `ternd` (M4) | One running page ([results.md](results.md)) |
-| Tern app | Every device, the host included | What is on screen. No Work state of its own beyond a cache |
+| Tern app | Every device, the host included | What is on screen. No session state of its own beyond a cache |
 
 Decisions:
 
-- **A separate daemon, not a library in the app.** Works must outlive the
+- **A separate daemon, not a library in the app.** Sessions must outlive the
   window (H1), a phone and the host's own screen then use one protocol, and a
   server needs no window at all (H6).
 - **Agents, PTYs and page processes are children of the daemon.** They stop
   when it stops. That keeps supervision simple, and it means a daemon restart
-  interrupts running Works (see "Restart").
+  interrupts running sessions (see "Restart").
 - **A device holds no truth.** Everything a device shows can be fetched again
   from the host, so a lost or wiped device loses nothing.
 
@@ -52,13 +52,13 @@ Decisions:
 The app is a Rust NSH app with a Rust root, one codebase for macOS, Windows,
 Linux, iOS and Android.
 
-- Its own interface is Rust: the top bar, Works, the Line, sheets, the
+- Its own interface is Rust: the top bar, sessions, the Line, sheets, the
   terminal drawer (NSH's `Terminal` view).
 - It carries QuickJS (the platform crates' `js` feature) for one purpose:
   surfaces. A surface is a signed TSX package that runs in an engine of its
   own, inside a slot in the Rust layout. Spike S0 proved this on macOS and in
   the iOS simulator ([growing.md](growing.md)).
-- Results that are pages (Changes, a file preview, a page a Work made) show
+- Results that are pages (Changes, a file preview, a page a session made) show
   in a web view pointed at the host's router, directly on the host and
   through the tunnel elsewhere ([results.md](results.md)).
 
@@ -66,7 +66,7 @@ Linux, iOS and Android.
 
 ```
 Tern/
-  src/                 the NSH app: ui/ (styled controls), screens/, session (what the host
+  src/                 the NSH app: ui/ (styled controls), screens/, host (what each host
                        last said, as signals a screen shows), slots/
   crates/
     tern-proto/        wire types and ids, shared by daemon and app
@@ -83,27 +83,27 @@ Tern/
 
 | Crate | Owns | Does not |
 | --- | --- | --- |
-| `tern-proto` | Message types, ids (`HostId`, `DeviceId`, `WorkId`, `Seq`), the version handshake, encoding | Any I/O |
+| `tern-proto` | Message types, ids (`HostId`, `DeviceId`, `SessionId`, `Seq`), the version handshake, encoding | Any I/O |
 | `tern-link` | The link between machines, with iroh kept inside it. Two doors: `dial`, a device's line to its host (the control stream as two blocking halves, and a tunnel to a result's port), which also keeps the device's key and the host it is paired with; and `listen`, a host answering devices, which asks the host through `Gate` whom it takes. Beside them the pairing code and where the host's local socket is | What the streams mean; which devices a host trusts (the daemon decides and remembers) |
-| `tern-client` | One connection per host, reconnect and resume, the device's cache of Works, verifying and caching surface packages. It shows two things: `connect`, and `ask`, which takes any of the protocol's calls | Drawing anything; a function of its own per call |
-| `ternd` | Modules: `store`, `works`, `agents`, `projects`, `terminals`, `results`, `grow`, `notify`, `share` | Anything the app draws |
+| `tern-client` | One connection per host, reconnect and resume, the device's cache of sessions, verifying and caching surface packages. It shows two things: `connect`, and `ask`, which takes any of the protocol's calls | Drawing anything; a function of its own per call |
+| `ternd` | Modules: `store`, `sessions`, `agents`, `projects`, `terminals`, `results`, `grow`, `notify`, `share` | Anything the app draws |
 | root `src/` | The interface, and per platform the slot component that hosts a surface | Talking to the link directly; it goes through `tern-client` |
 
 No crate for a pure domain core. The architecture review found full event
 sourcing too much for a first version; state changes are plain functions in
-`ternd::works` over the store.
+`ternd::sessions` over the store.
 
-## One Work, end to end
+## One session, end to end
 
 1. The person sends "Tax totals are sometimes a cent short…" from any device.
-   The app sends `works.send` with the text and the chosen projects (L2, L3).
-2. `works` creates the Work, appends its first item, and asks `projects` to
+   The app sends `sessions.send` with the text and the chosen projects (L2, L3).
+2. `sessions` creates the session, appends its first item, and asks `projects` to
    prepare each project: a snapshot ref for the turn, and a separate checkout
-   if another Work is running there ([projects.md](projects.md)).
-3. `agents` opens a session through the adapter, with the `tern` MCP shim
+   if another session is running there ([projects.md](projects.md)).
+3. `agents` opens an agent session through the adapter, with the `tern` MCP shim
    attached, and starts a turn ([agent-adapter.md](agent-adapter.md)).
 4. Adapter events become items: a step (W2, W4), a request (R1, R2), terminal
-   output. Each is one transaction: append the item, update the Work's row.
+   output. Each is one transaction: append the item, update the session's row.
 5. Every subscribed device gets the item (W6). A phone that was asleep asks
    for everything after the last `seq` it saw (W7).
 6. A request waits for an answer from any device (R3). `notify` sends a
@@ -111,10 +111,10 @@ sourcing too much for a first version; state changes are plain functions in
 7. When the turn ends, `projects` compares each project with its snapshot.
    If files changed, `results` adds a Changes result (V1). Anything the agent
    handed back with `present` is a result too.
-8. The Work's row gets its final sentence and state. Devices show it.
+8. The session's row gets its final sentence and state. Devices show it.
 
 ```
- app ──works.send──▶ works ──▶ projects (snapshot, checkout)
+ app ──sessions.send──▶ works ──▶ projects (snapshot, checkout)
                       │  └──▶ agents ──▶ adapter ──▶ agent
                       │                     │ events
  app ◀── items ───── store ◀───────────────┘
@@ -128,9 +128,9 @@ by the daemon.
 
 | Table | Holds |
 | --- | --- |
-| `works` | One row per Work: title, state, the current status sentence, agent, timestamps, the agent's session reference |
-| `work_projects` | Which projects a Work runs in, and the checkout it uses in each |
-| `items` | Append-only, keyed `(work_id, seq)`: steps, messages, request raised and answered, result added, terminal marks |
+| `sessions` | One row per session: title, state, the current status sentence, agent, timestamps, the agent's session reference |
+| `session_projects` | Which projects a session runs in, and the checkout it uses in each |
+| `items` | Append-only, keyed `(session_id, seq)`: steps, messages, request raised and answered, result added, terminal marks |
 | `requests` | Open and closed requests: kind, body, who answered and from which device |
 | `results` | Changes, files and pages: kind, where it lives, lifespan, kept, share |
 | `projects` | Registered folders: path, whether it is a repository, settings (P10) |
@@ -141,8 +141,8 @@ by the daemon.
 Rules:
 
 - **One transaction per change**: the item, the row it changes, and a bump of
-  the host-wide `shell_seq` that the Works list resumes from.
-- **The tables are the truth.** The item log is the Work's timeline and the
+  the host-wide `shell_seq` that the sessions list resumes from.
+- **The tables are the truth.** The item log is the session's timeline and the
   resume cursor. Nothing is rebuilt by replaying it. This is the deliberate
   difference from T3 Code's event sourcing: fewer moving parts for the same
   guarantee a device needs, which is "give me what I missed".
@@ -156,9 +156,9 @@ Rules:
 | --- | --- |
 | Starting | The app installs a per-user service when it finds no host, by `ternd start`: a launchd agent on macOS (`app.capyvibe.tern.host`, in `~/Library/LaunchAgents`), which starts the host at once, at each login and after a crash (H1). The service is given the PATH the person's login shell makes, since one the system starts has only the system's and would find no agent. Built on macOS; a systemd user unit on Linux and a startup task on Windows are not built yet, and there `ternd start` starts the host as a process of its own. So does a host built for development or kept in another folder (`TERN_HOME`), so that nothing in a checkout or a test starts at login |
 | Finding it | The app connects to the local socket. If nothing answers, it starts the service and retries |
-| Staying awake | While any Work is running the daemon holds a system sleep assertion and releases it when none is (H2) |
+| Staying awake | While any session is running the daemon holds a system sleep assertion and releases it when none is (H2) |
 | Versions | App and daemon exchange the protocol versions they speak before anything else ([protocol.md](protocol.md)). An app that is too old or too new says so and offers the fix |
-| Updating | The desktop app carries its daemon. After an app update, the app asks the older daemon to stop once no Work is running, or at once if the person says so |
+| Updating | The desktop app carries its daemon. After an app update, the app asks the older daemon to stop once no session is running, or at once if the person says so |
 | Headless hosts | The same daemon with a small `tern` command for pairing and status (H6, M6) |
 
 ### Restart
@@ -167,9 +167,9 @@ What survives a daemon restart:
 
 | Thing | After a restart |
 | --- | --- |
-| Works, items, results, projects, devices | Kept. They are in the store |
-| A running Work | Marked interrupted. The person can continue it; the adapter resumes the agent's session where it can (H8) |
-| A pending request | Expired, and shown as such (R5). Continuing the Work raises it again if the agent still needs it |
+| Sessions, items, results, projects, devices | Kept. They are in the store |
+| A running session | Marked interrupted. The person can continue it; the adapter resumes the agent's session where it can (H8) |
+| A pending request | Expired, and shown as such (R5). Continuing the session raises it again if the agent still needs it |
 | Terminals | Gone. Their processes were children of the daemon |
 | Running pages | Stopped. They start again when next opened |
 | Device connections | Devices reconnect and resume from their last `seq` |
@@ -179,22 +179,22 @@ system permission prompts name Tern.
 
 ## Several hosts
 
-One Work reaching or handing off to another host is in
+One session reaching or handing off to another host is in
 [across-hosts.md](across-hosts.md).
 
 A device can be paired with more than one host (H7, M5). To make that a small
 change later, it is in the types now:
 
 - `HostId` is the host's link identity. Every key a device holds is
-  `(HostId, …)`: a Work, a result, a surface, a cached package.
-- A device keeps one connection per host and merges their Works lists by
-  time. Each Work shows its host. As built (2026-11-29): one connection per
-  host (`Session`), and one list of them all (`Desk::works`), each Work
+  `(HostId, …)`: a session, a result, a surface, a cached package.
+- A device keeps one connection per host and merges their sessions lists by
+  time. Each session shows its host. As built (2026-11-29): one connection per
+  host (`Session`), and one list of them all (`Desk::sessions`), each session
   saying which computer it is on where the device sees more than one. One
-  Work is open at a time, and the Line speaks to its host; with none open
-  the Line says which computer the next Work runs on, and is where that is
+  session is open at a time, and the Line speaks to its host; with none open
+  the Line says which computer the next session runs on, and is where that is
   chosen. The Line, what is typed in it and the sentence above it are the
-  device's, shared by its sessions. A computer that is a host sees itself
+  device's, shared by every host it sees. A computer that is a host sees itself
   and the computers it paired with ([protocol.md](protocol.md), "Two
   computers"); a phone sees each host it paired with.
 - A host's agent asks another host to do work through the daemon

@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::{Person, connected, device, home, works_when};
-use tern_proto::WorkState;
+use common::{Person, connected, device, home, sessions_when};
+use tern_proto::SessionState;
 
 #[test]
 fn a_host_on_loopback_is_a_host_like_any_other() {
@@ -18,7 +18,8 @@ fn a_host_on_loopback_is_a_host_like_any_other() {
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.send("Look around", &[], None, None));
-    let done = works_when(&updates, |works| works.first().is_some_and(|work| work.state == WorkState::Done));
+    let done =
+        sessions_when(&updates, |sessions| sessions.first().is_some_and(|session| session.state == SessionState::Done));
     assert_eq!(done[0].title, "Look around");
     // With the host gone its door is shut, and the device says there is no host here.
     drop(host);

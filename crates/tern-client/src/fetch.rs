@@ -1,4 +1,4 @@
-//! Saving a file a Work handed over: fetched from where its host serves it, which on a device
+//! Saving a file a session handed over: fetched from where its host serves it, which on a device
 //! elsewhere is a port here that leads there, and written where the person keeps downloads.
 
 use std::{
@@ -23,7 +23,7 @@ fn escaped(name: &str) -> String {
     escaped
 }
 
-/// What a file of a Work's is asked for by, after what its host said the addresses begin
+/// What a file of a session's is asked for by, after what its host said the addresses begin
 /// with: its name, and before that the folder it is kept in, if it is an attached one.
 pub fn asked_by(file: &tern_proto::HandedFile) -> String {
     if file.at.is_empty() { file.name.clone() } else { format!("{}/{}", file.at, file.name) }

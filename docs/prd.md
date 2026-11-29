@@ -73,7 +73,7 @@ If these were all, the right move would be to contribute to T3 Code or Noop.
    person who wants to say it, glance, and reach in. The terminal the agent
    works in is yours too: watch a command as it runs, answer it or stop it,
    from any device.
-3. **Work is not a thread in a project.** A Work spans repositories and plain
+3. **A session is not a thread in a project.** It spans repositories and plain
    folders, and its results are served by the host as pages any device opens.
 4. **Nothing in between.** No cloud account, hub or relay you must set up.
    Devices find the host and talk to it directly, encrypted.
@@ -90,7 +90,7 @@ Read from each project's repository and documentation on 2026-11-28.
 | | T3 Code | Noop | Tern |
 | --- | --- | --- | --- |
 | What it is | An agent IDE | An autonomous team of agents | A workspace you talk to and reach into |
-| Unit of work | A thread in one project | A task given to an agent | A Work, in zero, one or several projects |
+| Unit of work | A thread in one project | A task given to an agent | A session, in zero, one or several projects |
 | What you read | A transcript, plans, a diff panel | A channel of updates; decisions with choices | One sentence; steps on request |
 | Review | A diff panel in the app | You answer decisions with a few choices | A page the host serves |
 | Terminal | A panel beside the chat | None in its app, as far as its docs show | The agent's commands run in a terminal you watch live and type into, on any device |
@@ -116,8 +116,8 @@ to one of the neighbours.
    before you can ask for something.
 2. **Work where the work already is.** Tern uses the folders and
    repositories you have. It does not import, copy or own them.
-3. **More than one thing at a time.** A Work can span several repositories,
-   and several Works run at once.
+3. **More than one thing at a time.** A session can span several repositories,
+   and several sessions run at once.
 4. **Not only code.** A repository is the common case, not the only one.
 5. **Trust without reading code.** Status is written for a person. Risky steps
    wait for you. Evidence is one tap away.
@@ -128,7 +128,7 @@ to one of the neighbours.
    off. Pick up the other device and carry on.
 8. **Results in the form that fits.** Usually the change itself. Sometimes a
    file. Now and then a small page, when showing beats telling.
-9. **Local first.** Work and state live on your machine. Nothing leaves it
+9. **Local first.** Session and state live on your machine. Nothing leaves it
    unless you share a link.
 10. **It grows with you.** Tern starts with little. What it lacks, it can
     add to itself when asked, and every such change is reviewed, signed,
@@ -155,16 +155,16 @@ check. They have a phone in their pocket and often more than one computer.
 | **Device** | A phone, tablet or computer running the Tern app and paired with a host. A host's own screen is also a device. |
 | **Project** | A folder on a host that Tern has been told about. Usually a Git repository; it can be any folder. |
 | **Line** | The single input. Text, voice or a dropped file. It shows which projects it will work in. |
-| **Work** | One request and everything that came of it: its steps, requests, terminal and results. It runs in zero, one or several projects. |
+| **Session** | One request and everything that came of it: its steps, requests, terminal and results. It runs in zero, one or several projects. |
 | **Step** | One thing the agent did, in a sentence. |
 | **Request** | Something the agent needs from you: an approval or an answer. |
-| **Terminal** | For a Work: the terminal its agent's commands run in. The host owns it, so every device sees a command as it runs and can type into it. Beside it, a shell of your own in the Work's folders. |
-| **Result** | What a Work leaves behind for you to open: its changes, a file, or a page. |
-| **Changes** | The files a Work changed, reviewed on a page the host serves, grouped by project. |
-| **Page** | A small web page or app a Work makes when showing is better than telling. It expires unless kept. |
+| **Terminal** | For a session: the terminal its agent's commands run in. The host owns it, so every device sees a command as it runs and can type into it. Beside it, a shell of your own in the session's folders. |
+| **Result** | What a session leaves behind for you to open: its changes, a file, or a page. |
+| **Changes** | The files a session changed, reviewed on a page the host serves, grouped by project. |
+| **Page** | A small web page or app a session makes when showing is better than telling. It expires unless kept. |
 | **Share** | A public link to a page, with an expiry. |
-| **Surface** | A part of Tern's own interface that Tern made for you: a list above the Works, a way to show a kind of result, a command. |
-| **Tern's own project** | The folder on the host where surfaces live. Asking Tern to change itself is a Work in this project. |
+| **Surface** | A part of Tern's own interface that Tern made for you: a list above the sessions, a way to show a kind of result, a command. |
+| **Tern's own project** | The folder on the host where surfaces live. Asking Tern to change itself is a session in this project. |
 
 ## 7. The shape
 
@@ -174,11 +174,11 @@ One column, one line, three surfaces.
  ┌────────────────────────────────────┐
  │  host        projects · devices    │
  ├────────────────────────────────────┤
- │  Work   in storefront              │
+ │  session   in storefront              │
  │         status in a sentence       │
- │         ± Changes                  │   Works: the home surface
- │  Work   in 3 projects  needs you   │
- │  Work   in receipts    done        │
+ │         ± Changes                  │   sessions: the home surface
+ │  session   in 3 projects  needs you   │
+ │  session   in receipts    done        │
  ├────────────────────────────────────┤
  │  [storefront ▾] Say what you want… │   the Line, always present
  └────────────────────────────────────┘
@@ -188,7 +188,7 @@ One column, one line, three surfaces.
 ```
 
 The layout is the same on a phone and on a computer. A computer shows more of
-each Work at once; it does not add panels.
+each session at once; it does not add panels.
 
 ## 8. Journeys
 
@@ -199,14 +199,14 @@ each Work at once; it does not add panels.
    ones your agents have worked in before. Tick the ones you want.
 3. The Line is focused. Type a request.
 
-Done when the first Work is running in an existing repository within two
+Done when the first session is running in an existing repository within two
 minutes of opening the app, with no account, no import and no configuration
 file.
 
 ### J2. Work in a project
 1. The Line shows the project it will use. Type "Tax totals are sometimes a
    cent short. Find out why and fix it."
-2. The Work shows what the agent is doing, one sentence at a time.
+2. The session shows what the agent is doing, one sentence at a time.
 3. It finishes with a sentence and a Changes result.
 
 Done when the fix is in your working tree and you understood what happened
@@ -215,14 +215,14 @@ without reading a transcript.
 ### J3. Several repositories at once
 1. Open the project chip in the Line and tick the API and both client apps.
 2. Type "Rename postcode to postalCode in the API and both apps."
-3. One Work reports progress in each repository. Another Work keeps running
+3. One session reports progress in each repository. Another session keeps running
    in a fourth repository meanwhile.
 4. It finishes with one Changes result covering all three.
 
 Done when a change that spans repositories was one request and one review.
 
 ### J4. Approve from the phone
-1. A Work reaches a step that needs approval. The phone gets a notification.
+1. A session reaches a step that needs approval. The phone gets a notification.
 2. The request shows what will run and where, with the agent's own choices.
 3. Approve. The computer at home carries on at once.
 
@@ -233,15 +233,15 @@ seconds, and both devices agree on the state.
 1. Pull up the terminal on any device. It shows the command the agent is
    running, as it runs.
 2. A command waits for an answer, or runs away. Answer it, or stop that one
-   command. The agent is told, and the Work goes on.
+   command. The agent is told, and the session goes on.
 3. Or look for yourself in your own shell, in the same folders, and tell the
    agent what you found.
 
 Done when an answer typed on the phone reached a command the agent started on
-the computer, and the Work carried on from it.
+the computer, and the session carried on from it.
 
 ### J6. Review changes
-1. Open the Changes result of a Work.
+1. Open the Changes result of a session.
 2. It lists the files by project, shows each diff, and offers to undo the
    turn.
 3. Accept by closing it, or undo.
@@ -252,14 +252,14 @@ without Tern itself containing a diff view.
 ### J7. Not code
 1. Pick a plain folder in the Line. Type "Put October's receipts into a
    spreadsheet and tell me the total."
-2. The Work reads the files and writes a new one.
+2. The session reads the files and writes a new one.
 3. It finishes with the total in a sentence and the file as a result.
 
 Done when a task with no repository and no code used the same loop.
 
 ### J8. A page when showing helps
 1. Type "Why did checkout latency jump last night? Show me."
-2. The Work answers in a sentence and also hands back a small page with a
+2. The session answers in a sentence and also hands back a small page with a
    chart.
 3. Open it. Keep it, share a link to it, or let it expire.
 
@@ -268,11 +268,11 @@ nothing behind a day later unless kept.
 
 ### J9. Make it yours
 1. Type "Show my open pull requests across all projects at the top."
-2. Tern has no such thing. The Work runs in Tern's own project and writes
+2. Tern has no such thing. The session runs in Tern's own project and writes
    a surface.
 3. A request says what the new part is, and what it may read and write.
    Approve it.
-4. The list appears above your Works on every device. Its source is a Changes
+4. The list appears above your sessions on every device. Its source is a Changes
    result like any other. Remove it with one tap, or by asking.
 
 Done when the app has a part it did not ship with, on the phone as well, and
@@ -281,18 +281,18 @@ taking it away again left nothing behind.
 ### J10. Add a device
 1. On the host, choose Add a device. A QR code appears.
 2. Scan it with the phone.
-3. The phone shows the same Works, live.
+3. The phone shows the same sessions, live.
 
 Done when pairing took one scan and no typing.
 
 ### J11. Work on another machine
-1. In a Work on the Mac, say "test the app on the Windows".
+1. In a session on the Mac, say "test the app on the Windows".
 2. The agent finds the host that fits. The first time, Tern asks whether
-   this project's Works may reach that host.
+   this project's sessions may reach that host.
 3. The tests run in that host's terminal. Their output and result show in the
-   same Work, on whichever device you hold.
+   same session, on whichever device you hold.
 4. Say "fix what fails there". A second agent starts on the Windows host,
-   under the same Work, and reports back.
+   under the same session, and reports back.
 
 Done when one request on the Mac ran tests on a Windows host and showed the
 result, with nothing typed on the Windows machine.
@@ -307,14 +307,14 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
 | L1 | One input, present on every screen of every device | P0 | M1 |
-| L2 | Sending with no Work open starts a new Work; with a Work open, it continues that Work | P0 | M1 |
+| L2 | Sending with no session open starts a new session; with a session open, it continues that session | P0 | M1 |
 | L3 | The Line shows which projects it will work in and lets you change them in place: none, one or several | P0 | M1 |
 | L4 | It remembers the last choice, and can be set by naming a project in the request | P1 | M2 |
 | L5 | Sending while the agent is working steers it without waiting for the turn to end, where the agent supports that | P1 | M3 |
 | L6 | A global shortcut summons the Line from anywhere on a computer | P1 | M2 |
 | L7 | Hold to talk on a phone; speech becomes text you can edit before sending | P1 | M3 |
 | L8 | Paste or drop images and files; take a photo on a phone | P1 | M3 |
-| L9 | Select any text a Work shows and ask about it: the selection rides with what you say next and continues that Work | P1 | M1 |
+| L9 | Select any text a session shows and ask about it: the selection rides with what you say next and continues that session | P1 | M1 |
 | L10 | The Line predicts what you will say next and shows it as ghost text; Tab (a button on a phone) takes it. It is never sent by itself | P1 | M1 |
 
 ### Projects
@@ -323,32 +323,32 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | --- | --- | --- | --- |
 | P1 | Add any existing folder on the host as a project. Nothing is copied, moved or changed by adding it | P0 | M1 |
 | P2 | Suggest projects: repositories under folders you choose, and those your agents have worked in | P1 | M2 |
-| P3 | A Work can run in several projects at once; the agent can read and change all of them | P0 | M2 |
-| P4 | A Work can run in a plain folder that is not a repository | P0 | M4 |
-| P5 | A Work can run with no folder; it gets a scratch folder on the host | P1 | M4 |
-| P6 | Several Works run at the same time, in the same or different projects | P0 | M2 |
-| P7 | Two Works in the same repository do not overwrite each other: the second works in its own checkout | P1 | M3 |
-| P8 | Tern leaves your branches, index, history and remotes alone unless asked. A Work changes the working tree, and Tern keeps its own hidden snapshots for undo | P0 | M1 |
+| P3 | A session can run in several projects at once; the agent can read and change all of them | P0 | M2 |
+| P4 | A session can run in a plain folder that is not a repository | P0 | M4 |
+| P5 | A session can run with no folder; it gets a scratch folder on the host | P1 | M4 |
+| P6 | Several sessions run at the same time, in the same or different projects | P0 | M2 |
+| P7 | Two sessions in the same repository do not overwrite each other: the second works in its own checkout | P1 | M3 |
+| P8 | Tern leaves your branches, index, history and remotes alone unless asked. A session changes the working tree, and Tern keeps its own hidden snapshots for undo | P0 | M1 |
 | P9 | Remove a project from Tern without touching its files | P0 | M1 |
 | P10 | Per project: the default agent, how much it asks, where its commands run (T10), and any more folders its commands may write (T7) | P1 | M2 |
-| P11 | Each Work shows the projects it ran in | P0 | M1 |
+| P11 | Each session shows the projects it ran in | P0 | M1 |
 
-### Works
+### Sessions
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
-| W1 | Home is a single list of Works, newest activity first, across all projects on the host | P0 | M1 |
-| W2 | Each Work shows one status sentence a person can read, taken from the agent's own plan and step titles | P0 | M1 |
-| W3 | A Work that needs you is visibly different from one that is running or done | P0 | M1 |
-| W4 | Opening a Work shows its steps; raw agent output is one level further down | P0 | M1 |
-| W5 | Stop a running Work | P0 | M1 |
-| W6 | Every device shows the same Works and updates live | P0 | M1 |
+| W1 | Home is a single list of sessions, newest activity first, across all projects on the host | P0 | M1 |
+| W2 | Each session shows one status sentence a person can read, taken from the agent's own plan and step titles | P0 | M1 |
+| W3 | A session that needs you is visibly different from one that is running or done | P0 | M1 |
+| W4 | Opening a session shows its steps; raw agent output is one level further down | P0 | M1 |
+| W5 | Stop a running session | P0 | M1 |
+| W6 | Every device shows the same sessions and updates live | P0 | M1 |
 | W7 | A device that was asleep or offline catches up without a reload | P0 | M1 |
-| W8 | Show only the Works of one project | P1 | M2 |
-| W9 | Done Works fade from the list over time; search finds them | P2 | M5 |
-| W10 | The list is an inbox: Works are grouped by what they ask of you (needs you, working, done, settled), and a Work you have looked at and left is settled and folds away | P0 | M1 |
-| W11 | On a wide window the open Work is beside the list, and the list can be folded away; on a narrow window and a phone it is one column: the list as rows, and the open Work in the list's place with a way back | P0 | M1 |
-| W12 | A Work shows what its agent can show, not only text: tables, charts, a choice to make, and a page the agent made, in the Work itself | P1 | M2 |
+| W8 | Show only the sessions of one project | P1 | M2 |
+| W9 | Done sessions fade from the list over time; search finds them | P2 | M5 |
+| W10 | The list is an inbox: sessions are grouped by what they ask of you (needs you, working, done, settled), and a session you have looked at and left is settled and folds away | P0 | M1 |
+| W11 | On a wide window the open session is beside the list, and the list can be folded away; on a narrow window and a phone it is one column: the list as rows, and the open session in the list's place with a way back | P0 | M1 |
+| W12 | A session shows what its agent can show, not only text: tables, charts, a choice to make, and a page the agent made, in the session itself | P1 | M2 |
 
 ### Requests
 
@@ -358,7 +358,7 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | R2 | Questions from the agent show as choices or a short answer field | P0 | M1 |
 | R3 | A request can be answered from any device; the others update at once | P0 | M1 |
 | R4 | A request reaches a phone that is asleep, through a notification service you configure | P0 | M3 |
-| R5 | A request that can no longer be answered says so and offers to continue the Work | P0 | M1 |
+| R5 | A request that can no longer be answered says so and offers to continue the session | P0 | M1 |
 | R6 | For a command in Tern's terminal, an agent's choice to stop asking about every command is never offered | P0 | M2 |
 | R7 | "Always allow" for commands that start the same way, in one project, is a rule Tern keeps. It only answers the agent's question for you, and is listed where it can be removed | P1 | M2 |
 
@@ -366,26 +366,26 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
-| T1 | Each Work has a terminal, reachable in one gesture. The agent's commands run in it, in a terminal the host owns: every command and its output as it is written, the same for every agent | P0 | M2 |
+| T1 | Each session has a terminal, reachable in one gesture. The agent's commands run in it, in a terminal the host owns: every command and its output as it is written, the same for every agent | P0 | M2 |
 | T2 | Type into the running command from any device: answer it, or stop it alone. The agent is told a person did, and it is clear which device typed | P0 | M2 |
 | T3 | The terminal keeps running when no device is watching, and a device that returns sees the current screen | P0 | M2 |
 | T4 | Usable with a touch keyboard: control keys, arrows, paste | P0 | M2 |
-| T5 | A shell of your own, in a Work's folders or in any project, shared by your devices | P0 | M2 |
+| T5 | A shell of your own, in a session's folders or in any project, shared by your devices | P0 | M2 |
 | T6 | Full-screen programs (editors, pagers, agent TUIs) display correctly | P1 | M5 |
-| T7 | Commands in Tern's terminal can write only in the Work's folders, temporary folders and the caches their tools keep, on hosts that can enforce it. A command the limit stops says what it could not write, and a person can let that one command run without. The limit covers writing, not reading or the network | P0 | M2 |
-| T8 | A Work says when its running command has been quiet for a while: a command that waits for an answer looks like one that hangs | P1 | M2 |
-| T9 | A program that must keep running while the agent works, such as a dev server, can be started, read and stopped by the agent. It shows in the terminal and stops with the Work | P1 | M2 |
+| T7 | Commands in Tern's terminal can write only in the session's folders, temporary folders and the caches their tools keep, on hosts that can enforce it. A command the limit stops says what it could not write, and a person can let that one command run without. The limit covers writing, not reading or the network | P0 | M2 |
+| T8 | A session says when its running command has been quiet for a while: a command that waits for an answer looks like one that hangs | P1 | M2 |
+| T9 | A program that must keep running while the agent works, such as a dev server, can be started, read and stopped by the agent. It shows in the terminal and stops with the session | P1 | M2 |
 | T10 | Per project, commands can run in the agent's own shell instead. The terminal then shows what the agent ran, read-only and as live as the agent allows, and the agent's own sandbox and rules apply. An agent whose shell cannot be turned off gets the same | P0 | M2 |
 
 ### Results and review
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
-| V1 | A Work that changed files has a Changes result: files, diffs, grouped by project | P0 | M1 |
+| V1 | A session that changed files has a Changes result: files, diffs, grouped by project | P0 | M1 |
 | V2 | Changes is a page served by the host, opened on any device; Tern has no diff view of its own | P0 | M1 |
-| V3 | Undo a Work's changes in every project it touched | P0 | M2 |
+| V3 | Undo a session's changes in every project it touched | P0 | M2 |
 | V4 | Changes works in a folder that is not a repository | P1 | M4 |
-| V5 | A file a Work made is a result you can open and preview | P1 | M4 |
+| V5 | A file a session made is a result you can open and preview | P1 | M4 |
 | V6 | Ask for a commit, a branch or a pull request in words; Tern adds no buttons for them | P1 | M3 |
 | V7 | Open a result elsewhere on the host's own screen: its page in the browser, or what it changed in an editor found on the host, each file where it first differs. The choice is remembered for the host. Tern hands off to an editor and does not become one | P1 | M1 |
 
@@ -398,20 +398,20 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | A3 | A page opens in the same frame as any result, with Keep, Share and Let go | P1 | M4 |
 | A4 | A page has a lifespan, shown as time left; it is gone at the end unless kept | P1 | M4 |
 | A5 | Pages are isolated from each other and from other programs on the host's network | P1 | M4 |
-| A6 | A page can send a follow-up to the Line of its Work | P2 | M4 |
+| A6 | A page can send a follow-up to the Line of its session | P2 | M4 |
 
 ### Growing
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
-| G1 | Tern's own surfaces live in a project of their own; changing Tern is a Work in it | P0 | M3 |
+| G1 | Tern's own surfaces live in a project of their own; changing Tern is a session in it | P0 | M3 |
 | G2 | An agent can write a surface: a native part of the interface, placed in a named slot | P0 | M3 |
 | G3 | Nothing is added without a request that says what the part is and what it may read and write | P0 | M3 |
 | G4 | A surface reaches every paired device and runs there natively, signed by the host | P0 | M3 |
 | G5 | A surface can use only what it was granted; it cannot grant itself more | P0 | M3 |
 | G6 | Every surface is listed, marked as added, and removable in one step; its source is a Changes result | P0 | M3 |
 | G7 | Tern starts without any surfaces when asked to, and after one fails | P0 | M3 |
-| G8 | Slots at first: above the Works, a result kind's page, a command in the Line | P1 | M3 |
+| G8 | Slots at first: above the sessions, a result kind's page, a command in the Line | P1 | M3 |
 | G9 | Save a way of working as a recipe: a request, its projects and how much to ask | P1 | M4 |
 | G10 | Tern may suggest a change to itself from what you keep asking for; it never makes one unasked | P2 | M5 |
 | G11 | A change to Tern's own source goes upstream as a pull request, never into the running app | P2 | M6 |
@@ -435,34 +435,34 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | D4 | Results open on any paired device, wherever the host is | P0 | M1 |
 | D5 | Pair by typing a short code where there is no camera | P1 | M5 |
 | D6 | Use a relay you run yourself | P1 | M6 |
-| D7 | A device can offer its camera, photos or location to a Work when asked | P2 | later |
+| D7 | A device can offer its camera, photos or location to a session when asked | P2 | later |
 
 ### Hosts and agents
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
 | H1 | The host runs in the background and keeps working when the app window is closed | P0 | M1 |
-| H2 | The host stays awake while a Work is running | P0 | M2 |
+| H2 | The host stays awake while a session is running | P0 | M2 |
 | H3 | Installed agents are found automatically; choose a default | P0 | M1 |
 | H4 | Claude Code, Codex and Gemini CLI work out of the box; any ACP agent can be added | P0 | M1 |
 | H5 | macOS hosts first; Linux and Windows hosts | P0 / P1 | M1 / M5 |
 | H6 | A headless host on a server, set up from its command line | P1 | M6 |
-| H7 | One device can be paired with several hosts and shows their Works together | P1 | M5 |
-| H8 | An interrupted Work resumes after the host restarts, where the agent supports it | P1 | M3 |
+| H7 | One device can be paired with several hosts and shows their sessions together | P1 | M5 |
+| H8 | An interrupted session resumes after the host restarts, where the agent supports it | P1 | M3 |
 
 ### Across hosts
 
-One Work is what the person sees. Underneath, each agent stays on one host,
+One session is what the person sees. Underneath, each agent stays on one host,
 with its own files. See [across-hosts.md](across-hosts.md).
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
 | X1 | Hosts can be paired with each other, as devices are with hosts | P1 | M5 |
 | X2 | Each host tells its paired hosts its name, its operating system and its projects, so "the Windows" finds one | P1 | M5 |
-| X3 | Reach: an agent can run a command in another host's terminal. It shows in the same Work, marked with the host | P1 | M5 |
-| X4 | Hand off: an agent can start a child Work, on its own host or another, with a brief, and gets its result back | P1 | M5 |
-| X5 | A child Work shows under its parent with the host it runs on. Stopping the parent stops its children | P1 | M5 |
-| X6 | The first time a project's Works reach another host, a person approves it. The rule is kept per project and host, and is listed where it can be removed | P0 | M5 |
+| X3 | Reach: an agent can run a command in another host's terminal. It shows in the same session, marked with the host | P1 | M5 |
+| X4 | Hand off: an agent can start a child session, on its own host or another, with a brief, and gets its result back | P1 | M5 |
+| X5 | A child session shows under its parent with the host it runs on. Stopping the parent stops its children | P1 | M5 |
+| X6 | The first time a project's sessions reach another host, a person approves it. The rule is kept per project and host, and is listed where it can be removed | P0 | M5 |
 | X7 | Code reaches another host as a Git branch that host fetches. Hosts never share a file system | P1 | M5 |
 | X8 | When two hosts fit a request, or none does, the agent asks | P1 | M5 |
 
@@ -471,7 +471,7 @@ with its own files. See [across-hosts.md](across-hosts.md).
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
 | N1 | Light and dark, following the system | P0 | M0 |
-| N2 | Notify through ntfy or Bark when a Work needs you or finishes | P0 | M3 |
+| N2 | Notify through ntfy or Bark when a session needs you or finishes | P0 | M3 |
 | N3 | The app updates itself from signed releases | P1 | M6 |
 | N4 | English first; Simplified Chinese and Japanese | P2 | M6 |
 | N5 | Settings: light, dark or the system's; the computer's name; which agent takes the turns, among those installed or a command of one's own; the devices and computers paired; how the host is reached away from home. A host's settings are changed on its own screen and read on any device | P0 | M1 |
@@ -482,7 +482,7 @@ with its own files. See [across-hosts.md](across-hosts.md).
   sign-in.
 - **Projects stay yours.** Tern never copies a project off the host, and
   never commits or pushes unless a person asked in words.
-- **A Work sees only its projects.** Where the agent supports it, a Work is
+- **A session sees only its projects.** Where the agent supports it, a session is
   confined to the folders it was given.
 - **Commands run where you can see them.** By default an agent's commands
   run in a terminal the host owns, not in the agent's own shell. The agent's
@@ -520,12 +520,12 @@ with its own files. See [across-hosts.md](across-hosts.md).
 Tern collects nothing, so these are checked in our own daily use and in what
 users report.
 
-- First Work running in an existing repository within two minutes of first
+- First session running in an existing repository within two minutes of first
   launch.
 - A change across several repositories made with one request and reviewed in
   one place.
 - A request answered from a phone within ten seconds of its notification.
-- Most Works finished without opening the terminal.
+- Most sessions finished without opening the terminal.
 - A week of use that included at least one task that was not code.
 - A returning device shows the current state within two seconds.
 
@@ -533,7 +533,7 @@ users report.
 
 1. **Several projects, one agent session.** Agents differ in how they accept
    more than one folder. What is the fallback where an agent takes only one?
-2. **Two Works in one repository.** A second checkout keeps them apart
+2. **Two sessions in one repository.** A second checkout keeps them apart
    (P7). How and when do its changes come back to the main working tree?
 3. **Review outside Git.** How Changes and undo work in a plain folder: a
    snapshot before each turn, and how large a folder that can cover.
@@ -554,8 +554,8 @@ users report.
 10. **What is left of the terminal.** Spike S6 settled that commands run in
     Tern's terminal by default, with the agent's own shell as a setting.
     Spike S7 settled the write limit on macOS. Still open: a fresh shell for
-    each command (the first version) or one that lasts for the Work; the
-    limit on Linux; whether tool caches are shared or kept per Work; and
+    each command (the first version) or one that lasts for the session; the
+    limit on Linux; whether tool caches are shared or kept per session; and
     whether Codex, which loses its file editing and reviews every call,
     should default to its own shell. A long session on a real repository,
     with the limit on, will tell.
@@ -563,12 +563,12 @@ users report.
 12. **Across hosts.** Whether it should come before M5, since it is part of
     why Tern is worth building; how a branch reaches the other host
     without Tern pushing to a remote unasked (P8); and how deep a tree of
-    child Works may go.
+    child sessions may go.
 13. **What an agent can show.** Raised on 2026-11-28, on seeing a real agent's
-    answer in a Work as Markdown with a table. A Work's answer should be
+    answer in a session as Markdown with a table. A session's answer should be
     whatever its agent can show, not only text: a chart, a form, a card a
     person can act on, as ChatGPT and Codex show them. Open: what the kinds
-    are; which are drawn natively and which are a small page in the Work
+    are; which are drawn natively and which are a small page in the session
     itself; how each agent hands one over (ACP content, the tool server, the
     protocols for agent-made interfaces); what such a thing may do and
     read; and how it travels to a phone. See [results.md](results.md). The
@@ -591,7 +591,7 @@ users report.
 | --- | --- | --- |
 | **M0** | Scaffold and design system | none |
 | **M1** | Two devices, one agent, existing projects, requests, Changes | J1, J2, J4 while the app is open, J6 for one project, J10 |
-| **M2** | Several projects in one Work, several Works at once, the terminal on Tern's shell tool with its write limit, undo | J3, J5, J6 |
+| **M2** | Several projects in one session, several sessions at once, the terminal on Tern's shell tool with its write limit, undo | J3, J5, J6 |
 | **M3** | Growing: surfaces on every device; notifications; a second checkout | J4, J9 |
 | **M4** | Not only code: plain folders, files, pages, recipes | J7, J8 without sharing |
 | **M5** | Share, the sandbox for running pages, more hosts, full terminal fidelity | J8 |

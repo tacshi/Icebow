@@ -1,5 +1,5 @@
-//! What goes along with what is said in the Line: files attached and other Works pointed at,
-//! as a row of tags over what is typed, the button that chooses files, and the Works offered
+//! What goes along with what is said in the Line: files attached and other sessions pointed at,
+//! as a row of tags over what is typed, the button that chooses files, and the sessions offered
 //! while an "@" is being typed (DESIGN.md, "The `ui` layer").
 
 use nsh_base::{ButtonElement, theme};
@@ -18,10 +18,10 @@ use crate::ui::{
 pub struct Along {
     /// What its owner knows it by.
     pub key: SharedString,
-    /// A file's name, or a Work's request.
+    /// A file's name, or a session's request.
     pub name: SharedString,
-    /// Whether it is another Work pointed at, and not a file.
-    pub work: bool,
+    /// Whether it is another session pointed at, and not a file.
+    pub session: bool,
 }
 
 /// What goes with what is said, in a row over it: each a tag with its glyph and its name, cut
@@ -34,7 +34,7 @@ pub fn along_row(
     let tag = move |thing: ReadSignal<Along>, _| {
         let key = thing.with_untracked(|thing| thing.key.clone());
         let name = move || thing.with(|thing| thing.name.clone());
-        let glyph = if thing.with_untracked(|thing| thing.work) { Icon::At } else { Icon::Attach };
+        let glyph = if thing.with_untracked(|thing| thing.session) { Icon::At } else { Icon::Attach };
         let off = nsh_base::button()
             .size(px(20.0))
             .flex_shrink_0()
@@ -62,7 +62,7 @@ pub fn along_row(
             .bg(|| theme().muted)
             .accessible(true)
             .label(move || {
-                let what = if thing.with(|thing| thing.work) { "Pointed at" } else { "Attached" };
+                let what = if thing.with(|thing| thing.session) { "Pointed at" } else { "Attached" };
                 SharedString::from(format!("{what}: {}", name()))
             })
             .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
@@ -92,12 +92,12 @@ pub fn attach_button() -> ButtonElement {
     icon_button(Icon::Attach, "Attach files")
 }
 
-/// A Work offered while an "@" is being typed.
+/// A session offered while an "@" is being typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     /// What its owner knows it by.
     pub key: SharedString,
-    /// The Work's request.
+    /// The session's request.
     pub title: SharedString,
     /// When it last moved, or that it is working.
     pub under: SharedString,
@@ -112,8 +112,9 @@ pub struct Offering {
     pub does: &'static str,
 }
 
-/// Other Works, pointed at after an "@".
-pub const WORKS_OFFERED: Offering = Offering { heading: "Point at another Work", glyph: Icon::At, does: "Point at" };
+/// Other sessions, pointed at after an "@".
+pub const SESSIONS_OFFERED: Offering =
+    Offering { heading: "Point at another session", glyph: Icon::At, does: "Point at" };
 
 /// The agent's own commands, typed after a "/" at the start.
 pub const COMMANDS_OFFERED: Offering =

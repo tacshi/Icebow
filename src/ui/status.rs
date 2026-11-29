@@ -1,8 +1,8 @@
-//! Small marks of state: a Work's glyph, and pills.
+//! Small marks of state: a session's glyph, and pills.
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use tern_proto::WorkState;
+use tern_proto::SessionState;
 
 use super::{
     icons::{Icon, icon},
@@ -11,7 +11,7 @@ use super::{
     tokens::{self, Ink},
 };
 
-/// How wide a Work's glyph is given, whatever the glyph: what follows it lines up down the list.
+/// How wide a session's glyph is given, whatever the glyph: what follows it lines up down the list.
 const GLYPH_SLOT: f32 = 20.0;
 
 /// What a pill is saying.
@@ -73,25 +73,25 @@ pub fn host_mark(
         .flex_row()
         .items_center()
         .gap_2p5()
-        // The dot sits in a Work glyph's slot, so the name starts where Work titles do.
+        // The dot sits in a session glyph's slot, so the name starts where session titles do.
         .child(view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().child(dot))
         .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
         .child(label(note, Type::Step).number_of_lines(1).text_color(|| theme().muted_foreground))
 }
 
-/// What a screen reader says for a Work's state.
-fn spoken(state: WorkState) -> &'static str {
+/// What a screen reader says for a session's state.
+fn spoken(state: SessionState) -> &'static str {
     match state {
-        WorkState::Running => "Running",
-        WorkState::Waiting => "Waiting for you",
-        WorkState::Done => "Done",
-        WorkState::Stopped => "Stopped",
+        SessionState::Running => "Running",
+        SessionState::Waiting => "Waiting for you",
+        SessionState::Done => "Done",
+        SessionState::Stopped => "Stopped",
     }
 }
 
-fn shape(state: WorkState) -> AnyElement {
+fn shape(state: SessionState) -> AnyElement {
     match state {
-        WorkState::Running => {
+        SessionState::Running => {
             let turn = motion();
             let _ = turn.play(MotionPreset::Spin);
             view()
@@ -101,7 +101,7 @@ fn shape(state: WorkState) -> AnyElement {
                 .child(icon(Icon::Arc, 16.0))
                 .into_element()
         }
-        WorkState::Waiting => view()
+        SessionState::Waiting => view()
             .size(px(20.0))
             .items_center()
             .justify_center()
@@ -109,15 +109,15 @@ fn shape(state: WorkState) -> AnyElement {
             .bg(|| tokens::ink(Ink::AttentionWash))
             .child(view().size(px(14.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)))
             .into_element(),
-        WorkState::Done => {
+        SessionState::Done => {
             view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 16.0)).into_element()
         }
-        WorkState::Stopped => view().size(px(10.0)).rounded(px(2.0)).bg(|| theme().muted_foreground).into_element(),
+        SessionState::Stopped => view().size(px(10.0)).rounded(px(2.0)).bg(|| theme().muted_foreground).into_element(),
     }
 }
 
-/// A Work's state at a glance, in a fixed slot so titles line up whatever the state.
-pub fn status_glyph(state: impl Fn() -> WorkState + Copy + 'static) -> View {
+/// A session's state at a glance, in a fixed slot so titles line up whatever the state.
+pub fn status_glyph(state: impl Fn() -> SessionState + Copy + 'static) -> View {
     view()
         .w(px(GLYPH_SLOT))
         .h(px(24.0))

@@ -143,7 +143,7 @@ where
         let none = when(
             move || devices().is_empty(),
             || {
-                label("No other devices yet. A phone you add sees your Works and can answer them.", Type::Step)
+                label("No other devices yet. A phone you add sees your sessions and can answer them.", Type::Step)
                     .px_1p5()
                     .pb_1p5()
                     .text_pretty()
@@ -200,8 +200,9 @@ where
             .child(adding)
     }
 
-    /// The list, opening from a button for a screen's bar.
-    pub fn build(self) -> impl IntoElement {
+    /// The list, opening from a button for a screen's bar, with `more` under the way to add a
+    /// device: the way to add another computer, where the screen has one.
+    pub fn build(self, more: impl Fn() -> AnyElement + std::marker::Copy + 'static) -> impl IntoElement {
         let list = move || {
             view()
                 .w(px(320.0))
@@ -220,6 +221,8 @@ where
                         .text_color(|| theme().muted_foreground),
                 )
                 .child(self.rows())
+                .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
+                .child(view().px_1().child(more()))
         };
         popover()
             .placement(Placement::Bottom)

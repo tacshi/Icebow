@@ -36,7 +36,7 @@ Said first, so that nothing below is read as more than it is.
 - **An agent's sandbox no longer covers its commands.** They run in
   Tern's terminal by default (spike S6), outside whatever the agent would
   have confined them to. Tern puts its own limit in that place: commands
-  can write only in the Work's folders and temporary folders, on hosts that
+  can write only in the session's folders and temporary folders, on hosts that
   can enforce it (T7, M2; spike S7). A person can let one command run
   without it. What the limit leaves open, said plainly:
   - It limits writing. A command can still read every file the person can,
@@ -44,9 +44,9 @@ Said first, so that nothing below is read as more than it is.
   - It covers the command and what the command starts, not a program the
     command asks to act for it. launchd refuses such a request; other
     programs were not tried.
-  - What a command writes inside the Work (a hook, a build script) runs
+  - What a command writes inside the session (a hook, a build script) runs
     later without the limit, when the person uses the project.
-  - Tool caches are writable and shared, so one Work can affect what another
+  - Tool caches are writable and shared, so one session can affect what another
     project builds from.
   - The agent's own file tools do not pass through it.
   A project that needs the agent's own sandbox keeps the agent's own shell
@@ -71,8 +71,8 @@ instructions: "run this", "send that", "add this to Tern".
 | Risky steps wait for a person, using the agent's own permission rules, never weakened (R1) | [agent-adapter.md](agent-adapter.md) |
 | A request shows the exact command and where it runs | [agent-adapter.md](agent-adapter.md) |
 | For commands in Tern's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) | [agent-adapter.md](agent-adapter.md) |
-| Commands in Tern's terminal can write only in the Work's folders and temporary folders, where the host can enforce it (T7) | [agent-adapter.md](agent-adapter.md) |
-| Every command, its output and anything a person typed into it is in the Work's record | [agent-adapter.md](agent-adapter.md) |
+| Commands in Tern's terminal can write only in the session's folders and temporary folders, where the host can enforce it (T7) | [agent-adapter.md](agent-adapter.md) |
+| Every command, its output and anything a person typed into it is in the session's record | [agent-adapter.md](agent-adapter.md) |
 | The agent has no tool to share a link, sign a surface or pair a device | [agent-adapter.md](agent-adapter.md) |
 | Every turn's file changes are recorded and can be undone (V3) | [projects.md](projects.md) |
 | Tern never commits or pushes unless asked in words (P8) | [projects.md](projects.md) |
@@ -107,7 +107,7 @@ Someone holds a paired phone.
 | Control | Where |
 | --- | --- |
 | Remove the device from any other device or the host; its key is refused from then on (D3) | [protocol.md](protocol.md) |
-| The phone holds no Work state that cannot be fetched again, and no secrets of the host | [architecture.md](architecture.md) |
+| The phone holds no session state that cannot be fetched again, and no secrets of the host | [architecture.md](architecture.md) |
 | A paired device cannot pair another | [protocol.md](protocol.md) |
 
 Left: until it is removed, an unlocked phone can do everything its owner
@@ -203,7 +203,7 @@ is asked or a build is submitted. Building and sideloading are unaffected.
 
 ### 8. An agent that reaches another host
 
-A Work on one host can run commands on another, or start an agent there
+A session on one host can run commands on another, or start an agent there
 ([across-hosts.md](across-hosts.md)). A steered agent could use that to
 leave the machine it was confined to.
 
@@ -212,45 +212,45 @@ leave the machine it was confined to.
 | The first reach from a project to a host waits for a person (X6) | [across-hosts.md](across-hosts.md) |
 | The other host applies its own write limit and its own rules to what arrives | [agent-adapter.md](agent-adapter.md) |
 | Hosts trust each other by key, one pair at a time, and either side can end it | [across-hosts.md](across-hosts.md) |
-| Every command that crossed is in the Work's record with the host it ran on | [across-hosts.md](across-hosts.md) |
+| Every command that crossed is in the session's record with the host it ran on | [across-hosts.md](across-hosts.md) |
 
-Left: once a project may reach a host, every later Work in it can, without
+Left: once a project may reach a host, every later session in it can, without
 asking again.
 
 As built (2026-11-29) an agent reaches another host one way, an errand
 ([across-hosts.md](across-hosts.md), "Errands"): it asks a paired computer,
 in words, to do something, and that computer's own agent does it under that
 computer's own rules. Before anything is sent the person is shown the
-request in full, on the Work that asks, and says yes, no, or always for that
+request in full, on the session that asks, and says yes, no, or always for that
 computer. The host asks this itself, whatever mode the agent is in, and an
 agent cannot answer it. What is left: after "always", every agent on that
 host can ask that computer with no word to the person, until they take it
 back in Settings; the request is words a steered agent wrote, and the other
 computer's agent may be steered by them; and what the other computer hands
 back is fetched into a folder the first agent reads. The other computer
-gains nothing: it already trusted this one's screen to start Works there.
+gains nothing: it already trusted this one's screen to start sessions there.
 Only the host's own door takes `errands.ask`, so a device elsewhere cannot
 have a host ask another computer for it.
 
 What a person attaches (2026-11-29) is kept under `attached/` in the host's
 folder. A device the host trusts can write files there, each in a folder of
 its own under a name the host makes, by the file's own name alone and 2 GB
-at most; it can name no other path of the host's in `works.send`, though it
+at most; it can name no other path of the host's in `sessions.send`, though it
 could always ask the agent for one in words. The host's own screen names any
-path on its machine, as the person at it could. What was attached in a Work
-is then served to every device the host trusts, from the Work's own door, by
-its key: only the files attached in that Work, by the folder the host made
+path on its machine, as the person at it could. What was attached in a session
+is then served to every device the host trusts, from the session's own door, by
+its key: only the files attached in that session, by the folder the host made
 for each and the file's own name.
 
 Two computers pair so
 that each one's screen is a device of the other's host: what a person says
 on one runs on the host they chose on the Line, and nowhere else. A paired
-computer is trusted as any device is: it can start Works there, which is to
+computer is trusted as any device is: it can start sessions there, which is to
 run that host's agent. `hosts.join` and `devices.trust` add nothing a device
 could not already do, since one is asked by a device the host already
-trusts, and the other only from a host's own screen. The files a Work hands
+trusts, and the other only from a host's own screen. The files a session hands
 over are served by a key of their own to whoever holds it, which is the
-devices the host trusts; only what is in that Work's own folder, by name.
+devices the host trusts; only what is in that session's own folder, by name.
 On a machine with no local sockets the host's own screen says a secret from
 a file only that user can read: another user on the machine could reach the
 port and not speak.
@@ -271,7 +271,7 @@ In order of concern:
 | Milestone | Must hold |
 | --- | --- |
 | M1 | Unknown link keys are refused; the router rules above; the shim's token is never on a command line; pairing only from the host, its digits checked by SPAKE2 and taken only from the host's own network |
-| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the Work says it is not; commands in Tern's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
+| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the session says it is not; commands in Tern's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
 | M3 | Every control in actor 6 marked "Designed" is built and tested, on each platform that ships |
 | M4 | A page cannot read another result; letting go never deletes a person's files |
 | M5 | The sandbox policy is enforced as written before any running page is shared; a host without one refuses |

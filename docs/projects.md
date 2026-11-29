@@ -3,9 +3,9 @@
 Draft 1, 2026-11-28.
 
 A project is a folder that already exists on the host. Tern works in it
-where it is. A Work runs in none, one or several projects, and several Works
+where it is. A session runs in none, one or several projects, and several sessions
 run at once. This file says how folders are registered, how one agent gets
-several of them, how Works are kept apart, and how Tern knows what a turn
+several of them, how sessions are kept apart, and how Tern knows what a turn
 changed and can undo it, in repositories and in plain folders.
 
 Related: [architecture.md](architecture.md), [agent-adapter.md](agent-adapter.md),
@@ -20,7 +20,7 @@ The whole list, so there is no doubt:
 | Remember the folder's path | Copy, move or rename it (P1) |
 | Let an agent read and change files in it | Stage, commit, branch, merge, rebase or push, unless a person asks in words (P8, V6) |
 | Write snapshot objects under `refs/tern/` in a repository | Touch any branch, `HEAD`, the index or the stash |
-| Add a separate checkout for a second Work (P7) | Change the main checkout to make room |
+| Add a separate checkout for a second session (P7) | Change the main checkout to make room |
 | Keep its own records under `~/.tern/` | Leave files of its own inside the folder |
 
 When a person asks for a commit, a branch or a pull request, the agent does
@@ -44,21 +44,21 @@ any of them (V6).
   shell, and any more folders its commands may write
   ([agent-adapter.md](agent-adapter.md)).
 - **A moved or missing folder**: the project is shown as missing, with a way
-  to point at its new place. Works that ran there keep their history.
+  to point at its new place. Sessions that ran there keep their history.
 
-## One Work, several projects
+## One session, several projects
 
-A Work names its projects when it starts (L3, P3, P11). All of them go to
+A session names its projects when it starts (L3, P3, P11). All of them go to
 one agent session, so the agent can read across them and change them
 together.
 
 | The agent | Tern gives it |
 | --- | --- |
 | Takes several folders | Each project's folder, the first as the working directory |
-| Takes one folder | A folder made for the Work, `~/.tern/works/<work>/`, holding one link per project, named after it. The agent works in that folder |
+| Takes one folder | A folder made for the session, `~/.tern/sessions/<session>/`, holding one link per project, named after it. The agent works in that folder |
 
 The fallback is plain and has costs: tools that refuse to follow links see
-less, and paths in the agent's messages run through the Work's folder.
+less, and paths in the agent's messages run through the session's folder.
 Tern rewrites those paths when it shows them. Which agents need the
 fallback is for spike S2.
 
@@ -66,35 +66,35 @@ The agent is told, in the text Tern adds to its system prompt, which
 folders it has and that it should stay inside them. Where the agent can
 confine itself to given folders, the adapter asks it to (PRD, security).
 
-## Several Works at once
+## Several sessions at once
 
-Works in different projects do not meet (P6). Two Works in the same
+Sessions in different projects do not meet (P6). Two sessions in the same
 repository would write over each other, so the second gets its own checkout
 (P7, M3).
 
-- When a Work starts in a repository where another Work is running, the
-  daemon adds a Git worktree at `~/.tern/checkouts/<project>/<work>/`,
+- When a session starts in a repository where another session is running, the
+  daemon adds a Git worktree at `~/.tern/checkouts/<project>/<session>/`,
   detached at the current commit. No branch is created.
-- The agent of the second Work runs there. Its Changes page compares that
+- The agent of the second session runs there. Its Changes page compares that
   checkout with its own starting point.
-- Uncommitted changes in the main checkout are not carried over. The Work
+- Uncommitted changes in the main checkout are not carried over. The session
   says so in its first step.
-- When the Work ends, its changes stay in its checkout. The person brings
+- When the session ends, its changes stay in its checkout. The person brings
   them over from the Changes page ("Apply to the project folder"), which
   applies them as a patch and reports any file that no longer matches.
-- Checkouts of finished Works are removed when the Work leaves the list, or
+- Checkouts of finished sessions are removed when the session leaves the list, or
   when the person lets it go.
 
 How applying should behave when it conflicts, and whether it should ever be
 automatic, is PRD open question 2. The first version never applies on its
 own.
 
-A plain folder has no worktrees. A second Work in the same plain folder is
+A plain folder has no worktrees. A second session in the same plain folder is
 told to wait, and the person may start it anyway.
 
 ## What a turn changed
 
-Before each turn, for each project of the Work, the daemon records the
+Before each turn, for each project of the session, the daemon records the
 state of the files. After the turn it compares. That comparison is the
 Changes result ([results.md](results.md)) and the basis of undo.
 
@@ -107,7 +107,7 @@ refs/tern/turns/<work>/<turn>/before
 refs/tern/turns/<work>/<turn>/after
 ```
 
-`<turn>` counts the Work's turns from 1 and outlasts any one agent's process.
+`<turn>` counts the session's turns from 1 and outlasts any one agent's process.
 
 - It is made with an index file of Tern's own, in `~/.tern/tmp`, so the
   repository's index and `HEAD` are not written. The index starts as a copy
@@ -124,7 +124,7 @@ refs/tern/turns/<work>/<turn>/after
   agent hears, and its "after" when the agent says the turn is over, one
   turn at a time. So what the person had changed before a turn is not the
   turn's, and what they change between turns is nobody's.
-- Refs of a Work are deleted when the Work leaves the list. Git's own
+- Refs of a session are deleted when the session leaves the list. Git's own
   clean-up then drops the objects.
 
 This is T3 Code's checkpoint idea, kept small. One note on wording: these
@@ -144,28 +144,28 @@ tracked by name and time only, and its Changes page says so.
 
 ### With no folder
 
-A Work with no project gets a folder of its own, `~/.tern/scratch/<work>/`
-(P5, M4). It is tracked like a plain folder and removed with the Work.
+A session with no project gets a folder of its own, `~/.tern/scratch/<session>/`
+(P5, M4). It is tracked like a plain folder and removed with the session.
 
 ## Undo
 
-Undo puts every project of a Work back to the state before a turn (V3, M2).
+Undo puts every project of a session back to the state before a turn (V3, M2).
 
 1. For each project, list the files the turn changed: snapshot before
    against snapshot after.
 2. Check that each of those files still matches the "after" snapshot. If a
-   file was changed again since, by the person or by another Work, stop and
+   file was changed again since, by the person or by another session, stop and
    show which. Nothing has been touched yet.
 3. Restore changed and deleted files from the "before" snapshot, and remove
    files the turn added.
-4. Record the undo as an item on the Work.
+4. Record the undo as an item on the session.
 
 Undo works across projects as one action: all are checked first, then all
 are restored. It does not undo effects outside the files: a package
 installed globally, a message sent, a database migrated. The Changes page
 says "files" for that reason.
 
-Undo does not touch the agent's memory of the conversation. If the Work
+Undo does not touch the agent's memory of the conversation. If the session
 continues, the agent is told that its last turn's changes were undone.
 
 ## Paths and names
@@ -174,13 +174,13 @@ continues, the agent is told that its last turn's changes were undone.
   `web` and `web (clients)` by their parent folder, changeable.
 - Items and results store project ids, not paths, so a renamed or moved
   project keeps its history.
-- A Work shows its project names under its title, in the order chosen
+- A session shows its project names under its title, in the order chosen
   (P11). DESIGN.md has the open question of how ten names fit.
 
 ## Tern's own project
 
 One project exists on every host from the start: `~/.tern/self/`, a
-repository of Tern's own surfaces and recipes (G1). A Work there is how
+repository of Tern's own surfaces and recipes (G1). A session there is how
 Tern changes itself. It is an ordinary project in every way above, with
 one difference: the daemon commits in it, because its history is the record
 of what Tern has grown ([growing.md](growing.md)).

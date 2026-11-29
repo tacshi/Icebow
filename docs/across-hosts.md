@@ -1,8 +1,8 @@
 # Across hosts
 
 Draft 1, 2026-11-28, with what is built since (2026-11-29). Two computers
-pair from one code, and each one's screen then sees the other's Works in one
-list with its own; a Work is started on the computer chosen on the Line, and
+pair from one code, and each one's screen then sees the other's sessions in one
+list with its own; a session is started on the computer chosen on the Line, and
 what it hands over is saved on the computer in front of the person
 ([protocol.md](protocol.md), "Two computers"; [results.md](results.md),
 "Handed over"). And an agent on one computer can ask another to do a piece
@@ -19,22 +19,22 @@ Related: [architecture.md](architecture.md), [protocol.md](protocol.md),
 
 ## The decision
 
-**One Work for the person. One host per agent.**
+**One session for the person. One host per agent.**
 
 An agent's session belongs to one machine: its files, its folder, its tools
-and its limits are all there. Stretching one session over two machines means
+and its limits are all there. Stretching one agent session over two machines means
 remote file systems, states left half done when a link drops, and no clear
 answer to what an agent may touch. So Tern does not do that. It gives an
-agent two ways to use another host, and shows both inside the Work the person
+agent two ways to use another host, and shows both inside the session the person
 is already in.
 
 | | Reach | Hand off |
 | --- | --- | --- |
-| What | Run a command in another host's terminal | Start a child Work on another host, with its own agent |
+| What | Run a command in another host's terminal | Start a child session on another host, with its own agent |
 | For | "Run the tests on Windows" | "Fix what fails on Windows" |
 | Needs there | The daemon | The daemon and an agent |
 | Who thinks | The agent that asked | A second agent, briefed by the first |
-| Built on | The `shell` tool, which already runs commands in a terminal Tern owns (spike S6) | `works.send`, from one host to another |
+| Built on | The `shell` tool, which already runs commands in a terminal Tern owns (spike S6) | `sessions.send`, from one host to another |
 
 Reach comes first: it is small, and it covers most requests of this kind.
 
@@ -50,15 +50,15 @@ Reach comes first: it is small, and it covers most requests of this kind.
   none does, it asks (X8).
 - **Reach** (X3): `shell` takes a `host`. The daemon passes the command to
   the other host's daemon, which runs it in a terminal of its own under its
-  own write limit, and streams the output back. In the Work it is one more
+  own write limit, and streams the output back. In the session it is one more
   command, marked with where it ran. A person can type into it like any
   other.
 - **Hand off** (X4, X5): a `delegate(host, brief)` tool. The other host
-  starts a Work with that brief; it is a child of the Work that asked. Its
+  starts a session with that brief; it is a child of the session that asked. Its
   steps and results show under the parent. The tool returns when the child
   ends, with its last sentence and its results. The same tool with no host
   starts a second agent on this one.
-- **Code** (X7): before either, the daemon can offer the Work's changes to
+- **Code** (X7): before either, the daemon can offer the session's changes to
   the other host as a Git branch that host fetches over the link. Nothing is
   pushed to a remote. Whether that is enough for real projects is open.
 - **Permission** (X6): the first reach from a project to a host is a request
@@ -68,28 +68,28 @@ Reach comes first: it is small, and it covers most requests of this kind.
 
 Hand off, as it is built. An agent on one computer asks another, by name, to
 do something said in plain words. Nothing of the first agent's session
-crosses: the other computer starts a Work of its own, with its own agent.
+crosses: the other computer starts a session of its own, with its own agent.
 
 - **The tools.** Every agent a host starts is given Tern's own tools
   ([agent-adapter.md](agent-adapter.md), "The `tern` tool server"):
   `list_computers`, `ask_computer(computer, request, seconds?)` and
   `wait_for_computer(errand, seconds?)`. The computers are the ones this
   host is paired with, by the names their owners gave them.
-- **The person is asked first**, on the Work whose agent asks: "Ask The
+- **The person is asked first**, on the session whose agent asks: "Ask The
   studio PC to do this?", with the request in full, and three answers: Ask;
   Ask, always (from then on this host's agents ask that computer with no
   word to the person, until that is taken back in Settings, under Devices);
   Don't ask. Until they answer nothing is sent. The rule is kept per
   computer for the whole host, not per project as X6 has it.
 - **The asking.** The host dials the other computer as its own screen does,
-  with the key it was paired by, and says the request with `works.send`: to
-  that computer it is a device it trusts starting a Work. So the Work is in
+  with the key it was paired by, and says the request with `sessions.send`: to
+  that computer it is a device it trusts starting a session. So the session is in
   that computer's list, and in the one list of every screen that sees it. It
-  is not drawn as a child of the Work that asked.
-- **What comes back.** The host follows that Work. When it is done, the
+  is not drawn as a child of the session that asked.
+- **What comes back.** The host follows that session. When it is done, the
   agent that asked is told what the other agent said, in full, and any file
-  that Work handed over is fetched into `received/<work>/` in the host's
-  folder, which the agent may read. The Work that asked gets steps in the
+  that session handed over is fetched into `received/<session>/` in the host's
+  folder, which the agent may read. The session that asked gets steps in the
   host's own words: "Asked The studio PC: …", "The studio PC finished: …",
   "Brought a file back from The studio PC".
 - **Waiting.** A build takes longer than an agent lets one tool call run.
@@ -98,15 +98,15 @@ crosses: the other computer starts a Work of its own, with its own agent.
   `wait_for_computer` waits on. An errand not over reads as: the person is
   being asked, the computer is being reached, it is working (with its
   sentence), or its agent waits for the person there.
-- **Stopping.** Stopping the Work that asked stops the Work it started on
+- **Stopping.** Stopping the session that asked stops the session it started on
   the other computer. A turn that ends while an errand runs leaves it
-  running: the other computer's Work is its own.
+  running: the other computer's session is its own.
 - **When it comes to nothing**, the agent is told why in a sentence: the
   person said no, no computer is called that (and which there are), the
-  computer did not answer in 20 seconds, or its Work stopped.
+  computer did not answer in 20 seconds, or its session stopped.
 
 Not built in it: Reach; a brief richer than the request's own words; the
-other computer's Work shown under the one that asked; a rule per project.
+other computer's session shown under the one that asked; a rule per project.
 Tried with the scripted agent on two hosts on one machine
 (`crates/ternd/tests/errands.rs`, and a flow of the app). Not tried with a
 real agent, on two machines, or on Windows.
@@ -123,5 +123,5 @@ real agent, on two machines, or on Windows.
 | --- | --- |
 | How a branch travels between hosts without a push to a remote | A spike |
 | The daemon on Windows at all (it does not serve there yet) | Before any of this |
-| How deep child Works may nest, and how many at once | With the first build |
+| How deep child sessions may nest, and how many at once | With the first build |
 | Whether this moves ahead of M5 | PRD open question 12 |
