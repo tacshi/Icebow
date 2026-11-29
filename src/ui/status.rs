@@ -1,5 +1,3 @@
-//! Small marks of state: a session's glyph, and pills.
-
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use tern_proto::SessionState;
@@ -11,16 +9,12 @@ use super::{
     tokens::{self, Ink},
 };
 
-/// How wide a session's glyph is given, whatever the glyph: what follows it lines up down the list.
 const GLYPH_SLOT: f32 = 20.0;
 
-/// What a pill is saying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Neutral,
-    /// Something is running.
     Live,
-    /// A person is needed.
     Attention,
 }
 
@@ -42,22 +36,18 @@ impl Tone {
     }
 }
 
-/// A short label in a full round: one line high, never more.
 pub fn pill(content: impl IntoReactive<SharedString>, tone: Tone) -> View {
     view().px_2().py_0p5().self_start().rounded_full().bg(move || tone.wash()).child(
         label(content, Type::Micro).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).text_color(move || tone.ink()),
     )
 }
 
-/// Whether a host can be heard right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     Here,
     Away,
 }
 
-/// The host a device is showing: a dot for whether it can be heard, its name, and a few words
-/// when it cannot.
 pub fn host_mark(
     name: impl IntoReactive<SharedString>,
     reach: impl Fn() -> Reach + Copy + 'static,
@@ -73,13 +63,11 @@ pub fn host_mark(
         .flex_row()
         .items_center()
         .gap_2p5()
-        // The dot sits in a session glyph's slot, so the name starts where session titles do.
         .child(view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().child(dot))
         .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
         .child(label(note, Type::Step).number_of_lines(1).text_color(|| theme().muted_foreground))
 }
 
-/// What a screen reader says for a session's state.
 fn spoken(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "Running",
@@ -116,7 +104,6 @@ fn shape(state: SessionState) -> AnyElement {
     }
 }
 
-/// A session's state at a glance, in a fixed slot so titles line up whatever the state.
 pub fn status_glyph(state: impl Fn() -> SessionState + Copy + 'static) -> View {
     view()
         .w(px(GLYPH_SLOT))
@@ -127,7 +114,6 @@ pub fn status_glyph(state: impl Fn() -> SessionState + Copy + 'static) -> View {
         .label(move || spoken(state()))
         .child(dynamic(move || {
             let now = state();
-            // Only the state remakes the glyph, and the new one grows in.
             untracked(|| {
                 let swap = motion().entering(motion::glyph_swaps());
                 view().bind_motion(&swap).items_center().justify_center().child(shape(now))

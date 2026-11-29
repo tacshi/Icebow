@@ -1,50 +1,35 @@
-//! What a person gives a device to pair it with a host: the eight digits the host shows, for a
-//! device on its own network, or the long code it gives for a computer somewhere else.
-
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use tern_proto::HostId;
 
 use crate::code::{Code, LINK};
 
-/// The long code: everything a computer on another network needs to reach a host once and ask
-/// to be paired. It is text to copy and paste, and a link that opens Tern.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
     pub host: HostId,
-    /// How to reach the host: its addresses, and then its relay.
     pub reach: Vec<String>,
-    /// A 128-bit secret, in hex, that works once and expires in five minutes.
     pub secret: String,
 }
 
 impl Ticket {
-    /// The long code as text.
     pub fn to_text(&self) -> String {
         let json = serde_json::to_vec(self).expect("a ticket is plain data");
         format!("{LINK}{}", URL_SAFE_NO_PAD.encode(json))
     }
 }
 
-/// What a person gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Given {
-    /// The digits a host on this device's network shows, typed or read from its QR code.
     Near(Code),
-    /// A long code, from a host anywhere.
     Far(Ticket),
 }
 
-/// Why what was given is not something to pair with.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NotACode {
-    /// The text is not a pairing code at all.
     Other,
-    /// It is a long code, from a version this build cannot read.
     Unreadable,
 }
 
-/// Said as a person reads it.
 impl std::fmt::Display for NotACode {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -59,8 +44,6 @@ impl std::fmt::Display for NotACode {
 impl std::error::Error for NotACode {}
 
 impl Given {
-    /// Reads what a camera saw, or a person typed or pasted. A phone's keyboard capitalises the
-    /// first letter and a message breaks a long line: neither makes it another code.
     pub fn parse(text: &str) -> Result<Given, NotACode> {
         if let Some(code) = Code::parse(text) {
             return Ok(Given::Near(code));
@@ -90,7 +73,6 @@ mod tests {
         let text = ticket().to_text();
         assert!(text.starts_with("tern1:"));
         assert_eq!(Given::parse(&format!("  {text}\n")), Ok(Given::Far(ticket())));
-        // As a phone's keyboard and a message leave it: a capital first, and a line break.
         let (first, rest) = text.split_at(30);
         assert_eq!(Given::parse(&format!("T{}\n {rest}", &first[1..])), Ok(Given::Far(ticket())));
     }

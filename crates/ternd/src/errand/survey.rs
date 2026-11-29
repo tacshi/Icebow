@@ -1,7 +1,3 @@
-//! What a host's agents are told of the computers they can have work done on
-//! (`errands.computers`): this one, from what it knows of itself, and each one it is paired
-//! with, as that one says of itself now, over the link.
-
 use std::{sync::Arc, time::Duration};
 
 use tern_client::{Client, Link, Update};
@@ -11,12 +7,9 @@ use tokio::sync::mpsc;
 use super::door_of;
 use crate::host::Host;
 
-/// How long another computer is given to say what it has.
 const SAYING: Duration = Duration::from_secs(8);
-/// The most sessions told of each computer: the ones that moved last.
 const MOST_SESSIONS: usize = 12;
 
-/// This computer and each one this host is paired with, in the order they were paired.
 pub(crate) async fn survey(host: &Arc<Host>) -> Vec<Described> {
     let asked: Vec<_> =
         host.computers().into_iter().map(|computer| tokio::spawn(there(host.clone(), computer))).collect();
@@ -29,7 +22,6 @@ pub(crate) async fn survey(host: &Arc<Host>) -> Vec<Described> {
     all
 }
 
-/// A computer as its agents are told of it, from what it says of itself.
 fn described(
     name: String,
     here: bool,
@@ -49,7 +41,6 @@ fn described(
     }
 }
 
-/// This computer, as its host knows itself.
 fn here(host: &Host) -> Described {
     let settings = host.settings();
     let (sessions, projects) = match host.snapshot() {
@@ -60,7 +51,6 @@ fn here(host: &Host) -> Described {
     described(name, true, &settings, projects, sessions)
 }
 
-/// What `computer` says of itself now, or why it could not.
 async fn there(host: Arc<Host>, computer: Computer) -> Described {
     let (heard, mut updates) = mpsc::unbounded_channel();
     let reached = Client::connect(door_of(&host, &computer), move |update| drop(heard.send(update)));

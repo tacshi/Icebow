@@ -1,7 +1,3 @@
-//! The computer the Line speaks to, named in the bar, and the list it opens: every computer this
-//! device sees, the one the next session runs on ticked, a way to add one, and on a host's own
-//! screen the devices it trusts (DESIGN.md, "ComputerPicker").
-
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
@@ -15,28 +11,20 @@ use crate::ui::{
     tokens::{self, Corner, Ink},
 };
 
-/// One computer the device sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Computer {
-    /// What its owner knows it by.
     pub key: SharedString,
     pub name: SharedString,
-    /// Whether it is heard now, and a few words when it is not.
     pub here: bool,
     pub says: SharedString,
-    /// Whether the Line speaks to it.
     pub chosen: bool,
 }
 
-/// What the picker needs from its screen.
 pub struct ComputerPicker<Computers, Choose> {
-    /// Every computer the device sees, this one first where it is a host.
     pub computers: Computers,
-    /// The person chose a computer, by its key: the Line speaks to it from now on.
     pub on_choose: Choose,
 }
 
-/// A small heading in the list.
 fn heading(says: &'static str) -> impl IntoElement {
     label(says, Type::Meta).px_1p5().py_1p5().font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground)
 }
@@ -46,10 +34,6 @@ where
     Computers: Fn() -> Vec<Computer> + Copy + 'static,
     Choose: Fn(&SharedString) + Copy + 'static,
 {
-    /// The chosen computer's name with its dot, and the list it opens. `add` is the way to add a
-    /// computer; `devices`, on a host's own screen, its devices and the way to add one. `shown`
-    /// is whether the list is open: the name opens it, and the screen may close it, as once a
-    /// computer is added.
     pub fn build<Add, Devices, A, D>(self, shown: Signal<bool>, add: Add, devices: Option<Devices>) -> impl IntoElement
     where
         Add: Fn() -> A + Copy + 'static,
@@ -61,7 +45,6 @@ where
         let chosen = move || computers().into_iter().find(|computer| computer.chosen);
         let name = move || chosen().map(|computer| computer.name).unwrap_or_default();
         let reach = move || if chosen().is_some_and(|computer| computer.here) { Reach::Here } else { Reach::Away };
-        // Beside its name, only why it cannot be heard: the list says the rest.
         let says = move || chosen().filter(|computer| !computer.here).map(|computer| computer.says).unwrap_or_default();
         let trigger = nsh_base::button()
             .flex_row()

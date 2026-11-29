@@ -1,18 +1,11 @@
-//! Bonjour where the system gives a program none of its own to use (Linux, where Avahi may or
-//! may not be there): mDNS spoken by this process, on every interface the machine has onto a
-//! network.
-
 use std::time::{Duration, Instant};
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
-/// The service's kind as mDNS writes it, in the network's own domain.
 fn kind() -> String {
     format!("{}.local.", super::SERVICE)
 }
 
-/// A host's record on its network, for as long as this is kept: the daemon that answers for
-/// it, and what it is known by.
 pub(super) struct Announced {
     daemon: ServiceDaemon,
     name: String,
@@ -20,7 +13,6 @@ pub(super) struct Announced {
 
 impl Drop for Announced {
     fn drop(&mut self) {
-        // Said gone, so that a device looking now does not try a code that ended.
         if let Ok(said) = self.daemon.unregister(&self.name) {
             let _ = said.recv_timeout(Duration::from_millis(500));
         }
@@ -38,7 +30,6 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
     Some(Announced { daemon, name })
 }
 
-/// Nobody's leave is asked to look here.
 pub(super) fn look(least: Duration, longest: Duration, quiet: Duration) -> Result<Vec<super::Said>, super::NotAllowed> {
     Ok(heard(least, longest, quiet))
 }

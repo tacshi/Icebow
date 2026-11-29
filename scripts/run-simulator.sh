@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Builds Tern for the iOS simulator, with its alternate icons (scripts/ios-icons.sh), installs
-# it there and opens it.
-#
-#   scripts/run-simulator.sh [<simulator>]    by name or UDID; the booted one if none is named
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
-if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then sed -n '2,5p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; fi
+show_help() {
+  cat <<'HELP'
+Builds Tern for the iOS simulator, with its alternate icons (scripts/ios-icons.sh), installs
+it there and opens it.
+
+  scripts/run-simulator.sh [<simulator>]    by name or UDID; the booted one if none is named
+HELP
+}
+
+if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then show_help; exit 0; fi
 SIMULATOR="${1:-booted}"
 start_log ios-simulator
 PACKAGE="$OUT/nsh/ios-simulator"

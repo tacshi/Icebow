@@ -1,8 +1,3 @@
-//! Bonjour as Android gives it to an app: the system's own discovery service (`NsdManager`),
-//! which speaks on the network itself, so the app holds no multicast lock of its own. Its
-//! answers come to listeners that Java calls, implemented here in Rust (`nsh::proxy`), in the
-//! NSH app this runs in. A phone is never a host, so it only looks.
-
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -17,27 +12,20 @@ use nsh::{
     proxy,
 };
 
-/// The system's name for its discovery service, and for the kind of service it looks for.
 const DISCOVERY: &str = "servicediscovery";
 const DNS_SD: i32 = 1;
 const LISTENS: &str = "android.net.nsd.NsdManager$DiscoveryListener";
 const RESOLVES: &str = "android.net.nsd.NsdManager$ResolveListener";
-/// How long one host is given to say what it holds: Android asks the network again, where
-/// Apple's daemon often answers from what it keeps.
 const RESOLVE: Duration = Duration::from_secs(2);
 
-/// Never made: a phone does not announce itself.
 pub(super) struct Announced;
 
 pub(super) fn announce(_name: &str, _port: u16, _said: &[(&str, String)]) -> Option<Announced> {
     None
 }
 
-/// The system's discovery service, from the application's context, which NSH keeps for the
-/// life of the process.
 fn manager(env: &mut JNIEnv<'_>) -> Result<GlobalRef> {
     let context = ndk_context::android_context().context();
-    // SAFETY: a global reference NSH made and never deletes; nothing here deletes it either.
     let context = unsafe { JObject::from_raw(context.cast()) };
     let name = env.new_string(DISCOVERY)?;
     let signature = "(Ljava/lang/String;)Ljava/lang/Object;";
@@ -45,12 +33,10 @@ fn manager(env: &mut JNIEnv<'_>) -> Result<GlobalRef> {
     env.new_global_ref(manager)
 }
 
-/// The first argument Java called a listener with: the service it is about.
 fn first<'local>(env: &mut JNIEnv<'local>, args: &JObjectArray<'_>) -> Result<JObject<'local>> {
     env.get_object_array_element(args, 0)
 }
 
-/// What a resolved service says of itself: what Tern's hosts write, as text.
 fn said(env: &mut JNIEnv<'_>, service: &JObject<'_>) -> Result<Vec<(String, String)>> {
     let attributes = env.call_method(service, "getAttributes", "()Ljava/util/Map;", &[])?.l()?;
     let mut said = Vec::new();
@@ -66,13 +52,11 @@ fn said(env: &mut JNIEnv<'_>, service: &JObject<'_>) -> Result<Vec<(String, Stri
     Ok(said)
 }
 
-/// A service's name, which tells one host from another.
 fn name_of(env: &mut JNIEnv<'_>, service: &JObject<'_>) -> Result<String> {
     let name = env.call_method(service, "getServiceName", "()Ljava/lang/String;", &[])?.l()?;
     Ok(env.get_string(&JString::from(name))?.into())
 }
 
-/// What one service found says of itself, asked of the system and waited for.
 fn resolve(manager: &GlobalRef, service: &GlobalRef) -> Option<Vec<(String, String)>> {
     let (answers, answer) = mpsc::channel();
     let asking = nsh::with_env(|env| {
@@ -98,7 +82,6 @@ fn resolve(manager: &GlobalRef, service: &GlobalRef) -> Option<Vec<(String, Stri
     heard
 }
 
-/// Android's discovery service asks nobody's leave to look.
 pub(super) fn look(
     least: Duration,
     longest: Duration,
@@ -150,6 +133,5 @@ fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<Vec<(String
         env.call_method(&manager, "stopServiceDiscovery", signature, &[JValue::Object(listener.as_obj())]).map(drop)
     });
     drop(listener);
-    // The system resolves one service at a time.
     services.iter().filter_map(|(_, service)| resolve(&manager, service)).collect()
 }

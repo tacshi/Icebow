@@ -1,7 +1,3 @@
-//! What a person sends along with what they say: files, kept where a session's agent may read
-//! them, and other sessions they point at, each told to the agent in a few lines
-//! (`docs/agent-adapter.md`, "What goes along").
-
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -11,18 +7,13 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{Asker, HandedFile};
 
-/// The most one attached file may be.
 const MOST: u64 = 2 * 1024 * 1024 * 1024;
-/// The most of another session's last words its card carries.
 const LAST_WORDS: usize = 6000;
 
-/// Where the files that go with what is said are kept, under the host's folder. An agent is
-/// told it may read here when the agent's session opens.
 pub(crate) fn folder(home: &Path) -> PathBuf {
     home.join("attached")
 }
 
-/// A new folder there, under a name nobody could guess, with that name.
 fn fresh(home: &Path) -> Result<(String, PathBuf)> {
     let mut bytes = [0_u8; 8];
     getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the host could not make a name: {why}"))?;
@@ -32,23 +23,15 @@ fn fresh(home: &Path) -> Result<(String, PathBuf)> {
     Ok((id, made))
 }
 
-/// Whether `name` is a file's own name and nothing more: no folder before it, and not a way
-/// up out of one.
 fn plain(name: &str) -> bool {
     !name.is_empty() && Path::new(name).file_name().is_some_and(|only| only == name)
 }
 
-/// The files that go with what was said, as the paths a session's agent is given. One a device
-/// sent ahead (`put`) is where it was put. From the host's own screen (`own`) a file anywhere
-/// on the machine is copied in beside those, so that the agent may read it whatever folder it
-/// works in and it stays as it was when it was attached; a folder is given where it is.
-/// A device elsewhere can name only what it sent.
 pub(crate) fn taken(home: &Path, files: &[String], own: bool) -> Result<Vec<PathBuf>> {
     let kept = folder(home);
     let kept = resolved(&kept).unwrap_or(kept);
     let take = |named: &String| {
         let gone = || format!("{named} is not there to attach.");
-        // As the system resolves it: a path that climbs out of a folder is where it ends up.
         let path = resolved(named).with_context(gone)?;
         if path.starts_with(&kept) {
             return Ok(path);
@@ -67,10 +50,6 @@ pub(crate) fn taken(home: &Path, files: &[String], own: bool) -> Result<Vec<Path
     files.iter().map(take).collect()
 }
 
-/// One part of a file a device sends ahead (`files.put`). The first part has no `id`: the
-/// file gets a folder of its own, and `id` in the answer names it for the parts that follow.
-/// `at` is how much of the file the device believes is here, so that a part sent twice is
-/// not written twice. The answer says where the file is, and how much of it has arrived.
 pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8]) -> Result<Value> {
     if !plain(name) {
         bail!("A file is attached by its own name, with no folder before it.")
@@ -99,9 +78,6 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
     Ok(json!({ "id": id, "path": path, "bytes": now }))
 }
 
-/// What was attached, as a session lists it for the devices that see it. A file the host keeps:
-/// its name, how much it is, and the folder it is kept in here. A folder that was attached
-/// where it is: its name and where that is, with nothing to fetch.
 pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
     if file.is_dir() {
         let name = file.file_name()?.to_string_lossy().into_owned();
@@ -120,14 +96,11 @@ pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
     })
 }
 
-/// Where an attached file is here, from the folder and the name a device asks for it by:
-/// only a folder this host made, and a file's own name in it.
 pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {
     let made = at.len() == 16 && at.bytes().all(|byte| byte.is_ascii_hexdigit());
     (made && plain(name)).then(|| folder(home).join(at).join(name))
 }
 
-/// A path as a `file:` address, for an agent that is given a link to it.
 pub(crate) fn address(path: &Path) -> String {
     let (machine, path) = place(&path.to_string_lossy());
     let mut address = format!("file://{machine}");
@@ -142,9 +115,6 @@ pub(crate) fn address(path: &Path) -> String {
     address
 }
 
-/// Where a path is, as a `file:` address says it: the machine it is on, if it is another, and
-/// the path there from `/`. On Windows `C:\a` is `/C:/a`, and `\\nas\share\a` is `/share/a`
-/// on `nas`, with or without the `\\?\` a resolved path begins with.
 fn place(written: &str) -> (String, String) {
     if !cfg!(windows) {
         return (String::new(), written.to_owned());
@@ -162,8 +132,6 @@ fn place(written: &str) -> (String, String) {
     (String::new(), path)
 }
 
-/// A path as the system resolves it, as a person would write it: on Windows without the
-/// `\\?\` that the system begins a resolved path with, where a path on a drive needs none.
 fn resolved(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     let path = std::fs::canonicalize(path)?;
     if cfg!(windows)
@@ -176,7 +144,6 @@ fn resolved(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Names in a sentence: "a.png", "a.png and b.pdf", "a.png, b.pdf and c.txt".
 pub(crate) fn listed(names: &[String]) -> String {
     match names {
         [] => String::new(),
@@ -185,11 +152,8 @@ pub(crate) fn listed(names: &[String]) -> String {
     }
 }
 
-/// The most of what another host said of a session that is passed on to an agent.
 const BROUGHT: usize = 12_000;
 
-/// What an agent is told of a session on another computer called `on`, from what that
-/// computer's host said of it (`told`): the same lines, and that none of it is here.
 pub(crate) fn elsewhere(told: &str, on: &str) -> String {
     let cut: String = told.chars().take(BROUGHT).collect();
     format!(
@@ -199,8 +163,6 @@ pub(crate) fn elsewhere(told: &str, on: &str) -> String {
     )
 }
 
-/// What an agent is told ahead of what another session's agent asked of it: that the words are
-/// that agent's and not the person's, where it is, and how to answer it.
 pub(crate) fn asked_by(asker: &Asker) -> String {
     let Asker { session, title, on, .. } = asker;
     let (title, on) = (title.trim(), on.trim());
@@ -212,23 +174,16 @@ pub(crate) fn asked_by(asker: &Asker) -> String {
     )
 }
 
-/// Another session of this host that the person pointed at, as much of it as its agent is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pointed {
-    /// The request it began with, as the person wrote it.
     pub title: String,
-    /// The folders it ran in.
     pub folders: Vec<PathBuf>,
-    /// What the person went on to say in it, in order.
     pub more: Vec<String>,
-    /// What its agent said when its last turn ended, in full.
     pub last: Option<String>,
-    /// Its one sentence now, if it has not finished: it is running, waiting, or was stopped.
     pub unfinished: Option<String>,
 }
 
 impl Pointed {
-    /// What the agent of the session that points at it is told, after what the person said.
     pub(crate) fn told(&self) -> String {
         let mut told = format!(
             "The person points at another piece of their work in Tern, which began with this request: \
@@ -276,7 +231,6 @@ mod tests {
         let path = PathBuf::from(second["path"].as_str().unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Tides, Whitby.");
         assert!(path.starts_with(folder(&home)));
-        // A part sent twice is not written twice, and nothing is put anywhere else.
         let again = put(&home, Some(id), "notes.txt", 7, b"Whitby.").unwrap_err();
         assert!(again.to_string().contains("out of its place"), "{again}");
         for elsewhere in ["../notes.txt", "a/b.txt", "/etc/hosts", "..", ""] {
@@ -293,13 +247,11 @@ mod tests {
         std::fs::create_dir_all(desk.join("photos")).unwrap();
         std::fs::write(desk.join("shot one.png"), b"png").unwrap();
         let named = |path: &Path| path.to_string_lossy().into_owned();
-        // From its own screen: a copy of a file, under its own name, and a folder where it is.
         let own = taken(&home, &[named(&desk.join("shot one.png")), named(&desk.join("photos"))], true).unwrap();
         assert!(own[0].starts_with(folder(&home)), "{:?}", own[0]);
         assert_eq!(own[0].file_name().unwrap(), "shot one.png");
         assert_eq!(std::fs::read(&own[0]).unwrap(), b"png");
         assert_eq!(own[1], resolved(desk.join("photos")).unwrap());
-        // From elsewhere: what was sent ahead, and nothing else on the machine.
         let sent = put(&home, None, "from the phone.txt", 0, b"hello").unwrap();
         let sent = sent["path"].as_str().unwrap().to_owned();
         assert_eq!(taken(&home, std::slice::from_ref(&sent), false).unwrap().len(), 1);
@@ -324,7 +276,6 @@ mod tests {
         assert_eq!(address(Path::new(r"\\?\C:\Users\ada\notes.txt")), "file:///C:/Users/ada/notes.txt");
         assert_eq!(address(Path::new(r"\\nas\tides\week 1.csv")), "file://nas/tides/week%201.csv");
         assert_eq!(address(Path::new(r"\\?\UNC\nas\tides\week.csv")), "file://nas/tides/week.csv");
-        // A path the system resolved is said without what it begins one with.
         let here = resolved(std::env::temp_dir()).unwrap();
         assert!(!here.to_string_lossy().starts_with(r"\\?\"), "{}", here.display());
     }

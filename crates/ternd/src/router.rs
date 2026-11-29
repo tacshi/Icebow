@@ -1,22 +1,3 @@
-//! The router: where the host serves a result as a page (`docs/results.md`, "The router"). It
-//! knows nothing of sessions. It is given a page and something that answers the page's questions,
-//! and it keeps other software on the host away from both.
-//!
-//! - Each result has a port of its own on loopback, so its page is an origin of its own.
-//! - The first address carries a key nobody could guess. It is exchanged at once for a cookie
-//!   that scripts cannot read and other sites do not send, and the key leaves the address bar.
-//! - `Host` must be the address the router gave out, and a request that says it comes from
-//!   another origin is refused.
-//! - The page's questions also need a token that only the page was given, in a header no
-//!   other origin may send.
-//! - The page may load nothing from anywhere else, and send nothing anywhere else.
-//! - Looking is a `GET`. A question that does something (`/api/do/…`) must be a `POST`.
-//! - A file is fetched by the door's key in its address (`/get/<key>/<name>`), since what saves
-//!   it is the app and not a page: it has no cookie, and it is told the key by the host.
-//!
-//! It reads one request a connection and closes: the pages it serves are small and local. A
-//! file is sent as it is read, however large.
-
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
@@ -25,29 +6,19 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-/// The longest head of a request that is read.
 const HEAD: usize = 16 * 1024;
-/// How long a connection may take to say what it wants.
 const SLOW: Duration = Duration::from_secs(10);
 
-/// What the host answers with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Told {
-    /// JSON, for a page's question.
     Json(String),
-    /// A file on the host, sent whole under its own name.
     File(PathBuf),
 }
 
-/// The path a file is asked for under: `name` says which.
 pub(crate) const GET: &str = "/get";
 
-/// What is asked of the host: a page's question (a path under `/api/` and what came after the
-/// `?`), or a file ([`GET`], with its `name`). `None` is "there is no such thing". It may wait
-/// (on git, on the store), so it runs off the daemon's own threads.
 pub(crate) type Answers = Arc<dyn Fn(&str, &HashMap<String, String>) -> Option<Told> + Send + Sync>;
 
-/// A result being served.
 #[derive(Debug, Clone)]
 pub(crate) struct Door {
     port: u16,
@@ -55,17 +26,14 @@ pub(crate) struct Door {
 }
 
 impl Door {
-    /// The port it is served on, on the host's loopback.
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
 
-    /// Where a web view starts: the address with the key, good for the cookie.
     pub(crate) fn address(&self) -> String {
         format!("http://127.0.0.1:{}/open/{}", self.port, self.key)
     }
 
-    /// What a file's address begins with: its name follows, escaped as an address needs.
     pub(crate) fn files(&self) -> String {
         format!("http://127.0.0.1:{}{GET}/{}/", self.port, self.key)
     }
@@ -80,21 +48,16 @@ struct Served {
     answers: Answers,
 }
 
-/// Thirty-two letters nobody could guess.
 fn secret() -> Result<String> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the host could not make a secret: {why}"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Whether two secrets are the same, taking as long whether they are or not.
 fn same(given: &str, kept: &str) -> bool {
     given.len() == kept.len() && given.bytes().zip(kept.bytes()).fold(0, |differs, (a, b)| differs | (a ^ b)) == 0
 }
 
-/// Serves `page` on a port of its own from now on, with `answers` behind its `/api/`. In the
-/// page, `{{token}}` becomes what its questions must carry and `{{nonce}}` what marks its own
-/// script and style as allowed. Call it inside the daemon's runtime.
 pub(crate) fn open(page: &'static str, answers: Answers) -> Result<Door> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).context("the host could not open a port")?;
     listener.set_nonblocking(true)?;
@@ -113,13 +76,11 @@ pub(crate) fn open(page: &'static str, answers: Answers) -> Result<Door> {
     Ok(door)
 }
 
-/// What is sent back.
 struct Reply {
     status: &'static str,
     kind: &'static str,
     more: Vec<String>,
     body: Vec<u8>,
-    /// A file to send in the body's place, and how long it is.
     file: Option<(tokio::fs::File, u64)>,
 }
 
@@ -129,8 +90,6 @@ impl Reply {
         Self { status, kind: "text/plain; charset=utf-8", more: Vec::new(), body, file: None }
     }
 
-    /// A file on the host, for whoever asked: a picture as the kind of picture its name says,
-    /// to be shown, and anything else to be saved under its own name.
     async fn file(path: PathBuf) -> Self {
         let opened = async {
             let file = tokio::fs::File::open(&path).await.ok()?;
@@ -138,7 +97,6 @@ impl Reply {
             Some((file, about.len()))
         };
         let Some(file) = opened.await else { return Self::plain("404 Not Found") };
-        // A name is said in a header, where a quote or a line's end would say something else.
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let name: String = name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
         let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -161,7 +119,6 @@ impl Reply {
     }
 }
 
-/// `%41` and `+` as what they stand for.
 fn unescaped(text: &str) -> String {
     let bytes = text.as_bytes();
     let (mut plain, mut at) = (Vec::with_capacity(bytes.len()), 0);
@@ -193,7 +150,6 @@ fn asked(query: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// One request, checked and answered.
 async fn answer(head: &[u8], served: &Served) -> Reply {
     let mut headers = [httparse::EMPTY_HEADER; 48];
     let mut request = httparse::Request::new(&mut headers);
@@ -213,8 +169,6 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
         return Reply::plain("403 Forbidden");
     }
     let (path, query) = request.path.unwrap_or("/").split_once('?').unwrap_or((request.path.unwrap_or("/"), ""));
-    // Looking is a GET. What does something (`/api/do/…`) is a POST, which no link, picture or
-    // address bar sends.
     if request.method != Some(if path.starts_with("/api/do/") { "POST" } else { "GET" }) {
         return Reply::plain("405 Method Not Allowed");
     }
@@ -280,7 +234,6 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
     Reply::plain("404 Not Found")
 }
 
-/// The head of a request, as far as its blank line. `None` if it is too long, or cut short.
 async fn head_of(stream: &mut TcpStream) -> Option<Vec<u8>> {
     let mut head = Vec::new();
     let mut chunk = [0_u8; 2048];
@@ -295,8 +248,6 @@ async fn head_of(stream: &mut TcpStream) -> Option<Vec<u8>> {
 }
 
 async fn serve(mut stream: TcpStream, served: &Served) -> std::io::Result<()> {
-    // A connection has a while to say what it wants. What is sent back takes as long as it
-    // takes: a file may be large, and the way to it slow.
     let Ok(Some(head)) = tokio::time::timeout(SLOW, head_of(&mut stream)).await else { return Ok(()) };
     let mut reply = answer(&head, served).await;
     let length = reply.file.as_ref().map_or(reply.body.len() as u64, |(_, length)| *length);
@@ -324,7 +275,6 @@ mod tests {
 
     const PAGE: &str = "<script nonce=\"{{nonce}}\">const token = \"{{token}}\";</script>";
 
-    /// One request, and all that came back.
     async fn get(port: u16, path: &str, headers: &[(&str, String)]) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let mut request = format!("GET {path} HTTP/1.1\r\n");
@@ -351,7 +301,6 @@ mod tests {
         let door = open(PAGE, answers).unwrap();
         let port = door.port;
         let host = ("Host", format!("127.0.0.1:{port}"));
-        // The key is exchanged for a cookie scripts cannot read, and leaves the address.
         let opened =
             get(port, door.address().split_once(&port.to_string()).unwrap().1, std::slice::from_ref(&host)).await;
         assert_eq!(status(&opened), "HTTP/1.1 303 See Other");
@@ -359,18 +308,15 @@ mod tests {
         let kept = opened.lines().find_map(|line| line.strip_prefix("Set-Cookie: ")).unwrap();
         assert!(kept.ends_with("; Path=/; HttpOnly; SameSite=Strict"), "{kept}");
         let cookie = ("Cookie", kept.split(';').next().unwrap().to_owned());
-        // The page, with what only it is told, and leave to load nothing from elsewhere.
         let page = get(port, "/", &[host.clone(), cookie.clone()]).await;
         assert_eq!(status(&page), "HTTP/1.1 200 OK");
         assert!(page.contains("default-src 'none'") && page.contains("connect-src 'self'"), "{page}");
         let token = page.split("const token = \"").nth(1).unwrap().split('"').next().unwrap().to_owned();
         assert_eq!(token.len(), 32);
-        // Its questions need the cookie and the token both.
         let asked = [host.clone(), cookie.clone(), ("X-Tern-Token", token.clone())];
         let told = get(port, "/api/echo?q=high%20water+at+5", &asked).await;
         assert!(told.ends_with("{\"said\":\"high water at 5\"}"), "{told}");
         assert_eq!(status(&get(port, "/api/nothing", &asked).await), "HTTP/1.1 404 Not Found");
-        // What does something is not done for a GET, with everything else in order.
         assert_eq!(status(&get(port, "/api/do/echo", &asked).await), "HTTP/1.1 405 Method Not Allowed");
         assert_eq!(status(&get(port, "/api/echo", &[host.clone(), cookie.clone()]).await), "HTTP/1.1 403 Forbidden");
         assert_eq!(
@@ -384,7 +330,6 @@ mod tests {
         let door = open(PAGE, Arc::new(|_, _| Some(Told::Json("{}".to_owned())))).unwrap();
         let port = door.port;
         let host = ("Host", format!("127.0.0.1:{port}"));
-        // No cookie, a wrong key, a name that only points here, another origin, another method.
         assert_eq!(status(&get(port, "/", std::slice::from_ref(&host)).await), "HTTP/1.1 403 Forbidden");
         assert_eq!(
             status(&get(port, "/open/0123456789abcdef0123456789abcdef", std::slice::from_ref(&host)).await),
@@ -402,7 +347,6 @@ mod tests {
         let mut reply = String::new();
         stream.read_to_string(&mut reply).await.unwrap();
         assert_eq!(status(&reply), "HTTP/1.1 405 Method Not Allowed");
-        // A cookie for another result's port opens nothing here.
         let other = ("Cookie", format!("tern-{}=0123456789abcdef0123456789abcdef", port + 1));
         assert_eq!(status(&get(port, "/", &[host, other]).await), "HTTP/1.1 403 Forbidden");
     }
@@ -420,12 +364,10 @@ mod tests {
         let door = open("", answers).unwrap();
         let host = ("Host", format!("127.0.0.1:{}", door.port));
         let path = |name: &str| format!("{}{name}", door.files().split_once(&door.port.to_string()).unwrap().1);
-        // Its name is escaped in the address, and said plainly in what comes back.
         let fetched = get(door.port, &path("tide%20tables.csv"), std::slice::from_ref(&host)).await;
         assert_eq!(status(&fetched), "HTTP/1.1 200 OK");
         assert!(fetched.contains("Content-Disposition: attachment; filename=\"tide tables.csv\"\r\n"), "{fetched}");
         assert!(fetched.ends_with("\r\n\r\nday,high\nmon,04:12\n"), "{fetched}");
-        // No such file, a wrong key, and a name that is a way out of the folder.
         assert_eq!(
             status(&get(door.port, &path("nothing.csv"), std::slice::from_ref(&host)).await),
             "HTTP/1.1 404 Not Found"

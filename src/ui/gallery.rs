@@ -1,8 +1,3 @@
-//! The design system's own page: every control of this layer, in every variant and state, on
-//! sample data. New controls are reviewed here before a screen uses them. It is part of the
-//! layer, not a screen of the app: it is the one place that needs every control by name, so
-//! screens are shown only what a screen is built from. Nothing here reaches a host.
-
 use nsh_core::prelude::*;
 use tern_proto::SessionState;
 
@@ -23,16 +18,13 @@ use super::{
     tokens::Brand,
 };
 
-/// What a sample session left behind.
 #[derive(Clone, PartialEq)]
 struct Left {
     kind: ResultKind,
-    /// What kind it is, in a word, and what its button says.
     name: &'static str,
     says: SharedString,
 }
 
-/// A request a sample session raised: what would run, and where.
 #[derive(Clone, PartialEq)]
 struct Asked {
     title: SharedString,
@@ -55,7 +47,6 @@ struct SampleWork {
     open: bool,
 }
 
-/// The sample sessions and what is typed in the Line. `Copy`, made once by the screen.
 #[derive(Clone, Copy)]
 struct Sample {
     sessions: Signal<Vec<SampleWork>>,
@@ -146,7 +137,6 @@ impl Sample {
         self.change(id, |session| session.open = !session.open);
     }
 
-    /// The person answered a session's request.
     fn answer(&self, id: u32, allowed: bool) {
         self.change(id, |session| {
             session.asked = None;
@@ -172,7 +162,6 @@ impl Sample {
         });
     }
 
-    /// The person sent what was in the Line: a new session starts at the top.
     fn send(&self, text: String) {
         let id = self.next_id.with(|next| {
             *next += 1;
@@ -223,7 +212,6 @@ fn buttons() -> impl IntoElement {
             icon_button(Icon::Folder, "Projects"),
             icon_button(Icon::Branch, "Repository"),
         ]))
-        // The bar's back and forward: back has somewhere to go, forward has not.
         .child(row([
             way_button(Icon::ChevronLeft, "Back", || true),
             way_button(Icon::ChevronRight, "Forward", || false),
@@ -253,7 +241,6 @@ fn marks() -> impl IntoElement {
             host_mark("This computer", || Reach::Here, "").pr_3(),
             host_mark("Studio Mac", || Reach::Away, "Disconnected"),
         ]))
-        // The computer the Line speaks to, in the bar, and the list it opens.
         .child(row([ComputerPicker {
             computers: || {
                 let computer = |key: &str, name: &str, here: bool, says: &str, chosen: bool| Computer {
@@ -281,7 +268,6 @@ fn marks() -> impl IntoElement {
 fn notices() -> impl IntoElement {
     view()
         .gap_3()
-        // A notice fills the middle of a screen; here it gets a box to fill.
         .child(view().h(px(210.0)).child(notice(
             "Tern\u{2019}s host did not start",
             "It was started, and has not answered.",
@@ -290,9 +276,6 @@ fn notices() -> impl IntoElement {
         .child(toast("That session is not running."))
 }
 
-/// What Settings is made of: a way among a few, a way among several with a sentence each, a
-/// line of text that is kept, a row that names something there is one of, and an icon among a
-/// few.
 fn choices() -> impl IntoElement {
     let look = signal("system");
     let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
@@ -347,7 +330,6 @@ fn choices() -> impl IntoElement {
             "Computers",
             named_row(Icon::Computer, "The studio PC", "Here now", || true, row_button("Remove")),
         ))
-        // What a computer's system allows: one allowed, one to ask for, one only read.
         .child(group_of("What agents may do", {
             let allowed = signal(false);
             let rows = move || {
@@ -375,7 +357,6 @@ fn choices() -> impl IntoElement {
             };
             allowances("Permissions", rows, move |_: &SharedString| allowed.set(true))
         }))
-        // One thing among a list too long to lay out: the agent's own model.
         .child(group_of("The agent\u{2019}s own settings", {
             let model = signal(SharedString::from("sonnet"));
             let models = || {
@@ -393,7 +374,6 @@ fn choices() -> impl IntoElement {
                 pick(|| "Model".into(), models, move || model.get(), move |key: &SharedString| model.set(key.clone()));
             setting("Model", "Which model answers", choose)
         }))
-        // One icon among a few, each as it looks.
         .child(group_of("Icon", {
             let icon = signal("ink");
             let icons = vec![
@@ -417,14 +397,11 @@ fn chips() -> impl IntoElement {
         .gap_3()
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
-        // Which agent: its maker's logo, or the glyph of any agent for one Tern does not know.
         .child(row([
             agent_chip(|| "Claude Code".into()),
             agent_chip(|| "Codex".into()),
             agent_chip(|| "node agent.js".into()),
         ]))
-        // What goes with what is said: a file attached and a session pointed at, and the sessions
-        // an "@" offers.
         .child(along_row(
             || {
                 let thing = |key: &'static str, name: &'static str, session: bool| Along {
@@ -439,7 +416,6 @@ fn chips() -> impl IntoElement {
             },
             |_| {},
         ))
-        // The agent's own settings for one session: the button, plain and with a choice made.
         .child(row([false, true].map(|own| {
             let all = move || {
                 let one = |key: &'static str, name: &'static str, about: &'static str| Pick {
@@ -462,7 +438,6 @@ fn chips() -> impl IntoElement {
             };
             options_menu(|| "For this session".into(), all, || {}, |_, _| {}).into_element()
         })))
-        // What an agent said on its way stands among what it did, in its own words.
         .child(view().max_w(px(420.0)).child(step_list(
             || {
                 let line = |text: &'static str, said: bool| Step { text: text.into(), said };
@@ -503,7 +478,6 @@ fn chips() -> impl IntoElement {
         .child(mono("~/Code/storefront", Type::Meta))
 }
 
-/// What a sample session shows wherever it is drawn.
 fn face(
     session: ReadSignal<SampleWork>,
 ) -> SessionRow<
@@ -524,14 +498,11 @@ fn face(
     }
 }
 
-/// One sample session as its row in a list. Pressing it shows it as the open session below, or
-/// takes it from there.
 fn listed(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
     let id = session.get_untracked().id;
     face(session).listed(move || session.with(|session| session.open), move || sample.toggle(id))
 }
 
-/// One sample session as the open one.
 fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
     let id = session.get_untracked().id;
     let state = move || session.with(|session| session.state);
@@ -651,11 +622,9 @@ fn content(sample: Sample) -> impl IntoElement {
                     ),
                 )
                 .child(label(said, Type::Meta))
-                // With nothing to put under what is typed, the Line is one row.
                 .child(
                     Line {
                         draft: signal(String::new()),
-                        // What a session showed, that the next thing said is about.
                         quote: signal(Some("went from about 310 ms to 1.9 s at 02:14".to_owned())),
                         predicts: || None,
                         asks: || "Ask about this…",
@@ -670,7 +639,6 @@ fn content(sample: Sample) -> impl IntoElement {
                     }
                     .build(None::<View>, None::<View>),
                 )
-                // What Tern predicts will be said next, as ghost text that Tab takes.
                 .child(
                     Line {
                         draft: signal(String::new()),
@@ -691,7 +659,6 @@ fn content(sample: Sample) -> impl IntoElement {
         ))
 }
 
-/// The gallery, on the same sample whatever form the window takes.
 pub fn gallery() -> impl IntoElement {
     let sample = Sample::new();
     for_form(move || page(content(sample)))

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# What the build scripts share: where things are, the app's name, id and version from nsh.json,
-# a log of what each step printed, and `nsh package` with programs that are out of date removed.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build"
@@ -29,7 +27,6 @@ start_log() {
   : >"$LOG"
 }
 
-# Runs a step with its output in the log, and shows the end of the log if it fails.
 quiet() {
   local status=0
   "$@" >>"$LOG" 2>&1 || status=$?
@@ -40,7 +37,6 @@ quiet() {
   return "$status"
 }
 
-# `nsh package --target <target> --out <folder> ...`, into a folder emptied first.
 nsh_package() {
   local target="$1" out="$2"
   shift 2
@@ -49,16 +45,11 @@ nsh_package() {
   (cd "$ROOT" && quiet nsh package --target "$target" --out "$out" "$@")
 }
 
-# nsh package reuses the app's programs it built before (target/**/nsh-app-*) however the code
-# changed since, so a package could ship old code. Those whose sources (their Cargo dep-info),
-# Cargo.lock, Cargo.toml or nsh.json changed since they were built are removed: nsh builds them
-# again, and Cargo only what changed.
 remove_stale_builds() {
   local info line output dep stale deps removed=""
   local sep=$'\x1f' escaped='\ '
   for info in "$ROOT"/target/*/nsh-app-*.d "$ROOT"/target/*/*/nsh-app-*.d; do
     [[ -f "$info" ]] || continue
-    # "<output>: <source> <source> ...", with spaces in paths escaped.
     IFS= read -r line <"$info" || true
     line="${line//"$escaped"/$sep}"
     output="${line%%: *}"

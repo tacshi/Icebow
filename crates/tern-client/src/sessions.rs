@@ -1,25 +1,15 @@
-//! The sessions and projects of one host, as a device has heard them on the `shell` subscription.
-
 use tern_proto::{Device, Event, Project, Seq, SessionSummary};
 
-/// What became of an event.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Heard {
-    /// The sessions list changed.
     Sessions,
-    /// The host's projects changed.
     Projects,
-    /// The devices the host trusts changed, or one came or went.
     Devices(Vec<Device>),
-    /// A snapshot: the sessions and the projects are both as it says.
     Everything,
-    /// The event was already known. Nothing changed.
     Stale,
-    /// Events are missing before this one. Subscribe again from [`Sessions::cursor`].
     Gap,
 }
 
-/// The sessions of one host, newest activity first, and how far the device has heard.
 #[derive(Debug, Default)]
 pub struct Sessions {
     list: Vec<SessionSummary>,
@@ -28,26 +18,21 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// The sessions, newest activity first.
     pub fn list(&self) -> &[SessionSummary] {
         &self.list
     }
 
-    /// The host's projects, in the order they were added.
     pub fn projects(&self) -> &[Project] {
         &self.projects
     }
 
-    /// The last event heard. A device subscribes with it to get only what came after.
     pub fn cursor(&self) -> Option<Seq> {
         self.cursor
     }
 
-    /// Takes one event from the host.
     pub fn hear(&mut self, event: Event) -> Heard {
         let seq = event.seq();
         if let Event::Snapshot { sessions, projects, .. } = event {
-            // A snapshot stands for everything up to its place, whatever was heard before.
             self.list = sessions;
             self.projects = projects;
             self.cursor = Some(seq);
@@ -56,7 +41,6 @@ impl Sessions {
         match self.cursor {
             Some(heard) if seq <= heard => return Heard::Stale,
             Some(heard) if seq != heard.next() => return Heard::Gap,
-            // Nothing heard yet: only a snapshot can start the list.
             None => return Heard::Gap,
             Some(_) => {}
         }

@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
-# Builds Tern for this Mac, with a Mac's icon (src/app_icon/ink.png, on Apple's grid like the
-# Dock's other icons: nsh.json's is square, for a phone's system to round).
-#
-#   scripts/build-macos.sh debug     build/Tern-<arch>-debug.app, to run on this Mac
-#   scripts/build-macos.sh release   build/Tern-<version>-macos-<arch>.dmg, signed and notarized
-#
-# Both are the same program, which `nsh package` always builds optimized; they differ in how
-# they are signed and handed over. Each carries its host, ternd, beside its own program: the app
-# starts it from there whenever it finds none. A debug app that is running is closed before it
-# is replaced, and so is a host that runs from it.
-#
-# Signing: TERN_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
-# Application: …" identity, or "-" for ad hoc. Unset, a debug build takes the keychain's
-# Developer ID identity if it holds just one, and is signed ad hoc otherwise; a release build
-# is signed ad hoc and will not pass Gatekeeper on other Macs. Notarizing uses the notarytool
-# keychain profile TERN_NOTARY_PROFILE (default "Tern").
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
+show_help() {
+  cat <<'HELP'
+Builds Tern for this Mac, with a Mac's icon (src/app_icon/ink.png, on Apple's grid like the
+Dock's other icons: nsh.json's is square, for a phone's system to round).
+
+  scripts/build-macos.sh debug     build/Tern-<arch>-debug.app, to run on this Mac
+  scripts/build-macos.sh release   build/Tern-<version>-macos-<arch>.dmg, signed and notarized
+
+Both are the same program, which `nsh package` always builds optimized; they differ in how
+they are signed and handed over. Each carries its host, ternd, beside its own program: the app
+starts it from there whenever it finds none. A debug app that is running is closed before it
+is replaced, and so is a host that runs from it.
+
+Signing: TERN_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
+Application: …" identity, or "-" for ad hoc. Unset, a debug build takes the keychain's
+Developer ID identity if it holds just one, and is signed ad hoc otherwise; a release build
+is signed ad hoc and will not pass Gatekeeper on other Macs. Notarizing uses the notarytool
+keychain profile TERN_NOTARY_PROFILE (default "Tern").
+HELP
+}
+
 MODE="${1:-}"
-if [[ "$MODE" == -h || "$MODE" == --help ]]; then sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; fi
+if [[ "$MODE" == -h || "$MODE" == --help ]]; then show_help; exit 0; fi
 [[ "$MODE" == debug || "$MODE" == release ]] || die "usage: scripts/build-macos.sh debug|release (see --help)"
 [[ "$(uname -s)" == Darwin ]] || die "a Mac build runs on a Mac."
 ARCH="$(uname -m)"
@@ -37,7 +42,6 @@ sign_identity() {
   if [[ -n "$found" && "$(wc -l <<<"$found" | tr -d ' ')" == 1 ]]; then echo "$found"; else echo -; fi
 }
 
-# The processes running the program at `$1`, matched by its whole path.
 pids_of() {
   ps -axww -o pid= -o command= | awk -v program="$1" '{
     pid = $1; $1 = ""; sub(/^ +/, "")
@@ -70,12 +74,8 @@ fi
 SIGNING=(--force --sign "$IDENTITY")
 [[ "$IDENTITY" == - ]] || SIGNING+=(--options runtime)
 [[ "$IDENTITY" == - || "$MODE" == debug ]] || SIGNING+=(--timestamp)
-# The host may send Apple events, so that what an agent runs to control another app is asked
-# about rather than refused, and says why, in its own Info.plist and in the app's, which macOS
-# may read for a program in the app's folder (packaging/macos).
 HOST_INFO="$ROOT/packaging/macos/host-Info.plist"
 quiet plutil -replace NSAppleEventsUsageDescription -string   "$(plutil -extract NSAppleEventsUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
-# What the app carries is signed before the app, whose signature covers it.
 quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host"   --entitlements "$ROOT/packaging/macos/host.entitlements" "$HOST"
 quiet codesign "${SIGNING[@]}" "$APP"
 quiet codesign --verify --deep --strict "$APP"
@@ -93,8 +93,6 @@ if [[ "$MODE" == debug ]]; then
     RUNNING="$(pids_of "$DEBUG_APP/Contents/MacOS/$APP_NAME")"
     [[ -z "$RUNNING" ]] || kill -KILL $RUNNING 2>/dev/null || true
   fi
-  # Asked to stop, the host ends well, and launchd leaves it stopped: the new app starts the
-  # new one.
   HOSTS="$(pids_of "$DEBUG_APP/Contents/MacOS/ternd")"
   if [[ -n "$HOSTS" ]]; then
     echo "Stopping the host that runs from the debug app"

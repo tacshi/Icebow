@@ -1,9 +1,3 @@
-//! The host's one SQLite file (`docs/architecture.md`, "The store"). The tables are the truth; a
-//! Session's items are its timeline and a device's resume cursor.
-//!
-//! One transaction per change: the item, the row it changes, and a bump of `shell_seq`, the place
-//! the sessions list resumes from.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -79,10 +73,6 @@ CREATE TABLE IF NOT EXISTS items (
     PRIMARY KEY (session_id, seq)
 );";
 
-/// What a store kept before a session was called one is let go, as its owner chose: its history
-/// names sessions by numbers the list now gives again, and the tables it is in take nothing
-/// written now. The list starts afresh. The devices the host trusts, what was chosen for it and
-/// its projects stay.
 const AFRESH: &str = "
 DROP TABLE IF EXISTS items;
 DROP TABLE IF EXISTS turns;
@@ -91,7 +81,6 @@ DROP TABLE IF EXISTS session_projects;
 DROP TABLE IF EXISTS works;
 DROP TABLE IF EXISTS work_projects;";
 
-/// Whether the store holds history from before a session was called one.
 fn kept_before_sessions(db: &Connection) -> Result<bool> {
     let found: i64 = db.query_row(
         "SELECT (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('works', 'work_projects'))
@@ -107,9 +96,6 @@ pub(crate) struct Store {
     db: Connection,
 }
 
-/// Who takes a turn that begins: the agent, by what a person calls it, the choice of agent it
-/// comes of (`auto`, `custom` or an agent's id; kept by a new session only), and how many agents
-/// passed the work along before it, since a person last said something.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Taken<'a> {
     pub agent: &'a str,
@@ -117,23 +103,16 @@ pub(crate) struct Taken<'a> {
     pub hops: u32,
 }
 
-/// One repository of a session, as a turn found it and left it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Kept {
-    /// Its place among the session's projects.
     pub position: u32,
-    /// Its project's name.
     pub name: String,
     pub path: PathBuf,
-    /// The commit its files are kept as from before the turn.
     pub before: String,
-    /// The same from after it, once it has ended.
     pub after: Option<String>,
-    /// How many files differ between the two.
     pub files: u32,
 }
 
-/// SQLite keeps whole numbers as `i64`. The times, counts and places kept here are never negative.
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
 }
@@ -142,7 +121,6 @@ fn seq(row: &rusqlite::Row<'_>) -> rusqlite::Result<Seq> {
     row.get::<_, i64>(0).map(|place| Seq(place as u64))
 }
 
-/// A session's row number, from the id devices know it by (`w12`).
 fn row(session: &SessionId) -> Result<i64> {
     session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
 }
@@ -165,7 +143,6 @@ fn state_named(name: &str) -> SessionState {
     }
 }
 
-/// Between the names of a session's projects, in one column: a character no folder is named with.
 const BETWEEN: char = '\u{1f}';
 
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
@@ -173,8 +150,6 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns
     FROM sessions";
 
-/// What a session's list says of the files attached in it: how many, how much, and the first by
-/// name. `None` with none.
 fn attached_summary(files: &[HandedFile]) -> Option<Handed> {
     let first = files.first()?;
     Some(Handed {
@@ -195,7 +170,6 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         updated_ms: row.get::<_, i64>(4)? as u64,
         settled: row.get(6)?,
         next: row.get(7)?,
-        // A request this build cannot read is one it cannot show.
         request: row.get::<_, Option<String>>(8)?.and_then(|asked| serde_json::from_str(&asked).ok()),
         changes: row.get::<_, Option<String>>(9)?.and_then(|changed| serde_json::from_str(&changed).ok()),
         handed: row.get::<_, Option<String>>(10)?.and_then(|handed| serde_json::from_str(&handed).ok()),
@@ -217,18 +191,14 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     })
 }
 
-/// What is held for a session, as its column keeps it: each with its id, its words, and all of
-/// what was sent, as it came.
 fn held_from(kept: Option<String>) -> Vec<Value> {
     kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
 }
 
-/// What is held for the session `id`, inside a change.
 fn held_in(tx: &Transaction<'_>, id: i64) -> Result<Vec<Value>> {
     Ok(held_from(tx.query_row("SELECT held FROM sessions WHERE id = ?1", [id], |row| row.get(0))?))
 }
 
-/// Keeps what is held for the session `id` as `held`, and gives the session as it now stands.
 fn keep_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<Event> {
     let kept = (!held.is_empty()).then(|| serde_json::to_string(held)).transpose()?;
     tx.execute("UPDATE sessions SET held = ?2 WHERE id = ?1", params![id, kept])?;
@@ -248,12 +218,10 @@ fn projects(db: &Connection) -> rusqlite::Result<Vec<Project>> {
     db.prepare("SELECT id, name, path, repository FROM projects ORDER BY id")?.query_map([], project)?.collect()
 }
 
-/// A project's row number, from the id devices know it by (`p3`).
 fn project_row(id: &ProjectId) -> Result<i64> {
     id.0.strip_prefix('p').and_then(|n| n.parse().ok()).with_context(|| format!("no project {}", id.0))
 }
 
-/// The next place in the sessions list. Every change takes one, inside its own transaction.
 fn bump(tx: &Transaction<'_>) -> rusqlite::Result<Seq> {
     tx.query_row(
         "INSERT INTO meta (key, value) VALUES ('shell_seq', 1)
@@ -263,7 +231,6 @@ fn bump(tx: &Transaction<'_>) -> rusqlite::Result<Seq> {
     )
 }
 
-/// The session as it now stands, as an event at the next place in the list.
 fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     let session = tx.query_row(&format!("{SUMMARY} WHERE id = ?1"), [id], summary)?;
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
@@ -277,7 +244,6 @@ impl Store {
             db.execute_batch(AFRESH)?;
         }
         db.execute_batch(SCHEMA)?;
-        // A store made before sessions kept their agent's session, or could be settled.
         for (column, kind) in [
             ("agent_session", "TEXT"),
             ("settled", "INTEGER NOT NULL DEFAULT 0"),
@@ -303,7 +269,6 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} {kind}"))?;
             }
         }
-        // The name a device's owner gave it here, beside the one it said for itself.
         let given: i64 =
             db.query_row("SELECT count(*) FROM pragma_table_info('devices') WHERE name = 'given'", [], |row| {
                 row.get(0)
@@ -314,7 +279,6 @@ impl Store {
         Ok(Self { db })
     }
 
-    /// Every session, newest activity first, the host's projects, and the place the list is at.
     pub(crate) fn snapshot(&self) -> Result<Event> {
         let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
         let mut all = self.db.prepare(&format!("{SUMMARY} ORDER BY updated_ms DESC, id DESC"))?;
@@ -326,7 +290,6 @@ impl Store {
         Ok(projects(&self.db)?)
     }
 
-    /// Remembers a folder as a project. `None` if that folder already is one.
     pub(crate) fn add_project(&mut self, name: &str, path: &str, repository: bool) -> Result<Option<Event>> {
         let tx = self.db.transaction()?;
         let added = tx.execute(
@@ -341,7 +304,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// Forgets a project. `None` if there was none by that id.
     pub(crate) fn remove_project(&mut self, id: &ProjectId) -> Result<Option<Event>> {
         let tx = self.db.transaction()?;
         if tx.execute("DELETE FROM projects WHERE id = ?1", [project_row(id)?])? == 0 {
@@ -352,9 +314,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// A new session, running, with its first sentence, in `projects` in the order given. Its
-    /// turns are taken by the agent its owner chooses as `choice` (`auto`, `custom` or an agent's
-    /// id), now called `agent`. Its first turn is `hops` agents from a person.
     pub(crate) fn start(&mut self, title: &str, says: &str, projects: &[Project], taken: Taken<'_>) -> Result<Event> {
         let tx = self.db.transaction()?;
         let now = now_ms();
@@ -375,9 +334,6 @@ impl Store {
         Ok(event)
     }
 
-    /// A session that had ended runs again, with what was said to continue it (`said`: whose
-    /// words, about what, and from which other session's agent, if one said it), its turn taken
-    /// by `taken.agent`. `None` if it has not ended.
     pub(crate) fn again(
         &mut self,
         session: &SessionId,
@@ -407,9 +363,6 @@ impl Store {
         Ok(Some((place, item, event)))
     }
 
-    /// Holds what a person said to a session while a turn of it runs, to be sent once the turn
-    /// ends: `text` is their words, and `sent` all of what was sent, as it came. `None` if no
-    /// turn of it runs.
     pub(crate) fn hold(&mut self, session: &SessionId, text: &str, sent: Value) -> Result<Option<(String, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -422,7 +375,6 @@ impl Store {
             return Ok(None);
         }
         let mut held = held_in(&tx, id)?;
-        // Ids are never used twice in a session: one taken back is not mistaken for a later one.
         let last = held.iter().filter_map(|held| held["id"].as_str()?.strip_prefix('h')?.parse::<u64>().ok()).max();
         let held_id = format!("h{}", last.map_or(0, |last| last + 1).max(now_ms() as u64));
         held.push(json!({ "id": held_id, "text": text, "sent": sent }));
@@ -431,7 +383,6 @@ impl Store {
         Ok(Some((held_id, event)))
     }
 
-    /// Takes back what is held for a session as `held`. `None` if nothing is held by that id.
     pub(crate) fn withdraw(&mut self, session: &SessionId, held: &str) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -446,8 +397,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// Takes the first thing held for a session whose turn has ended, to send now: all of what was
-    /// sent, as it came. `None` if a turn of it runs, or nothing is held.
     pub(crate) fn unhold(&mut self, session: &SessionId) -> Result<Option<(Value, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -466,16 +415,13 @@ impl Store {
         Ok(Some((first["sent"].clone(), event)))
     }
 
-    /// The folders a session runs in, the first being where its agent starts.
     pub(crate) fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
         let mut of = self.db.prepare("SELECT path FROM session_projects WHERE session_id = ?1 ORDER BY position")?;
         let paths = of.query_map([row(session)?], |row| row.get::<_, String>(0))?;
         Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
     }
 
-    /// The devices this host trusts, in the order they paired.
     pub(crate) fn devices(&self) -> Result<Vec<Device>> {
-        // A device goes by the name it was given here, if it was given one.
         let mut all =
             self.db.prepare("SELECT id, coalesce(given, name), added_ms FROM devices ORDER BY added_ms, id")?;
         let devices = all.query_map([], |row| {
@@ -495,7 +441,6 @@ impl Store {
         Ok(known > 0)
     }
 
-    /// Trusts a device from now on, by the name it gave.
     pub(crate) fn trust(&mut self, device: &DeviceId, name: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO devices (id, name, added_ms) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET name = ?2",
@@ -504,18 +449,14 @@ impl Store {
         Ok(())
     }
 
-    /// Names a device, in place of the name it gave; with no name, its own is back. False if
-    /// it is not trusted.
     pub(crate) fn name_device(&mut self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
         Ok(self.db.execute("UPDATE devices SET given = ?2 WHERE id = ?1", params![device.0, name])? > 0)
     }
 
-    /// Stops trusting a device. False if it was not trusted.
     pub(crate) fn untrust(&mut self, device: &DeviceId) -> Result<bool> {
         Ok(self.db.execute("DELETE FROM devices WHERE id = ?1", [&device.0])? > 0)
     }
 
-    /// The next place in the sessions list, for an event the store keeps nothing of.
     pub(crate) fn place(&mut self) -> Result<Seq> {
         let tx = self.db.transaction()?;
         let place = bump(&tx)?;
@@ -523,12 +464,10 @@ impl Store {
         Ok(place)
     }
 
-    /// What a person chose for this host under `key`, if they have.
     pub(crate) fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self.db.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()?)
     }
 
-    /// What was kept under each key that begins with `prefix`, by key.
     pub(crate) fn settings_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
         let mut kept = self.db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
         let rows = kept.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -543,15 +482,12 @@ impl Store {
         Ok(())
     }
 
-    /// Which turn a session is on, counted from 1.
     pub(crate) fn turn(&self, session: &SessionId) -> Result<u64> {
         let turns: i64 =
             self.db.query_row("SELECT turns FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0))?;
         Ok(turns as u64)
     }
 
-    /// What the person said to start `turn`: the session's title for its first, and what they
-    /// said to continue it for a later one.
     pub(crate) fn said(&self, session: &SessionId, turn: u64) -> Result<String> {
         let id = row(session)?;
         if turn <= 1 {
@@ -568,7 +504,6 @@ impl Store {
         Ok(said.unwrap_or_default())
     }
 
-    /// The folders a session runs in, each with its place among them and its project's name.
     pub(crate) fn places(&self, session: &SessionId) -> Result<Vec<Kept>> {
         let mut of = self
             .db
@@ -586,7 +521,6 @@ impl Store {
         Ok(places.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A repository's files were kept as `kept.before` when `turn` began.
     pub(crate) fn keep_before(&mut self, session: &SessionId, turn: u64, kept: &Kept) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO turns (session_id, turn, position, name, path, before) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -595,8 +529,6 @@ impl Store {
         Ok(())
     }
 
-    /// The same repository's files were kept as `after` when the turn ended, `files` of them
-    /// differing.
     pub(crate) fn keep_after(
         &mut self,
         session: &SessionId,
@@ -612,8 +544,6 @@ impl Store {
         Ok(())
     }
 
-    /// What was kept of a session's repositories for `turn`, or with none, for every turn that
-    /// changed files, latest first.
     pub(crate) fn kept(&self, session: &SessionId, turn: Option<u64>) -> Result<Vec<(u64, Kept)>> {
         let mut of = self.db.prepare(
             "SELECT turn, position, name, path, before, after, files FROM turns
@@ -635,8 +565,6 @@ impl Store {
         Ok(kept.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A turn changed files: the session says so, whatever state it is in. `None` if there is no
-    /// such session.
     pub(crate) fn changes(&mut self, session: &SessionId, changes: &Changes) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -650,8 +578,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// The files a session has handed over are now these, or none. `None` if that is what it said
-    /// already, or there is no such session.
     pub(crate) fn handed(&mut self, session: &SessionId, handed: Option<&Handed>) -> Result<Option<Event>> {
         let id = row(session)?;
         let now = handed.map(serde_json::to_string).transpose()?;
@@ -664,14 +590,12 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// The files attached to what was said in a session, in the order they were attached.
     pub(crate) fn attached(&self, session: &SessionId) -> Result<Vec<HandedFile>> {
         let kept: Option<String> =
             self.db.query_row("SELECT attached FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0))?;
         Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
     }
 
-    /// More files were attached to what was said in a session. `None` with none.
     pub(crate) fn attach(&mut self, session: &SessionId, files: &[HandedFile]) -> Result<Option<Event>> {
         if files.is_empty() {
             return Ok(None);
@@ -686,15 +610,12 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// What was chosen for a session alone among its agent's own options.
     pub(crate) fn preferred(&self, session: &SessionId) -> Result<Vec<Chosen>> {
         let kept: Option<String> =
             self.db.query_row("SELECT chosen FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0))?;
         Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
     }
 
-    /// Chooses one of them for a session alone: `value`, or with none what its host's owner
-    /// chose for every session. `None` if that is how it stood.
     pub(crate) fn prefer(&mut self, session: &SessionId, option: &str, value: Option<&str>) -> Result<Option<Event>> {
         let before = self.preferred(session)?;
         let mut now: Vec<Chosen> = before.iter().filter(|chosen| chosen.id != option).cloned().collect();
@@ -713,19 +634,15 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// Forgets what a person chose for this host under `key`.
     pub(crate) fn unset(&mut self, key: &str) -> Result<()> {
         self.db.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         Ok(())
     }
 
-    /// One session as the list shows it, if it is on this host.
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
         Ok(self.db.query_row(&format!("{SUMMARY} WHERE id = ?1"), [row(session)?], summary).optional()?)
     }
 
-    /// How many agents passed the work along before the session's latest turn, since a person
-    /// last said something: 0 when a person did.
     pub(crate) fn hops(&self, session: &SessionId) -> Result<u32> {
         let hops: Option<i64> = self
             .db
@@ -734,8 +651,6 @@ impl Store {
         Ok(hops.unwrap_or(0) as u32)
     }
 
-    /// Which agent takes the session's turns, as its owner chooses one: `None` for a session
-    /// from before sessions kept theirs, whose turns the host's choice takes.
     pub(crate) fn agent_choice(&self, session: &SessionId) -> Result<Option<String>> {
         Ok(self
             .db
@@ -744,7 +659,6 @@ impl Store {
             .flatten())
     }
 
-    /// What the session's agent needs to pick its own session up again, if it gave any.
     pub(crate) fn agent_session(&self, session: &SessionId) -> Result<Option<String>> {
         Ok(self
             .db
@@ -758,8 +672,6 @@ impl Store {
         Ok(())
     }
 
-    /// Adds an item to a session's timeline and, when it has one, the sentence the session now shows.
-    /// `None` if the session is no longer running: what a stopped agent still says is dropped.
     pub(crate) fn append(
         &mut self,
         session: &SessionId,
@@ -786,8 +698,6 @@ impl Store {
         Ok(Some((place, event)))
     }
 
-    /// A running session's agent asks to be allowed something: the session waits. `None` if it is not
-    /// running.
     pub(crate) fn ask(&mut self, session: &SessionId, request: &Request, says: &str) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -804,8 +714,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// A person answers a waiting session's request with one of its choices: the session runs again.
-    /// `None` if that request is not waiting, which is so once anyone has answered it.
     pub(crate) fn answer(
         &mut self,
         session: &SessionId,
@@ -835,8 +743,6 @@ impl Store {
         Ok(Some((chosen, event)))
     }
 
-    /// What a finished session's agent predicts the person will say next, or `None` to take it back.
-    /// `None` if the session has not finished, or nothing changed.
     pub(crate) fn predict(&mut self, session: &SessionId, next: Option<&str>) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -852,8 +758,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// Puts an ended session away, or brings one back. `None` if it already stood so. Refused
-    /// for a session that has not ended: it is put away once it has.
     pub(crate) fn archive(&mut self, session: &SessionId, archived: bool) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -874,8 +778,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// A person has looked at an ended session and left it. `None` if it has not ended, or was
-    /// settled already.
     pub(crate) fn settled(&mut self, session: &SessionId) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -891,7 +793,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// Ends a running session in `state` with its last sentence. `None` if it had already ended.
     pub(crate) fn settle(&mut self, session: &SessionId, state: SessionState, says: &str) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -908,7 +809,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// A session's items after `cursor`, oldest first.
     pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<(Seq, Item)>> {
         let mut after =
             self.db.prepare("SELECT seq, body FROM items WHERE session_id = ?1 AND seq > ?2 ORDER BY seq")?;
@@ -923,7 +823,6 @@ impl Store {
         Ok(items)
     }
 
-    /// Sessions left running by a daemon that stopped: their agents went with it.
     pub(crate) fn interrupt(&mut self, says: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         let changed = tx.execute(
@@ -981,7 +880,6 @@ mod tests {
         assert!(store.trusts(&DeviceId("phone".to_owned())).unwrap());
         assert_eq!(store.setting("agent").unwrap().as_deref(), Some("codex"));
         drop(store);
-        // Opened again, it is the store it now is: nothing more is let go.
         let store = Store::open(&path).unwrap();
         assert_eq!(store.items_after(&session.id, None).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&folder);

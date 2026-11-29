@@ -1,24 +1,3 @@
-# Builds Tern for this PC, with a PC's icon (src/app_icon/ink-windows.png, rounded out to its
-# edges: nsh.json's is square, for a phone's system to round).
-#
-#   scripts\build-windows.ps1 debug     build\Tern-<arch>-debug\Tern.exe, to run on this PC
-#   scripts\build-windows.ps1 release   build\Tern-<version>-windows-<arch>-setup.exe, and the
-#                                       same programs as a .zip, for nsh's updater
-#
-# Both are the same programs, which `nsh package` and Cargo build optimized; they differ in how
-# they are signed and handed over. Each carries its host, ternd.exe, beside its own program: the
-# app starts it from there whenever it finds none. A debug app that is running is closed before
-# it is replaced, and so is a host that runs from it. The installer takes Inno Setup 6
-# (https://jrsoftware.org/isinfo.php); without it a release is only the .zip.
-#
-# Signing: TERN_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
-# certificate store or as a .pfx file (its password in TERN_WIN_SIGN_PASSWORD), and signtool
-# from the Windows SDK signs the programs and the installer with it. Unset, nothing is signed,
-# and SmartScreen warns about a release on other PCs. A release's signatures are timestamped by
-# TERN_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
-#
-# Runs in Windows PowerShell 5.1 and PowerShell 7.
-
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Out = Join-Path $Root 'build'
@@ -30,9 +9,32 @@ function Stop-Build([string]$Why) {
 }
 trap { Stop-Build "$_" }
 
+$Help = @'
+Builds Tern for this PC, with a PC's icon (src/app_icon/ink-windows.png, rounded out to its
+edges: nsh.json's is square, for a phone's system to round).
+
+  scripts\build-windows.ps1 debug     build\Tern-<arch>-debug\Tern.exe, to run on this PC
+  scripts\build-windows.ps1 release   build\Tern-<version>-windows-<arch>-setup.exe, and the
+                                      same programs as a .zip, for nsh's updater
+
+Both are the same programs, which `nsh package` and Cargo build optimized; they differ in how
+they are signed and handed over. Each carries its host, ternd.exe, beside its own program: the
+app starts it from there whenever it finds none. A debug app that is running is closed before
+it is replaced, and so is a host that runs from it. The installer takes Inno Setup 6
+(https://jrsoftware.org/isinfo.php); without it a release is only the .zip.
+
+Signing: TERN_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
+certificate store or as a .pfx file (its password in TERN_WIN_SIGN_PASSWORD), and signtool
+from the Windows SDK signs the programs and the installer with it. Unset, nothing is signed,
+and SmartScreen warns about a release on other PCs. A release's signatures are timestamped by
+TERN_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
+
+Runs in Windows PowerShell 5.1 and PowerShell 7.
+'@
+
 $Mode = if ($args.Count -gt 0) { "$($args[0])" } else { '' }
 if ($Mode -in '-h', '--help', '/?') {
-    Get-Content -LiteralPath $PSCommandPath -TotalCount 20 | ForEach-Object { $_ -replace '^# ?', '' }
+    $Help
     exit 0
 }
 if ($Mode -notin 'debug', 'release' -or $args.Count -gt 1) {
@@ -55,8 +57,6 @@ $Arch = switch -Wildcard ($Triple) {
     default { $Triple }
 }
 
-# nsh builds the app on the crates of its own version, whatever Cargo.toml asks for: an older
-# nsh fails on features it lacks, or builds Tern on an nsh it was not written for.
 $Locked = Select-String -LiteralPath (Join-Path $Root 'Cargo.lock') -Pattern '^name = "nsh-core"$' -Context 0, 1
 $Wanted = if ($Locked) { $Locked.Context.PostContext[0] -replace '^version = "(.+)"$', '$1' }
 $Have = ("$(& nsh --version)" -split ' ')[1]
@@ -69,11 +69,9 @@ $Log = Join-Path $Out "logs\windows-$Mode.log"
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Log) | Out-Null
 [IO.File]::WriteAllText($Log, '')
 
-# Runs a step with its output in the log, and shows the end of the log if it fails.
 function Invoke-Logged([string]$Program, [string[]]$Arguments) {
     $previous = $ErrorActionPreference
     $encoding = [Console]::OutputEncoding
-    # Lines on stderr are only lines here (Cargo prints its progress there), and they are UTF-8.
     $ErrorActionPreference = 'Continue'
     try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
     try {
@@ -89,17 +87,11 @@ function Invoke-Logged([string]$Program, [string[]]$Arguments) {
     }
 }
 
-# nsh package reuses the app's programs it built before (target\**\nsh-app-*) however the code
-# changed since, so a package could ship old code. Those whose sources (their Cargo dep-info),
-# Cargo.lock, Cargo.toml or nsh.json changed since they were built are removed: nsh builds them
-# again, and Cargo only what changed.
 function Remove-StaleBuilds {
     $sep = [string][char]0x1f
     $removed = $false
     $infos = Get-ChildItem -Path "$Target\*\nsh-app-*.d", "$Target\*\*\nsh-app-*.d" -File -ErrorAction SilentlyContinue
     foreach ($info in $infos) {
-        # "<output>: <source> <source> ...", with spaces in paths escaped. A drive's colon is
-        # followed by a backslash, so the first ": " ends the output.
         $line = "$(Get-Content -LiteralPath $info.FullName -TotalCount 1)".Replace('\ ', $sep)
         $at = $line.IndexOf(': ')
         if ($at -lt 0) { continue }
@@ -119,12 +111,10 @@ function Remove-StaleBuilds {
     if ($removed) { Write-Host 'Rebuilding the app: its code changed since it was built' }
 }
 
-# The Program Files folders, both on a 64-bit PC.
 function Get-ProgramFolders {
     @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ } | Select-Object -Unique
 }
 
-# The newest signtool: on the path, else the Windows SDK's for this PC's processor.
 function Find-SignTool {
     $onPath = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if ($onPath) { return $onPath.Source }
@@ -136,7 +126,6 @@ function Find-SignTool {
         Select-Object -First 1 -ExpandProperty FullName
 }
 
-# Inno Setup's compiler: on the path, else where its installer put it, for this user or all.
 function Find-InnoSetup {
     $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if ($onPath) { return $onPath.Source }
@@ -149,8 +138,6 @@ function Find-InnoSetup {
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
 
-# Closes what runs from `$Program`, matched by its whole path: asked to close as its window's
-# close button asks, and ended if it has no window or is still there 5 seconds later.
 function Stop-Running([string]$Program, [string]$What) {
     $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Program })
     if ($running.Count -eq 0) { return }
@@ -178,8 +165,6 @@ if ($Certificate) {
     }
 }
 
-# Signs `$Files` with the certificate named, and checks a release's signatures as another PC
-# would.
 function Add-Signatures([string[]]$Files) {
     Invoke-Logged $SignTool ($Signing + $Files)
     if ($Mode -eq 'release') { Invoke-Logged $SignTool (@('verify', '/pa') + $Files) }
@@ -219,14 +204,11 @@ if ($Mode -eq 'debug') {
 }
 
 $Release = "$Name-$Version-windows-$Arch"
-# As nsh packages it, so that nsh's updater takes it: the app's folder, in a .zip.
 $Zip = Join-Path $Out "$Release.zip"
 if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($Built, $Zip, [IO.Compression.CompressionLevel]::Optimal, $true)
 
-# nsh wrote the installer's script beside the app's folder; made again from it, the installer
-# has the host in it too.
 $Script = Join-Path $Package "$Name.iss"
 $InnoSetup = Find-InnoSetup
 if ((Test-Path -LiteralPath $Script) -and $InnoSetup) {

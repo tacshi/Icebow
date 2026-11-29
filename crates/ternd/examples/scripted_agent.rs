@@ -1,23 +1,3 @@
-//! An agent that speaks ACP and follows a script, for the daemon's tests: no model, no network.
-//! What it does in a turn depends on a word in what it is asked:
-//!
-//! - `slow`: starts a step and waits to be cancelled;
-//! - `ponder`: writes its answer a few words at a time, a moment between each, and ends;
-//! - `allow`: asks to be allowed a command, and says what it was told;
-//! - `crash`: goes without a word;
-//! - `quiet`: does as below, and predicts nothing afterwards;
-//! - `deliver`: does as below, and hands over a file where it was told to put one;
-//! - `delegate to <computer>: <request>`: asks that computer to do the request in a new session,
-//!   with the tool Tern gave it, and says what came of it;
-//! - `use tern.<tool> <arguments>`: calls that tool of Tern's with those arguments, as JSON, on
-//!   the rest of the line, waits for it as above, and says what came of it;
-//!
-//! It lets its owner choose two things, as Claude Code's adapter does: a model and a mode. Set
-//! to anything but what it starts at, it says so at the end of each turn.
-//!
-//! - anything else: reads a file, runs a command, says where it is and which turn this is, and
-//!   then predicts what will be said next.
-
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -27,27 +7,18 @@ use serde_json::{Value, json};
 
 struct Agent {
     session: String,
-    /// Where it works, in full, and that folder's own name.
     place: String,
     folder: String,
     more: usize,
-    /// Where it was told to put a file it hands over.
     outbox: Option<String>,
-    /// The program that is Tern's tools, as it was told to start it, if it was given any.
     tools: Option<(String, Vec<String>)>,
-    /// What it is to ask of another computer once it is allowed its tool: which, and what.
-    /// A tool of Tern's it is to call once it is allowed, and what with.
     errand: Option<(String, Value)>,
     resumed: bool,
     turns: u32,
-    /// The prompt waiting on a cancel or on the person's answer.
     waiting: Option<Value>,
-    /// What its model and its mode are set to.
     model: String,
     mode: String,
-    /// Whether the client said it takes predictions of the next prompt.
     predicts: bool,
-    /// Whether the client said it takes word of a session being summed up.
     compacts: bool,
 }
 
@@ -57,8 +28,6 @@ fn send(message: &Value) {
     let _ = out.flush();
 }
 
-/// The path a `file:` address names on this machine: `file:///home/ada/a%20b` is
-/// `/home/ada/a b`, and `file:///C:/Users/ada` is `C:/Users/ada`.
 fn path_of(uri: &str) -> String {
     let path = uri.trim_start_matches("file://");
     let path = match path.as_bytes() {
@@ -76,7 +45,6 @@ fn path_of(uri: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// What it lets its owner choose, as it stands: each one thing among a few, by name.
 fn config_options(model: &str, mode: &str) -> Value {
     let choice = |value: &str, name: &str, about: &str| json!({ "value": value, "name": name, "description": about });
     json!([
@@ -97,9 +65,6 @@ fn answer(id: &Value, result: Value) {
     send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
 }
 
-/// Calls Tern's tool `tool` with what is `given`, the tools started as `program` with `arguments`
-/// and spoken to over MCP: what the tools said at the end. It lists the tools and the
-/// computers first, as an agent would, and waits a second at a time until the errand is over.
 fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value) -> Result<String, String> {
     let gone = |_| "Tern\u{2019}s tools went.".to_owned();
     let mut tools =
@@ -154,7 +119,6 @@ impl Agent {
         self.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }));
     }
 
-    /// A tool call the way Claude Code's adapter reports one: a placeholder, then its name.
     fn tool(&self, id: &str, kind: &str, placeholder: &str, title: &str) {
         self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": placeholder, "kind": kind, "rawInput": {}, "status": "pending" }));
         self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "title": title, "rawInput": { "named": true } }));
@@ -166,8 +130,6 @@ impl Agent {
         self.folder = self.place.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
         let more: Vec<&str> =
             params["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        // Where it hands files over is no folder of the session's, and neither is where what
-        // another computer handed back arrives. Read with `/` between folders, as on Windows too.
         let hands = |folder: &str| folder.replace('\\', "/").contains("/handed/");
         let own = |folder: &str| {
             let folder = folder.replace('\\', "/");
@@ -182,7 +144,6 @@ impl Agent {
         });
     }
 
-    /// Calls the tool it was told to, now that it may, and ends the turn with what came of it.
     fn run_errand(&mut self, prompt: &Value) {
         let Some((tool, given)) = self.errand.take() else { return };
         let named = format!("mcp__tern__{tool}");
@@ -200,20 +161,12 @@ impl Agent {
 
     fn prompt(&mut self, id: &Value, params: &Value) {
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
-        // Tern's own question about what comes next, which it asks an agent that did not
-        // predict by itself: one line, and no turn of the person's.
         if asked.contains("most likely to send you next") {
             self.says("\"Run the tests again\"\n");
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
         self.turns += 1;
-        // Asked to delegate, it asks another computer with Tern's tool, whatever else the
-        // request says: that is for the other computer's agent. First it asks to be
-        // allowed the tool by its full name, as Claude Code's adapter does for a tool that is
-        // not its own: the host says yes to that itself, since the tool asks the person.
-        // Only what was said itself, its last paragraph: what Tern puts before it, such as which
-        // other session asked, quotes that session's own request.
         let said = asked.rsplit("\n\n").next().unwrap_or_default();
         let delegated =
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
@@ -267,8 +220,6 @@ impl Agent {
             self.waiting = Some(id.clone());
             return;
         }
-        // An agent session grown long: it is summed up before the turn goes on, the way Claude Code's
-        // adapter reports it to a client that takes that, and as a tool call to one that does not.
         if asked.contains("lengthy") && self.compacts {
             self.update(
                 json!({ "sessionUpdate": "compaction_update", "compactionId": "c-1", "status": "in_progress" }),
@@ -279,8 +230,6 @@ impl Agent {
         } else if asked.contains("lengthy") {
             self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c-1", "title": "Compact conversation", "kind": "think", "status": "in_progress" }));
         }
-        // Asked to note something, it does: a line more in `notes.txt` where it works, and a
-        // line of the first file it was given changed, if it was given one.
         if asked.contains("note") {
             let notes = std::path::Path::new(&self.place).join("notes.txt");
             let before = std::fs::read_to_string(&notes).unwrap_or_default();
@@ -290,7 +239,6 @@ impl Agent {
                 let _ = std::fs::write(&tides, table.replace("tue,05:03", "tue,05:10") + "wed,05:51\n");
             }
         }
-        // Asked to deliver, it hands over what it "built": a file where it was told to put one.
         if asked.contains("deliver")
             && let Some(outbox) = &self.outbox
         {
@@ -307,11 +255,9 @@ impl Agent {
             self.turns, self.folder, self.more
         ));
         self.says(&format!("\n\nYou said: {asked}"));
-        // What came with the words: each file by its name, and what it holds if that is text.
         let links = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "resource_link");
         for link in links {
             let path = path_of(link["uri"].as_str().unwrap_or_default());
-            // A short text is said whole; anything else by how much there is of it.
             let holds = match std::fs::read(&path) {
                 Err(_) => "a folder".to_owned(),
                 Ok(bytes) => match String::from_utf8(bytes) {
@@ -322,19 +268,15 @@ impl Agent {
             };
             self.says(&format!("\n\nWith {}: {holds}", link["name"].as_str().unwrap_or_default()));
         }
-        // A picture it was shown as one: which kind, and how much of it.
         let shown = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "image");
         for picture in shown {
             let (kind, data) = (picture["mimeType"].as_str().unwrap_or_default(), picture["data"].as_str());
             self.says(&format!("\n\nShown a picture: {kind}, {} letters.", data.map_or(0, str::len)));
         }
-        // What it was set to, where that is not what it starts at.
         if (self.model.as_str(), self.mode.as_str()) != ("default", "ask") {
             self.says(&format!("\n\nSet to: model {}, mode {}.", self.model, self.mode));
         }
         answer(id, json!({ "stopReason": "end_turn" }));
-        // What it predicts comes next, after the turn's answer, for a client that takes it.
-        // Asked to be `quiet`, it predicts nothing, as some agents never do.
         if self.predicts && !asked.contains("quiet") {
             let next = json!([{ "prompt": [{ "type": "text", "text": "Show me the largest file" }] }]);
             self.update(json!({ "sessionUpdate": "prompt_suggestions_update", "suggestions": next }));
@@ -367,14 +309,12 @@ impl Agent {
                 self.place(params);
                 let options = config_options(&self.model, &self.mode);
                 answer(id, json!({ "sessionId": self.session, "configOptions": options }));
-                // Its own commands, as Claude Code's adapter says them once an agent session is open.
                 let commands = [
                     json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
                     json!({ "name": "review", "description": "Review the changes", "input": { "hint": "what to review" } }),
                 ];
                 self.update(json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }));
             }
-            // One of its own options is set: only to a value it offers for it.
             Some("session/set_config_option") => {
                 let value = params["value"].as_str().unwrap_or_default().to_owned();
                 match (params["configId"].as_str(), value.as_str()) {
@@ -407,7 +347,6 @@ impl Agent {
                 );
             }
             Some(_) => {}
-            // Whether it may use Tern's tool: yes, and it asks the other computer.
             None if *id == "ask-tool" => {
                 let allowed = message["result"]["outcome"]["optionId"] == "yes";
                 let Some(prompt) = self.waiting.take() else { return };
@@ -418,7 +357,6 @@ impl Agent {
                 self.says("I was not allowed Tern\u{2019}s tool.");
                 answer(&prompt, json!({ "stopReason": "end_turn" }));
             }
-            // The person's answer to the one thing this agent asks.
             None if *id == "ask-1" => {
                 let outcome = &message["result"]["outcome"];
                 let Some(prompt) = self.waiting.take() else { return };

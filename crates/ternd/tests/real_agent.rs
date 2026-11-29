@@ -1,8 +1,3 @@
-//! The same host against a real agent, by its ACP adapter. Not part of `make test`: it needs the
-//! agent installed and signed in, and it uses a little of the person's usage.
-//!
-//!     TERN_AGENT="node /path/to/claude-agent-acp/dist/index.js" \
-//!         cargo test -p ternd --test real_agent -- --ignored --nocapture
 #![cfg(unix)]
 
 mod common;
@@ -13,7 +8,6 @@ use common::{Person, connected, device, home};
 use tern_client::Update;
 use tern_proto::SessionState;
 
-/// A real agent thinks before it answers.
 const PATIENCE: Duration = Duration::from_secs(180);
 
 #[test]
@@ -65,7 +59,6 @@ fn a_real_agent_reads_a_project_and_answers_then_remembers() {
                     if sessions.first().is_some_and(|session| session.state != SessionState::Running) =>
                 {
                     println!("  {:?}: {}", sessions[0].state, sessions[0].says);
-                    // What it predicts comes next arrives a little after the turn, if it does.
                     let done = sessions[0].clone();
                     let mut next = None;
                     while let Ok(update) = updates.recv_timeout(Duration::from_secs(25)) {
@@ -98,7 +91,6 @@ fn a_real_agent_reads_a_project_and_answers_then_remembers() {
     assert!(second.says.contains("Whitby"), "{}", second.says);
 }
 
-/// Needs the agent in a mode that asks before it writes: `TERN_MODE=default` for Claude Code.
 #[test]
 #[ignore = "runs a real agent: set TERN_AGENT and TERN_MODE, and pass --ignored"]
 fn a_real_agent_asks_before_it_writes_and_goes_on_when_allowed() {
@@ -166,9 +158,6 @@ fn a_real_agent_asks_before_it_writes_and_goes_on_when_allowed() {
     assert_eq!(std::fs::read_to_string(repo.join("tide.txt")).unwrap().trim(), "high");
 }
 
-/// A person can tell Claude Code to sum up its own session (`/compact`), which it otherwise does
-/// by itself once that has grown long: the session in Tern says so in plain words, however it
-/// ends.
 #[test]
 #[ignore = "runs a real agent: set TERN_AGENT and pass --ignored"]
 fn a_real_agent_told_to_sum_up_says_so_in_the_session() {
@@ -199,7 +188,6 @@ fn a_real_agent_told_to_sum_up_says_so_in_the_session() {
         }
     };
     let mut session = None;
-    // Runs one turn to its end and returns every step it showed.
     let mut turn = |said: &str| {
         println!("said: {said}");
         device.send(said, std::slice::from_ref(&project.id), session.as_ref(), None);

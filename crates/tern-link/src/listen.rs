@@ -1,7 +1,3 @@
-//! A host's side of the link: devices dial it, each by its own key. The host says who it takes
-//! and what it then does with them ([`Gate`]); it offers a new device a pairing when its own
-//! screen asks ([`Linked::invite`]); everything about the carrier stays in here.
-
 use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -28,48 +24,31 @@ use crate::{
     pairing::Offers,
 };
 
-/// What a device says, and what it is told.
 pub type Hears = Box<dyn AsyncRead + Unpin + Send>;
 pub type Says = Box<dyn AsyncWrite + Unpin + Send>;
 
-/// What a host decides about the devices that dial it.
 pub trait Gate: Send + Sync + 'static {
-    /// Whether `device` is one this host trusts, and so may speak to it.
     fn trusts(&self, device: &DeviceId) -> bool;
 
-    /// `device` proved it was given the pairing this host offered: it is trusted from now on,
-    /// by the `name` it gave. False if it could not be.
     fn trust(&self, device: &DeviceId, name: &str) -> bool;
 
-    /// Speaks the control stream with a device that was admitted, until it goes.
     fn speak(&self, device: DeviceId, hears: Hears, says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 
-    /// Whether `device` may reach `port` on the host's loopback: only a result's port.
     fn opens(&self, device: &DeviceId, port: u16) -> bool;
 }
 
-/// Where a host can be reached, once it can say.
 pub type Reached = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
 
-/// How long a host that uses relays waits to be connected to one before it says where it can
-/// be reached. A relay answers in a few seconds; a host with no way out waits this long once,
-/// and still has its own addresses to give.
 const RELAY_WAIT: Duration = Duration::from_secs(6);
 
-/// The host as its own screen asks things of the link: who it is, where it can be reached,
-/// and a pairing for a new device. It is cheap to clone.
 #[derive(Clone)]
 pub struct Linked {
-    /// Who the host is on the link.
     pub host: HostId,
     endpoint: iroh::Endpoint,
-    /// The relays it is to be reached through as well as directly.
     relays: Relays,
     offers: Arc<Offers>,
 }
 
-/// A pairing a host offers: the digits to show, for a device on its own network, and the long
-/// code, for a computer anywhere. Using either ends both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invitation {
     pub code: Code,
@@ -77,10 +56,6 @@ pub struct Invitation {
 }
 
 impl Linked {
-    /// Where a device can reach the host from anywhere: this machine, its address on its
-    /// network, its addresses on a tailnet it is on, and its relay. A host is connected to its
-    /// relay a few seconds after it starts. Asked before then it waits for that, since a device
-    /// that is to reach it from another network needs the relay.
     pub fn reach(&self) -> Reached {
         let (endpoint, relays) = (self.endpoint.clone(), self.relays.clone());
         Box::pin(async move {
@@ -91,52 +66,38 @@ impl Linked {
         })
     }
 
-    /// Where the host can be reached from anywhere, as [`Linked::reach`] says, for a device
-    /// that is connected to keep for the next time it dials: once that is all of it. None if
-    /// the host uses relays and reached none in time, since a device told that would no longer
-    /// look for it through one.
     pub async fn whereabouts(&self) -> Option<Vec<String>> {
         let reach = self.reach().await;
         (self.relays == Relays::Off || carrier::relays_of(&reach) != Relays::Off).then_some(reach)
     }
 
-    /// Offers a new device a pairing, in place of any offered before, for five minutes: the
-    /// digits are announced on this host's network while they are good. Call it inside the
-    /// host's runtime.
     pub async fn invite(&self) -> Invitation {
         let reach = self.reach().await;
         let (code, secret) = self.offers.make(&self.host, &carrier::near(&self.endpoint));
         Invitation { code, long: Ticket { host: self.host.clone(), reach, secret } }
     }
 
-    /// The host's addresses on a tailnet its machine is on, where a device on the same tailnet
-    /// reaches it from any network with no relay: none if it is on none.
     pub fn tailnet(&self) -> Vec<IpAddr> {
         carrier::tailnet(&self.endpoint).iter().map(SocketAddr::ip).collect()
     }
 }
 
-/// A host answering on the link, for as long as this is kept.
 pub struct Listening {
     linked: Linked,
     router: Router,
 }
 
 impl Listening {
-    /// The host as its own screen asks things of the link.
     pub fn linked(&self) -> Linked {
         self.linked.clone()
     }
 
-    /// Stops answering, and tells the devices connected that the host is going, so that they
-    /// know at once and not when they next miss it. A pairing it offered is taken back.
     pub async fn close(self) {
         self.linked.offers.end();
         let _ = self.router.shutdown().await;
     }
 }
 
-/// What answers a device that dials.
 #[derive(Clone)]
 struct Door {
     gate: Arc<dyn Gate>,
@@ -152,12 +113,9 @@ impl std::fmt::Debug for Door {
 impl ProtocolHandler for Door {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let device = DeviceId(carrier::name_of(connection.remote_id()));
-        // One stream per thing: the control stream, one for each connection to a result, and
-        // for a new device the one it pairs on.
         while let Ok((send, recv)) = connection.accept_bi().await {
             let (door, device, connection) = (self.clone(), device.clone(), connection.clone());
             tokio::spawn(async move {
-                // A device that goes away mid-stream is ordinary; there is nobody left to tell.
                 let _ = door.stream(&connection, device, send, recv).await;
             });
         }
@@ -175,7 +133,6 @@ impl Door {
     ) -> Result<()> {
         match carrier::recv_open(&mut recv).await? {
             Open::Control {} => {
-                // One byte says whether this device is taken, before anything else is said.
                 if !self.gate.trusts(&device) {
                     send.write_all(&[0]).await?;
                     send.finish()?;
@@ -186,7 +143,6 @@ impl Door {
                 Ok(())
             }
             Open::Pair { name, far } => {
-                // A device that proved it is trusted, and told where the host is.
                 let admit = async || {
                     if self.gate.trust(&device, &name) { Some(self.linked.reach().await) } else { None }
                 };
@@ -207,11 +163,6 @@ impl Door {
     }
 }
 
-/// Starts answering devices as the machine whose key is kept in `key` (made the first time),
-/// reachable through `relays` as well as directly. The port it listens on is kept beside the
-/// key and taken again the next time, so a device that paired finds the host where it left
-/// it; if another program has that port by then, any port is taken and kept instead. Call it
-/// inside the host's runtime. Dropping what is returned stops it.
 pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<Listening> {
     let kept = key.with_extension("port");
     let before = std::fs::read_to_string(&kept).ok().and_then(|port| port.trim().parse::<u16>().ok());
@@ -234,11 +185,6 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
 
 #[cfg(test)]
 mod tests {
-    //! The link through a relay and nothing else: through a relay of one's own, started here,
-    //! in every run; and through iroh's public relays only when asked, since that talks to
-    //! their servers, which learn this machine's address and two keys made for the test.
-    //!
-    //!     cargo test -p tern-link -- --ignored --nocapture
     use std::time::Instant;
 
     use iroh::{SecretKey, endpoint::presets};
@@ -246,7 +192,6 @@ mod tests {
 
     use super::*;
 
-    /// A host that takes every device and says back what it hears.
     struct Echo;
 
     impl Gate for Echo {
@@ -280,22 +225,16 @@ mod tests {
         folder
     }
 
-    /// A device with no way to a host but a relay: it is told none of the host's own
-    /// addresses, and it has no socket of its own to reach one by. Whatever passes between
-    /// them passes through the relay at `place`, as a pairing code names it.
     async fn far_device(place: &str) -> iroh::Endpoint {
         let through = Relays::Own(place.to_owned()).mode();
         iroh::Endpoint::builder(presets::Minimal).relay_mode(through).clear_ip_transports().bind().await.unwrap()
     }
 
-    /// A host reached through `relays` alone: a device is taken, and a good deal more than a
-    /// frame goes there and back as it was sent.
     fn crossing(name: &str, relays: &Relays) {
         let folder = folder(name);
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         runtime.block_on(async {
             let listening = listen(&folder.join("host.key"), Arc::new(Echo), relays).await.unwrap();
-            // Asked at once where it can be reached, the host waits for its relay and names it.
             let started = Instant::now();
             let reach = listening.linked().reach().await;
             let relay = reach.into_iter().find(|place| place.starts_with("http")).expect("the host reached no relay");
@@ -329,7 +268,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A relay of one's own on this machine, serving plain HTTP on a port of its choosing.
     fn own_relay(name: &str) -> tern_relay::Running {
         let plain = tern_relay::Listens::Plain(([127, 0, 0, 1], 0).into());
         tern_relay::start(tern_relay::Relay { home: folder(name), listens: plain }).unwrap()
@@ -338,8 +276,6 @@ mod tests {
     #[test]
     fn bytes_cross_a_relay_of_ones_own_when_there_is_no_other_way() {
         let relay = own_relay("own-relay");
-        // The address the relay gives carries its token, and so does what the host tells a
-        // device: both are served.
         assert!(relay.address().starts_with("http://") && relay.address().contains('@'));
         crossing("own-relayed", &Relays::Own(relay.address().to_owned()));
     }
@@ -354,8 +290,6 @@ mod tests {
             let relays = Relays::Own(relay.address().to_owned());
             let listening = listen(&folder.join("host.key"), Arc::new(Echo), &relays).await.unwrap();
             assert!(listening.linked().reach().await.iter().any(|place| place.starts_with("http")));
-            // The same relay named without its token, and with another: the host is there,
-            // and neither device is let onto the relay to find it.
             for stranger in [format!("http://{place}"), format!("http://{}@{place}", token.replace('a', "b") + "0")] {
                 let device = far_device(&stranger).await;
                 let host = carrier::address(&listening.linked().host, std::slice::from_ref(&stranger)).unwrap();
@@ -368,9 +302,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// What a connected device is told of where the host is: all of it, or nothing. A host
-    /// with no relays says where it is at once; one whose relay never answers says nothing,
-    /// rather than tell a device to stop looking for it through one.
     #[test]
     fn a_host_tells_a_device_where_it_is_only_once_that_is_all_of_it() {
         let (unrelayed, unanswered) = (folder("whereabouts"), folder("whereabouts-unanswered"));
@@ -380,7 +311,6 @@ mod tests {
             let told = listening.linked().whereabouts().await;
             assert_eq!(told, Some(listening.linked().reach().await));
             listening.close().await;
-            // A relay of its own at a port where nothing answers.
             let silent = Relays::Own("http://127.0.0.1:9".to_owned());
             let listening = listen(&unanswered.join("host.key"), Arc::new(Echo), &silent).await.unwrap();
             assert_eq!(listening.linked().whereabouts().await, None);
@@ -390,9 +320,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&unanswered);
     }
 
-    /// On a machine on a tailnet, a host is reached there with no relay: where it says it is
-    /// carries its address on the tailnet, and a device that is given that and nothing else,
-    /// and has no relay, is taken by way of it. On a machine on none, it says it is on none.
     #[test]
     fn a_host_on_a_tailnet_is_reached_there_with_no_relay() {
         let folder = folder("tailnet");

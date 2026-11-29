@@ -3,35 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<!-- Everything between page:start and page:end is the page itself. The wrapper around it only
-     makes this file a complete document when opened from disk; the published copy is that
-     inner part alone. -->
 <style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
 </head>
 <body>
-<!-- page:start -->
 <title>Tern Prototype</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500..800&family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: a quiet stage holding two live devices. Inside each device: one column of sessions,
-   one Line, and two overlays (the App frame and the Terminal drawer). */
 :root {
   --stage: #EEECE6;
-  --background: #FAF9F6;         /* warm paper */
-  --foreground: #1B1B18;         /* ink */
+  --background: #FAF9F6;
+  --foreground: #1B1B18;
   --card: #FFFFFF;
   --muted: #F1EFEA;
   --muted-foreground: #6B6A63;
   --border: #E4E1D9;
-  --primary: #1B1B18;            /* ink: the one commit on a surface */
+  --primary: #1B1B18;
   --primary-hover: #35352F;
   --primary-foreground: #FFFFFF;
-  --attention: #EFC52E;          /* sulphur: something waits for you. Nothing else is yellow */
+  --attention: #EFC52E;
   --attention-foreground: #1D1A05;
   --attention-wash: #FBF1CD;
-  --attention-ink: #765800;      /* sulphur as text on a light surface */
-  --live: #0E7C6B;               /* river teal: something is running */
+  --attention-ink: #765800;
+  --live: #0E7C6B;
   --live-wash: #DDF1EC;
   --success: #2F7D4F;
   --destructive: #B4281E;
@@ -43,7 +37,7 @@
   --toast: #1B1B18;
   --toast-foreground: #FAF9F6;
   --toast-action: #EFC52E;
-  --term: #171715;               /* the terminal is dark in both themes */
+  --term: #171715;
   --term-foreground: #E6E5DF;
   --term-dim: #97968D;
   --term-ok: #7CCB9A;
@@ -54,11 +48,10 @@
   --qr-ground: #FFFFFF;
   --shadow-float: 0 1px 1px rgb(27 27 24 / .04), 0 4px 12px rgb(27 27 24 / .06), 0 16px 40px rgb(27 27 24 / .08);
 
-  /* Inner radius = outer radius minus the gap between them, so nested corners stay concentric. */
-  --radius-sm: 7px;              /* inset parts: a glyph's tile, a command */
-  --radius: 10px;                /* controls */
-  --radius-lg: 14px;             /* containers: the open session, a result, a request, sheets */
-  --radius-xl: 20px;             /* the Line */
+  --radius-sm: 7px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
 
   --font-display: "Archivo", "Geist", system-ui, sans-serif;
   --font-ui: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -113,7 +106,6 @@ fieldset { border: 0; min-width: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ic { flex: none; }
 
-/* ---------- Stage ---------- */
 .stage {
   min-height: 100%; display: flex; flex-direction: column; gap: 12px;
   padding-block: 14px;
@@ -145,7 +137,6 @@ fieldset { border: 0; min-width: 0; }
 .devices { display: flex; gap: 28px; justify-content: center; align-items: flex-start; min-width: 0; }
 .foot { font-size: 12px; color: var(--muted-foreground); text-align: center; }
 
-/* ---------- Buttons ---------- */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 13px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card); font-size: 13px; font-weight: 500; white-space: nowrap; transition: background var(--t-instant), border-color var(--t-instant), scale var(--t-fast); }
 .btn:hover:not(:disabled) { background: var(--muted); }
 .btn:disabled { opacity: .5; }
@@ -165,12 +156,9 @@ fieldset { border: 0; min-width: 0; }
   .iconbtn:active:not(:disabled) { scale: .94; }
 }
 
-/* ---------- Devices ---------- */
 .dev { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--background); overflow: clip; box-shadow: var(--shadow-float); height: clamp(540px, calc(100dvh - 232px), 700px); }
 .dev--desk { flex: 1 1 620px; max-width: 900px; border-radius: 12px; border: 1px solid var(--border); container: dev / inline-size; }
 @container dev (max-width: 819px) { .sidebtn { display: none; } }
-/* A narrow window shows the list or the open session, not both: where the toggle would be is the
-   way back from the session to the list. */
 .dev__title .backbtn { margin-inline: -4px -6px; }
 @container dev (min-width: 820px) { .dev__title .backbtn { display: none; } }
 .dev__title { position: relative; flex: none; height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 14px; }
@@ -178,7 +166,6 @@ fieldset { border: 0; min-width: 0; }
 .sidebtn { margin-inline: -4px -6px; }
 .sidebtn[aria-pressed="true"] { color: var(--foreground); }
 .dev__lights i { width: 11px; height: 11px; border-radius: 50%; background: var(--border); }
-/* The open session's title, in the middle of the window whatever stands at the bar's ends. */
 .dev__now { position: absolute; left: 50%; translate: -50% 0; max-width: calc(100% - 470px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; pointer-events: none; }
 .dev__now.is-quiet { color: var(--muted-foreground); font-weight: 500; }
 .dev__title .top__right { margin-left: auto; }
@@ -196,16 +183,12 @@ fieldset { border: 0; min-width: 0; }
 .app__main { --inset: 16px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .col { width: 100%; max-width: 660px; margin-inline: auto; }
 
-/* ---------- Top bar ---------- */
 .top { flex: none; padding: 10px var(--inset) 6px; }
 .top .col { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-inline: 13px; }
 .top__host { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 13px; }
 .top__host b { font-weight: 600; white-space: nowrap; }
-/* On a phone the way back stands where the host's name does: there is not room for both. Its
-   arrow starts where the name's dot did. */
 .top .backbtn { width: 28px; height: 28px; margin-left: -6px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--live); flex: none; }
-/* Everything at the bar's end is one height: 28px on a computer, 34px under a thumb. */
 .top__right { --bar-h: 28px; display: flex; align-items: center; gap: 6px; }
 .top__right > .btn, .top__right > .presence, .top__right > .iconbtn { height: var(--bar-h); }
 .top__right > .iconbtn { width: var(--bar-h); }
@@ -215,11 +198,8 @@ fieldset { border: 0; min-width: 0; }
 .presence__d.is-me { background: var(--live-wash); color: var(--live); }
 .presence__d.is-away { opacity: .3; }
 
-/* ---------- sessions ---------- */
 .works { flex: 1; min-height: 0; overflow-y: auto; padding: 4px var(--inset) 20px; scrollbar-width: thin; mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); }
 .works .col { display: flex; flex-direction: column; gap: 4px; }
-/* A session is drawn in two places: as a row of the list, and, open, with the pane or the whole
-   body to itself. It is never a card that unfolds in the list. */
 .work { border-radius: var(--radius-lg); transition: background var(--t-base), opacity var(--t-base), translate var(--t-base) var(--ease-out); }
 @starting-style { .work { opacity: 0; translate: 0 -10px; } }
 .work__head { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: start; width: 100%; text-align: left; border-radius: var(--radius-sm); }
@@ -232,12 +212,8 @@ fieldset { border: 0; min-width: 0; }
 .work__says { margin: 4px 0 0 30px; line-height: 1.5; color: var(--muted-foreground); text-wrap: pretty; }
 .work.is-running .work__says, .work.is-waiting .work__says { color: var(--foreground); }
 .work__body { margin: 12px 0 0 30px; display: flex; flex-direction: column; gap: 12px; }
-/* A row of the list, in a narrow window as beside a pane: its title, where it runs and one
-   sentence, each on a line. What it left to open and what it asks are in the open session. */
 .works .work { position: relative; padding: 8px 10px 9px; }
 .works .work.is-open { background: var(--muted); }
-/* All of a row is pressed, not its title alone: the head is the button, and it reaches over
-   the row's other lines. The row shows the hover and the focus the button takes. */
 .works .work__head::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .works .work:not(.is-open):hover { background: color-mix(in oklab, var(--muted) 60%, transparent); }
 .works .work__head:focus-visible { outline: none; }
@@ -246,7 +222,6 @@ fieldset { border: 0; min-width: 0; }
 .works .work__when, .works .glyph { line-height: 20px; height: 20px; }
 .works .work__says { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The inbox: sessions grouped by what they ask of you. */
 .group { display: flex; flex-direction: column; gap: 2px; }
 .group + .group { margin-top: 10px; }
 .group__head { display: flex; align-items: center; gap: 6px; padding: 4px 14px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
@@ -259,7 +234,6 @@ fieldset { border: 0; min-width: 0; }
 .group__toggle svg { transition: rotate var(--t-fast); rotate: -90deg; }
 .group__toggle[aria-expanded="true"] svg { rotate: 0deg; }
 
-/* The list and the open session: side by side on a wide window, one at a time on a narrow one. */
 .panes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .side { flex: none; min-height: 0; display: flex; flex-direction: column; }
 .detail { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 14px var(--inset) 24px; scrollbar-width: thin; mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); }
@@ -267,12 +241,9 @@ fieldset { border: 0; min-width: 0; }
 .detail .work__head { pointer-events: none; }
 .detail .work__title { font-size: 20px; line-height: 28px; text-wrap: pretty; }
 .detail .work__when, .detail .glyph { line-height: 28px; height: 28px; }
-/* Its answer says the sentence again, and more. */
 .detail .work.has-answer .work__says { display: none; }
 .home h2 { font-family: var(--font-display); font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
 .home p { margin-top: 6px; color: var(--muted-foreground); max-width: 46ch; text-wrap: pretty; }
-/* A narrow window has room for one of the two: the list, until a session is opened, and then that
-   session with the body to itself. The bar's back control returns to the list. */
 @container app (width < 820px) {
   .panes.has-open .works { display: none; }
   .panes.has-open .side { flex: 1; }
@@ -282,12 +253,10 @@ fieldset { border: 0; min-width: 0; }
   .panes { flex-direction: row; }
   .works { flex: 0 0 300px; padding: 6px 8px 20px 12px; border-right: 1px solid var(--border); mask-image: none; }
   .works .surfaces { display: none; }
-  /* The list folded away: the open session has the window. */
   .panes.is-solo .works { display: none; }
   .side { flex: 1; min-width: 0; }
   .detail { display: block; }
 }
-/* Asking about a selection: a button at the selection, then the words ride in the Line. */
 .askbtn { position: absolute; z-index: 6; translate: -50% 0; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: var(--radius); background: var(--primary); color: var(--primary-foreground); font-size: 13px; font-weight: 600; white-space: nowrap; box-shadow: var(--shadow-float); }
 .askbtn:hover { background: var(--primary-hover); }
 @starting-style { .askbtn { opacity: 0; scale: .94; } }
@@ -297,10 +266,8 @@ fieldset { border: 0; min-width: 0; }
 .line__quote { grid-area: quote; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start; padding: 2px 0 2px 12px; }
 .said { display: flex; flex-direction: column; gap: 6px; }
 .said > p { font-weight: 600; text-wrap: pretty; }
-/* What an agent shows: its words, and cards among them. */
 .answer { display: flex; flex-direction: column; gap: 10px; line-height: 1.5; }
 .answer > p { text-wrap: pretty; }
-/* A card never pushes its session wider: a table too wide for a phone scrolls inside its card. */
 .answer > * { min-width: 0; max-width: 100%; }
 @container app (max-width: 520px) {
   .top__right { --bar-h: 34px; }
@@ -361,7 +328,6 @@ fieldset { border: 0; min-width: 0; }
 .chip.is-spent { opacity: .3; filter: grayscale(1); transition: opacity 900ms, filter 900ms; }
 .chip__ic { width: 32px; height: 32px; flex: none; border-radius: var(--radius-sm); display: grid; place-items: center; background: var(--card); color: var(--foreground); }
 .work__tools { display: flex; gap: 6px; }
-/* A part the app grew for this person: same column, a dashed edge marks it as added. */
 .surface { border: 1px dashed var(--muted-foreground); border-radius: var(--radius-lg); padding: 8px 12px 10px; margin-bottom: 6px; transition: opacity var(--t-hatch) var(--ease-out), scale var(--t-hatch) var(--ease-hatch); }
 @starting-style { .surface { opacity: 0; scale: .96; } }
 .surface header { display: flex; align-items: center; gap: 8px; min-height: 28px; }
@@ -385,12 +351,10 @@ fieldset { border: 0; min-width: 0; }
 .ring.is-low .ring__left { stroke: var(--destructive); }
 .ring__in { font: 600 11px/1 var(--font-display); color: var(--foreground); display: grid; place-items: center; }
 
-/* ---------- The Line ---------- */
 .linewrap { flex: none; padding: 6px var(--inset) 14px; }
 .linewrap .col { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .suggest { max-width: 100%; text-align: left; font-size: 13px; padding: 7px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card); color: var(--foreground); transition: color var(--t-instant), border-color var(--t-instant), opacity var(--t-base); }
 .suggest:hover { border-color: var(--muted-foreground); }
-/* A composer: what you say on top, and under it where it runs, the terminal, and send. */
 .line { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "say say say say" "space . term send"; gap: 6px 4px; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 10px; box-shadow: var(--shadow-float); transition: border-color var(--t-instant), box-shadow var(--t-instant); }
 .line:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent), var(--shadow-float); }
 .line__space { grid-area: space; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 34px; font-size: 13px; font-weight: 500; color: var(--foreground); background: var(--muted); border-radius: var(--radius); padding: 0 8px 0 12px; transition: background var(--t-instant); }
@@ -400,7 +364,6 @@ fieldset { border: 0; min-width: 0; }
 .line__say { grid-area: say; position: relative; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .line__field { position: relative; flex: 1; min-width: 0; display: flex; }
 .line__input { position: relative; flex: 1; min-width: 0; height: 32px; border: 0; background: none; font-size: 15px; padding: 0 12px; }
-/* A predicted request, in the field itself: the rest of it after what is typed, taken with Tab. */
 .line__ghost { position: absolute; inset: 0; padding: 0 12px; font-size: 15px; line-height: 32px; white-space: pre; overflow: hidden; text-overflow: ellipsis; color: var(--muted-foreground); pointer-events: none; }
 .line__ghost i { font-style: normal; visibility: hidden; }
 .keycap { flex: none; height: 22px; padding: 0 7px; display: inline-flex; align-items: center; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--muted); font: 500 11px/1 var(--font-mono); color: var(--muted-foreground); }
@@ -417,7 +380,6 @@ fieldset { border: 0; min-width: 0; }
 }
 @keyframes wave { to { height: 16px; } }
 
-/* ---------- App frame ---------- */
 .frame { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--background); opacity: 0; visibility: hidden; translate: 0 18px; scale: .985; transition: opacity var(--t-base) var(--ease-out), translate var(--t-base) var(--ease-out), scale var(--t-base) var(--ease-out), visibility 0s linear var(--t-base); }
 .frame.is-open { opacity: 1; visibility: visible; translate: 0; scale: 1; transition-delay: 0s; }
 @media (prefers-reduced-motion: reduce) { .frame, .frame.is-open { translate: none; scale: none; transition-duration: 100ms; } }
@@ -426,7 +388,6 @@ fieldset { border: 0; min-width: 0; }
 .frame__name b { display: block; font-size: 13px; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frame__name small { display: block; font: 11px var(--font-mono); color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frame__acts { display: flex; gap: 6px; }
-/* Opening a result somewhere else: one control in two parts, the place chosen last and the others. */
 .openin { position: relative; flex: none; display: flex; align-items: stretch; height: 30px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
 .openin__go, .openin__more { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; transition: background var(--t-instant); }
 .openin__go { padding: 0 10px; border-radius: calc(var(--radius) - 1px) 0 0 calc(var(--radius) - 1px); white-space: nowrap; }
@@ -440,7 +401,6 @@ fieldset { border: 0; min-width: 0; }
 .shown__head b { flex: 1; min-width: 0; font: 600 13px var(--font-mono); overflow-wrap: anywhere; }
 .frame__body { flex: 1; min-height: 0; overflow: auto; }
 
-/* ---------- Mini apps (what an agent would hand back) ---------- */
 .mini { padding: 22px 20px 28px; max-width: 760px; margin-inline: auto; display: flex; flex-direction: column; gap: 16px; }
 .mini h1 { font: 700 24px/1.15 var(--font-display); letter-spacing: -.01em; text-wrap: balance; }
 .mini h2 { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-foreground); }
@@ -485,7 +445,6 @@ fieldset { border: 0; min-width: 0; }
 .notes { display: grid; gap: 6px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; }
 
-/* ---------- Terminal drawer ---------- */
 .term { position: absolute; left: 0; right: 0; bottom: 0; height: 64%; z-index: 30; display: flex; flex-direction: column; background: var(--term); color: var(--term-foreground); border-radius: 16px 16px 0 0; box-shadow: 0 -10px 36px rgb(0 0 0 / .28); translate: 0 104%; visibility: hidden; transition: translate var(--t-base) var(--ease-out), visibility 0s linear var(--t-base); }
 .term.is-open { translate: 0; visibility: visible; transition-delay: 0s; }
 @media (prefers-reduced-motion: reduce) {
@@ -521,7 +480,6 @@ fieldset { border: 0; min-width: 0; }
 .term__keys { display: none; gap: 6px; padding: 0 14px 12px; }
 .term__keys span { flex: 1; text-align: center; font: 11px var(--font-mono); padding: 7px 0; border-radius: 6px; background: rgb(214 228 224 / .1); color: var(--term-dim); }
 
-/* ---------- Sheets ---------- */
 .scrim { position: absolute; inset: 0; z-index: 39; background: var(--scrim); opacity: 0; visibility: hidden; transition: opacity var(--t-base), visibility 0s linear var(--t-base); }
 .scrim.is-open { opacity: 1; visibility: visible; transition-delay: 0s; }
 .sheet { position: absolute; z-index: 40; left: 50%; top: 50%; width: min(430px, calc(100% - 32px)); max-height: calc(100% - 48px); overflow: auto; background: var(--card); border-radius: var(--radius-lg); box-shadow: var(--shadow-float); padding: 18px; display: flex; flex-direction: column; gap: 14px; translate: -50% -46%; opacity: 0; visibility: hidden; transition: translate var(--t-base) var(--ease-out), opacity var(--t-base), visibility 0s linear var(--t-base); }
@@ -560,7 +518,6 @@ fieldset { border: 0; min-width: 0; }
 .pairbox { display: flex; gap: 14px; align-items: center; }
 .pairbox p { color: var(--muted-foreground); font-size: 13px; } .pairbox b { color: var(--foreground); }
 
-/* ---------- Toast, banner ---------- */
 .toast { position: absolute; left: 12px; right: 12px; margin-inline: auto; width: fit-content; bottom: 78px; z-index: 50; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 999px; background: var(--toast); color: var(--toast-foreground); font-size: 13px; box-shadow: var(--shadow-float); transition: opacity var(--t-base), translate var(--t-base) var(--ease-out); }
 @starting-style { .toast { opacity: 0; translate: 0 14px; } }
 .toast button { color: var(--toast-action); font-weight: 600; }
@@ -575,13 +532,11 @@ fieldset { border: 0; min-width: 0; }
   .sheet, .sheet.is-open { translate: -50% -50%; transition-duration: 100ms; }
 }
 
-/* ---------- Pairing screen ---------- */
 .pair { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; }
 .pair h2 { font: 700 22px/1.15 var(--font-display); text-wrap: balance; }
 .pair p { color: var(--muted-foreground); max-width: 30ch; text-wrap: pretty; }
 .finder { position: relative; width: 190px; height: 190px; padding: 14px; display: grid; }
 .finder__pane { display: grid; place-items: center; border-radius: 12px; background: var(--muted); color: var(--muted-foreground); transition: color var(--t-base); }
-/* Four corner marks that follow their own curve and stand clear of the pane. */
 .finder i { position: absolute; width: 36px; height: 36px; border: 3px solid var(--foreground); transition: border-color var(--t-base); }
 .finder i:nth-child(1) { top: 0; left: 0; border-right-width: 0; border-bottom-width: 0; border-top-left-radius: 22px; }
 .finder i:nth-child(2) { top: 0; right: 0; border-left-width: 0; border-bottom-width: 0; border-top-right-radius: 22px; }
@@ -590,14 +545,11 @@ fieldset { border: 0; min-width: 0; }
 .finder.is-seen i { border-color: var(--live); }
 .finder.is-seen .finder__pane { color: var(--live); }
 
-/* ---------- Phone-sized app (the phone frame, or a real phone) ---------- */
 @container app (max-width: 520px) {
-  /* The same inset as a wide window: a tighter one crowds the Line against the screen's corners. */
   .app__main { --inset: 16px; }
   .top { padding-block: 6px 4px; }
   .top__right .btn > span:not(.count) { display: none; }
   .top .backbtn { width: 34px; height: 34px; margin-left: -9px; }
-  /* A request is a sentence or two: at a phone's width a smaller title keeps it to a few lines. */
   .detail .work__title { font-size: 17px; line-height: 24px; }
   .detail .work__when, .detail .glyph { line-height: 24px; height: 24px; }
   .works { padding-block: 4px 18px; }
@@ -628,7 +580,6 @@ fieldset { border: 0; min-width: 0; }
   @container app (max-width: 520px) { .sheet { translate: none; opacity: 0; } .sheet.is-open { translate: none; opacity: 1; } }
 }
 
-/* ---------- Narrow page: the phone app fills the screen ---------- */
 @media (max-width: 759px) {
   .stage { height: 100%; gap: 8px; padding-block: 8px; }
   .bar__right .switch { display: none; }
@@ -662,7 +613,6 @@ fieldset { border: 0; min-width: 0; }
   const APOS = "'";
   const narrow = () => window.matchMedia('(max-width: 759px)').matches;
 
-  /* ================= State ================= */
   const S = {
     scenario: 0, coach: '', paused: false, done: false, suggest: null, suggestScope: null,
     view: window.innerWidth >= 1040 ? 'both' : 'desk',
@@ -683,12 +633,9 @@ fieldset { border: 0; min-width: 0; }
     return {
       name: 'studio-mac', now: 0,
       devices: { desk: { paired: true }, phone: { paired: true } },
-      // Where else a result opens on the host's own screen, and which a person chose last.
       openers: [['browser', 'Browser'], ['code', 'VS Code'], ['zed', 'Zed']], openIn: 'browser',
       pairing: null, works: [], results: {}, surfaces: [],
-      // The person's own shell on the host, shared by every paired device.
       shell: { lines: [], last: null },
-      // Folders that already exist on the host. A session runs in none, one or several of them.
       projects: [
         { id: 'storefront', path: '~/code/storefront', git: true },
         { id: 'storefront-web', path: '~/code/storefront-web', git: true },
@@ -704,13 +651,11 @@ fieldset { border: 0; min-width: 0; }
     };
   }
 
-  /* ================= Model helpers ================= */
   function addWork(o) {
     const w = Object.assign({ id: 'w' + keySeq++, title: '', where: ['storefront'], state: 'running', says: '', steps: [], ran: [], hold: null, quiet: false, request: null, results: [], ago: 'Now', undone: false, fresh: false, settled: false, answer: null }, o);
     S.host.works.unshift(w);
     return w;
   }
-  // A result is what a session leaves behind: its changes, a file, or a small page.
   function give(w, spec) {
     const r = Object.assign({ id: 'r' + keySeq++, work: w.id, type: 'page', life: 1440, usedAt: S.host.now, kept: false, share: null }, spec);
     S.host.results[r.id] = r; w.results.push(r.id);
@@ -730,11 +675,7 @@ fieldset { border: 0; min-width: 0; }
     if (L.length > 220) L.splice(0, L.length - 220);
   }
   function openBoth(id) { S.ui.desk.open = id; S.ui.phone.open = id; }
-  // Whether a device shows the list and the open session side by side now: the test its styles make.
   const wide = (dev) => { const app = document.querySelector('.dev--' + dev + ' .app'); return !!app && app.clientWidth >= 820; };
-  // A narrow window starts on its list, as an app does when it opens: what the seed left open
-  // is one press away. Only two panes have the room to start with a session beside the list. A
-  // computer whose window is not on screen keeps what it had for when it is.
   function seat() {
     for (const dev of ['desk', 'phone']) {
       const app = document.querySelector('.dev--' + dev + ' .app');
@@ -746,13 +687,11 @@ fieldset { border: 0; min-width: 0; }
     setTimeout(() => { const v = S.ui[dev]; if (v && v.toast && v.toast.k === k) { v.toast = null; bump(); } }, 4200);
   }
 
-  /* ================= Script engine ================= */
   class Cancel extends Error {}
   const tick = (ms) => new Promise((r) => setTimeout(r, ms));
   function ctx(id) {
     const alive = () => { if (id !== runId) throw new Cancel(); };
     return {
-      // Counts real elapsed time, so a throttled background tab runs late but not slow.
       async wait(ms) { let left = ms, last = performance.now(); while (left > 0) { await tick(Math.min(60, left)); alive(); const now = performance.now(); if (!S.paused) left -= now - last; last = now; } },
       async until(fn) { for (;;) { alive(); if (!S.paused && fn()) return; await tick(100); } },
       coach(t) { alive(); S.coach = t; bump(); },
@@ -767,16 +706,11 @@ fieldset { border: 0; min-width: 0; }
     c.do(() => { w.says = text; w.steps.push({ k: keySeq++, text }); });
     await c.wait(ms);
   }
-  // What the agent ran goes into the session's own record. Agents run their own commands: a
-  // person can read this, and cannot type into it.
   async function agent(c, w, t, text, ms) {
     if (w.state === 'stopped') throw new Cancel();
     c.do(() => { w.ran.push({ k: keySeq++, t, text: t === 'cmd' ? '$ ' + text : text }); });
     await c.wait(ms == null ? 260 : ms);
   }
-  // A command that stops to ask something. The agent cannot answer it; a person can, because the
-  // command runs in a terminal Tern owns. Tern cannot tell waiting from hanging, so the session
-  // only says the command has gone quiet. Returns what was typed, or null if it was stopped.
   async function held(c, w, name, text) {
     const was = w.says;
     c.do(() => { w.ran.push({ k: keySeq++, t: 'out', text }); w.hold = { name, answer: undefined }; });
@@ -791,7 +725,6 @@ fieldset { border: 0; min-width: 0; }
   function complete(w, says) { w.state = 'done'; w.says = says; w.ago = 'Just now'; }
   const changes = (w, set, sub) => give(w, { type: 'changes', kind: 'changes', name: 'Changes', set, sub, addr: 'changes.tern.localhost' });
 
-  /* ----- Canned answers ----- */
   const SAYS_ROUND = 'Half cents were rounding down. Fixed in src/tax/round.ts and covered by a new test. The tax tests pass.';
   async function flowRound(c, w) {
     await say(c, w, 'Reading how tax totals are rounded', 900);
@@ -822,7 +755,6 @@ fieldset { border: 0; min-width: 0; }
     await agent(c, w, 'ok', 'Executed 94 tests, with 0 failures', 600);
     c.do(() => { changes(w, 'rename', '5 files · 3 projects'); complete(w, SAYS_RENAME); });
   }
-  // Runs beside another session; it reports steps only, so the two do not share a terminal.
   async function flowUpgrade(c, w) {
     await say(c, w, 'Reading the Node 24 release notes against the code', 3500);
     await say(c, w, 'Replacing one deprecated call, url.parse', 4000);
@@ -919,11 +851,9 @@ fieldset { border: 0; min-width: 0; }
     await say(c, w, 'Drawing a chart so you can see it', 1400);
     c.do(() => {
       give(w, { type: 'page', kind: 'latency', name: 'Checkout latency', addr: 'latency.tern.localhost' }); complete(w, SAYS_LAT);
-      // The page it made is also shown in the session itself, as a card.
       w.answer = [{ t: 'p', text: SAYS_LAT }, { t: 'page', result: w.results[w.results.length - 1] }];
     });
   }
-  // Tern changing itself: a session in its own project, approved by a person, undoable like any change.
   async function flowGrow(c, w) {
     await say(c, w, 'Reading how the sessions list is put together', 900);
     await agent(c, w, 'cmd', 'ls ~/.tern/self/surfaces | wc -l', 500);
@@ -962,7 +892,6 @@ fieldset { border: 0; min-width: 0; }
     return null;
   }
 
-  /* ================= Seed data ================= */
   function base() {
     S.host = freshHost(); S.suggest = null; S.suggestScope = null; S.done = false;
     S.ui.desk = freshUi(); S.ui.phone = freshUi();
@@ -995,7 +924,6 @@ fieldset { border: 0; min-width: 0; }
     return { a, b };
   }
 
-  /* ================= Scenarios ================= */
   const anyOpen = () => S.ui.desk.app || S.ui.phone.app;
   const fresh = (fn) => S.host.works.some((w) => w.fresh && (!fn || fn(w)));
   const scenarios = [
@@ -1064,7 +992,6 @@ fieldset { border: 0; min-width: 0; }
       setup() { baseDone(); },
       async run(c) {
         const ch = Object.values(S.host.results).find((r) => r.set === 'rename'); const w = S.host.works.find((x) => x.id === ch.work);
-        // Two panes start with the newest session open beside the list; a narrow window starts on the list.
         c.coach(wide('desk') ? 'Open Changes on the newest session.' : 'Open the newest session, then its Changes.');
         await c.until(() => S.ui.desk.app === ch.id || S.ui.phone.app === ch.id);
         c.coach('Five files in three repositories, grouped by project. Pick a file. Undo the turn if you do not like it.');
@@ -1123,18 +1050,14 @@ fieldset { border: 0; min-width: 0; }
     runId++; const id = runId;
     S.scenario = i; S.paused = false;
     scenarios[i].setup();
-    try { if (location.hash !== '#' + scenarios[i].key) location.replace('#' + scenarios[i].key); } catch (e) { /* the frame may refuse; the page works without it */ }
-    // Drawn once so that each window's form can be read, then seated, before anything is painted.
+    try { if (location.hash !== '#' + scenarios[i].key) location.replace('#' + scenarios[i].key); } catch (e) { }
     bump(); seat(); bump();
     try { await scenarios[i].run(ctx(id)); } catch (e) { if (!(e instanceof Cancel)) console.error(e); }
   }
 
-  /* ================= Actions ================= */
   function useSuggestion(dev) { const v = S.ui[dev]; v.draft = S.suggest; if (S.suggestScope) v.scope = S.suggestScope.slice(); bump(); }
   function send(dev) {
     const v = S.ui[dev]; const text = v.draft.trim(); if (!text) return;
-    // Asked about something selected in a session: the question and what it points at continue
-    // that session. Here the agent is scripted; a real one answers about exactly those words.
     if (v.quote) {
       const quote = v.quote; const w = S.host.works.find((x) => x.id === quote.work);
       v.quote = null; v.draft = '';
@@ -1166,26 +1089,19 @@ fieldset { border: 0; min-width: 0; }
     v.listening = true; bump();
     launch(async (c) => { await c.wait(1500); c.do(() => { v.listening = false; if (S.suggest) { v.draft = S.suggest; if (S.suggestScope) v.scope = S.suggestScope.slice(); } else v.draft = 'Run the tests'; }); });
   }
-  // A session that has ended is settled once someone has looked at it and moved on.
   function settle(id) { const w = S.host.works.find((x) => x.id === id); if (w && (w.state === 'done' || w.state === 'stopped')) w.settled = true; }
   function toggleWork(dev, id) { const v = S.ui[dev]; if (v.open) settle(v.open); v.open = v.open === id ? null : id; bump(); }
-  // A row was pressed. Where the list gives way to the session it opened, the focus goes with it,
-  // to the way back.
   function pressRow(dev, id) {
     toggleWork(dev, id);
     if (S.ui[dev].open && !wide(dev)) { const back = document.querySelector('.dev--' + dev + ' .backbtn'); if (back) back.focus(); }
   }
-  // Back to the list from the open session, on a narrow window: it closes as its pressed row would.
-  // The focus returns to that row, or, if the session has settled out of sight, to the fold it is in.
   function backToWorks(dev) {
     const id = S.ui[dev].open; if (!id) return;
     toggleWork(dev, id);
     const list = document.querySelector('.dev--' + dev + ' .works');
     const to = list && (list.querySelector('[data-work="' + id + '"] .work__head') || list.querySelector('.group__toggle'));
-    // Without moving the list under the eye: it has just come back, at its top.
     if (to) to.focus({ preventScroll: true });
   }
-  // The person asked about what they selected: it waits in the Line for their question.
   function askAbout(dev) {
     const sel = S.sel; if (!sel || sel.dev !== dev) return;
     const v = S.ui[dev]; v.quote = { text: sel.text, work: sel.work }; v.open = sel.work; S.sel = null;
@@ -1193,7 +1109,6 @@ fieldset { border: 0; min-width: 0; }
     bump(); const line = document.getElementById('line-' + dev); if (line) line.focus();
   }
   function newWork(dev) { const v = S.ui[dev]; if (v.open) settle(v.open); v.open = null; bump(); const line = document.getElementById('line-' + dev); if (line) line.focus(); }
-  // A card a person acts on: the choice is the host's, so every device shows it made.
   function pick(dev, w, card, option) {
     if (card.picked) return;
     card.picked = option.id; card.by = dev;
@@ -1208,7 +1123,7 @@ fieldset { border: 0; min-width: 0; }
   function openResult(dev, id) {
     const r = S.host.results[id]; if (!r) return;
     const v = S.ui[dev];
-    if (r.type === 'page' && !r.kept) r.usedAt = S.host.now; // a page's lifespan runs from its last use
+    if (r.type === 'page' && !r.kept) r.usedAt = S.host.now;
     v.app = id; v.lastApp = id; v.sheet = null; v.file = 0; bump();
   }
   function closeApp(dev) { S.ui[dev].app = null; bump(); }
@@ -1230,12 +1145,10 @@ fieldset { border: 0; min-width: 0; }
   }
   function toggleTerm(dev) { const v = S.ui[dev]; v.term = !v.term; if (v.term) v.termWork = null; bump(); }
   function openTermFor(dev, workId) { const v = S.ui[dev]; v.term = true; v.termTab = 'agent'; v.termWork = workId; bump(); }
-  // Whose record the drawer shows: the session it was opened from, else the open session, else the latest that ran anything.
   function termWork(dev) {
     const v = S.ui[dev], works = S.host.works;
     return works.find((w) => w.id === v.termWork) || works.find((w) => w.id === v.open && w.ran.length) || works.find((w) => w.ran.length) || null;
   }
-  // Typing into the command the agent is running. It goes to that command, and the agent is told.
   function holding(w) { return !!w && !!w.hold && w.hold.answer === undefined && w.state !== 'stopped'; }
   function termInto(dev, w, text) {
     const v = S.ui[dev]; v.into = '';
@@ -1294,7 +1207,6 @@ fieldset { border: 0; min-width: 0; }
   function scan() {
     if (!S.host.pairing) return;
     S.host.pairing = null; S.host.devices.phone.paired = true;
-    // A phone just paired starts where the app does: on the list of the host's sessions.
     S.ui.phone = freshUi();
     toast('phone', 'Paired with ' + S.host.name + '.'); toast('desk', 'iPhone paired.'); bump();
   }
@@ -1334,7 +1246,6 @@ fieldset { border: 0; min-width: 0; }
   });
   document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.key === TICK && S.host.devices.desk.paired) { e.preventDefault(); toggleTerm(narrow() ? 'phone' : 'desk'); } });
 
-  /* ================= Small parts ================= */
   const I = {
     out: 'M15 3h6v6M10 14L21 3M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6',
     term: 'M4 17l6-5-6-5M12 19h8', up: 'M12 19V5M5 12l7-7 7 7', back: 'M15 18l-6-6 6-6', down: 'M6 9l6 6 6-6', x: 'M18 6L6 18M6 6l12 12',
@@ -1350,7 +1261,6 @@ fieldset { border: 0; min-width: 0; }
     moon: 'M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z', auto: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 3v18M12 7l5 2M12 12l7 0M12 17l5-2',
   };
   const icon = (n, s) => html`<svg class="ic" width=${s || 16} height=${s || 16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${I[n]} /></svg>`;
-  // The mark (docs/brand): a live dot held over the Line.
   const Mark = () => html`<svg class="brand__mark" width="26" height="26" viewBox="0 0 64 64" aria-hidden="true"><rect x="9" y="39" width="46" height="9" rx="4.5" fill="currentColor" /><circle cx="42" cy="23.5" r="8" fill="var(--live)" /></svg>`;
 
   function Ring({ a, small }) {
@@ -1386,7 +1296,6 @@ fieldset { border: 0; min-width: 0; }
     });
   }
 
-  /* ================= The app ================= */
   function BarButtons({ id }) {
     const h = S.host;
     return html`<div class="top__right">
@@ -1398,19 +1307,14 @@ fieldset { border: 0; min-width: 0; }
       </button>
     </div>`;
   }
-  // The way back from the open session to the list, where a window shows one of them at a time.
   const Back = ({ id, small }) => html`<button class=${'iconbtn backbtn' + (small ? ' iconbtn--sm' : '')} aria-label="Back to sessions" onClick=${() => backToWorks(id)}>${icon('back', small ? 16 : 18)}</button>`;
   const opened = (id) => S.host.works.some((w) => w.id === S.ui[id].open);
-  // A phone's top row. On a computer the same things are in the window's title bar. With a
-  // session open the way back stands where the host's name does.
   function TopBar({ id }) {
     return html`<div class="top"><div class="col">
       <div class="top__host">${opened(id) ? html`<${Back} id=${id} />` : html`<span class="dot"></span><b>${S.host.name}</b>`}</div>
       <${BarButtons} id=${id} />
     </div></div>`;
   }
-  // The computer's window: its title bar holds the host, the session the Line continues, and the
-  // buttons that a phone has in its top row.
   function TitleBar() {
     const open = S.host.works.find((w) => w.id === S.ui.desk.open);
     return html`<div class="dev__title">
@@ -1432,7 +1336,6 @@ fieldset { border: 0; min-width: 0; }
       <div class="req__acts">${r.options.map((o) => html`<button key=${o.id} class=${'btn' + (o.primary ? ' btn--primary' : '') + (o.id === 'deny' ? ' btn--danger' : '')} onClick=${() => answer(id, w, o.id)}>${o.label}</button>`)}</div>
     </div>`;
   }
-  // A result, on the line that says where its session ran: so it says only what it is.
   function ResultChip({ r, id }) {
     const kind = r.type === 'changes' ? 'Changes' : r.type === 'page' ? 'Page' : 'File';
     const says = r.type === 'changes' ? r.sub.split(' · ')[0] : r.type === 'page' ? r.name + ' · ' + lifeLabel(r) : r.name;
@@ -1441,7 +1344,6 @@ fieldset { border: 0; min-width: 0; }
       <span>${says}</span>
     </button>`;
   }
-  // What an agent showed when it finished: its words, and cards among them.
   function Answer({ w, id }) {
     return html`<div class="answer">${w.answer.map((b, i) => {
       if (b.t === 'p') return html`<p key=${i}>${b.text}</p>`;
@@ -1470,8 +1372,6 @@ fieldset { border: 0; min-width: 0; }
       return null;
     })}</div>`;
   }
-  // A session, as a row of the list or, in its `pane`, open. A row is its head and two lines; what
-  // the session left to open, what it asks and what it did are in the pane.
   function session({ w, id, open, pane }) {
     const results = pane ? w.results.map((x) => S.host.results[x]).filter(Boolean) : [];
     const when = w.state === 'running' ? 'Working' : w.state === 'waiting' ? 'Needs you' : w.state === 'stopped' ? 'Stopped' : w.ago;
@@ -1503,8 +1403,6 @@ fieldset { border: 0; min-width: 0; }
       <ul>${s.rows.map((r) => html`<li key=${r[1]}><span class="surface__where">${r[0]}</span><span class="surface__what">${r[1]}</span><span class="surface__state">${r[2]}</span></li>`)}</ul>
     </section>`)}</div>`;
   }
-  // The inbox: sessions by what they ask of you. What needs you is first; what you have looked at
-  // and left is settled, and folds away.
   function sessions({ id }) {
     const v = S.ui[id]; const all = S.host.works;
     const ended = (w) => w.state === 'done' || w.state === 'stopped';
@@ -1514,9 +1412,6 @@ fieldset { border: 0; min-width: 0; }
       ['done', 'Done', all.filter((w) => ended(w) && !w.settled)],
     ];
     const settled = all.filter((w) => ended(w) && w.settled);
-    // Working is always there, so that "is anything running?" has an answer to read. The others
-    // show only when they hold something.
-    // Folded, the settled sessions still show the one that is open.
     const shown = v.settledOpen ? settled : settled.filter((w) => w.id === v.open);
     const row = (w) => html`<${session} key=${w.id} w=${w} id=${id} open=${v.open === w.id} />`;
     return html`<div class="works"><div class="col">
@@ -1532,8 +1427,6 @@ fieldset { border: 0; min-width: 0; }
       </section>`}
     </div></div>`;
   }
-  // The open session: beside the inbox on a wide window, in its place on a narrow one. With none
-  // open a wide window says what the app is for; a narrow one shows the inbox.
   function Detail({ id }) {
     const open = S.host.works.find((w) => w.id === S.ui[id].open);
     return html`<div class="detail"><div class="col">
@@ -1545,8 +1438,6 @@ fieldset { border: 0; min-width: 0; }
   }
   function Line({ id }) {
     const v = S.ui[id]; const empty = !v.draft.trim(); const label = scopeLabel(v.scope);
-    // What Tern predicts will be said next shows in the field as ghost text: all of it while
-    // nothing is typed, the rest of it while what is typed begins it. Tab takes it.
     const predicted = S.suggest && !v.listening && !v.quote ? S.suggest : null;
     const ghost = predicted && predicted.toLowerCase().startsWith(v.draft.toLowerCase()) && v.draft.length < predicted.length ? predicted.slice(v.draft.length) : null;
     return html`<div class="linewrap"><div class="col">
@@ -1568,9 +1459,7 @@ fieldset { border: 0; min-width: 0; }
     </div></div>`;
   }
 
-  /* ----- Pages the host serves ----- */
   function LatencyPage({ id }) {
-    // A narrower drawing on the phone keeps the labels at a readable size.
     const W = id === 'phone' ? 340 : 640, H = id === 'phone' ? 224 : 252, L = 46, R = 12, T = 22, B = 26, pw = W - L - R, ph = H - T - B;
     const x = (h) => L + (h / 24) * pw, y = (ms) => T + ph - (ms / 2000) * ph;
     const dep = 8 + 14 / 60, noise = (i, s) => (Math.sin(i * 12.9898 + s * 78.233) * 43758.5453) % 1;
@@ -1643,8 +1532,6 @@ fieldset { border: 0; min-width: 0; }
     const v = S.ui[id]; const w = S.host.works.find((x) => x.id === a.work);
     const groups = SETS[a.set] || SETS.round1; const flat = groups.flatMap((g) => g.files);
     const sel = Math.min(v.file, flat.length - 1), f = flat[sel];
-    // It starts with the files: the frame's bar says what this is and how much, and the window's
-    // title says what was asked.
     return html`<div class="mini">
       ${w && w.undone && html`<p class="notice">This turn was undone. The files are back as they were before it started.</p>`}
       ${groups.map((g) => html`<section class="cgroup" key=${g.project}>
@@ -1678,8 +1565,6 @@ fieldset { border: 0; min-width: 0; }
   }
   const KINDS = { latency: LatencyPage, changes: ChangesPage, notes: NotesPage, sheet: SheetPage };
 
-  // Where a result opens besides here: the browser, or an editor found on the host. Choosing
-  // one opens it there and is what the button says next time. Only on the host's own screen.
   const openedIn = (id, what, o) => { const h = S.host; h.openIn = o[0]; S.ui[id].openMenu = false; toast(id, what + ' opened in ' + o[1] + ' on ' + h.name + '.'); bump(); };
   const editorOf = () => { const h = S.host; const editors = h.openers.filter((o) => o[0] !== 'browser'); return editors.find((o) => o[0] === h.openIn) || editors[0]; };
   function OpenIn({ id, a }) {
@@ -1717,7 +1602,6 @@ fieldset { border: 0; min-width: 0; }
     const v = S.ui[id], sh = S.host.shell; const ref = useRef(), body = useRef();
     useOpenFocus(ref, v.term);
     useEffect(() => { if (body.current) body.current.scrollTop = body.current.scrollHeight; });
-    // Switching to your shell puts the cursor in it.
     const tabWas = useRef(v.termTab);
     useEffect(() => {
       if (v.term && v.termTab === 'shell' && tabWas.current !== 'shell') { const el = document.getElementById('term-' + id); if (el) el.focus({ preventScroll: true }); }
@@ -1726,7 +1610,6 @@ fieldset { border: 0; min-width: 0; }
     const w = termWork(id); const agentTab = v.termTab === 'agent';
     const live = !!w && (w.state === 'running' || w.state === 'waiting');
     const asks = holding(w);
-    // A command that starts waiting takes the cursor, if its terminal is in view.
     const asked = useRef(false);
     useEffect(() => {
       if (v.term && agentTab && asks && !asked.current) { const el = ref.current && ref.current.querySelector('input'); if (el) el.focus({ preventScroll: true }); }
@@ -1775,7 +1658,6 @@ fieldset { border: 0; min-width: 0; }
     </div>`;
   }
 
-  /* ----- Sheets ----- */
   function ShareBody({ id }) {
     const v = S.ui[id]; const a = S.host.results[v.app] || S.host.results[v.lastApp]; if (!a) return null;
     if (!a.share) return html`
@@ -1881,7 +1763,6 @@ fieldset { border: 0; min-width: 0; }
     </section>`;
   }
 
-  /* ================= Stage ================= */
   function Coach() {
     return html`<div class="coach">
       <nav class="coach__tabs" aria-label="Scenarios">${scenarios.map((s, i) => html`<button key=${s.key} class="tab" aria-current=${i === S.scenario ? 'true' : 'false'} onClick=${() => start(i)}><b>${i + 1}</b>${s.tab}</button>`)}</nav>
@@ -1918,6 +1799,5 @@ fieldset { border: 0; min-width: 0; }
   start(wanted >= 0 ? wanted : 0);
 })();
 </script>
-<!-- page:end -->
 </body>
 </html>

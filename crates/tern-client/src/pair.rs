@@ -1,19 +1,12 @@
-//! Pairing with a host by a code a person gave: what a device does for its first host, and
-//! `join` for each more. What comes of it is said in words a person can read.
-
 use std::path::PathBuf;
 
 use tern_link::{Given, PairError};
 use tern_proto::HostId;
 
-/// What a person gave, if it is a pairing code; or why it is none.
 pub(crate) fn given(code: &str) -> Result<Given, String> {
     Given::parse(code).map_err(|why| why.to_string())
 }
 
-/// Pairs by `given`, as `name`, keeping each host it would pair with where `place` says, or
-/// passing it over, and why (`tern_link::pair`). The folder of the host that took the device
-/// comes back. It waits for the host, so it is called off the thread that draws.
 pub(crate) fn pair(
     given: &Given,
     name: &str,
@@ -22,7 +15,6 @@ pub(crate) fn pair(
     tern_link::pair(given, name, place).map_err(|why| said(&why))
 }
 
-/// Why a pairing came to nothing, in words a person can read.
 fn said(why: &PairError) -> String {
     match why {
         PairError::NoneNearby => {

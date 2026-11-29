@@ -1,11 +1,6 @@
-//! `ternd`: Tern's daemon on a host.
-
 use tern_proto::{Call, Hello, PROTOCOL};
 use ternd::Config;
 
-/// What macOS reads of a program with no bundle of its own (`packaging/macos`): who it is, and
-/// why it asks to control another app, which an agent's commands do as the host's. Without it
-/// macOS refuses them that without asking.
 #[cfg(target_os = "macos")]
 #[used]
 #[unsafe(link_section = "__TEXT,__info_plist")]
@@ -34,13 +29,10 @@ const USAGE: &str = "usage: ternd [serve | start | add <folder> | invite | pair 
 A host starts `ternd tool` itself, for an agent: Tern's tools, over MCP. It starts
 `ternd permissions` to find what the system allows a program it starts, which that prints.";
 
-/// What a run that only prints should print.
 fn answer(arguments: &[String]) -> Result<String, String> {
     let version = env!("CARGO_PKG_VERSION");
     match arguments {
         [flag] if flag == "--version" || flag == "-V" => Ok(format!("ternd {version} ({PROTOCOL})")),
-        // As JSON, for the host that started it: a program of its own finds what it is allowed
-        // as an agent's program would.
         [command] if command == "permissions" => {
             Ok(serde_json::to_string(&ternd::permissions()).expect("what is allowed is plain data"))
         }
@@ -52,8 +44,6 @@ fn answer(arguments: &[String]) -> Result<String, String> {
     }
 }
 
-/// Asks the host running on this machine for one thing, as its own screen would, and waits for
-/// what `answered` makes of what comes back after the asking.
 fn ask(call: Call, answered: impl Fn(&tern_client::Update) -> Option<String>) -> Result<String, String> {
     use tern_client::{Client, Link, Update};
     let (heard, updates) = std::sync::mpsc::channel();
@@ -68,7 +58,6 @@ fn ask(call: Call, answered: impl Fn(&tern_client::Update) -> Option<String>) ->
                 return Err("No Tern host is running here. Start one with: ternd start".into());
             }
             Ok(Update::Link(Link::Lost(why)) | Update::Refused(why)) => return Err(why),
-            // What was there before the asking arrives first; what follows it is the answer.
             Ok(update) if asked => {
                 if let Some(answer) = answered(&update) {
                     return Ok(answer);
@@ -80,9 +69,7 @@ fn ask(call: Call, answered: impl Fn(&tern_client::Update) -> Option<String>) ->
     }
 }
 
-/// Asks the host running on this machine to add `folder` as a project, as a device would.
 fn add(folder: &str) -> Result<String, String> {
-    // A path as the person wrote it, from where they stand.
     let folder = std::path::absolute(folder).map_err(|why| format!("{folder}: {why}"))?;
     ask(Call::AddProject { path: folder.to_string_lossy().into_owned() }, |update| match update {
         tern_client::Update::Projects(projects) => {
@@ -92,7 +79,6 @@ fn add(folder: &str) -> Result<String, String> {
     })
 }
 
-/// Tells the host running on this machine which relays to be reached through.
 fn relay(relays: &str) -> Result<String, String> {
     ask(Call::SetRelays { relays: relays.to_owned() }, |update| match update {
         tern_client::Update::Relays(kept) => Some(format!("Relays: {kept}. Used when the host next starts.")),
@@ -100,7 +86,6 @@ fn relay(relays: &str) -> Result<String, String> {
     })
 }
 
-/// Gives the host running on this machine the name its devices know it by.
 fn name(name: &str) -> Result<String, String> {
     ask(Call::Set { key: "name".to_owned(), value: name.to_owned() }, |update| match update {
         tern_client::Update::Settings(settings) => Some(format!("This host is called {}.", settings.name)),
@@ -108,8 +93,6 @@ fn name(name: &str) -> Result<String, String> {
     })
 }
 
-/// Pairs the host running on this machine with another computer, by that computer's code:
-/// its digits, which may be given as two words, or its long code.
 fn pair(code: &str) -> Result<String, String> {
     let name = tern_link::machine_name().unwrap_or_else(|| "Another computer".to_owned());
     let joined = tern_client::join(&tern_link::home(), code, &name, true)?;
@@ -117,8 +100,6 @@ fn pair(code: &str) -> Result<String, String> {
     Ok(format!("{other} and this computer now see each other's sessions."))
 }
 
-/// Asks the host running on this machine for a pairing code, to give a new device: the digits
-/// as a person reads them, and the long code under them.
 fn invite() -> Result<String, String> {
     ask(Call::Invite {}, |update| match update {
         tern_client::Update::Invited(offered) => Some(format!(
@@ -133,7 +114,6 @@ fn invite() -> Result<String, String> {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    // Tern's tools for the agent of one session, which the host named when it started the agent.
     if let [command, home, folder, session, id] = arguments.as_slice()
         && (command.as_str(), home.as_str(), session.as_str()) == ("tool", "--home", "--session")
     {
@@ -144,8 +124,6 @@ async fn main() -> std::process::ExitCode {
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {
-            // Pairing waits on the link's own runtime, which cannot be waited on from inside
-            // this one: it waits on a thread of its own.
             let code = code.join(" ");
             Some(tokio::task::spawn_blocking(move || pair(&code)).await.unwrap_or_else(|why| Err(why.to_string())))
         }
@@ -169,7 +147,6 @@ async fn main() -> std::process::ExitCode {
     if arguments == ["serve"] {
         let config = Config::of_this_user();
         eprintln!("ternd: serving from {}", config.home.display());
-        // Serving returns when the host is asked to stop, or cannot go on.
         return match ternd::serve(config).await {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(why) => {

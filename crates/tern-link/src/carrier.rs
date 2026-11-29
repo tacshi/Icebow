@@ -1,10 +1,3 @@
-//! The carrier between machines: iroh, which gives each machine a key of its own and an
-//! encrypted connection to a peer it can reach (`docs/protocol.md`, "The link"). Each machine
-//! is known by its key and nothing else: no account, and no service in between on one network.
-//!
-//! One connection per device. Every stream on it starts with one small header ([`Open`]) that
-//! says what the stream is, and then carries that thing's own bytes.
-
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::Path,
@@ -20,22 +13,14 @@ use serde::{Deserialize, Serialize};
 use tern_proto::HostId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Which relays a machine uses on the link. Two machines on one network reach each other
-/// directly. Across networks (a phone on mobile data) the first contact goes through a relay,
-/// which carries bytes it cannot read and steps aside where a direct path can be made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Relays {
-    /// iroh's public relays, run by its makers.
     Public,
-    /// A relay of one's own, by its address as the relay gives it: with the token it asks for,
-    /// if it asks for one, before its name (`https://token@relay.example.com`).
     Own(String),
-    /// None: the link works on one machine and one network only.
     Off,
 }
 
 impl Relays {
-    /// Reads a choice as a person writes it: `public`, `off`, or a relay's address.
     pub fn named(text: &str) -> Result<Relays, String> {
         match text.trim() {
             "public" => Ok(Relays::Public),
@@ -45,7 +30,6 @@ impl Relays {
         }
     }
 
-    /// The choice as [`Relays::named`] reads it.
     pub fn name(&self) -> &str {
         match self {
             Relays::Public => "public",
@@ -54,7 +38,6 @@ impl Relays {
         }
     }
 
-    /// The choice as the carrier takes it.
     pub(crate) fn mode(&self) -> RelayMode {
         match self {
             Relays::Public => RelayMode::Default,
@@ -68,9 +51,6 @@ impl Relays {
     }
 }
 
-/// A relay's address as a person is given it and a pairing code carries it, taken apart: where
-/// the relay is, and the token it asks for, which is written before its name. None if `place`
-/// is not a relay's address (a host's own address has no `http` before it).
 fn relay(place: &str) -> Option<(RelayUrl, Option<&str>)> {
     let (scheme, rest) = place.split_once("://").filter(|(scheme, _)| scheme.starts_with("http"))?;
     let (token, at) = match rest.split_once('@') {
@@ -81,28 +61,22 @@ fn relay(place: &str) -> Option<(RelayUrl, Option<&str>)> {
     Some((url, token))
 }
 
-/// The link's name in the connection's handshake.
 pub(crate) const ALPN: &[u8] = b"tern/link/1";
 
-/// The longest a stream's header may be.
 const HEADER: usize = 4096;
 
-/// What a stream is, said first on it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "open", rename_all = "snake_case")]
 pub(crate) enum Open {
-    /// The control stream: after this, the same frames the host's own screen speaks, to a
-    /// device the host trusts.
     Control {},
-    /// A new device asks to be paired (`pairing`), by the digits the host shows or, `far`, by
-    /// its long code. `name` is what the device calls itself.
     Pair {
         name: String,
         #[serde(default)]
         far: bool,
     },
-    /// One TCP connection to a result's port on the host's loopback.
-    Tcp { port: u16 },
+    Tcp {
+        port: u16,
+    },
 }
 
 pub(crate) async fn send_open(send: &mut SendStream, open: &Open) -> Result<()> {
@@ -120,8 +94,6 @@ pub(crate) async fn recv_open(recv: &mut RecvStream) -> Result<Open> {
     Ok(serde_json::from_slice(&body)?)
 }
 
-/// This machine's key on the link, kept in `path` and made the first time it is asked for.
-/// Whoever holds it is this machine to its peers, so only the machine's user can read it.
 pub(crate) fn identity(path: &Path) -> Result<SecretKey> {
     if let Ok(kept) = std::fs::read_to_string(path) {
         return SecretKey::from_str(kept.trim()).ok().with_context(|| format!("{} is not a key", path.display()));
@@ -140,19 +112,14 @@ pub(crate) fn identity(path: &Path) -> Result<SecretKey> {
     Ok(key)
 }
 
-/// Thirty-two letters nobody could guess, from the same source a key is.
 pub(crate) fn secret() -> String {
     SecretKey::generate().to_bytes()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Who the machine whose key is kept in `path` is on the link. The key is made if there is none.
 pub(crate) fn id_of(path: &Path) -> Result<String> {
     Ok(name_of(identity(path)?.public()))
 }
 
-/// An endpoint that reaches a peer at the addresses it is given, and through `relays` where it
-/// has any: no service looks addresses up. One that `accepts` takes connections on the link.
-/// With a `port` it listens there, and fails if that port is taken; with none, on any.
 pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, port: Option<u16>) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::Minimal).secret_key(key).relay_mode(relays.mode());
     if let Some(port) = port {
@@ -164,24 +131,17 @@ pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, por
     Ok(builder.bind().await?)
 }
 
-/// The port `endpoint` listens on, which is where its addresses on this machine and its
-/// network end.
 pub(crate) fn port_of(endpoint: &Endpoint) -> Option<u16> {
     endpoint.bound_sockets().iter().find(|bound| bound.is_ipv4()).map(SocketAddr::port)
 }
 
-/// Who an endpoint is, as the protocol names a host or a device.
 pub(crate) fn name_of(id: EndpointId) -> String {
     id.to_string()
 }
 
-/// Where `endpoint` can be reached on this machine's own network: this machine itself, and its
-/// address on the network it reaches the world by.
 pub(crate) fn near(endpoint: &Endpoint) -> Vec<String> {
     let Some(port) = port_of(endpoint) else { return Vec::new() };
     let mut near = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port)).to_string()];
-    // Which address this machine has on its network: the one a packet to anywhere would leave
-    // by. Nothing is sent.
     let outward = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).and_then(|()| socket.local_addr()));
     if let Ok(outward) = outward
@@ -193,9 +153,6 @@ pub(crate) fn near(endpoint: &Endpoint) -> Vec<String> {
     near
 }
 
-/// Whether `ip` is an address on a tailnet. Tailscale gives each machine on one an address in
-/// 100.64.0.0/10, and one in fd7a:115c:a1e0::/48, and carries what is sent to either to that
-/// machine from whatever network the sender is on, as long as both are on the same tailnet.
 fn on_tailnet(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => matches!(ip.octets(), [100, 64..=127, _, _]),
@@ -203,21 +160,13 @@ fn on_tailnet(ip: IpAddr) -> bool {
     }
 }
 
-/// Where `endpoint` can be reached on a tailnet this machine is on: none if it is on none. The
-/// endpoint listens on every way the machine has onto a network, and knows each of them, with
-/// the port it listens on there.
 pub(crate) fn tailnet(endpoint: &Endpoint) -> Vec<SocketAddr> {
     endpoint.addr().ip_addrs().copied().filter(|at| on_tailnet(at.ip())).collect()
 }
 
-/// Where `endpoint` can be reached, most direct first: on this machine's own network, on a
-/// tailnet it is on, and then through the relay it is connected to, if it uses one of `relays`.
-/// A relay of one's own is given as it was chosen, token and all: a device that is told where
-/// the host's relay is has to be served by it too.
 pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays) -> Vec<String> {
     let mut reach = near(endpoint);
     for at in tailnet(endpoint).iter().map(ToString::to_string) {
-        // The way out may be the tailnet itself, where Tailscale carries all of it.
         if !reach.contains(&at) {
             reach.push(at);
         }
@@ -233,12 +182,10 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays) -> Vec<String> {
     reach
 }
 
-/// The relays a device uses to reach a host: the one the host's pairing code named, if any.
 pub(crate) fn relays_of(reach: &[String]) -> Relays {
     reach.iter().find(|place| relay(place).is_some()).map_or(Relays::Off, |relay| Relays::Own(relay.clone()))
 }
 
-/// The address to dial for `host`, from where a pairing code said it can be reached.
 pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
     let id = EndpointId::from_str(&host.0).ok().context("that is not a host's key")?;
     let mut address = EndpointAddr::new(id);
@@ -265,7 +212,6 @@ mod tests {
         assert_eq!(Relays::named(own).unwrap().name(), own);
         assert!(Relays::named("relay.example.com").unwrap_err().contains("is not `public`, `off`"));
         assert!(Relays::named("").is_err());
-        // One that asks for a token is written with it, as the relay itself prints it.
         let asking = "https://00112233445566778899aabbccddeeff@relay.example.com";
         assert_eq!(Relays::named(asking), Ok(Relays::Own(asking.into())));
         let (url, token) = relay(asking).unwrap();
@@ -298,11 +244,9 @@ mod tests {
         let address = address(&host, &reach).unwrap();
         assert_eq!(address.ip_addrs().count(), 2);
         assert_eq!(address.relay_urls().map(ToString::to_string).collect::<Vec<_>>(), ["https://relay.example.com/"]);
-        // A device reaches its host through the relay the host named, or through none.
         assert_eq!(relays_of(&reach), Relays::Own("https://relay.example.com/".into()));
         assert_eq!(relays_of(&reach[..2]), Relays::Off);
         assert!(super::address(&HostId("not a key".into()), &reach).is_err());
-        // A relay's token goes to the relay, and is no part of where the host is.
         let asking = ["https://s3cr3t@relay.example.com".to_owned()];
         let address = super::address(&host, &asking).unwrap();
         assert_eq!(address.relay_urls().map(ToString::to_string).collect::<Vec<_>>(), ["https://relay.example.com/"]);

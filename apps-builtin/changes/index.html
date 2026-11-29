@@ -4,12 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Changes</title>
-<!--
-  The Changes page (docs/results.md, "Changes"): the files a Work changed, turn by turn, grouped
-  by project, and how one of them differs. The host's router serves it as it is and fills in
-  {{token}} and {{nonce}}. It loads nothing else, and what it shows it asks the router for.
-  It is not an editor and commits nothing.
--->
 <style nonce="{{nonce}}">
   :root {
     color-scheme: light dark;
@@ -40,12 +34,10 @@
     padding-block: 24px 32px;
     padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px));
   }
-  /* The page's name, for whoever hears it: the frame around it and the window's title show it. */
   h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .quiet { color: var(--muted-foreground); }
   .notice { background: var(--muted); border-radius: var(--radius); padding: 10px 12px; }
 
-  /* Which turn, when more than one changed files. */
   .turns { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .turns label { color: var(--muted-foreground); flex: none; }
   .turns select {
@@ -53,7 +45,6 @@
     border: 1px solid var(--border); background: var(--card); text-overflow: ellipsis;
   }
 
-  /* A project and its files. */
   .project { display: grid; gap: 8px; }
   .project h2 { display: flex; gap: 10px; align-items: baseline; font-size: 13px; font-weight: 400; color: var(--muted-foreground); }
   .project h2 b { font: 600 13px var(--font-mono); color: var(--foreground); }
@@ -69,11 +60,9 @@
   .add { color: var(--success); } .del { color: var(--destructive); }
   .file .add, .file .del { flex: none; }
 
-  /* How the chosen file differs. */
   .shown { display: grid; gap: 8px; min-width: 0; }
   .shown header { display: flex; align-items: center; gap: 12px; min-height: 28px; }
   .shown h2 { flex: 1; min-width: 0; font: 600 13px var(--font-mono); overflow-wrap: anywhere; }
-  /* The file as it is now, in the person's own editor. */
   .open {
     flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; cursor: pointer;
     border-radius: var(--radius-sm); border: 0; background: none; color: var(--muted-foreground);
@@ -104,14 +93,11 @@
 </main>
 <script nonce="{{nonce}}">
 (() => {
-  // Tells the app this page has drawn, two frames in: the app shows it only then, as a page
-  // and not first as the blank sheet a web view is until its page draws.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (window.nsh && window.nsh.postMessage) window.nsh.postMessage('drawn');
   }));
   const page = document.getElementById('page');
   const token = document.body.dataset.token;
-  // Every question carries what only this page was told.
   const ask = async (path, method = 'GET') => {
     const told = await fetch(path, { method, headers: { 'X-Tern-Token': token } });
     if (!told.ok) throw new Error(String(told.status));
@@ -129,7 +115,6 @@
   const count = (n, one) => `${WORDS[n] || n} ${one}${n === 1 ? '' : 's'}`;
   const HOW = { added: 'new', removed: 'removed', changed: '' };
 
-  // What is shown: every turn that changed files, which of them, and which file.
   const state = { title: '', turns: [], editor: null, turn: 0, at: null, path: null, asked: 0 };
   const turn = () => state.turns[state.turn];
   const files = () => turn().projects.flatMap((project) => project.files.map((file) => ({ at: project.at, file })));
@@ -145,11 +130,8 @@
     return el('li', null, button);
   };
 
-  // A file that is still there opens in the person's editor, where it first differs. The host
-  // starts the editor: it is on the host's screen that the file opens.
   const opening = (file) => {
     if (!state.editor || file.how === 'removed') return null;
-    // A glyph, named for whoever cannot see it: the frame around the page says "Open in" in words.
     const says = `Open ${file.path} in ${state.editor.name}`;
     const button = el('button', { class: 'open', type: 'button', title: says, 'aria-label': says });
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -175,8 +157,6 @@
   };
 
   const SIGN = { added: '+', removed: '−', place: '', note: '', '': '' };
-  // Where a run of lines is, in words: git's "@@ -3,7 +3,9 @@ fn round()" is "Line 3 · under
-  // fn round()", the heading git found above them.
   const place = (text) => {
     const found = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/.exec(text);
     if (!found) return text;
@@ -193,7 +173,6 @@
     if (shown.lines.length === 0) return el('section', { class: 'shown' }, head, el('p', { class: 'notice' }, 'Nothing in it reads differently: only how the file is kept changed.'));
     const lines = shown.lines.map(([kind, text]) => el('span', { class: `dl dl--${kind || 'around'}` }, el('i', { 'aria-hidden': 'true' }, SIGN[kind]), el('span', null, kind === 'place' ? place(text) : text)));
     const diff = el('div', { class: 'diff', tabindex: '0', role: 'group', 'aria-label': `How ${file.path} differs` }, ...lines);
-    // A screen reader hears which lines came and went, which the eye has from the wash.
     for (const line of diff.children) {
       if (line.classList.contains('dl--added')) line.setAttribute('aria-label', `Added: ${line.lastChild.textContent}`);
       if (line.classList.contains('dl--removed')) line.setAttribute('aria-label', `Removed: ${line.lastChild.textContent}`);
@@ -205,8 +184,6 @@
   const draw = (shown) => {
     const now = turn();
     const all = files();
-    // It starts with the files. What was asked and how many files changed are said by the frame
-    // it is shown in and the window's title, so here they are only a name for a screen reader.
     const parts = [el('h1', null, `Changes: ${state.title}`)];
     if (state.turns.length > 1) {
       const pick = el('select', { id: 'turn' }, ...state.turns.map((one, at) => {
@@ -224,7 +201,6 @@
     }
     const chosen = all.find((one) => one.at === state.at && one.file.path === state.path);
     if (chosen) parts.push(diffOf(chosen.file, shown));
-    // Keep the place: choosing a file must not send the reader back to the top.
     const kept = document.activeElement && document.activeElement.closest('.file') ? state.path : null;
     page.replaceChildren(...parts);
     if (kept) {
@@ -241,7 +217,6 @@
     try {
       shown = await ask(`/api/diff?turn=${turn().turn}&at=${at}&path=${encodeURIComponent(path)}`);
     } catch { shown = null; }
-    // A file chosen since is the one to show.
     if (asked === state.asked) draw(shown);
   };
   const first = () => {

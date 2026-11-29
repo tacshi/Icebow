@@ -1,30 +1,18 @@
-//! Type (DESIGN.md, "Type"): three typefaces the app ships, five sizes and two weights. Screens
-//! name a step, never a number.
-
 use nsh_base::theme;
 use nsh_core::{element::FontAsset, prelude::*};
 
 use super::tokens::{self, Corner};
 
-/// The wordmark, sheet titles and headings.
 const DISPLAY: FontAsset = asset!("fonts/archivo/Archivo.ttf");
-/// The terminal, commands and paths.
 const MONO: FontAsset = asset!("fonts/jetbrains-mono/JetBrainsMono.ttf");
 
-/// A step of the type scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
-    /// The open session's title where it has a pane to itself: 20pt semibold.
     Head,
-    /// A session's title in a phone's list, where a thumb picks the row: 16pt semibold.
     Title,
-    /// Reading text: 14pt.
     Body,
-    /// A step, a button's label: 13pt.
     Step,
-    /// Times, captions, small labels: 12pt.
     Meta,
-    /// Project lines and chip captions: 11pt.
     Micro,
 }
 
@@ -41,23 +29,19 @@ impl Type {
     }
 }
 
-/// Where a folder is, on one line under its name: small, in the code face, and quiet.
 pub fn path_line(path: impl IntoReactive<SharedString>) -> Text {
     mono(path, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
 }
 
-/// Text at a step of the scale, in the interface's face: the theme's `font-sans`.
 pub fn label(content: impl IntoReactive<SharedString>, step: Type) -> Text {
     let content = text(content).text_size(px(step.size()));
     if matches!(step, Type::Title | Type::Head) { content.font_weight(FontWeight::SEMIBOLD) } else { content }
 }
 
-/// Text in the monospace face: commands and paths.
 pub fn mono(content: impl IntoReactive<SharedString>, step: Type) -> Text {
     text(content).text_size(px(step.size())).font_family(|| theme().font_mono.clone().unwrap_or(MONO.family.into()))
 }
 
-/// A command or a path, set apart on a tile. A person can select it.
 pub fn code_tile(content: impl IntoReactive<SharedString>) -> View {
     view()
         .px_2p5()
@@ -67,8 +51,6 @@ pub fn code_tile(content: impl IntoReactive<SharedString>) -> View {
         .child(mono(content, Type::Meta).selectable(true))
 }
 
-/// Words taken from somewhere else: something a session showed, that a question is about. Two
-/// lines at most, with a bar at their edge.
 pub fn quoted(content: impl IntoReactive<SharedString>) -> View {
     view()
         .border_l(px(3.0))
@@ -77,7 +59,6 @@ pub fn quoted(content: impl IntoReactive<SharedString>) -> View {
         .child(label(content, Type::Step).number_of_lines(2_u32).text_color(|| theme().muted_foreground))
 }
 
-/// The name of a key, on a small tile: what to press.
 pub fn keycap(name: &'static str) -> View {
     view()
         .h(px(22.0))
@@ -91,7 +72,6 @@ pub fn keycap(name: &'static str) -> View {
         .child(mono(name, Type::Micro).text_color(|| theme().muted_foreground))
 }
 
-/// A heading in the display face: the wordmark, a sheet's title.
 pub fn heading(content: impl IntoReactive<SharedString>) -> Text {
     text(content).text_size(px(22.0)).font_weight(FontWeight::BOLD).font_family(DISPLAY.family)
 }
@@ -102,8 +82,6 @@ mod tests {
 
     use super::*;
 
-    /// The theme names faces by family, and a file registers under the family inside it. If the
-    /// two drift apart, text falls back to the system's face and nothing else says so.
     #[test]
     fn the_theme_names_the_faces_the_app_ships() {
         const SANS: FontAsset = asset!("fonts/geist/Geist.ttf");

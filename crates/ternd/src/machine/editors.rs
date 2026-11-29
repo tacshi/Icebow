@@ -1,10 +1,3 @@
-//! A person's own editors on this host, and handing one of them files to open. Tern has no
-//! editor and wants none: it shows what changed, and where a person wants to change something
-//! themselves it opens the file where they already work.
-//!
-//! An editor is started by its own command, the one a person would type. Nothing is installed,
-//! and nothing of the editor's is read or written.
-
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -12,21 +5,14 @@ use std::{
 
 use anyhow::{Context, Result};
 
-/// One editor a host can open files in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
-    /// What devices know it by: `code`, `zed`.
     pub id: String,
-    /// What a person calls it.
     pub name: String,
-    /// What starts it, before the things to open.
     pub command: Vec<String>,
-    /// What it wants said before a `file:line`, if anything (`--goto`).
     pub at_line: Option<String>,
 }
 
-/// An editor Tern knows how to start: its command, where its app keeps that command on a Mac
-/// when it is not on the path, and what it wants before a `file:line`.
 struct Known {
     id: &'static str,
     name: &'static str,
@@ -54,8 +40,6 @@ const KNOWN: [Known; 3] = [
 ];
 
 impl Editor {
-    /// The editors found on this host: each known one whose command is on the path, or in its
-    /// app where a Mac keeps it.
     pub fn found() -> Vec<Editor> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         KNOWN
@@ -73,7 +57,6 @@ impl Editor {
             .collect()
     }
 
-    /// What is run to open `folder` with `files` in it, each at a line where one is given.
     fn asked(&self, folder: &Path, files: &[(PathBuf, Option<u32>)]) -> Vec<String> {
         let mut asked = self.command.clone();
         asked.push(folder.to_string_lossy().into_owned());
@@ -87,8 +70,6 @@ impl Editor {
         asked
     }
 
-    /// Opens `folder` in the editor with `files` in it, and returns at once: the editor is the
-    /// person's from there.
     pub(crate) fn open(&self, folder: &Path, files: &[(PathBuf, Option<u32>)]) -> Result<()> {
         let asked = self.asked(folder, files);
         let (program, rest) = asked.split_first().context("an editor has a command")?;
@@ -99,7 +80,6 @@ impl Editor {
             .stderr(Stdio::null())
             .spawn()
             .with_context(|| format!("{} could not be started", self.name))?;
-        // Its command hands over to the editor and ends: that end is waited for, off to one side.
         std::thread::spawn(move || drop(started.wait()));
         Ok(())
     }
@@ -126,7 +106,6 @@ mod tests {
             editor(None).asked(Path::new("/code/tides"), &files[..1]),
             ["/usr/bin/e", "--reuse", "/code/tides", "/code/tides/tides.csv:4"]
         );
-        // A folder alone is asked for with nothing after it.
         assert_eq!(
             editor(Some("--goto")).asked(Path::new("/code/tides"), &[]),
             ["/usr/bin/e", "--reuse", "/code/tides"]

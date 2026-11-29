@@ -1,15 +1,3 @@
-//! The app's own styled controls (DESIGN.md, "The `ui` layer"). Screens are built from these and
-//! from layout, and style nothing themselves: a look a screen needs becomes a variant here first.
-//!
-//! What is shown to the rest of the app is what a screen is built from. The smaller controls
-//! those are made of stay here, and are all on show in this layer's own page, the gallery.
-//!
-//! The files here are the design's values (tokens, type, motion, glyphs) and the controls and
-//! parts drawn from them, which use one another freely. A piece that belongs to one part lives
-//! in that part's folder: the QR code under the devices list, where nothing else sees it, the
-//! computers a device sees beside it, and the folder picker under the Line, whose button opens
-//! it.
-
 mod button;
 mod chip;
 mod devices;

@@ -1,14 +1,3 @@
-//! Tern's own tools for a session's agent, over MCP on standard input and output
-//! (`docs/agent-adapter.md`, "Tools"). The host names this program to each agent it starts.
-//! The agent runs it and calls its tools, and each call is passed to the host on this machine,
-//! which does the work and asks the person what is theirs to decide.
-//!
-//! With them an agent has work done in another session: a new one, on this computer or another
-//! of the person's, in folders it names and with an agent it names, or one that is there
-//! already, which it messages. It hears what that session's agent says back.
-//!
-//! The messages are written by hand, as the agent's own are (`acp`): a few of MCP's, as JSON.
-
 use std::{
     io::{BufRead, Write},
     path::Path,
@@ -17,26 +6,19 @@ use std::{
 use serde_json::{Value, json};
 use tern_proto::{Call, Described, Errand, ErrandState, SessionId, SessionState};
 
-/// What the tools are called together: an agent names each with this in front.
 pub(super) const SERVER: &str = "tern";
 
-/// The tools, as an agent calls them.
 const LIST: &str = "list_computers";
 const START: &str = "start_session";
 const MESSAGE: &str = "message_session";
 const WAIT: &str = "wait_for_session";
 
-/// The version of MCP this speaks when an agent names none.
 const MCP: &str = "2025-06-18";
 
-/// Whether `title` is how an agent names one of these tools when it reports a call of it or
-/// asks to be allowed it: the server, then the tool, as Claude Code writes the two.
 pub(super) fn is_named(title: &str) -> bool {
     [LIST, START, MESSAGE, WAIT].iter().any(|tool| title.trim() == format!("mcp__{SERVER}__{tool}"))
 }
 
-/// The tools as an agent is told of them. What each says is all an agent knows of when to
-/// reach for it.
 fn tools() -> Value {
     let seconds = json!({
         "type": "integer",
@@ -125,7 +107,6 @@ fn tools() -> Value {
     ])
 }
 
-/// An errand as its agent is told of it: where it stands, and what to do next.
 fn told(errand: &Errand) -> String {
     let Errand { id, computer, says, .. } = errand;
     let again = format!("Call {WAIT} with errand \"{id}\" to go on waiting for it.");
@@ -161,7 +142,6 @@ fn told(errand: &Errand) -> String {
     }
 }
 
-/// Where a session stands, in a word or two.
 fn standing(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "working",
@@ -171,7 +151,6 @@ fn standing(state: SessionState) -> &'static str {
     }
 }
 
-/// The computers as an agent is told of them.
 fn listed(computers: &[Described]) -> String {
     let mut all = Vec::new();
     for computer in computers {
@@ -218,9 +197,6 @@ fn listed(computers: &[Described]) -> String {
     format!("{}{more}\n\nStart work with {START}, or say something to a session with {MESSAGE}.", all.join("\n\n"))
 }
 
-/// One call of a tool, passed to the host whose folder is `home` for the agent of `session`: what
-/// the agent is told, and the errand it is about, if it is about one. `Err` is why it could
-/// not be done.
 fn call(home: &Path, session: &SessionId, name: &str, given: &Value) -> Result<(String, Option<Errand>), String> {
     let text =
         |key: &str| given[key].as_str().map(str::to_owned).ok_or_else(|| format!("{name} needs `{key}`, as text."));
@@ -246,7 +222,6 @@ fn call(home: &Path, session: &SessionId, name: &str, given: &Value) -> Result<(
             Ok((listed(&computers), None))
         }
         START => {
-            // One folder named as text is taken as a list of one.
             let folders = match &given["folders"] {
                 Value::Array(all) => all.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
                 Value::String(one) => vec![one.clone()],
@@ -263,10 +238,8 @@ fn call(home: &Path, session: &SessionId, name: &str, given: &Value) -> Result<(
     }
 }
 
-/// The answer to one message from the agent, if it wants one. `call` does a tool's work.
 fn answer(message: &Value, call: impl Fn(&str, &Value) -> Result<(String, Option<Errand>), String>) -> Option<Value> {
     let method = message["method"].as_str()?;
-    // What it only tells us (`notifications/initialized`) wants no answer.
     let id = message.get("id").filter(|id| !id.is_null())?;
     let result = match method {
         "initialize" => json!({
@@ -279,7 +252,6 @@ fn answer(message: &Value, call: impl Fn(&str, &Value) -> Result<(String, Option
         "tools/call" => {
             let (name, given) =
                 (message["params"]["name"].as_str().unwrap_or_default(), &message["params"]["arguments"]);
-            // A tool that could not do its work says so as its result: the agent reads why.
             let (text, errand, failed) = match call(name, given) {
                 Ok((text, errand)) => (text, errand, false),
                 Err(why) => (why, None, true),
@@ -294,8 +266,6 @@ fn answer(message: &Value, call: impl Fn(&str, &Value) -> Result<(String, Option
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-/// Serves Tern's tools to the agent of `session` on standard input and output, a message a
-/// line, until the agent closes its end. Each call is passed to the host whose folder is `home`.
 pub fn serve_tools(home: &Path, session: &str) {
     let session = SessionId(session.to_owned());
     for line in std::io::stdin().lock().lines() {
@@ -339,7 +309,6 @@ mod tests {
         let greeted = answer(&hello, none).unwrap();
         assert_eq!(greeted["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(greeted["result"]["serverInfo"]["name"], "tern");
-        // What it only tells wants no answer.
         assert!(answer(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), none).is_none());
         let listed = answer(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), none).unwrap();
         let names: Vec<&str> =
@@ -394,7 +363,6 @@ mod tests {
         assert!(is_named("mcp__tern__start_session"));
         assert!(is_named(" mcp__tern__list_computers "));
         assert!(is_named("mcp__tern__message_session"));
-        // A command that only mentions one is not one.
         assert!(!is_named("echo mcp__tern__start_session"));
         assert!(!is_named("start_session"));
     }

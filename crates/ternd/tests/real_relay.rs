@@ -1,9 +1,3 @@
-//! A device on another network, through iroh's public relays. Not part of `make test`: it talks
-//! to servers run by iroh's makers, which learn this machine's address and two keys made for
-//! the test. The same through a relay of one's own, started beside the test, is in `link.rs`
-//! and runs every time.
-//!
-//!     cargo test -p ternd --test real_relay -- --ignored --nocapture
 #![cfg(unix)]
 
 mod common;

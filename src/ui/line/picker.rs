@@ -1,8 +1,3 @@
-//! Where to work: the folders of the computer the Line speaks to, as one checklist opened from
-//! the Line's where chip (DESIGN.md, "The `ui` layer"). Which computer that is, is chosen in the
-//! bar. A folder is added with this device's own picker where that computer is this one, and
-//! from the computer's folders as it lists them where it is not (`FolderBrowser`).
-
 use nsh_base::{ButtonElement, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
@@ -13,40 +8,29 @@ use crate::ui::{
     tokens::{self, Corner, Ink},
 };
 
-/// One of a computer's folders, as the browser lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub name: SharedString,
-    /// Where it is on its computer, in full: what it is known by.
     pub path: SharedString,
     pub repository: bool,
-    /// Whether it is a project already.
     pub project: bool,
 }
 
-/// What a computer said is in one of its folders, or of the places to begin from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Listing {
-    /// The folder listed; `None` for the places to begin from.
     pub at: Option<SharedString>,
-    /// The folder it is in, to go up to.
     pub up: Option<SharedString>,
     pub folders: Vec<Folder>,
-    /// Why the computer could not look in it, when it could not.
     pub unreadable: Option<SharedString>,
 }
 
-/// What the browser needs from its screen: what the computer last said, a way to ask it for
-/// another folder (`None` for the places to begin from), and a way to add one.
 #[derive(Clone, Copy)]
 pub struct FolderBrowser<Said, Open, Take> {
-    /// The listing last heard, or `None` while one is asked for.
     pub listing: Said,
     pub on_open: Open,
     pub on_take: Take,
 }
 
-/// A folder's own name, from its path on whichever system it is on.
 fn named(path: &str) -> SharedString {
     let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty());
     SharedString::from(name.unwrap_or(path).to_owned())
@@ -58,12 +42,9 @@ where
     Open: Fn(Option<SharedString>) + Copy + 'static,
     Take: Fn(SharedString) + Copy + 'static,
 {
-    /// The browser, in the picker's place: back, the folder it is in, its folders (each opens),
-    /// and a way to add the folder it is in. `on_leave` goes back to the checklist.
     fn build(self, on_leave: impl Fn() + Copy + 'static) -> View {
         let Self { listing, on_open, on_take } = self;
         let at = move || listing().and_then(|listing| listing.at);
-        // Back is up a folder, from the top of a disk to the places, and from them to the list.
         let back = move || match listing() {
             Some(Listing { at: Some(_), up, .. }) => on_open(up),
             Some(Listing { at: None, .. }) | None => on_leave(),
@@ -109,7 +90,6 @@ where
                     .into_element()
             }
         });
-        // The folder it is in is the one added, once there is one.
         let take = when(
             move || at().is_some(),
             move || {
@@ -137,36 +117,24 @@ where
     }
 }
 
-/// One project in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
-    /// What its owner knows it by.
     pub key: SharedString,
     pub name: SharedString,
-    /// Where it is on its computer.
     pub path: SharedString,
     pub repository: bool,
-    /// Whether the next request will run in it.
     pub chosen: bool,
 }
 
-/// How a folder is added from the picker.
 pub enum Adding<Add, Said, Open, Take> {
-    /// With this device's own picker: the computer is this one.
     Here(Add),
-    /// From the computer's own folders, as it lists them.
     There(FolderBrowser<Said, Open, Take>),
 }
 
-/// What the picker needs from its screen.
 pub struct WherePicker<Places, Toggle, Remove, Add, Said, Open, Take> {
-    /// The computer's projects, in the order they were added.
     pub places: Places,
-    /// The person ticked or unticked one, by its key.
     pub on_toggle: Toggle,
-    /// The person asked for one to be forgotten. Its folder is left alone.
     pub on_remove: Remove,
-    /// How a folder is added.
     pub adding: Adding<Add, Said, Open, Take>,
 }
 
@@ -180,8 +148,6 @@ where
     Open: Fn(Option<SharedString>) + Copy + 'static,
     Take: Fn(SharedString) + Copy + 'static,
 {
-    /// The picker, opening from `button` (the where chip) and staying open while projects are
-    /// ticked. Adding a folder from the computer's own folders shows them in its place.
     pub fn build(self, button: ButtonElement) -> impl IntoElement {
         let Self { places, on_toggle, on_remove, adding } = self;
         let listed = signal(false);
@@ -199,7 +165,6 @@ where
             (None, None) => {}
         };
         let checklist = move || {
-            // Each project a row with its tick and a way to forget it.
             let project = move |place: ReadSignal<Place>, _| {
                 let key = place.with_untracked(|place| place.key.clone());
                 let (pressed, removed) = (key.clone(), key);
@@ -284,7 +249,6 @@ where
             .on_open_change(move |event: &PopoverEvent| {
                 if let PopoverEvent::OpenChange(open, _) = event {
                     listed.set(*open);
-                    // Opened again, it is the checklist again.
                     if !*open {
                         browsing.set(false);
                     }

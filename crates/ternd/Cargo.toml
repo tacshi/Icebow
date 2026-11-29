@@ -6,20 +6,16 @@ publish = false
 description = "Tern's daemon: it owns agents, terminals, results and state on a host."
 
 [dependencies]
-# Only the command line: `ternd add` speaks to a running host as a device does.
 tern-client = { path = "../tern-client" }
 tern-link = { path = "../tern-link" }
 tern-proto = { path = "../tern-proto" }
 anyhow = "1"
-# The router: a secret nobody could guess, and reading a request's head.
 getrandom = "0.3"
 httparse = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = { workspace = true }
-# An agent's archive is checked against the digest its registry gives before it is unpacked.
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "signal", "fs"] }
 
 [dev-dependencies]
-# A relay to run beside a test, so that a far device is tried with no server elsewhere.
 tern-relay = { path = "../tern-relay" }

@@ -1,6 +1,3 @@
-//! The viewfinder: a pane a camera's picture fills, and four corner marks around it that say
-//! whether a code is in view (DESIGN.md, "The `ui` layer").
-
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -9,17 +6,12 @@ use crate::ui::{
     tokens::{self, Corner, Ink},
 };
 
-/// How wide and tall the viewfinder is, marks and all.
 const ACROSS: f32 = 240.0;
-/// How far the marks stand outside the pane.
 const CLEAR: f32 = 14.0;
-/// A mark's arm, its stroke, and the curve it follows, which is its own and not the pane's.
 const MARK: f32 = 36.0;
 const STROKE: f32 = 3.0;
 const CURVE: f32 = 22.0;
 
-/// A square pane showing `picture`, with a mark standing clear of each corner. The marks are
-/// ink until a code is `seen`, then the teal that says something is going on.
 pub fn viewfinder<M>(seen: impl Fn() -> bool + Copy + 'static, picture: impl IntoChild<M>) -> View {
     let mark = move || {
         view().absolute().size(px(MARK)).transition_all().duration(motion::BASE).ease_out().style_with(move |s| {

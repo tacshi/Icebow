@@ -1,13 +1,3 @@
-//! How a device reaches its host (`docs/protocol.md`).
-//!
-//! Two doors, and the carrier between machines (iroh) kept behind them: a device dials its host
-//! ([`dial`]) and gets the control stream as two ordinary halves; a host listens ([`listen`])
-//! and says which devices it takes ([`Gate`]). Before a device dials it pairs ([`pair`]), by
-//! the digits a host on its network shows ([`Code`]) or a long code from one anywhere
-//! ([`Ticket`]), which the host offers when its own screen asks ([`Linked::invite`]). Beside
-//! them, the door a host keeps for its own screen on the same machine ([`open_locally`],
-//! [`reach_locally`]), which gives that screen the same two halves.
-
 mod carrier;
 mod code;
 mod dial;

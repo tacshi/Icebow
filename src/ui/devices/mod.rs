@@ -1,8 +1,3 @@
-//! Who is paired with whom (DESIGN.md, "The `ui` layer"). A host's devices: on the host's own
-//! screen, the devices it trusts and a way to add one, which shows a pairing code. A device's
-//! hosts: the computers it sees, named in the bar ([`ComputerPicker`]). And between the two,
-//! where a pairing code is typed ([`pairing`]).
-
 mod computers;
 mod finder;
 mod qr;
@@ -24,42 +19,27 @@ use super::{
 };
 use crate::scanner::{Seen, scanner, scans};
 
-/// One device a host trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paired {
-    /// What its owner knows it by.
     pub key: SharedString,
     pub name: SharedString,
-    /// Whether it is connected now.
     pub here: bool,
 }
 
-/// What the devices list needs from its screen.
 #[derive(Clone, Copy)]
 pub struct Devices<List, Code, Invite, Remove, Name, Copy> {
-    /// The devices the host trusts, in the order they paired.
     pub devices: List,
-    /// The pairing offered and not yet used, if there is one.
     pub code: Code,
-    /// The person asked for a pairing code.
     pub on_invite: Invite,
-    /// The person asked for a device to be removed.
     pub on_remove: Remove,
-    /// The person gave a device a name: a device says only what it can of itself, and a phone
-    /// can say no more than what kind of phone it is.
     pub on_name: Name,
-    /// The person asked for the long code to be copied.
     pub on_copy: Copy,
 }
 
-/// How wide the QR code is drawn. It holds only the digits, so it has few squares, each about
-/// eight points: a camera reads it from across a desk.
 const CODE_ACROSS: f32 = 176.0;
 
-/// How many digits a pairing code has.
 const DIGITS: u32 = 8;
 
-/// A row to press: a glyph on a tile and a line beside it.
 fn action(glyph: Icon, says: &'static str) -> ButtonElement {
     nsh_base::button()
         .flex_row()
@@ -97,8 +77,6 @@ where
     Name: Fn(&SharedString, String) + std::marker::Copy + 'static,
     Copy: Fn(&Ticket) + std::marker::Copy + 'static,
 {
-    /// The devices and the way to add one, as rows: what the list in the bar holds, and what
-    /// Settings shows under a name of its own.
     pub fn rows(self) -> View {
         let Self { devices, code, on_invite, on_remove, on_name, on_copy } = self;
         let device = move |device: ReadSignal<Paired>, _| {
@@ -108,8 +86,6 @@ where
             let state = label(move || if here() { "Here now" } else { "Away" }, Type::Micro).style_with(move |s| {
                 if here() { s.text_color(|| tokens::ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
             });
-            // Its name is a field that looks like the name until it is pointed at or typed
-            // in: the name is its owner's to give, and Return gives it.
             let typed = signal(None::<String>);
             let name = input()
                 .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
@@ -124,7 +100,6 @@ where
                 .label("Device name")
                 .caret_color(|| color(theme().ring))
                 .h(px(22.0))
-                // The same place the name's letters had as a line of text.
                 .mx(px(-4.0))
                 .px_1()
                 .text_size(px(13.0))
@@ -149,14 +124,10 @@ where
                     .text_color(|| theme().muted_foreground)
             },
         );
-        // Until a code is asked for, the way to ask. Then the code, to be given once: the
-        // digits to type, the same as a QR code for a camera, and the long code to copy for a
-        // computer somewhere else.
         let adding = dynamic(move || match code() {
             None => action(Icon::Plus, "Add a device\u{2026}").on_press(on_invite).into_element(),
             Some(offered) => {
                 let Invitation { code, long } = offered;
-                // Read one digit at a time, as they are typed.
                 let spoken: Vec<String> = code.digits().chars().map(String::from).collect();
                 let shown = label(SharedString::from(code.to_string()), Type::Head)
                     .self_center()
@@ -200,7 +171,6 @@ where
     }
 }
 
-/// What the camera said that keeps it from scanning, in words for under the field.
 fn no_scan(seen: &Seen) -> Option<&'static str> {
     match seen {
         Seen::Refused => Some("Tern may not use the camera. Allow it in Settings, or type the code."),
@@ -209,17 +179,6 @@ fn no_scan(seen: &Seen) -> Option<&'static str> {
     }
 }
 
-/// Where a pairing code goes, on a device that has no host yet or is adding one: eight cells
-/// for the digits a host's own screen shows, in two groups of four, which take digits only and
-/// bring up a phone's number pad, and a button that uses them, as wide as the notice they
-/// stand in. The last digit typed uses them too. While a code is being `tried`, the button
-/// says so and waits.
-///
-/// Beside the cells, a second way in, which hands `on_given` whole text: answered whether it
-/// was a pairing code, which is then being tried. Where the build has a scanner, Scan puts a
-/// viewfinder in the cells' place, which looks until it reads a pairing code or the person
-/// gives up. Elsewhere, Paste a long code reads the clipboard, for a computer on another
-/// network.
 pub fn pairing(
     code: Signal<String>,
     tried: impl Fn() -> bool + std::marker::Copy + 'static,
@@ -256,8 +215,6 @@ pub fn pairing(
     let ready = move || !tried() && code.with(|code| code.len() == DIGITS as usize);
     let says = move || SharedString::from(if tried() { "Pairing\u{2026}" } else { "Pair" });
     let pair = button(Variant::Primary, Size::Md, says).disabled(move || !ready()).on_press(on_pair);
-    // Why the other way in came to nothing: the camera could not look, or what was pasted was
-    // no code.
     let trouble = signal(None::<&'static str>);
     let why = when(
         move || trouble.get().is_some(),
@@ -280,9 +237,7 @@ pub fn pairing(
         });
         return view().w_full().gap_2().child(field).child(pair).child(paste).child(why);
     }
-    // Looking through the camera, and whether it has read a pairing code.
     let (looking, read) = (signal(false), signal(false));
-    // A code that was read and came to nothing: back to the cells, where the reason shows.
     effect(move || {
         if read.get() && !tried() {
             looking.set(false);
@@ -304,7 +259,6 @@ pub fn pairing(
         move || looking.get(),
         move || {
             let picture = scanner(move |seen| match seen {
-                // One code is read many times a second, and other codes are not for Tern.
                 Seen::Code(text) if !read.get_untracked() => read.set(on_given(&text)),
                 Seen::Code(_) => {}
                 kept => {

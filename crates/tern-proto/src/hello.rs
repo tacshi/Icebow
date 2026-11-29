@@ -1,41 +1,26 @@
-//! The first frame each way on the control stream.
-
 use serde::{Deserialize, Serialize};
 
-/// What a peer says about itself before anything else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
-    /// The lowest protocol version this peer speaks.
     pub lowest: u16,
-    /// The highest protocol version this peer speaks.
     pub highest: u16,
-    /// The peer's build, for a person reading a log.
     pub build: String,
-    /// Optional features the peer has. Unknown names are ignored.
     #[serde(default)]
     pub features: Vec<String>,
-    /// What the peer is called, for a person to read: a host says its machine's name, and a
-    /// device shows that for its host. A peer may say none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 impl Hello {
-    /// This build's hello.
-    /// Version 2: what was a Work is a session, in every method and field (`sessions.*`,
-    /// `session`). A peer that speaks only 1 cannot be understood, and is told to update.
     pub fn ours(build: impl Into<String>) -> Self {
         Self { lowest: 2, highest: 2, build: build.into(), features: Vec::new(), name: None }
     }
 
-    /// The same hello, saying what this peer is called.
     pub fn named(self, name: Option<String>) -> Self {
         Self { name, ..self }
     }
 }
 
-/// The version two peers use: the highest both speak. `None` when there is none, and the
-/// connection must end with a message a person can act on.
 pub fn agree(ours: &Hello, theirs: &Hello) -> Option<u16> {
     let highest = ours.highest.min(theirs.highest);
     let lowest = ours.lowest.max(theirs.lowest);
@@ -62,7 +47,6 @@ mod tests {
         let wire = serde_json::to_value(&named).unwrap();
         assert_eq!(wire["name"], "Ada's Mac");
         assert_eq!(serde_json::from_value::<Hello>(wire).unwrap(), named);
-        // One with no name leaves the word out, as a peer from before names did.
         assert!(serde_json::to_value(Hello::ours("0.1.0")).unwrap().get("name").is_none());
     }
 

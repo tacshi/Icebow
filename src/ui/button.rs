@@ -1,5 +1,3 @@
-//! Buttons: one look, three variants, three sizes (DESIGN.md, "The `ui` layer").
-
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{
     element::{IntoChild, StyleRefinement},
@@ -15,11 +13,8 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
-    /// An outlined button on the card surface.
     Default,
-    /// The one commit on a surface: ink.
     Primary,
-    /// Deny, Let go, Revoke.
     Danger,
 }
 
@@ -27,7 +22,6 @@ pub enum Variant {
 pub enum Size {
     Sm,
     Md,
-    /// A request's choices.
     Lg,
 }
 
@@ -58,7 +52,6 @@ impl Size {
     }
 }
 
-/// The focus ring every control shows to a keyboard: outside the edge, with room to show.
 pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
 }
@@ -123,7 +116,6 @@ pub fn icon_text_button(
     dressed(nsh_base::button(), variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant, size))
 }
 
-/// An icon-only button: a rounded square, 34pt on a computer and 40pt on a phone.
 fn square(element: ButtonElement) -> ButtonElement {
     let scale = motion::press_scale(true);
     let side = tokens::control();
@@ -140,7 +132,6 @@ fn square(element: ButtonElement) -> ButtonElement {
         .active(move |s| s.scale(scale))
 }
 
-/// A row that is pressed: a glyph on a tile, two lines beside it, and what `end` puts last.
 pub fn tile_row<M>(
     glyph: Icon,
     name: impl IntoReactive<SharedString>,
@@ -181,14 +172,10 @@ pub fn tile_row<M>(
         .child(end)
 }
 
-/// What a button with no words on it is for, shown under it on a computer while the pointer
-/// rests there: a glyph alone is a guess. It is a child of its button, and takes no room in it.
 fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
     hint_on(name, Placement::Bottom)
 }
 
-/// The same, on the side `on`: over a button at the foot of the window, where under it is
-/// out of the window.
 fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoElement {
     let says = view()
         .px_2()
@@ -200,8 +187,6 @@ fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoEle
     nsh_base::tooltip().placement(on).offset(px(6.0)).child(says)
 }
 
-/// A quiet icon-only button. `name` is what a screen reader says, and what shows over it
-/// while the pointer rests on it.
 pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
     square(nsh_base::button())
         .accessibility_label(name)
@@ -211,15 +196,10 @@ pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
         .child(icon(glyph, 18.0))
 }
 
-/// A smaller quiet icon button, for a bar or the end of a row, where a full control would crowd.
-/// `name` is what a screen reader says, and what shows under it while the pointer rests on it:
-/// a bar's buttons stand at the top of the window.
 pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
-/// A bar's small icon button that goes somewhere, back or forward: dimmed, and not pressed,
-/// while `open` says there is nowhere to go.
 pub fn way_button(glyph: Icon, name: &'static str, open: impl Fn() -> bool + 'static) -> ButtonElement {
     small_button(move || name.into(), Placement::Bottom)
         .disabled(move || !open())
@@ -227,24 +207,17 @@ pub fn way_button(glyph: Icon, name: &'static str, open: impl Fn() -> bool + 'st
         .child(icon(glyph, 16.0))
 }
 
-/// The same at the foot of a list, where what it says shows over it.
 pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     small_button(name, Placement::Top).child(icon(glyph, 16.0))
 }
 
-/// How the updates an [`update_button`] brings stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Updates {
-    /// None is known of: pressed, it looks, and brings any it finds.
     Unheard,
-    /// Some are waiting: pressed, it brings them.
     Waiting,
-    /// It is looking, or bringing them, now.
     Busy,
 }
 
-/// The button at the foot of a list that looks for updates and brings them in one press. It
-/// turns while it does, and has a dot while some are waiting.
 pub fn update_button(stands: impl Fn() -> Updates + Copy + 'static, on_press: impl Fn() + 'static) -> ButtonElement {
     let name = move || {
         SharedString::from(match stands() {
@@ -276,7 +249,6 @@ pub fn update_button(stands: impl Fn() -> Updates + Copy + 'static, on_press: im
         .child(dot)
 }
 
-/// What a small icon button is made of, but its glyph: its hint shows on the side `hint`.
 fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
     let scale = motion::press_scale(true);
     nsh_base::button()
@@ -296,8 +268,6 @@ fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placemen
         .child(hint_on(name, hint))
 }
 
-/// The Line's own button: ink when it can act, muted when it cannot. `name` is what a screen
-/// reader says, and follows the glyph.
 pub fn commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> &'static str + 'static,

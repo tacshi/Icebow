@@ -1,8 +1,3 @@
-//! Wire types and ids shared by Tern's daemon and app (`docs/protocol.md`). No I/O.
-//!
-//! Within one protocol version, messages and fields are only added, and a peer ignores what it
-//! does not know. So every type here reads JSON with unknown fields in it.
-
 mod base64;
 mod control;
 mod errand;
@@ -30,5 +25,4 @@ pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,
 };
 
-/// The link's protocol name. A change an old peer cannot survive raises the number.
 pub const PROTOCOL: &str = "tern/2";

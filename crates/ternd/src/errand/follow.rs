@@ -1,6 +1,3 @@
-//! Following an errand on the host it reached: what is said there, the turn it begins there to its
-//! end, and the files that session handed over.
-
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,12 +11,8 @@ use tokio::sync::{
 use super::{Aim, Entry, Latest, REACH};
 use crate::host::{Change, Host};
 
-/// How long its agent's last words are waited for once its turn is seen to be done. They are sent
-/// before that is, and sent again to a device that began to follow the session late.
 const LAST_WORDS: Duration = Duration::from_secs(3);
 
-/// Until the host reached says which sessions it has, once it is connected. `Err` if it does not
-/// in time, or will not.
 pub(super) async fn reached(computer: &str, updates: &mut mpsc::UnboundedReceiver<Update>) -> Result<Latest> {
     let said = async {
         loop {
@@ -34,10 +27,6 @@ pub(super) async fn reached(computer: &str, updates: &mut mpsc::UnboundedReceive
     tokio::time::timeout(REACH, said).await.unwrap_or_else(|_| Err(late()))
 }
 
-/// Which turn of the session there is the errand's: not known until that host says, then held
-/// until the turn that runs there ends, or begun. A held one is known to be let go only once it
-/// was seen held: that host's answer can come before what it says of its sessions at the time,
-/// and a summary from before the holding does not show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mine {
     Unknown,
@@ -45,12 +34,10 @@ enum Mine {
     Turn(u64),
 }
 
-/// Whether `change` is the session that asked being stopped.
 fn stopped(change: &Change, session: &SessionId) -> bool {
     matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped)
 }
 
-/// An errand being followed on the host it reached.
 pub(super) struct Following<'a> {
     pub host: &'a Host,
     pub entry: &'a Entry,
@@ -60,11 +47,6 @@ pub(super) struct Following<'a> {
 }
 
 impl Following<'_> {
-    /// Says `said` there and follows the turn it begins to its end: the session as that turn
-    /// left it, with what its agent said last. `Err` is why it came to nothing. `here` is what
-    /// this host says of its own sessions, listened to since before the session that asks was
-    /// last seen going: a stop of it is heard whenever it comes. `latest` is what the host there
-    /// said of its sessions before.
     pub(super) async fn carried(
         &mut self,
         said: Saying,
@@ -82,12 +64,10 @@ impl Following<'_> {
         let mut done = None::<SessionSummary>;
         loop {
             tokio::select! {
-                // A stop is heard before anything more is said to the other host.
                 biased;
                 change = here.recv() => {
                     let called_off = match change {
                         Ok(change) => stopped(&change, &self.entry.session),
-                        // Some of what was said went unheard: the session is looked at itself.
                         Err(RecvError::Lagged(_)) => self.host.was_stopped(&self.entry.session),
                         Err(RecvError::Closed) => bail!("This computer\u{2019}s host is stopping."),
                     };
@@ -100,7 +80,6 @@ impl Following<'_> {
                     Update::Link(Link::Unpaired) => bail!("{computer} no longer shares its sessions with this computer."),
                     Update::Refused(why) => bail!("{computer} would not take it: {why}"),
                     Update::Started(session) => {
-                        // A host that does not say which turn is its: a new session's first.
                         if self.aim.to.is_none() && mine == Mine::Unknown {
                             mine = Mine::Turn(1);
                         }
@@ -134,14 +113,12 @@ impl Following<'_> {
                         .stands(ErrandState::Working, format!("Waiting for {} to finish its turn.", self.aim.called()));
                     continue;
                 }
-                // Let go, it is the turn that begins next.
                 if !*seen || !matches!(session.state, SessionState::Running | SessionState::Waiting) {
                     continue;
                 }
                 mine = Mine::Turn(session.turns);
             }
             let Mine::Turn(turn) = mine else { continue };
-            // A later turn has begun there: this one is over.
             let state = if session.turns > turn { SessionState::Done } else { session.state };
             if session.turns < turn {
                 continue;
@@ -164,9 +141,6 @@ impl Following<'_> {
         Ok((done.context("it was seen to be done")?, answer))
     }
 
-    /// The session that asked was stopped: what it passed on is stopped there too, or taken back
-    /// where it waits. What was said may be a session there that this end has not heard of yet:
-    /// it is waited for, so that it is stopped too.
     async fn call_off(&mut self, theirs: Option<SessionId>, mine: Mine) {
         let known = match (theirs, mine) {
             (Some(theirs), mine) if mine != Mine::Unknown => Some((theirs, mine)),
@@ -179,8 +153,6 @@ impl Following<'_> {
         }
     }
 
-    /// What the host there made of what was said, once it says: the session, and its turn or
-    /// what it is held as. `None` if it made nothing of it in time.
     async fn sent(&mut self) -> Option<(SessionId, Mine)> {
         let said = async {
             let mut theirs = None;
@@ -191,7 +163,6 @@ impl Following<'_> {
                     Update::Sent { session, held: Some(id), .. } => {
                         return Some((session, Mine::Held { id, seen: false }));
                     }
-                    // A host that does not say: the session is stopped as it is.
                     Update::Sessions(_) if theirs.is_some() => return theirs.map(|session| (session, Mine::Turn(0))),
                     Update::Refused(_) => return None,
                     _ => {}
@@ -201,8 +172,6 @@ impl Following<'_> {
         tokio::time::timeout(REACH, said).await.ok().flatten()
     }
 
-    /// Stops `session` there, and waits until that host says it has ended: the connection is let
-    /// go after this, and a request still on its way would go with it.
     async fn halted(&mut self, session: &SessionId) {
         if !self.there.ask(Call::Stop { session: session.clone() }) {
             return;
@@ -216,7 +185,6 @@ impl Following<'_> {
             loop {
                 match self.updates.recv().await {
                     Some(Update::Sessions(sessions)) if ended(&sessions) => return,
-                    // It had ended already, or the connection went: either way there is no more to wait for.
                     Some(Update::Refused(_)) | None => return,
                     Some(_) => {}
                 }
@@ -225,8 +193,6 @@ impl Following<'_> {
         drop(tokio::time::timeout(REACH, said).await);
     }
 
-    /// Brings what `session` there handed over to this computer, into the inbox of the session
-    /// that asked: where each file now is.
     pub(super) async fn fetched(&mut self, session: &SessionId) -> Result<Vec<String>> {
         let computer = &self.aim.computer;
         if !self.there.ask(Call::Files { session: session.clone() }) {
@@ -248,7 +214,6 @@ impl Following<'_> {
         let mut kept = Vec::new();
         for file in files {
             let (from, folder) = (from.clone(), inbox.clone());
-            // It waits on the other host, so it runs off the threads that answer devices.
             let saved = tokio::task::spawn_blocking(move || tern_client::save(&from, &file.name, &folder)).await?;
             kept.push(saved.map_err(anyhow::Error::msg)?.to_string_lossy().into_owned());
         }

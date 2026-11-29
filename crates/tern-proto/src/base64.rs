@@ -1,9 +1,5 @@
-//! Bytes that cross the control stream, for the parts of a file (`files.put`): text on the
-//! wire, base64 as RFC 4648 has it with padding, and bytes to whoever holds them.
-
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-/// Bytes as a frame carries them. Whoever makes or reads a frame sees only the bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Bytes(pub Vec<u8>);
 
@@ -22,7 +18,6 @@ impl<'de> Deserialize<'de> for Bytes {
 
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// `bytes` as base64.
 fn to_base64(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for three in bytes.chunks(3) {
@@ -38,7 +33,6 @@ fn to_base64(bytes: &[u8]) -> String {
     text
 }
 
-/// The bytes `text` stands for, or `None` if it is not base64.
 fn from_base64(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     if !text.len().is_multiple_of(4) {
@@ -47,7 +41,6 @@ fn from_base64(text: &str) -> Option<Vec<u8>> {
     let value = |letter: u8| LETTERS.iter().position(|known| *known == letter).map(|at| at as u32);
     let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
     for (at, four) in text.chunks(4).enumerate() {
-        // Padding stands only at the very end, one or two of it.
         let padded = four.iter().rev().take_while(|letter| **letter == b'=').count();
         if padded > 2 || (padded > 0 && (at + 1) * 4 != text.len()) {
             return None;

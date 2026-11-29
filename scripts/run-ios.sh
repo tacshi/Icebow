@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
-# Builds Tern signed for development, with its alternate icons (scripts/ios-icons.sh),
-# installs it on iPhones and iPads and opens it.
-#
-#   scripts/run-ios.sh                    lists the paired devices and asks which
-#   scripts/run-ios.sh --device <device>  a device by name or UDID (repeat for several)
-#   scripts/run-ios.sh --all              every device that can be reached now
-#   scripts/run-ios.sh --no-launch        install without opening
-#   scripts/run-ios.sh --list             only list the devices, and the signing it would use
-#
-# Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or Enter for
-# those connected. Devices that cannot be reached now are listed too, marked [not reachable]:
-# they can still be picked.
-#
-# Signing: TERN_IOS_SIGN_IDENTITY (an "Apple Development: …" identity) and TERN_IOS_PROFILE (a
-# development .mobileprovision). Without them, the newest development profile on this Mac that
-# covers the app, and the identity of its team, are used.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
+show_help() {
+  cat <<'HELP'
+Builds Tern signed for development, with its alternate icons (scripts/ios-icons.sh),
+installs it on iPhones and iPads and opens it.
+
+  scripts/run-ios.sh                    lists the paired devices and asks which
+  scripts/run-ios.sh --device <device>  a device by name or UDID (repeat for several)
+  scripts/run-ios.sh --all              every device that can be reached now
+  scripts/run-ios.sh --no-launch        install without opening
+  scripts/run-ios.sh --list             only list the devices, and the signing it would use
+
+Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or Enter for
+those connected. Devices that cannot be reached now are listed too, marked [not reachable]:
+they can still be picked.
+
+Signing: TERN_IOS_SIGN_IDENTITY (an "Apple Development: …" identity) and TERN_IOS_PROFILE (a
+development .mobileprovision). Without them, the newest development profile on this Mac that
+covers the app, and the identity of its team, are used.
+HELP
+}
 
 REQUESTED=()
 ALL=false
@@ -28,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --all) ALL=true; shift ;;
     --no-launch) LAUNCH=false; shift ;;
     --list) LIST=true; shift ;;
-    -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) show_help; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -151,7 +156,6 @@ select_devices() {
   done
 }
 
-# The newest development profile on this Mac that covers the app, and its team.
 find_profile() {
   python3 - "$APP_ID" <<'PY'
 import datetime, glob, os, plistlib, subprocess, sys
@@ -230,7 +234,6 @@ for i in "${CHOSEN[@]}"; do
     continue
   fi
   if [[ "$LAUNCH" == true ]]; then
-    # A locked phone takes the app and refuses to open it.
     quiet xcrun devicectl device process launch --terminate-existing --device "${UDIDS[$i]}" "$APP_ID" ||
       FAILED+=("${NAMES[$i]} (opening it: is it unlocked?)")
   fi

@@ -1,5 +1,3 @@
-//! What the daemon's tests share: a host folder of their own, a daemon in this process, and a
-//! device that keeps what it hears.
 #![allow(dead_code)]
 
 use std::{
@@ -14,7 +12,6 @@ use ternd::{Config, Running};
 
 pub const SOON: Duration = Duration::from_secs(5);
 
-/// What `found` finds, looked for until it is there. Panics if it never is.
 pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     let until = std::time::Instant::now() + SOON;
     loop {
@@ -26,8 +23,6 @@ pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     }
 }
 
-/// What a person at a device does, the short way these tests say it. Each is one `Call`
-/// through the client's one door, and false if the host was not there to hear.
 pub trait Person {
     fn does(&self, call: Call) -> bool;
 
@@ -41,7 +36,6 @@ pub trait Person {
         }))
     }
 
-    /// Says something with files attached and other sessions pointed at.
     fn send_with(&self, text: &str, session: Option<&SessionId>, files: &[&str], mentions: &[&SessionId]) -> bool {
         self.does(Call::Send(Saying {
             text: text.to_owned(),
@@ -87,14 +81,12 @@ impl Person for Client {
     }
 }
 
-/// A host folder of its own for one test, short enough for a socket's path.
 pub fn home(name: &str) -> PathBuf {
     let home = std::env::temp_dir().join(format!("mf-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     home
 }
 
-/// A host with no agent: the stand-in takes every turn, `pace_ms` a step.
 pub fn host(home: &Path, pace_ms: u64) -> Running {
     ternd::start(Config {
         home: home.to_path_buf(),
@@ -109,10 +101,7 @@ pub fn host(home: &Path, pace_ms: u64) -> Running {
     .unwrap()
 }
 
-/// The command that starts the scripted agent, which cargo builds beside the tests.
 pub fn scripted_agent() -> Vec<String> {
-    // Somewhere above the test's own program is the folder cargo builds examples into, each a
-    // program as the system names one (`.exe` on Windows).
     let tests = std::env::current_exe().unwrap();
     let program = format!("scripted_agent{}", std::env::consts::EXE_SUFFIX);
     let agent = tests
@@ -123,8 +112,6 @@ pub fn scripted_agent() -> Vec<String> {
     vec![agent.to_string_lossy().into_owned()]
 }
 
-/// An editor for a test's host: a script that writes down what it was asked to open, a thing a
-/// line, in `opened.txt` in the host's folder. No real editor is ever started by a test.
 pub fn editor(home: &Path) -> ternd::Editor {
     ternd::Editor {
         id: "quill".into(),
@@ -134,13 +121,10 @@ pub fn editor(home: &Path) -> ternd::Editor {
     }
 }
 
-/// The command of a script in `home` that writes what it is given into `opened.txt` beside it,
-/// a thing a line: the shell's, or on Windows a batch file.
 pub fn writes_down(home: &Path) -> Vec<String> {
     std::fs::create_dir_all(home).unwrap();
     if cfg!(windows) {
         let script = home.join("editor.cmd");
-        // Where it writes is kept before it starts: `shift` moves the script's own name too.
         let lines = [
             "@echo off",
             "set \"kept=%~dp0opened.txt\"",
@@ -158,8 +142,6 @@ pub fn writes_down(home: &Path) -> Vec<String> {
     vec!["/bin/sh".into(), script.to_string_lossy().into_owned()]
 }
 
-/// A host whose agent is the scripted one (`examples/scripted_agent.rs`), which cargo builds
-/// beside the tests. Its one editor is the made-up one above.
 pub fn host_with_agent(home: &Path) -> Running {
     let agent = Some(scripted_agent());
     ternd::start(Config {
@@ -183,7 +165,6 @@ pub fn device(home: &Path) -> (Client, Receiver<Update>) {
     (client, updates)
 }
 
-/// A device elsewhere, with a folder of its own, given `code` if it has one to pair with.
 pub fn elsewhere(home: &Path, name: &str, code: Option<String>) -> (Client, Receiver<Update>) {
     let (heard, updates) = channel();
     let host = tern_client::Host::Linked { home: home.to_path_buf(), code, name: name.to_owned() };
@@ -193,7 +174,6 @@ pub fn elsewhere(home: &Path, name: &str, code: Option<String>) -> (Client, Rece
     (client, updates)
 }
 
-/// Waits until the device's link to its host is as `wanted`.
 pub fn link_when(updates: &Receiver<Update>, wanted: Link) {
     until(updates, |update| match update {
         Update::Link(link) if *link == wanted => Some(()),
@@ -201,7 +181,6 @@ pub fn link_when(updates: &Receiver<Update>, wanted: Link) {
     });
 }
 
-/// The pairing the host's own screen was offered: its eight digits, and its long code.
 pub fn offered(updates: &Receiver<Update>) -> (String, String) {
     until(updates, |update| match update {
         Update::Invited(offered) => Some((offered.code.digits().to_owned(), offered.long.to_text())),
@@ -209,23 +188,16 @@ pub fn offered(updates: &Receiver<Update>) -> (String, String) {
     })
 }
 
-/// The long code the host's own screen was given, which pairs a device from anywhere. Tests
-/// pair by it unless they are about the digits: a test's device given digits tries them with
-/// every host that shows a code on this machine, the other tests' too.
 pub fn invited(updates: &Receiver<Update>) -> String {
     offered(updates).1
 }
 
-/// How long a device that is given digits may take to pair: it looks on the network for a
-/// moment and a half at least, then asks each host it heard.
 pub const PAIRING: Duration = Duration::from_secs(20);
 
-/// Waits for an update `wanted` picks something from.
 pub fn until<T>(updates: &Receiver<Update>, wanted: impl FnMut(&Update) -> Option<T>) -> T {
     until_within(updates, SOON, wanted)
 }
 
-/// The same, giving each update as long as `within` to come.
 pub fn until_within<T>(
     updates: &Receiver<Update>,
     within: Duration,
@@ -250,7 +222,6 @@ pub fn connected(updates: &Receiver<Update>) {
     until(updates, |update| (*update == Update::Link(Link::Connected)).then_some(()));
 }
 
-/// One request to a result's page at `address` on the host's router, and all that came back.
 pub fn send(method: &str, address: &str, path: &str, headers: &[(&str, &str)]) -> String {
     use std::io::{Read, Write};
     let host = address.strip_prefix("http://").unwrap().split('/').next().unwrap();
@@ -265,13 +236,10 @@ pub fn send(method: &str, address: &str, path: &str, headers: &[(&str, &str)]) -
     reply
 }
 
-/// What a reply carried, as the JSON it should be.
 pub fn json(reply: &str) -> serde_json::Value {
     serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap_or_else(|_| panic!("not JSON: {reply}"))
 }
 
-/// What a result's page asks with, once it is entered the way a web view enters it: the key in
-/// `address` for a cookie, then the page for what only the page is told.
 pub struct Entered {
     cookie: String,
     token: String,
@@ -293,11 +261,6 @@ pub fn enter(address: &str) -> Entered {
     Entered { cookie, token }
 }
 
-/// A phone on another network, with a host reached through `relays`. The host is asked for a
-/// code the moment it starts, and waits for its relay so that the code names it. The phone is
-/// given what is of use from far away: the host's key, its relay and the secret, without the
-/// host's addresses on this machine and this network, which lead nowhere from there. It pairs,
-/// starts a session and sees it done. Returns the relay as the code named it.
 pub fn a_far_phone_pairs_and_works(name: &str, relays: tern_link::Relays) -> String {
     use std::time::Instant;
 

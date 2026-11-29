@@ -1,7 +1,3 @@
-//! Opening a result somewhere else: in the person's browser, or an editor found on the host
-//! (DESIGN.md, "The `ui` layer"). One button for the place chosen last, and beside it a list
-//! of the others. Choosing from the list opens there, and is what the button says next time.
-
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
@@ -13,24 +9,19 @@ use super::{
     tokens::{self, Corner, Ink},
 };
 
-/// Somewhere a result can be opened: what its owner knows it by, and what a person calls it.
 pub type Place = (SharedString, SharedString);
 
-/// The control, for the end of a result's bar. `places` are in the host's order; `chosen` is
-/// the one a person chose last, if they have; `on_open` is told which to open.
 pub fn open_in(
     places: impl Fn() -> Vec<Place> + Copy + 'static,
     chosen: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_open: impl Fn(&SharedString) + Copy + 'static,
 ) -> impl IntoElement {
-    // The place the button opens: the one chosen last, or else the first there is.
     let first = move || {
         let (places, chosen) = (places(), chosen());
         places.iter().find(|(key, _)| Some(key) == chosen.as_ref()).or(places.first()).cloned()
     };
     let listed = signal(false);
     let says = move || first().map(|(_, name)| SharedString::from(format!("Open in {name}"))).unwrap_or_default();
-    // One control in two parts, so both are one height: what it opens in, and the others.
     let part = || {
         nsh_base::button()
             .h_full()
@@ -120,7 +111,6 @@ pub fn open_in(
             .trigger(more)
             .child(dynamic(list))
     };
-    // With one place there is nothing else to list, and the control is one part.
     let rest = when(
         move || places().len() > 1,
         move || view().flex_row().h_full().child(view().w(px(1.0)).h_full().bg(|| theme().border)).child(others()),

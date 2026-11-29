@@ -1,5 +1,3 @@
-//! Runs Tern directly on this machine's desktop backend (`cargo run`).
-
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(target_os = "linux")]
@@ -13,7 +11,6 @@ use nsh_platform_windows as platform;
 fn main() -> impl std::process::Termination {
     env_logger::init();
     platform::set_ui_sets(vec![nsh_base::registry(), tern::registry()]);
-    // `nsh run` reads the theme from nsh.json; a plain `cargo run` has to hand it over itself.
     let theme = nsh_base::Theme::from_json(include_str!("../theme.json")).expect("theme.json is a valid theme");
     let app_id = "app.capyvibe.tern";
     platform::run_app(

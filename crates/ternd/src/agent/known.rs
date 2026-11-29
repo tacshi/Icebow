@@ -1,8 +1,3 @@
-//! The agents a host can start by name (`docs/agent-adapter.md`, "Finding agents"): the ACP
-//! programs Tern knows, each a copy the host installed itself from the ACP Registry (`install`),
-//! which it keeps up to date, or else the person's own where it is on their path. Which of them
-//! takes a session's turns is its owner's choice (`host.rs`).
-
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -15,36 +10,25 @@ use tern_proto::AgentOffer;
 
 use super::install::{ACP_REGISTRY, Installed, Offered, Registry, newer, on_path};
 
-/// An agent a host can start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownAgent {
-    /// What the host knows it by: the name of its program.
     pub id: String,
-    /// What a person calls it.
     pub name: String,
-    /// The command that starts the person's own, speaking ACP on its standard input and output.
     pub command: Vec<String>,
-    /// Whether the person's own is on this machine.
     pub found: bool,
-    /// Where the host can install a copy of its own, if it can.
     pub listed: Option<Listing>,
 }
 
-/// Where an agent is listed for the host to install: the address of an ACP registry, and the
-/// agent's id in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listing {
     pub registry: String,
     pub id: String,
 }
 
-/// The agents Tern knows by the name of their ACP program, in the order it prefers them, each
-/// with its id in the ACP Registry.
 const KNOWN: [(&str, &str, &str); 2] =
     [("claude-agent-acp", "Claude Code", "claude-acp"), ("codex-acp", "Codex", "codex-acp")];
 
 impl KnownAgent {
-    /// The agents Tern knows, each with whether the person has one installed on this machine.
     pub fn known() -> Vec<KnownAgent> {
         let known = |(id, name, listed): (&str, &str, &str)| KnownAgent {
             id: id.to_owned(),
@@ -57,8 +41,6 @@ impl KnownAgent {
     }
 }
 
-/// A command as a person writes it: a command line, or a JSON list when a part of it has a
-/// space. `None` if nothing was written.
 pub(crate) fn command_line(written: &str) -> Option<Vec<String>> {
     let written = written.trim();
     let listed = serde_json::from_str::<Vec<String>>(written).ok();
@@ -66,38 +48,27 @@ pub(crate) fn command_line(written: &str) -> Option<Vec<String>> {
     (!parts.is_empty()).then_some(parts)
 }
 
-/// How long what a registry said is taken as standing, before a screen that opens asks again.
 const FRESH: Duration = Duration::from_secs(60 * 60);
-/// How long after it starts a host first updates its copies by itself, and how often after.
 const SETTLING: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// The agents a host knows: which are installed and how each starts, the copies the host
-/// installed itself, and what it last heard there is to install.
 pub(crate) struct Agents {
     known: Vec<KnownAgent>,
-    /// Where the host keeps its copies: a folder for each agent, by its id.
     folder: PathBuf,
     now: Mutex<Standing>,
 }
 
-/// How the host's own copies stand, each by its agent's id.
 #[derive(Default)]
 struct Standing {
     installed: HashMap<String, Installed>,
-    /// What the registries offer, as they last said.
     offered: HashMap<String, Offered>,
     installing: HashSet<String>,
-    /// Why the last install of one failed.
     trouble: HashMap<String, String>,
-    /// When the registries were last read, or began to be.
     looked: Option<Instant>,
-    /// Whether it is finding out which copies have newer versions, and updating those.
     updating: bool,
 }
 
 impl Agents {
-    /// The agents in `known`, with the copies the host installed under `home`.
     pub(crate) fn open(home: &Path, known: Vec<KnownAgent>) -> Arc<Agents> {
         let folder = home.join("agents");
         let installed = known
@@ -113,22 +84,16 @@ impl Agents {
         self.now.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// What `agent` is called and the command that starts it, if it is installed: the host's
-    /// copy where it has one, which it keeps up to date, or else the person's own. One of
-    /// theirs, installed once and never updated, would otherwise stand in its way.
     fn started(&self, agent: &KnownAgent) -> Option<(String, Vec<String>)> {
         let copy = self.now().installed.get(&agent.id).map(|installed| installed.command.clone());
         let command = copy.or_else(|| agent.found.then(|| agent.command.clone()))?;
         Some((agent.name.clone(), command))
     }
 
-    /// What the agent known as `id` is called and the command that starts it, if it is
-    /// installed.
     pub(crate) fn start(&self, id: &str) -> Option<(String, Vec<String>)> {
         self.started(self.known.iter().find(|agent| agent.id == id)?)
     }
 
-    /// The first agent installed, in the order Tern prefers them.
     pub(crate) fn first(&self) -> Option<(String, Vec<String>)> {
         self.known.iter().find_map(|agent| self.started(agent))
     }
@@ -137,21 +102,15 @@ impl Agents {
         self.known.iter().any(|agent| agent.id == id)
     }
 
-    /// What a person calls the agent a command line starts, where it names a known one's
-    /// program.
     pub(crate) fn called(&self, line: &str) -> Option<String> {
         self.known.iter().find(|agent| line.contains(&agent.id)).map(|agent| agent.name.clone())
     }
 
-    /// Each agent as the host's settings say it: whether it is installed, and what of it the
-    /// host can install.
     pub(crate) fn offers(&self) -> Vec<AgentOffer> {
         let now = self.now();
         let offer = |agent: &KnownAgent| {
             let installed = now.installed.get(&agent.id);
             let version = installed.map(|installed| installed.version.clone()).unwrap_or_default();
-            // With no copy of the host's, the version it would install, whether or not the
-            // person has one of their own: once installed, the copy is the one used.
             let offered = now.offered.get(&agent.id);
             let latest = offered.filter(|offered| installed.is_none() || newer(&offered.version, &version));
             AgentOffer {
@@ -163,21 +122,16 @@ impl Agents {
                 installable: agent.listed.is_some(),
                 installing: now.installing.contains(&agent.id),
                 trouble: now.trouble.get(&agent.id).cloned().unwrap_or_default(),
-                // What it offers is kept by the host, which adds it.
                 ..AgentOffer::default()
             }
         };
         self.known.iter().map(offer).collect()
     }
 
-    /// Whether it is finding out now which copies have newer versions, and updating those.
     pub(crate) fn updating(&self) -> bool {
         self.now().updating
     }
 
-    /// Finds out what there is to install, where the host has not heard for a while: in the
-    /// background, and `news` is called if the settings say anything new for it. Not hearing
-    /// is no trouble: pressing Install says why.
     pub(crate) fn look(self: &Arc<Self>, news: impl FnOnce() + Send + 'static) {
         {
             let mut now = self.now();
@@ -196,9 +150,6 @@ impl Agents {
         });
     }
 
-    /// Installs the host's copy of the agent known as `id`, or brings it up to the newest
-    /// version, in the background: `done` is called when it has ended, well or not. Refused
-    /// only for an agent the host cannot install.
     pub(crate) fn install(self: &Arc<Self>, id: &str, done: impl FnOnce() + Send + 'static) -> Result<()> {
         let Some(agent) = self.known.iter().find(|agent| agent.id == id) else {
             bail!("This host does not know an agent called {id}.")
@@ -221,9 +172,6 @@ impl Agents {
         Ok(())
     }
 
-    /// Finds out now which of the host's copies have newer versions, and updates those, in
-    /// the background: `done` is called once it has ended. An agent the host has no copy of
-    /// is left for its owner to install, and the person's own is theirs to keep.
     pub(crate) fn update(self: &Arc<Self>, done: impl FnOnce() + Send + 'static) {
         if std::mem::replace(&mut self.now().updating, true) {
             return;
@@ -249,8 +197,6 @@ impl Agents {
         });
     }
 
-    /// Updates the host's copies by itself, as `update` does: a while after it starts, and
-    /// again every few hours. `news` is called each time it has looked.
     pub(crate) fn keep_up_to_date(self: &Arc<Self>, news: impl Fn() + Clone + Send + 'static) {
         if self.known.iter().all(|agent| agent.listed.is_none()) {
             return;
@@ -267,8 +213,6 @@ impl Agents {
         });
     }
 
-    /// Reads what the registries offer now of each agent the host can install, and keeps it.
-    /// A registry that cannot be read leaves what was heard before.
     async fn read_offers(&self) {
         let mut read: HashMap<&str, Option<Registry>> = HashMap::new();
         for agent in &self.known {
@@ -284,15 +228,12 @@ impl Agents {
         self.now().looked = Some(Instant::now());
     }
 
-    /// Marks the agent `id` as installing, its last trouble forgotten. False if it already is.
     fn begin(&self, id: &str) -> bool {
         let mut now = self.now();
         now.trouble.remove(id);
         now.installing.insert(id.to_owned())
     }
 
-    /// Installs what is `offered` of the agent `id`, called `name`, unless the host's copy is
-    /// that version or newer, and notes how it went.
     async fn put_in(&self, id: &str, name: &str, offered: Offered) {
         let had = {
             let mut now = self.now();
@@ -306,7 +247,6 @@ impl Agents {
         self.end(id, installed);
     }
 
-    /// The install of the agent `id` has ended: with its copy, or with why not.
     fn end(&self, id: &str, installed: Result<Installed>) {
         let mut now = self.now();
         now.installing.remove(id);

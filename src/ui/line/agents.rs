@@ -1,7 +1,3 @@
-//! Which agent takes the next session: the agents installed on the computer the Line speaks to,
-//! as one list opened from the Line's agent chip (DESIGN.md, "AgentPicker"). A session keeps the
-//! agent it began with, so with one open there is nothing to choose.
-
 use nsh_base::{ButtonElement, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
@@ -12,23 +8,16 @@ use crate::ui::{
     tokens::{self, Corner, Ink},
 };
 
-/// One agent in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taker {
-    /// What its computer knows it by.
     pub key: SharedString,
     pub name: SharedString,
-    /// A few words under its name: that it is the one Settings has, its version.
     pub under: SharedString,
-    /// Whether the next session goes to it.
     pub chosen: bool,
 }
 
-/// What the picker needs from its screen.
 pub struct AgentPicker<Takers, Choose> {
-    /// The computer's installed agents, in the order it prefers them.
     pub takers: Takers,
-    /// The person chose one, by its key.
     pub on_choose: Choose,
 }
 
@@ -37,7 +26,6 @@ where
     Takers: Fn() -> Vec<Taker> + Copy + 'static,
     Choose: Fn(&SharedString) + Copy + 'static,
 {
-    /// The picker, opening from `button` (the agent chip) and closing once one is chosen.
     pub fn build(self, button: ButtonElement) -> impl IntoElement {
         let Self { takers, on_choose } = self;
         let listed = signal(false);

@@ -1,29 +1,18 @@
-//! Projects: folders that already exist on the host (`docs/projects.md`). Adding one remembers
-//! where it is and nothing more. A device that is not the host's own screen picks one from the
-//! host's folders as the host lists them (`folders.list`), since its own picker shows its own.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use tern_proto::{FolderEntry, FolderListing};
 
-/// The most folders listed in one.
 const MOST_LISTED: usize = 500;
-/// Folders a person does not keep things in, by name: the system's own, in a home.
 const NOT_KEPT: [&str; 2] = ["Library", "AppData"];
-/// Folders of a home that are often where code is kept, offered among the places to begin.
 const KEPT_IN: [&str; 11] =
     ["Code", "Projects", "Developer", "dev", "src", "repos", "git", "workspace", "work", "Sites", "source"];
 
-/// The person's home folder on this host: `HOME`, or on Windows `USERPROFILE`.
 pub(crate) fn home_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
     home.or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty())).map(PathBuf::from)
 }
 
-/// A path as a person writes it. On Windows, where a folder really is comes back with `\\?\` in
-/// front (`\\?\C:\src`, `\\?\UNC\server\share`), which no one types and other programs read
-/// badly: it is left off. No other system writes it.
 fn plain(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
@@ -35,15 +24,12 @@ fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
-/// A folder a person asked to add, checked.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
-    /// Where it really is, with links followed: one folder is one project however it is reached.
     pub path: PathBuf,
     pub repository: bool,
 }
 
-/// Looks at `path` on this host. It must be a folder that is there.
 pub(crate) fn look(path: &str) -> Result<Folder> {
     let asked = path.trim();
     let rest = asked.strip_prefix("~/").or_else(|| asked.strip_prefix("~\\"));
@@ -59,13 +45,10 @@ pub(crate) fn look(path: &str) -> Result<Folder> {
     if !path.is_dir() {
         bail!("{} is a file. A project is a folder.", path.display())
     }
-    // A checkout's `.git` is a folder; a worktree's or a submodule's is a file.
     let repository = path.join(".git").exists();
     Ok(Folder { path, repository })
 }
 
-/// A name for the project at `path` that no other project on the host has: the folder's name,
-/// then with its parent's, then with a number.
 pub(crate) fn name(path: &Path, taken: &[String]) -> String {
     let own = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     let free = |name: &String| !taken.contains(name);
@@ -80,22 +63,15 @@ pub(crate) fn name(path: &Path, taken: &[String]) -> String {
     (2..).map(|n| format!("{with_parent} {n}")).find(free).unwrap_or(with_parent)
 }
 
-/// One folder as a device lists it, called `name`. `projects` are the paths of the host's.
 fn entry(name: String, path: &Path, projects: &[String]) -> FolderEntry {
     let at = path.to_string_lossy().into_owned();
     FolderEntry { name, repository: path.join(".git").exists(), project: projects.contains(&at), path: at }
 }
 
-/// Whether a folder called `name` is one a person keeps things in: not hidden, not the system's.
 fn kept(name: &str) -> bool {
     !(name.starts_with('.') || name.starts_with('$') || NOT_KEPT.contains(&name) || name == "System Volume Information")
 }
 
-/// The folders in the folder at `path`, by name, each with whether it is a repository and
-/// whether it is a project already (`projects`, the paths of the host's). It waits on the disk,
-/// and on a Mac on its owner, who may be asked on its own screen whether Tern may look in a
-/// folder of theirs (Documents, Desktop, Downloads, a disk plugged in): it is called off the
-/// threads that answer, and given up on after a while.
 pub(crate) fn listed(path: &str, projects: &[String]) -> Result<FolderListing> {
     let folder = look(path)?;
     let at = Some(folder.path.to_string_lossy().into_owned());
@@ -118,7 +94,6 @@ pub(crate) fn listed(path: &str, projects: &[String]) -> Result<FolderListing> {
             let found = found.ok()?;
             let name = found.file_name().to_string_lossy().into_owned();
             let path = found.path();
-            // A link to a folder is a folder to the person too.
             (kept(&name) && path.is_dir()).then(|| entry(name, &path, projects))
         })
         .collect();
@@ -127,9 +102,6 @@ pub(crate) fn listed(path: &str, projects: &[String]) -> Result<FolderListing> {
     Ok(FolderListing { at, up, folders, unreadable: None })
 }
 
-/// The places to begin looking for a folder: home, the folders in it where code is often kept,
-/// the folders the host's projects are in (a new one is often beside them), and on Windows
-/// each disk.
 pub(crate) fn places(projects: &[String]) -> FolderListing {
     let mut places: Vec<FolderEntry> = Vec::new();
     let mut add = |name: String, path: &Path| {
@@ -140,7 +112,6 @@ pub(crate) fn places(projects: &[String]) -> FolderListing {
     };
     if let Some(home) = home_dir().and_then(|home| home.canonicalize().ok()).map(plain) {
         add("Home".to_owned(), &home);
-        // By their names on the disk, however they are capitalised there.
         let mut in_home: Vec<String> = std::fs::read_dir(&home)
             .into_iter()
             .flatten()
@@ -187,7 +158,6 @@ mod tests {
             std::fs::create_dir_all(here.join(folder)).unwrap();
         }
         std::fs::write(here.join("readme.txt"), "a file is no folder").unwrap();
-        // Where it really is, as a person writes it: on Windows without `\\?\` in front.
         let root = plain(here.canonicalize().unwrap());
         let api = root.join("api").to_string_lossy().into_owned();
         let listing = listed(here.to_str().unwrap(), std::slice::from_ref(&api)).unwrap();
@@ -197,7 +167,6 @@ mod tests {
             listing.folders.iter().map(|folder| (folder.name.as_str(), folder.repository, folder.project)).collect();
         assert_eq!(seen, [("api", false, true), ("notes", false, false), ("web", true, false)]);
         assert!(listed(here.join("readme.txt").to_str().unwrap(), &[]).is_err());
-        // The places to begin from include where the projects are.
         let places = places(&[api]);
         assert!(places.folders.iter().any(|place| place.path == root.to_string_lossy()), "{places:?}");
         assert!(places.at.is_none() && places.up.is_none());

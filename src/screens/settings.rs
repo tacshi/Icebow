@@ -1,8 +1,3 @@
-//! Settings: what a person chose for this device (how it looks), for the host on this computer
-//! (its name, its agent, who may see it and how), what that computer's system allows its agents,
-//! and which other computers this device sees. A host's settings are the host's: its own screen
-//! changes them, and any device reads them.
-
 use std::time::Duration;
 
 use nsh_core::prelude::*;
@@ -22,25 +17,19 @@ use crate::{
     },
 };
 
-/// Which section of Settings is open, if Settings is: its screen keeps this across the window
-/// changing form, and whoever opens Settings says which section.
 pub(crate) type Open = Signal<Option<&'static str>>;
 
 const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 const AGENT: &str = "agent";
 const PERMISSIONS: &str = "permissions";
-/// The section for what is paired: a host's devices and its other computers, or a phone's hosts.
 pub(crate) const PAIRED: &str = "paired";
 const ABOUT: &str = "about";
 
-/// The section Settings opens at when nobody says which.
 pub(crate) fn first(desk: Desk) -> &'static str {
     if desk.own().is_some() { GENERAL } else { APPEARANCE }
 }
 
-/// The sections there are on this device. One whose host is on this machine has that host's
-/// settings to change; one whose hosts are all elsewhere has its own, and reads theirs.
 fn parts(desk: Desk) -> Vec<Part> {
     let own = desk.own().is_some();
     let part = |key, name, glyph| Part { key, name, glyph };
@@ -56,7 +45,6 @@ fn parts(desk: Desk) -> Vec<Part> {
     parts
 }
 
-/// What a host is called in a sentence: "this computer" on its own screen, or its name.
 fn called(host: Host) -> SharedString {
     if host.elsewhere() { host.host_name().unwrap_or_else(|| "your host".into()) } else { "this computer".into() }
 }
@@ -116,7 +104,6 @@ fn appearance(desk: Desk) -> impl IntoElement {
         .child(app_icon::shown_on().map(|shown| app_icons(desk, shown)))
 }
 
-/// Which icon the system shows for Tern on this device, and a sentence on where it does.
 fn app_icons(desk: Desk, shown: &'static str) -> impl IntoElement {
     let prefs = desk.prefs();
     let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), icon.colours())).to_vec();
@@ -127,7 +114,6 @@ fn app_icons(desk: Desk, shown: &'static str) -> impl IntoElement {
     )
 }
 
-/// The ways an agent is chosen, from what a host says of its agents.
 fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
     let found = settings.agents.iter().find(|agent| agent.found).map(|agent| agent.name.clone());
     let auto = Way {
@@ -157,8 +143,6 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
         open: changes && agent.found,
         act: match () {
             _ if !changes || agent.installing || !agent.installable => SharedString::default(),
-            // Tern's own copy is used before the person's, and kept up to date: it is offered
-            // even beside one of theirs.
             _ if agent.version.is_empty() => "Install".into(),
             _ if !agent.latest.is_empty() => "Update".into(),
             _ => SharedString::default(),
@@ -176,8 +160,6 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
     std::iter::once(auto).chain(known).chain(std::iter::once(custom)).collect()
 }
 
-/// The sentence under an agent the host knows: why its install failed, or which install is
-/// used: the host's own copy, with its version and which is newer, else the person's own.
 fn agent_about(agent: &AgentOffer) -> String {
     match (agent.trouble.is_empty(), agent.version.is_empty(), agent.latest.is_empty()) {
         (false, ..) => agent.trouble.clone(),
@@ -188,8 +170,6 @@ fn agent_about(agent: &AgentOffer) -> String {
     }
 }
 
-/// Which agent takes a host's turns. `host` is the host on this machine where there is
-/// one, which this screen may change; elsewhere it is the host on screen, read and not changed.
 fn agent(host: Host) -> impl IntoElement {
     let changes = !host.elsewhere();
     let settings = move || host.settings().unwrap_or_default();
@@ -245,8 +225,6 @@ fn agent(host: Host) -> impl IntoElement {
         .child(group_of("The agent\u{2019}s own settings", agent_options(host, changes)))
 }
 
-/// What the page says while it has none of an agent's own settings to show: that Tern is
-/// asking the agent, why the agent did not say, or when they will show.
 fn unheard(agent: &str, asking: bool, why: &str) -> String {
     if asking {
         return format!("Asking {agent} what it lets you choose\u{2026}");
@@ -261,9 +239,6 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     )
 }
 
-/// What the agent that takes the turns lets its owner choose, in the agent's own words: its
-/// model, how much it asks, how hard it thinks. The host hears of them when a session of the
-/// agent's starts, so the screen asks again as it opens.
 fn agent_options(host: Host, changes: bool) -> impl IntoElement {
     host.look_settings();
     let options = move || host.settings().map(|settings| settings.options).unwrap_or_default();
@@ -272,7 +247,6 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
         let id = stored(option.with_untracked(|option| option.id.clone()));
         let name = move || SharedString::from(option.with(|option| option.name.clone()));
         let about = move || SharedString::from(option.with(|option| option.about.clone()));
-        // What it is at now, by the name the agent gives that.
         let now = move || {
             option.with(|option| {
                 let at = option.choices.iter().find(|choice| choice.value == option.current);
@@ -288,7 +262,6 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
                 .map(|choice| Pick { key: choice.value.into(), name: choice.name.into(), about: choice.about.into() })
                 .collect()
         };
-        // What Tern sets it to, or with nothing chosen here, what the agent has.
         let chosen = move || {
             let at = option
                 .with(|option| if option.chosen.is_empty() { option.current.clone() } else { option.chosen.clone() });
@@ -321,12 +294,8 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
         .child(says)
 }
 
-/// How often what a host's system allows is asked again while it is shown: it changes in the
-/// system's own settings, which tell the host nothing.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
-/// What a host says its system allows its agents, as rows: each one not yet allowed with a
-/// button that asks for it, where this screen may ask (`changes`) and the host can.
 fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
     let row = |permission: &tern_proto::Permission| Allowance {
         key: permission.id.clone().into(),
@@ -343,8 +312,6 @@ fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
     stand.needed.iter().map(row).collect()
 }
 
-/// What the page says over those rows: that it is asking, that there is nothing to allow, or
-/// whom the system asks about for every agent.
 fn standing(stand: Option<&Permissions>, called: &str) -> String {
     match stand {
         None => format!("Asking {called} what its system allows\u{2026}"),
@@ -358,16 +325,12 @@ fn standing(stand: Option<&Permissions>, called: &str) -> String {
     }
 }
 
-/// What a host's system allows the agents on it: see the screen, use the mouse and keyboard,
-/// open every folder. Each is allowed in the system's own settings, which the host's own screen
-/// opens; any other device reads how they stand.
 fn permissions(host: Host) -> impl IntoElement {
     let changes = !host.elsewhere();
     host.look_permissions();
     set_interval(LOOK_AGAIN, move || host.look_permissions());
     let says = move || SharedString::from(standing(host.permissions().as_ref(), &called(host)));
     let all = move || host.permissions().map(|stand| allowances_of(&stand, changes)).unwrap_or_default();
-    // Where something there is allowed in the system's settings, where that is done.
     let asks = move || host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
     let whose = SharedString::from(if changes {
         "What you change in the system\u{2019}s settings shows here as you change it.".to_owned()
@@ -389,8 +352,6 @@ fn permissions(host: Host) -> impl IntoElement {
     ))
 }
 
-/// How a host is reached from other networks, as ways to choose among. A host on a tailnet is
-/// reached there too, whichever is chosen.
 fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
     let way = |key: &str, name: &str, about: &str| Way {
         key: key.to_owned().into(),
@@ -421,7 +382,6 @@ fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
     ]
 }
 
-/// What it comes to that this computer is on a tailnet, at `tailnet`: nothing if it is on none.
 fn tailnet_says(tailnet: &[String]) -> Option<String> {
     let at = tailnet.first()?;
     Some(format!(
@@ -430,11 +390,7 @@ fn tailnet_says(tailnet: &[String]) -> Option<String> {
     ))
 }
 
-/// The other computers this device sees, each with a way to stop seeing it, and a way to add
-/// one by the code its own screen shows.
 fn computers(desk: Desk, open: Open) -> impl IntoElement {
-    // Which of them this computer's agents may ask unasked is the host's to say, and may have
-    // changed since: the person says so in answer to an agent's asking.
     if let Some(host) = desk.own() {
         host.look_computers();
     }
@@ -448,7 +404,6 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 "This computer".into()
             }
         };
-        // Two computers that paired see each other: that is said once, on the one row.
         let both = host.screen().is_some();
         let state = move || {
             SharedString::from(match (host.connected(), host.elsewhere()) {
@@ -459,15 +414,11 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 (false, _) => "Away",
             })
         };
-        // A computer's own host is not something it can stop seeing.
         let end = host.elsewhere().then(|| {
             row_button("Remove")
                 .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
                 .on_press(move || desk.forget(&host))
         });
-        // Once the person has said this computer's agents may ask that one without a word
-        // to them first, here is where it is said, and taken back. Of this computer, it is
-        // whether they start and message sessions here unasked.
         let own = desk.own().is_some_and(|own| own == host);
         let id = stored(if own { Some(HostId(THIS_COMPUTER.to_owned())) } else { host.host_id() });
         let unasked = move || match own {
@@ -503,28 +454,19 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
     view().gap_2().child(view().child(each(seen, |host: &Host| host.place().home().clone(), row))).child(add)
 }
 
-/// The way to add another computer by the code its own screen shows: a row to press, then the
-/// code's field and what to do on the other computer, which stays, saying it is pairing, until
-/// the code has paired the two or why it did not. `then` is told once they are paired: what
-/// holds this steps aside, for the other computer's sessions to come on screen. Settings has it
-/// under the computers this device sees, and the bar's Devices under its own devices.
 pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElement {
     let own = desk.own().is_some();
     let adding = signal(false);
     let code = signal(String::new());
     dynamic(move || {
         if !adding.get() {
-            // The same row as "Add a device": a plus on a tile, and what it adds.
             let add = tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view());
-            // Where the system asks the person whether Tern may look on the network, it asks
-            // as the code is about to be typed, not after.
             let start = move || {
                 tern_link::ask_leave_to_look();
                 adding.set(true);
             };
             return view().mx(px(-6.0)).child(add.on_press(start)).into_element();
         }
-        // Paired, the field is done with: what holds it may already be gone.
         let add = move |given: &str| {
             desk.add(given, move || {
                 code.try_set(String::new());
@@ -565,8 +507,6 @@ pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl
     })
 }
 
-/// What is paired with the host on this machine: the devices that see it, the other computers
-/// this one sees, and how it is reached away from home.
 fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
     let devices = Devices {
         devices: move || {
@@ -582,7 +522,6 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
     };
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
     let tailnet = move || own.settings().map(|settings| settings.tailnet).unwrap_or_default();
-    // A relay of one's own is chosen by giving its address: until then the choice only shows.
     let owning = signal(false);
     let chosen = move || {
         SharedString::from(match relays().as_str() {
@@ -679,7 +618,6 @@ fn about(desk: Desk) -> impl IntoElement {
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
 }
 
-/// Settings, over the sessions, while it is open.
 pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
     when(
         move || open.with(Option::is_some),
@@ -731,9 +669,7 @@ mod tests {
                 ("Another agent".to_owned(), String::new(), true),
             ]
         );
-        // On a device elsewhere they are read and not chosen.
         assert!(agent_ways(&settings, false).iter().all(|way| !way.open));
-        // With none installed, leaving it to the host finds none.
         let none = HostSettings {
             agents: vec![offered("Claude", false)],
             agent: AGENT_AUTO.to_owned(),
@@ -809,7 +745,6 @@ mod tests {
         };
         let claude = AgentOffer { installable: true, latest: "0.113.0".into(), ..offered("Claude", false) };
         assert_eq!(ways(claude.clone(), true), ("Not installed".into(), "Install".into(), String::new()));
-        // Only its own screen installs it.
         assert_eq!(ways(claude.clone(), false).1, "");
         let installing = AgentOffer { installing: true, ..claude.clone() };
         assert_eq!(ways(installing, true), ("Installing\u{2026}".into(), String::new(), String::new()));
@@ -823,19 +758,15 @@ mod tests {
             ways(behind, true),
             ("Installed".into(), "Update".into(), "Tern\u{2019}s own copy, 0.113.0. 0.114.0 is out.".into())
         );
-        // What went wrong is said where it went wrong, and it can be tried again.
         let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
         assert_eq!(
             ways(failed, true),
             ("Not installed".into(), "Install".into(), "npm could not install Claude: offline.".into())
         );
-        // The person's own is used until the host has a copy of its own, which it then uses
-        // first and keeps up to date: it is offered beside theirs.
         let own = AgentOffer { installable: true, latest: "2.12.1".into(), ..offered("Codex", true) };
         assert_eq!(ways(own.clone(), true), ("Installed".into(), "Install".into(), "Your own install.".into()));
         let copying = AgentOffer { installing: true, ..own };
         assert_eq!(ways(copying, true).0, "Installing\u{2026}");
-        // One the host does not install is the person's alone.
         let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
         assert_eq!(ways(theirs, true), ("Installed".into(), String::new(), "Your own install.".into()));
     }

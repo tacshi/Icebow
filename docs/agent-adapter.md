@@ -120,10 +120,10 @@ with `TERN_WIRE_LOG=<file>`; what it shows is pinned in the tests of
   request on the session, with the agent's own choices unchanged, and the turn
   waits for the answer. One at a time: a second request while one waits is
   told no. A stop calls the request off with the turn. How much an agent
-  asks is its own mode: `TERN_MODE` names one for the host
-  (`session/set_mode`) until a project has that setting; without it an
-  agent keeps the mode it is set to, and one set to ask about nothing acts
-  as it would in a terminal.
+  asks is one of the agent's own options, chosen by its owner in Settings
+  or for one session ("The agent's own options"). Where nothing is chosen,
+  an agent keeps the mode it is set to, and one set to ask about nothing
+  acts as it would in a terminal.
 - **Summing up a long agent session.** An agent makes a long agent session shorter by
   itself to go on (compaction), and goes quiet for a minute or two while it
   does. Tern tells the agent it takes word of that

@@ -1,5 +1,3 @@
-//! `tern-relay`: a relay of one's own for Tern's link, for a server one runs.
-
 use tern_relay::{Listens, Relay};
 
 const USAGE: &str = "usage: tern-relay <name> [<email>] | --plain <address> | --version
@@ -16,7 +14,6 @@ It serves only who brings its token, which it makes the first time it starts and
 its certificates, in ~/.tern-relay (TERN_RELAY_HOME names another folder). When it starts
 it prints the one line each host is to be told.";
 
-/// How the relay is to listen, as its arguments say.
 fn asked(arguments: &[String]) -> Result<Listens, String> {
     match arguments {
         [flag, address] if flag == "--plain" => {
@@ -31,8 +28,6 @@ fn asked(arguments: &[String]) -> Result<Listens, String> {
     }
 }
 
-/// Whether `text` could be a machine's name on the internet: labels of letters, digits and
-/// hyphens, at least two of them.
 fn named(text: &str) -> bool {
     let label = |label: &str| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     text.contains('.') && text.split('.').all(label)
@@ -98,7 +93,6 @@ mod tests {
     #[test]
     fn anything_else_explains_itself() {
         assert!(run(&[]).unwrap_err().starts_with("usage"));
-        // A name needs a dot, an address a port, and an email an @.
         assert!(run(&["relay"]).unwrap_err().starts_with("usage"));
         assert!(run(&["relay.example.com", "ada"]).unwrap_err().starts_with("usage"));
         assert_eq!(run(&["--plain", "localhost"]).unwrap_err(), "`localhost` is not an address to listen on");

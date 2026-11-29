@@ -1,15 +1,10 @@
-//! Frames on the control stream: a 4-byte length, big-endian, then one JSON object.
-
 use serde_json::Value;
 
-/// The largest frame a peer accepts. A longer one ends the connection.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FrameError {
-    /// The peer announced a frame longer than [`MAX_FRAME`].
     TooLong(usize),
-    /// The frame was not JSON.
     NotJson,
 }
 
@@ -24,7 +19,6 @@ impl std::fmt::Display for FrameError {
 
 impl std::error::Error for FrameError {}
 
-/// One frame, ready to write.
 pub fn encode(message: &Value) -> Vec<u8> {
     let body = message.to_string().into_bytes();
     let mut frame = Vec::with_capacity(4 + body.len());
@@ -33,19 +27,16 @@ pub fn encode(message: &Value) -> Vec<u8> {
     frame
 }
 
-/// Turns bytes, as they arrive in pieces of any size, back into frames.
 #[derive(Default)]
 pub struct Reader {
     pending: Vec<u8>,
 }
 
 impl Reader {
-    /// Takes the bytes that just arrived.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
     }
 
-    /// The next whole frame, if one has arrived.
     pub fn next_frame(&mut self) -> Result<Option<Value>, FrameError> {
         let Some(head) = self.pending.first_chunk::<4>() else {
             return Ok(None);

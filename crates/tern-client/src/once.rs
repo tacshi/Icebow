@@ -1,7 +1,3 @@
-//! Things asked of a host and answered, one after another, on a connection of its own that is
-//! kept no longer: what a tool does that shows nothing and follows nothing, and how a device
-//! sends a file ahead of what it says.
-
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -13,10 +9,8 @@ use tern_proto::{Answer, Bytes, Call, Frame, Hello, Reader, SessionId, agree, en
 
 use crate::client::{Host, VERSIONS, next};
 
-/// How much of a file crosses in one part: well inside the largest frame, once it is text.
 const PART: usize = 256 * 1024;
 
-/// A connection on which each thing asked is answered before the next is asked.
 struct Asking {
     line: tern_link::Line,
     reader: Reader,
@@ -24,7 +18,6 @@ struct Asking {
 }
 
 impl Asking {
-    /// Reaches `host` and greets it. `Err` is why not, in words a person can read.
     fn open(host: &Host) -> Result<Self, String> {
         let gone = |_| "The connection to the host was lost.".to_owned();
         let mut line = match host {
@@ -47,7 +40,6 @@ impl Asking {
         }
     }
 
-    /// Asks for one thing and waits for its answer, for as long as the host takes over it.
     fn ask(&mut self, call: Call) -> Result<Value, String> {
         self.asked += 1;
         let asked = serde_json::to_value(Frame::Req { id: self.asked, call }).map_err(|why| why.to_string())?;
@@ -68,23 +60,14 @@ impl Asking {
     }
 }
 
-/// Asks the host on this machine whose folder is `home` for one thing, as its own screen
-/// would, and waits for the answer for as long as the host takes over it. `Err` is why not,
-/// in words a person can read.
 pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
     ask(&Host::Here(home.to_path_buf()), call)
 }
 
-/// Asks `host` for one thing, on a connection of its own that is kept no longer, and waits for
-/// the answer for as long as the host takes over it. It waits on the host, so it is called off
-/// the thread that draws. `Err` is why not, in words a person can read.
 pub fn ask(host: &Host, call: Call) -> Result<Value, String> {
     Asking::open(host)?.ask(call)
 }
 
-/// What `host` would tell an agent of one of its sessions that a person points at
-/// (`sessions.describe`): the request it began with, and a few lines about it, for the device to
-/// carry to another host. It waits on the host, so it is called off the thread that draws.
 pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), String> {
     let said = Asking::open(host)?.ask(Call::Describe { session: session.clone() })?;
     match (said["title"].as_str(), said["told"].as_str()) {
@@ -93,9 +76,6 @@ pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), St
     }
 }
 
-/// Sends `files` of this device to `host`, ahead of what the device says next, a part at a
-/// time (`files.put`): where each now is on the host, for `sessions.send` to name. It waits on
-/// the host, so it is called off the thread that draws. `Err` is why a file did not arrive.
 pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut asking = Asking::open(host)?;
     let mut sent = Vec::new();
@@ -110,7 +90,6 @@ pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
         let mut put = None::<String>;
         loop {
             let read = from.read(&mut part).map_err(unread)?;
-            // A file with nothing in it is still sent: one part, empty.
             if read == 0 && id.is_some() {
                 break;
             }

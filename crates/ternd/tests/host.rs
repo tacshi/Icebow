@@ -1,6 +1,3 @@
-//! A daemon and a device together, over the real way in (a socket, or loopback on Windows):
-//! what M1's first slice promises.
-
 mod common;
 
 use std::time::Duration;
@@ -17,7 +14,6 @@ fn a_session_runs_from_what_was_said_to_its_last_sentence() {
     let (device, updates) = device(&home);
     connected(&updates);
     assert!(device.send("Tidy the changelog", &[], None, None));
-    // The device is told which session its words became, and follows it without asking.
     let mine = until(&updates, |update| match update {
         Update::Started(session) => Some(session.clone()),
         _ => None,
@@ -47,7 +43,6 @@ fn a_person_can_stop_a_session_and_a_stopped_session_stays_stopped() {
     assert!(device.stop(&started[0].id));
     let stopped = sessions_when(&updates, |sessions| sessions[0].state == SessionState::Stopped);
     assert_eq!(stopped[0].says, "Stopped by you.");
-    // The agent's later steps must not bring it back.
     std::thread::sleep(Duration::from_millis(900));
     while let Ok(update) = updates.try_recv() {
         if let Update::Sessions(sessions) = update {
@@ -64,7 +59,6 @@ fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
     connected(&updates);
     device.send("Look around", &[], None, None);
     let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
-    // Said while it runs, it waits on the session, and every device sees it there.
     assert!(device.send("Then tidy up", &[], Some(&session), None));
     assert!(device.send("And sweep", &[], Some(&session), None));
     let held = sessions_when(&updates, |sessions| sessions[0].held.len() == 2)[0].held.clone();
@@ -73,10 +67,8 @@ fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
         sessions_when(&updates, |sessions| sessions[0].state == SessionState::Running)[0].state,
         SessionState::Running
     );
-    // What is taken back is not sent.
     assert!(device.does(Call::Withdraw { session: session.clone(), held: held[1].id.clone() }));
     sessions_when(&updates, |sessions| sessions[0].held.len() == 1);
-    // The turn ends, and what waited starts the next, said in the session as the person's own.
     let said = until(&updates, |update| match update {
         Update::Steps { session: of, steps } if *of == session => {
             steps.iter().find(|step| step.text == "Then tidy up").map(|step| step.by)
@@ -87,7 +79,6 @@ fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
     let done =
         sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done && sessions[0].held.is_empty());
     assert!(done[0].says.contains("Then tidy up"), "{}", done[0].says);
-    // Stopped, a session keeps what waits until it is sent.
     device.send("Something long", &[], Some(&session), None);
     sessions_when(&updates, |sessions| sessions[0].state == SessionState::Running);
     assert!(device.send("Afterwards", &[], Some(&session), None));
@@ -100,7 +91,6 @@ fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
     let done =
         sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done && sessions[0].held.is_empty());
     assert!(done[0].says.contains("Afterwards"), "{}", done[0].says);
-    // With nothing waiting, there is nothing to send.
     assert!(device.does(Call::Release { session }));
     let why = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
@@ -117,20 +107,17 @@ fn an_ended_session_is_put_away_brought_back_and_is_back_when_it_goes_on() {
     connected(&updates);
     device.send("Look around", &[], None, None);
     let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
-    // A session that is going is not put away.
     assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
     let why = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
         _ => None,
     });
     assert!(why.starts_with("A session that is going cannot be archived"), "{why}");
-    // Once it has ended it is, on every device, and it is brought back the same way.
     sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done);
     assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
     sessions_when(&updates, |sessions| sessions[0].archived);
     assert!(device.does(Call::Archive { session: session.clone(), archived: false }));
     sessions_when(&updates, |sessions| !sessions[0].archived);
-    // Put away again, a session that goes on is back in the list.
     assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
     sessions_when(&updates, |sessions| sessions[0].archived);
     assert!(device.send("And again", &[], Some(&session), None));
@@ -168,7 +155,6 @@ fn a_second_device_sees_what_happened_before_it_connected() {
     let (second, second_updates) = device(&home);
     let seen = sessions_when(&second_updates, |sessions| !sessions.is_empty());
     assert_eq!(seen, done);
-    // And its timeline, from the start.
     second.watch(&seen[0].id);
     let steps = until(&second_updates, |update| match update {
         Update::Steps { steps, .. } if steps.len() == 3 => Some(steps.clone()),
@@ -188,7 +174,6 @@ fn a_host_that_restarts_keeps_its_sessions_and_marks_the_running_one_interrupted
     drop(first);
     until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
     let _second = host(&home, 5);
-    // The same device reconnects by itself and hears where the session now stands.
     connected(&updates);
     let after = sessions_when(&updates, |sessions| {
         sessions.first().is_some_and(|session| session.state == SessionState::Stopped)

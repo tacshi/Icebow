@@ -1,6 +1,3 @@
-//! A host with an agent and projects, over the real way in (a socket, or loopback on Windows). The agent is a scripted one that
-//! speaks ACP as Claude Code's adapter does: what M1's second slice promises, without a model.
-
 mod common;
 
 use std::{path::PathBuf, sync::mpsc::Receiver};
@@ -9,7 +6,6 @@ use common::{Person, connected, device, home, host, host_with_agent, json, send,
 use tern_client::{By, Client, Step, Update};
 use tern_proto::{ChoiceKind, Project, Request, SessionId, SessionState, SessionSummary};
 
-/// A folder for a project, inside the test's host folder. With `repository`, it looks like one.
 fn folder(home: &std::path::Path, name: &str, repository: bool) -> PathBuf {
     let folder = home.join("code").join(name);
     std::fs::create_dir_all(if repository { folder.join(".git") } else { folder.clone() }).unwrap();
@@ -37,7 +33,6 @@ fn ended(updates: &Receiver<Update>, session: &SessionId, state: SessionState) -
         .unwrap()
 }
 
-/// What `session`'s agent predicts the person will say next, once it has said.
 fn offered(updates: &Receiver<Update>, session: &SessionId) -> String {
     until(updates, |update| match update {
         Update::Sessions(sessions) => {
@@ -68,7 +63,6 @@ fn steps_when(updates: &Receiver<Update>, done: impl Fn(&[Step]) -> bool) -> Vec
     })
 }
 
-/// A device on a host with the scripted agent and one project, `storefront`.
 fn bench(name: &str) -> (PathBuf, ternd::Running, Client, Receiver<Update>, Project) {
     let home = home(name);
     let host = host_with_agent(&home);
@@ -89,7 +83,6 @@ fn a_folder_becomes_a_project_and_can_be_forgotten() {
     device.add_project(web.to_str().unwrap());
     let one = projects_when(&updates, |projects| projects.len() == 1);
     assert_eq!((one[0].name.as_str(), one[0].path.as_str(), one[0].repository), ("web", web.to_str().unwrap(), true));
-    // The same folder twice, a file, and a folder that is not there are each said in words.
     device.add_project(web.to_str().unwrap());
     assert_eq!(refused(&updates), "That folder is already a project.");
     std::fs::write(home.join("note.txt"), "x").unwrap();
@@ -97,15 +90,12 @@ fn a_folder_becomes_a_project_and_can_be_forgotten() {
     assert!(refused(&updates).ends_with("is a file. A project is a folder."));
     device.add_project(home.join("gone").to_str().unwrap());
     assert!(refused(&updates).starts_with("There is no folder at"));
-    // A second folder of the same name is told apart, and is not a repository.
     std::fs::create_dir_all(home.join("clients/web")).unwrap();
     device.add_project(home.join("clients/web").to_str().unwrap());
     let two = projects_when(&updates, |projects| projects.len() == 2);
     assert_eq!((two[1].name.as_str(), two[1].repository), ("web (clients)", false));
-    // A device that connects later hears them with everything else.
     let (_late, late_updates) = common::device(&home);
     assert_eq!(projects_when(&late_updates, |projects| !projects.is_empty()), two);
-    // Forgetting one leaves its folder as it was.
     device.remove_project(&two[0].id);
     let left = projects_when(&updates, |projects| projects.len() == 1);
     assert_eq!(left[0].name, "web (clients)");
@@ -121,22 +111,18 @@ fn an_agent_works_in_the_sessions_project_and_its_steps_are_the_sessions() {
     let web = projects_when(&updates, |projects| projects.len() == 2).remove(1);
     device.send("What is in here?", &[storefront.id.clone(), web.id.clone()], None, None);
     let session = started(&updates);
-    // What it said on its way is kept among what it did, where it said it, as its own words.
     let steps = steps_when(&updates, |steps| steps.len() == 4);
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
     assert_eq!(said, ["I'll look around first.", "Look at the folder", "Read README.md", "Run ls"]);
     let whose: Vec<tern_client::By> = steps.iter().map(|step| step.by).collect();
     let (words, did) = (tern_client::By::AgentSaid, tern_client::By::Agent);
     assert_eq!(whose, [words, did, did, did]);
-    // What the agent said last is kept in full, and its opening is the session's sentence.
     let full = message(&updates);
     assert!(full.starts_with("**Looked.** This is turn 1 of a new session, in `storefront` with 1 more."), "{full}");
     assert!(full.ends_with("You said: What is in here?"), "{full}");
     let done = ended(&updates, &session, SessionState::Done);
     assert_eq!(done.says, "Looked. This is turn 1 of a new session, in storefront with 1 more.");
     assert_eq!(done.projects, ["storefront", "storefront-web"]);
-    // What the agent predicts comes next arrives after the turn, and is kept on the session as an
-    // offer for whichever device the person picks up.
     assert_eq!(offered(&updates, &session), "Show me the largest file");
 }
 
@@ -147,7 +133,6 @@ fn saying_more_continues_the_session_in_the_same_agent_session() {
     let session = started(&updates);
     ended(&updates, &session, SessionState::Done);
     assert!(device.send("And then?", &[], Some(&session), None));
-    // What the person said is in the timeline, and the session runs again under its first title.
     let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.by == By::Person));
     assert_eq!(steps.last().map(|step| step.text.as_str()), Some("And then?"));
     let full = until(&updates, |update| match update {
@@ -160,9 +145,7 @@ fn saying_more_continues_the_session_in_the_same_agent_session() {
     assert_eq!(done.projects, ["storefront"]);
     assert_eq!(offered(&updates, &session), "Show me the largest file");
     device.send("slow", &[], Some(&session), None);
-    // Going on, it guesses nothing: the last guess was about a turn that is over.
     assert_eq!(ended(&updates, &session, SessionState::Running).next, None);
-    // What is said to a session that is going waits for its turn to end.
     device.send("Too soon", &[], Some(&session), None);
     let waiting = until(&updates, |update| match update {
         Update::Sessions(sessions) => {
@@ -178,7 +161,6 @@ fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole()
     let (_home, _host, device, updates, storefront) = bench("saying");
     device.send("ponder this", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
-    // Its words so far, a few times a second, each time all of them: they grow.
     let mut heard: Vec<String> = Vec::new();
     let whole = until(&updates, |update| match update {
         Update::Saying { session: of, text } if *of == session => {
@@ -200,7 +182,6 @@ fn an_agent_summing_up_a_long_agent_session_says_so_in_the_session() {
     let (_home, _host, device, updates, storefront) = bench("sumup");
     device.send("A lengthy one", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
-    // One step in plain words while it does; what it keeps is not shown. Then the turn goes on.
     let steps = steps_when(&updates, |steps| steps.len() == 5);
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
     let sums_up = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
@@ -217,7 +198,6 @@ fn stopping_ends_the_turn_and_the_session_can_go_on() {
     steps_when(&updates, |steps| steps.iter().any(|step| step.text == "Run sleep 600"));
     device.stop(&session);
     assert_eq!(ended(&updates, &session, SessionState::Stopped).says, "Stopped by you.");
-    // The agent was told to stop, not thrown away: the next turn is the same session's second.
     device.send("Go on", &[], Some(&session), None);
     let full = until(&updates, |update| match update {
         Update::Message { text, .. } => Some(text.clone()),
@@ -227,7 +207,6 @@ fn stopping_ends_the_turn_and_the_session_can_go_on() {
     ended(&updates, &session, SessionState::Done);
 }
 
-/// The request `session` waits on, once a device hears that it waits.
 fn asked(updates: &Receiver<Update>, session: &SessionId) -> Request {
     ended(updates, session, SessionState::Waiting).request.expect("a waiting session says what it waits for")
 }
@@ -238,7 +217,6 @@ fn what_the_agent_asks_reaches_every_device_and_the_first_answer_is_the_answer()
     let (other, other_updates) = common::device(&home);
     device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
-    // The session waits, and says what for, with the agent's own choices.
     let request = asked(&updates, &session);
     assert_eq!(request.what.as_deref(), Some("npm install lru-cache"));
     let offered: Vec<_> = request.choices.iter().map(|choice| (choice.name.as_str(), choice.kind)).collect();
@@ -248,13 +226,11 @@ fn what_the_agent_asks_reaches_every_device_and_the_first_answer_is_the_answer()
         [("Yes", ChoiceKind::AllowOnce), (always, ChoiceKind::AllowAlways), ("No", ChoiceKind::RejectOnce)]
     );
     assert_eq!(asked(&other_updates, &session), request);
-    // The other device answers first: the agent goes on with that, and the session says so.
     assert!(other.choose(&session, &request.id, "yes"));
     let steps = steps_when(&updates, |steps| !steps.is_empty());
     assert_eq!(steps[0].text, "You chose \u{201c}Yes\u{201d}");
     let done = ended(&updates, &session, SessionState::Done);
     assert_eq!((done.says.as_str(), done.request), ("I was told yes.", None));
-    // This device's answer comes too late, and is told so.
     device.choose(&session, &request.id, "no");
     assert_eq!(refused(&updates), "That has already been answered.");
 }
@@ -265,7 +241,6 @@ fn saying_no_is_an_answer_the_agent_hears() {
     device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     let request = asked(&updates, &session);
-    // Something that is not one of its choices is not an answer, and the session still waits.
     device.choose(&session, &request.id, "maybe");
     assert_eq!(refused(&updates), "That is not one of the choices.");
     device.choose(&session, &request.id, "no");
@@ -278,13 +253,10 @@ fn a_request_goes_with_a_stop_and_with_the_host() {
     device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     let request = asked(&updates, &session);
-    // Stopped, the session asks for nothing, and an answer has nowhere to go.
     device.stop(&session);
     assert_eq!(ended(&updates, &session, SessionState::Stopped).request, None);
     device.choose(&session, &request.id, "yes");
     assert_eq!(refused(&updates), "That has already been answered.");
-    // A request open when the host stops belonged to an agent that is gone: the session is
-    // interrupted, and nothing is left to answer.
     device.send("Please allow it again", &[], Some(&session), None);
     asked(&updates, &session);
     drop(first);
@@ -320,7 +292,6 @@ fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
     device.send("crash", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     assert_eq!(ended(&updates, &session, SessionState::Stopped).says, "The agent stopped unexpectedly.");
-    // A host told to run a program that is not there says which.
     drop(host);
     let missing = Some(vec!["no-such-agent-program".to_owned()]);
     let _host = ternd::start(ternd::Config {
@@ -357,17 +328,14 @@ fn a_session_looked_at_and_left_is_settled_until_it_goes_on() {
     let (_home, _host, device, updates, storefront) = bench("settle");
     device.send("slow", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
-    // A session that is still going cannot be settled: saying so changes nothing.
     assert!(device.settle(&session));
     device.stop(&session);
     assert!(!ended(&updates, &session, SessionState::Stopped).settled);
     device.settle(&session);
     let settled = sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.settled));
     assert_eq!(settled[0].state, SessionState::Stopped);
-    // Every device hears it, and a device that connects later finds it settled.
     let (_late, late_updates) = common::device(&_home);
     assert!(sessions_when(&late_updates, |sessions| !sessions.is_empty())[0].settled);
-    // Saying more brings it back.
     device.send("Go on", &[], Some(&session), None);
     let again = sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == session && known.state == SessionState::Running)
@@ -382,14 +350,12 @@ fn a_question_about_selected_words_carries_them_to_the_agent() {
     let session = started(&updates);
     ended(&updates, &session, SessionState::Done);
     device.send("How was that measured?", &[], Some(&session), Some("turn 1 of a new session"));
-    // The timeline keeps what was said and what it was about, apart.
     let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.by == By::Person));
     let said = steps.last().unwrap();
     assert_eq!(
         (said.text.as_str(), said.about.as_deref()),
         ("How was that measured?", Some("turn 1 of a new session"))
     );
-    // The agent was sent the words as a quotation, then the question.
     let full = until(&updates, |update| match update {
         Update::Message { text, .. } if text.contains("turn 2") => Some(text.clone()),
         _ => None,
@@ -410,9 +376,7 @@ fn an_agent_that_predicts_nothing_is_asked_what_comes_next_and_none_of_it_shows(
     let steps = steps_when(&updates, |steps| steps.len() == 3);
     let done = ended(&updates, &session, SessionState::Done);
     assert_eq!(done.next, None);
-    // Having heard no prediction, the host asked for one, and keeps the answer without its quotes.
     assert_eq!(offered(&updates, &session), "Run the tests again");
-    // The question and its answer are no part of the session: no step, no message, still done.
     while let Ok(update) = updates.recv_timeout(std::time::Duration::from_millis(400)) {
         match update {
             Update::Steps { steps: later, .. } => assert_eq!(later, steps),
@@ -421,7 +385,6 @@ fn an_agent_that_predicts_nothing_is_asked_what_comes_next_and_none_of_it_shows(
             _ => {}
         }
     }
-    // Going on, the session carries on from its own turn, not from the question.
     device.send("And then?", &[], Some(&session), None);
     let full = until(&updates, |update| match update {
         Update::Message { text, .. } => Some(text.clone()),
@@ -430,7 +393,6 @@ fn an_agent_that_predicts_nothing_is_asked_what_comes_next_and_none_of_it_shows(
     assert!(full.contains("turn 2 of a new session"), "{full}");
 }
 
-/// Git in `folder`, as a person with a name would run it.
 fn git(folder: &std::path::Path, args: &[&str]) -> String {
     let done = std::process::Command::new("git")
         .arg("-C")
@@ -443,7 +405,6 @@ fn git(folder: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&done.stdout).trim().to_owned()
 }
 
-/// One request for a result's page on the host's router, and all that came back.
 fn get(address: &str, path: &str, headers: &[(&str, &str)]) -> String {
     send("GET", address, path, headers)
 }
@@ -454,7 +415,6 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
     connected(&updates);
-    // A repository with a commit, and something of the person's own not yet committed.
     let repo = home.join("code/tide-tables");
     std::fs::create_dir_all(&repo).unwrap();
     let repo = repo.canonicalize().unwrap();
@@ -466,26 +426,22 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     device.add_project(repo.to_str().unwrap());
     let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
 
-    // A turn that changes nothing leaves no Changes, and there is nothing to open.
     device.send("What is in here?", std::slice::from_ref(&project.id), None, None);
     let session = started(&updates);
     assert_eq!(ended(&updates, &session, SessionState::Done).changes, None);
     device.open_changes(&session);
     assert_eq!(refused(&updates), "That session has changed no files.");
 
-    // A turn that changes files: the session says how many, where, and in which turn.
     assert!(device.send("Please note it", &[], Some(&session), None));
     let changed =
         sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.changes.is_some()));
     let changes = changed.into_iter().find(|known| known.id == session).unwrap().changes.unwrap();
     assert_eq!((changes.turn, changes.files, changes.projects), (2, 2, vec!["tide-tables".to_owned()]));
     ended(&updates, &session, SessionState::Done);
-    // The person's repository is as they left it, but for what the agent did in it.
     assert_eq!(git(&repo, &["log", "--oneline"]).lines().count(), 1);
     assert_eq!(git(&repo, &["status", "--porcelain"]), "M tides.csv\n?? mine.txt\n?? notes.txt");
     assert_eq!(git(&repo, &["for-each-ref", "--format=%(refname)", "refs/tern"]).lines().count(), 4);
 
-    // The host serves them: a key for a cookie, the page, then what the page asks for.
     device.open_changes(&session);
     let (address, openers, opener) = until(&updates, |update| match update {
         Update::Opened { session: of, url, openers, opener } if *of == session => {
@@ -493,7 +449,6 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
         }
         _ => None,
     });
-    // With the address, where else they open on the host's screen. Nothing is chosen yet.
     let offered: Vec<_> = openers.iter().map(|opener| (opener.id.as_str(), opener.name.as_str())).collect();
     assert_eq!((offered, opener), (vec![("browser", "Browser"), ("quill", "Quill")], None));
     let opened =
@@ -510,7 +465,6 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     let turn = &turns["turns"][0];
     assert_eq!((turn["turn"].as_u64(), turn["said"].as_str()), (Some(2), Some("Please note it")));
     assert_eq!(turn["projects"][0]["name"], "tide-tables");
-    // What the person had changed before the turn is not the turn's.
     let files = serde_json::json!([
         { "path": "notes.txt", "how": "added", "added": 1, "removed": 0 },
         { "path": "tides.csv", "how": "changed", "added": 2, "removed": 1 },
@@ -526,11 +480,8 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
         ["added", "wed,05:51"],
     ]);
     assert_eq!(diff, serde_json::json!({ "lines": lines, "cut": false }));
-    // Asking without what only the page was told gets nothing.
     assert!(get(&address, "/api/turns", &[("Cookie", cookie)]).starts_with("HTTP/1.1 403"));
 
-    // The page names the editor a file would open in, and asks for one to be opened there:
-    // the host starts the editor on that file, where it first differs.
     assert_eq!(turns["editor"], serde_json::json!({ "id": "quill", "name": "Quill" }));
     let opened = || std::fs::read_to_string(home.join("opened.txt")).unwrap_or_default();
     let open = "/api/do/open?turn=2&at=0&path=tides.csv";
@@ -540,9 +491,7 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     let lines: Vec<&str> = asked.lines().collect();
     assert_eq!(lines[..2], [repo.to_str().unwrap(), "--goto"]);
     assert_eq!(lines[2], format!("{}:3", repo.join("tides.csv").display()));
-    // A file the turn did not change is not opened, whatever is asked for.
     assert!(send("POST", &address, "/api/do/open?turn=2&at=0&path=mine.txt", &asking).starts_with("HTTP/1.1 404"));
-    // From a device: everything the turn changed, in the editor chosen, which the host remembers.
     assert!(device.does(tern_proto::Call::OpenIn { session: session.clone(), opener: "quill".into() }));
     let asked = common::eventually(|| Some(opened()).filter(|asked| asked.lines().count() >= 7));
     let lines: Vec<&str> = asked.lines().collect();
@@ -555,11 +504,9 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
         _ => None,
     });
     assert_eq!(chosen.as_deref(), Some("quill"));
-    // Somewhere the host did not offer is nowhere.
     device.does(tern_proto::Call::OpenIn { session: session.clone(), opener: "typewriter".into() });
     assert_eq!(refused(&updates), "This host cannot open things there.");
 
-    // A later turn that changes files is the one the session then shows, and both can be read.
     assert!(device.send("And note it again", &[], Some(&session), None));
     let later = sessions_when(&updates, |sessions| {
         sessions

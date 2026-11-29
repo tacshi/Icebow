@@ -1,7 +1,3 @@
-//! What an agent lets its owner choose, for one session: a button on the Line and, behind it,
-//! each of the agent's own options with what it is at, and the list to choose from
-//! (DESIGN.md, "The `ui` layer"). What is chosen in Settings stands unless a session says otherwise.
-
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
@@ -14,23 +10,16 @@ use crate::ui::{
     tokens::{self, Corner, Ink},
 };
 
-/// One of an agent's own options, as a session may choose it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choosable {
-    /// What the agent knows it by, and what it calls it.
     pub key: SharedString,
     pub name: SharedString,
-    /// What it is at for this session, in a few words.
     pub says: SharedString,
-    /// Whether this session has a choice of its own for it.
     pub own: bool,
-    /// What it can be set to. The first leaves it as it is in Settings.
     pub choices: Vec<Pick>,
-    /// Which of them is chosen, by its key.
     pub chosen: SharedString,
 }
 
-/// A row of the list: all of it pressed.
 fn row() -> nsh_base::ButtonElement {
     nsh_base::button()
         .flex_row()
@@ -50,11 +39,6 @@ fn heading(says: impl IntoReactive<SharedString>) -> Text {
     label(says, Type::Meta).px_2().py_1p5().font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground)
 }
 
-/// The button, as tall as the Line's other controls, and the list behind it. `title` says
-/// which session this is for. The list names each option with what it is at; pressing one shows
-/// what it can be set to, and choosing there goes back to the list. The button stands out
-/// while the session has a choice of its own. It takes no room while the agent offers nothing.
-/// `on_open` hears that the list was opened, for whoever keeps it fresh.
 pub fn options_menu(
     title: impl Fn() -> SharedString + Copy + 'static,
     all: impl Fn() -> Vec<Choosable> + Copy + 'static,
@@ -62,7 +46,6 @@ pub fn options_menu(
     on_choose: impl Fn(&SharedString, &SharedString) + Copy + 'static,
 ) -> impl IntoElement {
     let listed = signal(false);
-    // The option whose choices show, if one was pressed.
     let within = signal(None::<SharedString>);
     let any_own = move || all().iter().any(|option| option.own);
     let trigger = move || {
@@ -200,7 +183,6 @@ pub fn options_menu(
                 .open(move || Some(listed.get()))
                 .on_open_change(move |event: &PopoverEvent| {
                     if let PopoverEvent::OpenChange(open, _) = event {
-                        // Opened, it starts at the list, with what the host has heard since.
                         if *open {
                             within.set(None);
                             on_open();

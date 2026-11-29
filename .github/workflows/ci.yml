@@ -10,7 +10,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The daemon and the crates it shares with the app, on every host platform.
   daemon:
     strategy:
       fail-fast: false
@@ -24,7 +23,6 @@ jobs:
       - run: cargo test -p tern-proto -p tern-link -p tern-client -p ternd
       - run: cargo run -p ternd -- --version
 
-  # The app: formatting, lints, and its flows on the headless engine.
   app:
     runs-on: macos-latest
     steps:

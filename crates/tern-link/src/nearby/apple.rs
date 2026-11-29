@@ -1,7 +1,3 @@
-//! Bonjour as Apple's systems give it to an app: `dns_sd`, in the system library. The system's
-//! own daemon speaks on the network, so an iPhone app needs only to say which kind of service
-//! it looks for (`NSBonjourServices`), and the person's leave to use the local network.
-
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     ptr,
@@ -12,12 +8,8 @@ type ServiceRef = *mut c_void;
 type Flags = u32;
 type Error = i32;
 
-/// A service that is there, as opposed to one that went.
 const ADD: Flags = 0x2;
-/// What the daemon answers a look the person did not allow (`kDNSServiceErr_PolicyDenied`).
 const NOT_ALLOWED: Error = -65570;
-/// How long one host is given to say what it holds. A record the system keeps of a host that
-/// went without saying so answers nothing.
 const RESOLVE: Duration = Duration::from_millis(600);
 
 type BrowseReply =
@@ -64,23 +56,17 @@ unsafe extern "C" {
     fn DNSServiceRefDeallocate(service: ServiceRef);
 }
 
-/// One request to the system's daemon, ended when this is dropped.
 struct Asked(ServiceRef);
 
-// The request is only used by whoever holds it, one at a time.
 unsafe impl Send for Asked {}
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        // SAFETY: the reference came from the daemon and is given back once.
         unsafe { DNSServiceRefDeallocate(self.0) }
     }
 }
 
-/// Hands the daemon's answers to `asked` to their callbacks as they come, until `until` says
-/// when to stop, which it says again after each answer.
 fn answers(asked: &[Asked], mut until: impl FnMut() -> Instant) {
-    // SAFETY: each reference is live for as long as `asked`.
     let mut waiting: Vec<libc::pollfd> = asked
         .iter()
         .map(|asked| libc::pollfd { fd: unsafe { DNSServiceRefSockFD(asked.0) }, events: libc::POLLIN, revents: 0 })
@@ -92,9 +78,7 @@ fn answers(asked: &[Asked], mut until: impl FnMut() -> Instant) {
             return;
         }
         let wait = c_int::try_from(left.as_millis().max(1)).unwrap_or(c_int::MAX);
-        // SAFETY: descriptors owned by the live requests.
         match unsafe { libc::poll(waiting.as_mut_ptr(), waiting.len() as libc::nfds_t, wait) } {
-            // A signal came first: one of the app's own processes ended, say.
             -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
             ready if ready <= 0 => return,
             _ => {}
@@ -104,8 +88,6 @@ fn answers(asked: &[Asked], mut until: impl FnMut() -> Instant) {
             let Some(asked) = asked.iter().find(|asked| unsafe { DNSServiceRefSockFD(asked.0) } == ready.fd) else {
                 continue;
             };
-            // SAFETY: as above; the callbacks it calls run here, on this thread. A request the
-            // daemon gave up on answers no more.
             if unsafe { DNSServiceProcessResult(asked.0) } != 0 {
                 ready.fd = -1;
             }
@@ -114,10 +96,8 @@ fn answers(asked: &[Asked], mut until: impl FnMut() -> Instant) {
     }
 }
 
-/// A host's record on its network, for as long as this is kept.
 pub(super) struct Announced(#[allow(dead_code)] Asked);
 
-/// What a service says of itself, as Bonjour writes it: each `key=value` after its length.
 fn written(said: &[(&str, String)]) -> Vec<u8> {
     let mut record = Vec::new();
     for (key, value) in said {
@@ -145,7 +125,6 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
     let (name, kind) = (CString::new(name).ok()?, CString::new(super::SERVICE).ok()?);
     let record = written(said);
     let mut service = ptr::null_mut();
-    // SAFETY: every pointer is to something that outlives the call; no reply is asked for.
     let error = unsafe {
         DNSServiceRegister(
             &mut service,
@@ -165,7 +144,6 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
     (error == 0).then(|| Announced(Asked(service)))
 }
 
-/// A service heard on the network, by what it is to be asked by.
 struct Found {
     interface: u32,
     name: CString,
@@ -190,7 +168,6 @@ extern "C" fn browsed(
     domain: *const c_char,
     context: *mut c_void,
 ) {
-    // SAFETY: the context is the `Browsing` that `look` keeps on its stack while it asks.
     let browsing = unsafe { &mut *context.cast::<Browsing>() };
     if error == NOT_ALLOWED {
         browsing.refused = true;
@@ -198,7 +175,6 @@ extern "C" fn browsed(
     if error != 0 || flags & ADD == 0 || name.is_null() || kind.is_null() || domain.is_null() {
         return;
     }
-    // SAFETY: the strings are the daemon's, good for this call.
     let owned = unsafe {
         let owned = |text: *const c_char| CStr::from_ptr(text).to_owned();
         (owned(name), owned(kind), owned(domain))
@@ -225,24 +201,18 @@ extern "C" fn resolved(
     if error != 0 || said.is_null() {
         return;
     }
-    // SAFETY: the context is one of the answers `say` keeps while it asks, and the record is
-    // the daemon's, `said_len` long, good for this call.
     unsafe {
         let record = std::slice::from_raw_parts(said, usize::from(said_len));
         *context.cast::<Option<super::Said>>() = Some(read(record));
     }
 }
 
-/// What each service found says of itself, asked of the daemon all at once: a record the
-/// daemon kept of a host that went answers nothing, and keeps the others waiting no longer.
 fn say(found: &[Found]) -> Vec<super::Said> {
     let mut said: Box<[Option<super::Said>]> = found.iter().map(|_| None).collect();
     let answer = said.as_mut_ptr();
     let mut asked = Vec::new();
     for (at, found) in found.iter().enumerate() {
         let mut service = ptr::null_mut();
-        // SAFETY: the strings outlive the request, and `said`, which is not moved while it is
-        // asked, outlives every answer to it.
         let error = unsafe {
             DNSServiceResolve(
                 &mut service,
@@ -261,7 +231,6 @@ fn say(found: &[Found]) -> Vec<super::Said> {
     }
     let until = Instant::now() + RESOLVE;
     let count = found.len();
-    // SAFETY: read between answers, on this thread, where the callbacks write them.
     let all = || (0..count).all(|at| unsafe { (*answer.add(at)).is_some() });
     answers(&asked, || if all() { Instant::now() } else { until });
     drop(asked);
@@ -276,7 +245,6 @@ pub(super) fn look(
     let Ok(kind) = CString::new(super::SERVICE) else { return Ok(Vec::new()) };
     let mut browsing = Browsing::default();
     let mut service = ptr::null_mut();
-    // SAFETY: `kind` outlives the call, and `browsing` outlives every answer to the request.
     let error = unsafe {
         DNSServiceBrowse(&mut service, 0, 0, kind.as_ptr(), ptr::null(), browsed, (&raw mut browsing).cast())
     };
@@ -289,8 +257,6 @@ pub(super) fn look(
     let asked = Asked(service);
     let (started, deadline) = (Instant::now(), Instant::now() + longest);
     let heard = &raw const browsing;
-    // SAFETY: read between answers, on this thread, where the callback writes it. A look the
-    // person did not allow ends at once.
     answers(std::slice::from_ref(&asked), || match unsafe { ((*heard).last, (*heard).refused) } {
         (_, true) => Instant::now(),
         (Some(last), false) => (last + quiet).max(started + least).min(deadline),
@@ -314,7 +280,6 @@ mod tests {
         assert_eq!(record[0] as usize, "id=abc".len());
         let read = read(&record);
         assert_eq!(read, said.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
-        // A record cut short, or with an entry that says nothing, reads what it can.
         assert_eq!(super::read(&[9, b'a', b'=']), vec![("a".to_owned(), String::new())]);
         assert!(super::read(&[3, b'x', b'y', b'z']).is_empty());
     }

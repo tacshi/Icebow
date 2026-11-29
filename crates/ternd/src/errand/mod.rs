@@ -1,11 +1,3 @@
-//! Errands: work a session's agent asks to have done in another session (`docs/across-hosts.md`,
-//! "Errands"). That is a new session, on this computer or another, in the folders and with the
-//! agent it names, or a session that is there already, which goes on with it. This host reaches
-//! that computer's host as a screen does, at its own door or over the link, and asks the person,
-//! on the session that asks. Then it says the work there as a person would, follows the turn it
-//! begins to its end, and brings back what that agent said and the files it handed over. On
-//! macOS, Windows or Linux alike: all of it is the protocol every screen speaks.
-
 mod follow;
 mod survey;
 
@@ -30,63 +22,46 @@ pub(crate) use survey::survey;
 
 use crate::host::{Host, MOST_HOPS};
 
-/// How long a computer is given to be reached and to take what is said, and to say which files
-/// it handed over.
 const REACH: Duration = Duration::from_secs(20);
-/// How long one asking waits for an errand when it does not say, and the longest it may.
 const USUAL: u64 = 50;
 const LONGEST: u64 = 600;
-/// The longest a request is shown at in a step.
 const STEP: usize = 140;
-/// The most errands one session's agent may have going at once.
 const MOST_GOING: usize = 4;
 
-/// The person's choices when they are asked, as the host knows them.
 const YES: &str = "ask";
 const ALWAYS: &str = "always";
 const NO: &str = "no";
 
-/// What a session's agent asks for: on which computer, in which session, and what.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Asked {
-    /// The computer, by its name or its id: this one when it is empty or named as this one is.
     pub computer: String,
-    /// The session there to go on with; with none, a new one.
     pub to: Option<SessionId>,
-    /// The folders a new session runs in there, by their paths there, the first its working
-    /// folder; and the agent it has, by its name or id.
     pub folders: Vec<String>,
     pub agent: Option<String>,
     pub text: String,
 }
 
-/// Which computer an errand is done on.
 #[derive(Debug, Clone)]
 enum Place {
     Here,
     There(Computer),
 }
 
-/// Where an errand goes, as the person and the steps say it.
 #[derive(Debug, Clone)]
 struct Aim {
     place: Place,
-    /// What that computer is called.
     computer: String,
-    /// The session it goes on with, and the request that session began with once it is known.
     to: Option<SessionId>,
     title: String,
     folders: Vec<String>,
     agent: Option<String>,
 }
 
-/// A folder's own name, from its path on whichever system it is on.
 fn folder_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path)
 }
 
 impl Aim {
-    /// What the person's "always" is kept under: the computer's id, or `here` for this one.
     fn rule(&self) -> HostId {
         match &self.place {
             Place::Here => HostId(THIS_COMPUTER.to_owned()),
@@ -94,7 +69,6 @@ impl Aim {
         }
     }
 
-    /// The session it goes to, as a sentence names it.
     fn called(&self) -> String {
         let title = format!("\u{201c}{}\u{201d}", brief(&self.title));
         match (&self.place, &self.to) {
@@ -105,8 +79,6 @@ impl Aim {
         }
     }
 
-    /// Where a new session runs and with which agent, as the person is asked: " in web and api
-    /// with Codex", or nothing where neither is named.
     fn within(&self) -> String {
         let mut within = String::new();
         if !self.folders.is_empty() {
@@ -119,7 +91,6 @@ impl Aim {
         within
     }
 
-    /// What the person is asked.
     fn question(&self) -> String {
         match (&self.place, &self.to) {
             (Place::Here, None) => format!("Start a session on this computer{} to do this?", self.within()),
@@ -128,7 +99,6 @@ impl Aim {
         }
     }
 
-    /// What the person's "always" lets agents do from then on.
     fn always(&self) -> String {
         match &self.place {
             Place::Here => {
@@ -140,7 +110,6 @@ impl Aim {
         }
     }
 
-    /// The step on the session that asks, once it is passed on.
     fn asked(&self, text: &str) -> String {
         match (&self.place, &self.to) {
             (Place::There(_), None) => format!("Asked {}: {}", self.computer, brief(text)),
@@ -149,7 +118,6 @@ impl Aim {
         }
     }
 
-    /// The step on the session that asks, once that session's turn is done.
     fn finished(&self, says: &str) -> String {
         let who = match (&self.place, &self.to) {
             (Place::Here, None) => "The new session".to_owned(),
@@ -158,8 +126,6 @@ impl Aim {
         format!("{who} finished: {}", brief(says))
     }
 
-    /// The host there, reached as a screen reaches it: this host at its own door, or another over
-    /// the link, as the device that paired with it.
     fn door(&self, host: &Host) -> tern_client::Host {
         match &self.place {
             Place::Here => tern_client::Host::Here(host.home().to_path_buf()),
@@ -168,14 +134,12 @@ impl Aim {
     }
 }
 
-/// The host of `to`, reached over the link as this host's own screen paired with it.
 fn door_of(host: &Host, to: &Computer) -> tern_client::Host {
     let folder = tern_link::other(host.home(), &to.id);
     let name = host.name().unwrap_or_else(|| "Another computer".to_owned());
     tern_client::Host::Linked { home: folder, code: None, name }
 }
 
-/// One errand: the session that asked, and how it stands, for whoever waits to hear.
 struct Entry {
     session: SessionId,
     now: watch::Sender<Errand>,
@@ -191,15 +155,12 @@ impl Entry {
     }
 }
 
-/// The errands of one host, for as long as it runs.
 #[derive(Default)]
 pub(crate) struct Errands {
     all: Mutex<HashMap<String, Arc<Entry>>>,
     made: AtomicU64,
 }
 
-/// The computer `wanted` names, among those this host is paired with: by the name its owner
-/// gave it, however it is capitalised, or by its id.
 fn named(computers: Vec<Computer>, wanted: &str) -> Result<Computer> {
     let wanted = wanted.trim();
     let names: Vec<String> = computers.iter().map(|computer| computer.name.clone()).collect();
@@ -211,8 +172,6 @@ fn named(computers: Vec<Computer>, wanted: &str) -> Result<Computer> {
     }
 }
 
-/// The computer `wanted` names: this one when it is empty, "this computer", or this one's own
-/// name; else one this host is paired with.
 fn place(own: Option<&str>, computers: Vec<Computer>, wanted: &str) -> Result<Place> {
     let wanted = wanted.trim();
     let is_own = own.is_some_and(|own| own.trim().eq_ignore_ascii_case(wanted));
@@ -222,7 +181,6 @@ fn place(own: Option<&str>, computers: Vec<Computer>, wanted: &str) -> Result<Pl
     named(computers, wanted).map(Place::There)
 }
 
-/// One line of `text`, no longer than a step is.
 fn brief(text: &str) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.chars().count() <= STEP {
@@ -232,8 +190,6 @@ fn brief(text: &str) -> String {
     format!("{}\u{2026}", cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept))
 }
 
-/// What the person is asked before the errand goes on: the request in full, and whether to let
-/// it go this once, from now on with no asking, or not at all.
 fn request(errand: &str, aim: &Aim, text: &str) -> Request {
     let choice = |id: &str, name: String, kind| Choice { id: id.to_owned(), name, kind };
     Request {
@@ -248,9 +204,6 @@ fn request(errand: &str, aim: &Aim, text: &str) -> Request {
     }
 }
 
-/// Whether the person lets the errand go on: at once if they said agents here may do so there
-/// unasked, or else by their answer to being asked now, on the session that asks. `Err` is why
-/// not.
 async fn allowed(host: &Host, entry: &Entry, aim: &Aim, text: &str) -> Result<(), String> {
     let rule = aim.rule();
     if host.unasked(&rule) {
@@ -264,7 +217,6 @@ async fn allowed(host: &Host, entry: &Entry, aim: &Aim, text: &str) -> Result<()
     match answered.await.as_deref() {
         Ok(YES) => Ok(()),
         Ok(ALWAYS) => {
-            // Not kept, it is asked again next time: nothing is lost by that.
             let _ = host.set_unasked(&rule, true);
             Ok(())
         }
@@ -273,15 +225,12 @@ async fn allowed(host: &Host, entry: &Entry, aim: &Aim, text: &str) -> Result<()
     }
 }
 
-/// One errand from its asking to its end.
 async fn run(host: Arc<Host>, entry: Arc<Entry>, mut aim: Aim, text: String, from: Asker) {
     let failed = |why: anyhow::Error| {
         let why = format!("{why:#}");
         host.step(&entry.session, &brief(&why));
         entry.stands(ErrandState::Failed, why);
     };
-    // The host there is reached first: nothing is said to it until the person has answered,
-    // and a computer that cannot be reached is no question for them.
     entry.stands(ErrandState::Reaching, format!("Reaching {}.", aim.computer));
     let (heard, mut updates) = mpsc::unbounded_channel();
     let there = Client::connect(aim.door(&host), move |update| drop(heard.send(update)));
@@ -304,8 +253,6 @@ async fn run(host: Arc<Host>, entry: Arc<Entry>, mut aim: Aim, text: String, fro
     if let Err(why) = allowed(&host, &entry, &aim, &text).await {
         return entry.stands(ErrandState::Refused, why);
     }
-    // Listened to first and then looked at: a stop of the session that asks is either seen now
-    // or heard later, and never falls between the two.
     let mut here = host.listen();
     if host.was_stopped(&entry.session) {
         let called = aim.called();
@@ -351,14 +298,11 @@ async fn run(host: Arc<Host>, entry: Arc<Entry>, mut aim: Aim, text: String, fro
 }
 
 impl Errands {
-    /// The agent of `session` asks for work to be done in another session. The errand runs from
-    /// here on by itself, and is waited for by the id that comes back.
     pub(crate) fn ask(&self, host: &Arc<Host>, session: &SessionId, asked: Asked) -> Result<String> {
         let text = asked.text.trim();
         if text.is_empty() {
             bail!("There was nothing to ask: the request was empty.")
         }
-        // Only an agent in a turn of a session asks: the request to the person stands on it.
         if !host.attended(session) {
             bail!("Only the agent of a session that is running can pass work to another session.")
         }
@@ -429,21 +373,17 @@ impl Errands {
         self.all.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The errand `id` as it stands when it is over, or after `wait` seconds if it is not over
-    /// by then: the usual wait with 0, and never longer than the longest.
     pub(crate) async fn standing(&self, id: &str, wait: u64) -> Result<Errand> {
         let entry = self.lock().get(id).cloned();
         let entry = entry.with_context(|| format!("There is no errand {id} on this host."))?;
         let wait = Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
         let mut now = entry.now.subscribe();
         let over = now.wait_for(|errand| errand.state.is_over());
-        // Not over by then, it is told as it stands.
         drop(tokio::time::timeout(wait, over).await);
         Ok(entry.now.borrow().clone())
     }
 }
 
-/// The sessions a host's list shows, as an errand last heard them there.
 type Latest = Vec<SessionSummary>;
 
 #[cfg(test)]
@@ -500,13 +440,11 @@ mod tests {
             kinds,
             [(YES, ChoiceKind::AllowOnce), (ALWAYS, ChoiceKind::AllowAlways), (NO, ChoiceKind::RejectOnce)]
         );
-        // A new session here, in two folders and with an agent named.
         let mut new = aim(Place::Here, None);
         new.folders = vec!["/Users/me/Code/web/".into(), "C:\\src\\api".into()];
         new.agent = Some("Codex".into());
         assert_eq!(new.question(), "Start a session on this computer in web and api with Codex to do this?");
         assert!(new.always().contains("on this computer"));
-        // A session that is there.
         assert_eq!(aim(Place::Here, Some("w2")).question(), "Pass this to \u{201c}Fix the tax totals\u{201d}?");
         assert_eq!(
             aim(pc(), Some("w2")).question(),
