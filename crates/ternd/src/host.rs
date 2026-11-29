@@ -24,8 +24,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::{
     agent::{self, Agents, Ask, Did, KnownAgent, Start},
     attached::{self, Pointed},
-    editors::Editor,
     files::{self, How, Line},
+    machine::editors::Editor,
     projects,
     router::{self, Told},
     store::{Store, Taken},
@@ -241,6 +241,12 @@ impl Host {
 
     pub(crate) fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// The host's own program, which it starts for an agent as Tern's tools: what the system
+    /// allows a program the host starts is checked by it (`permissions`).
+    pub(crate) fn program(&self) -> Option<&Path> {
+        self.tool.as_ref()?.first().map(Path::new)
     }
 
     /// The host answers on the link from now on, as `linked` says.

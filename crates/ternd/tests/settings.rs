@@ -592,3 +592,45 @@ fn an_agent_that_cannot_be_asked_what_it_offers_says_why() {
     assert!(!unheard.asking && unheard.options.is_empty(), "{unheard:?}");
     assert!(unheard.unheard.contains("could not be started"), "{}", unheard.unheard);
 }
+
+/// What the host's system allows its agents, as a program the host starts finds it: the host
+/// asks its own program, as an agent's would, and it says.
+#[test]
+fn a_host_says_what_its_system_allows_its_agents_as_a_program_it_starts_finds_it() {
+    let home = home("permissions");
+    let _host = ternd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: Some(vec![env!("CARGO_BIN_EXE_ternd").to_owned(), "tool".to_owned()]),
+        link: false,
+        relays: Some(tern_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Permissions {}));
+    let stand = until(&updates, |update| match update {
+        Update::Permissions(stand) => Some(stand.clone()),
+        _ => None,
+    });
+    let ids: Vec<_> = stand.needed.iter().map(|permission| permission.id.as_str()).collect();
+    if cfg!(target_os = "macos") {
+        // Each is asked for on this screen, and the system lists the host by its program. Not
+        // asked for here: that would open System Settings.
+        assert_eq!(ids, ["accessibility", "screen", "files"]);
+        assert!(!stand.program.is_empty() && stand.needed.iter().all(|permission| permission.askable), "{stand:?}");
+        return;
+    }
+    if cfg!(windows) {
+        // Windows asks nothing for either, so there is nothing to ask for.
+        assert_eq!(ids, ["screen", "input"]);
+        assert!(stand.needed.iter().all(|permission| permission.allowed == Some(true) && !permission.askable));
+    } else {
+        assert!(ids.is_empty());
+    }
+    assert!(own.does(Call::Allow { permission: "screen".into() }));
+    until(&updates, |update| matches!(update, Update::Refused(_)).then_some(()));
+}

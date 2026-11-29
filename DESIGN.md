@@ -240,12 +240,20 @@ before it the rule was one column everywhere.
   *Agent* (which agent takes the turns: Choose for me, each agent Tern
   knows by its logo and name with Installed or Not installed, or a command
   of one's own),
+  *Permissions* (what the computer's system has to allow before an agent
+  can use it: on a Mac Accessibility, Screen Recording and Full Disk Access,
+  each with "Allowed" and a tick in teal, or "Allow…", which shows macOS's
+  own question and opens System Settings where it is allowed, and under it
+  what to turn on there; the host's own screen asks again every two seconds
+  while the section is open, so a switch turned in System Settings shows at
+  once; on Windows, the screen and the mouse and keyboard, allowed with
+  nothing to press),
   *Devices* (the phones that see this computer, and "Add a device…", which
   shows a pairing code; the computers it is paired with, each one row though
   each sees the other, and "Add a computer…", which takes the other
   computer's eight digits or, from another network, its long code; how it is
   reached away from home) and *About*. A device whose hosts are all elsewhere has no
-  General, reads Agent without changing it, and has *Computers* in place of
+  General, reads Agent and Permissions without changing them, and has *Computers* in place of
   Devices. A host's settings are the host's: its own screen changes them.
 - **Files a session hands over.** A chip on the open session's project line beside
   Changes (a file glyph and the file's name, or "3 files to save"). Opened,
@@ -413,6 +421,7 @@ rest arrive with the screens that need them. The whole set:
 | `SettingsFrame`, `Part` | Settings' cover: bar, sections by name (side list or top row), and the open section in a scrolling 560pt measure |
 | `Setting`, `GroupOf`, `Note` | A row that names one thing to choose, with a sentence and its control at the row's end (under the words on a phone); a group of rows under a small name with a line above; a muted sentence where nothing is chosen |
 | `Ways` | One way among several where each needs a sentence: a round mark filled for the chosen one, a name (after its logo, for an agent), a sentence, and a few words at the end ("Installed") that give way to the name. A way that cannot be chosen is shown dimmed |
+| `Allowances` | What a computer's system allows a program, a row each: its name and a sentence, and at the row's end "Allowed" after a tick in teal, or its own button ("Allow…"), or "Not allowed" or "Not known" in muted words where there is nothing to press. While it is not allowed, how to allow it is a note under the row |
 | `KeptField` | A line of text and a Save button that waits until what is typed differs; Return keeps it too |
 | `Listed`, `RowButton` | A row that names something there is one of (a computer, a handed file): glyph on a tile, name, a line under it that turns teal when live, and a small button at its end |
 | `AlongRow`, `AttachButton`, `OfferList` | Over what is typed in the Line. Tags for what goes with it: 26pt (30 on a phone), muted fill, small corner, a paper clip or an "@", the name cut at 220pt, a 20pt cross. The paper clip button, at the Line's control height beside Send. The sessions an "@" offers: a card on the Line's ground with "Point at another session" and rows of an "@", the request and when it last moved, the first marked as the one Return takes |

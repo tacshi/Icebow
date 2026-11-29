@@ -8,7 +8,8 @@ use tern_client::{By, Client, Link, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
     AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing,
-    HandedFile, HostId, HostSettings, Opener, Project, ProjectId, Saying, SessionId, SessionState, SessionSummary,
+    HandedFile, HostId, HostSettings, Opener, Permissions, Project, ProjectId, Saying, SessionId, SessionState,
+    SessionSummary,
 };
 
 /// Where a host is, for the device this app is.
@@ -338,6 +339,8 @@ pub(crate) struct Host {
     /// host has said since that it is at it: once it says it is done, this screen says how it
     /// went.
     updating: Signal<Option<(Vec<AgentOffer>, bool)>>,
+    /// What the host's system allows the agents on it, as the host last said when asked.
+    permissions: Signal<Option<Permissions>>,
     /// What the host calls itself, once it has said.
     host_name: Signal<Option<SharedString>>,
     /// The devices the host trusts, and which are connected now.
@@ -403,6 +406,7 @@ impl Host {
             elsewhere,
             settings: signal(None),
             updating: signal(None),
+            permissions: signal(None),
             host_name: signal(None),
             devices: signal(Vec::new()),
             computers: signal(Vec::new()),
@@ -485,6 +489,7 @@ impl Host {
         self.shown.set(None);
         self.files.set(None);
         self.settings.set(None);
+        self.permissions.set(None);
     }
 
     fn hear(&self, update: Update) {
@@ -596,6 +601,12 @@ impl Host {
             Update::Settings(settings) => {
                 self.heard_updating(&settings);
                 self.settings.set(Some(settings));
+            }
+            // Asked again while a screen shows them, and mostly the same: only a change is shown.
+            Update::Permissions(stand) => {
+                if self.permissions.with_untracked(|now| now.as_ref() != Some(&stand)) {
+                    self.permissions.set(Some(stand));
+                }
             }
             // Asked only by whoever pairs two computers, on a connection of its own.
             Update::Reach { .. } | Update::Joined { .. } => {}
@@ -759,6 +770,26 @@ impl Host {
     /// Changes one thing chosen for the host: its own screen's to do.
     pub(crate) fn set(&self, key: &str, value: &str) {
         if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// What the host's system allows the agents on it, as the host last said.
+    pub(crate) fn permissions(&self) -> Option<Permissions> {
+        self.permissions.get()
+    }
+
+    /// Asks the host what its system allows its agents now. That changes in the system's own
+    /// settings, where the host hears nothing of it: a screen that shows it asks again while it
+    /// does.
+    pub(crate) fn look_permissions(&self) {
+        self.ask(Call::Permissions {});
+    }
+
+    /// Asks the host's system for one of those, by its id, on the host's own screen: its own
+    /// screen's to do.
+    pub(crate) fn allow(&self, permission: &str) {
+        if !self.ask(Call::Allow { permission: permission.to_owned() }) {
             self.say("The host did not hear that.");
         }
     }

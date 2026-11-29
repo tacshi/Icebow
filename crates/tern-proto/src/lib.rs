@@ -10,6 +10,7 @@ mod folder;
 mod frame;
 mod hello;
 mod id;
+mod permission;
 mod session;
 mod settings;
 
@@ -20,6 +21,7 @@ pub use folder::{FolderEntry, FolderListing};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
+pub use permission::{Permission, Permissions};
 pub use session::{
     Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Project, Request, SessionState,
     SessionSummary,

@@ -16,6 +16,7 @@ use tokio::{
 use crate::{
     errand::{self, Asked, Errands},
     host::{Change, Host, Screen},
+    machine::permissions,
 };
 
 /// Answers the host's own screen at its door on this machine, until the task is dropped. The
@@ -276,6 +277,13 @@ impl Connection {
                 self.own_screen("Agents are updated")?;
                 self.host.update_agents();
                 Ok(json!({ "settings": self.host.settings() }))
+            }
+            Call::Permissions {} => Ok(json!({ "permissions": permissions::stand(self.host.program()).await })),
+            Call::Allow { permission } => {
+                self.own_screen("What the system allows is asked for")?;
+                // The system's question and its settings open on this machine's screen.
+                tokio::task::spawn_blocking(move || permissions::ask(&permission)).await??;
+                Ok(json!({ "permissions": permissions::stand(self.host.program()).await }))
             }
             Call::Reach {} => {
                 self.own_screen("Where a host is reached is asked")?;

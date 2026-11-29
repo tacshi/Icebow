@@ -62,6 +62,16 @@ fn a_device_pairs_with_a_code_and_is_a_device_like_the_hosts_own() {
         _ => None,
     });
     assert_eq!(refused, "Devices are added and removed on the host's own screen.");
+    // It reads what the host's system allows its agents, and asks the system for nothing there:
+    // that is answered at the host's own screen.
+    assert!(phone.does(Call::Permissions {}));
+    until(&phone_updates, |update| matches!(update, Update::Permissions(_)).then_some(()));
+    assert!(phone.does(Call::Allow { permission: "screen".into() }));
+    let refused = until(&phone_updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert_eq!(refused, "What the system allows is asked for on the host's own screen.");
 
     // The code was spent: another device that brings it is turned away, and told why.
     let (tablet, tablet_updates) = elsewhere(&home("link-tablet"), "A tablet", Some(code));

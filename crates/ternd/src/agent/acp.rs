@@ -62,6 +62,11 @@ to have work done there by its own agent with its own files and programs (that i
 checked on another machine, or done by another agent); and say something to a session that is there and hear its \
 answer. Files such a session hands back arrive in the folder named next. The folder:";
 
+/// Added on a Mac, where the system asks a person before a program sees the screen, uses the
+/// mouse and keyboard or opens some folders, and asks it of the agent as of Tern's host: where
+/// that is allowed for every agent at once.
+const ALLOWED: &str = "On this Mac, macOS asks a person before a program sees the screen, uses the mouse and keyboard, or opens some folders, and it asks that of you as Tern's host. When it refuses you one of those, say which, and that it is allowed for every agent at once in Tern's Settings, under Permissions.";
+
 /// The agent's process and the two ends of its pipe.
 struct Wire {
     _child: Child,
@@ -280,6 +285,9 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
     let mut told = format!("{TOLD} {HANDS} {}", start.outbox.display());
     if start.tool.is_some() {
         told = format!("{told} {OTHERS} {}", start.inbox.display());
+    }
+    if cfg!(target_os = "macos") {
+        told = format!("{told} {ALLOWED}");
     }
     place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;

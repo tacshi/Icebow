@@ -45,8 +45,8 @@ pub(crate) use session::{
     Act, SessionRow, Step, Waiting, answer, offering, picture, request_card, said, step_list, waiting_list,
 };
 pub(crate) use settings::{
-    Part, Pick, Way, group_of, kept_field, listed, note, part_head, pick, row_button, segmented, setting,
-    settings_frame, swatches, ways,
+    Allowance, Part, Pick, Way, allowances, group_of, kept_field, listed, note, part_head, pick, row_button, segmented,
+    setting, settings_frame, swatches, ways,
 };
 pub(crate) use status::Tone;
 pub(crate) use text::path_line;

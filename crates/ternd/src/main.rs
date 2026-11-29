@@ -3,6 +3,15 @@
 use tern_proto::{Call, Hello, PROTOCOL};
 use ternd::Config;
 
+/// What macOS reads of a program with no bundle of its own (`packaging/macos`): who it is, and
+/// why it asks to control another app, which an agent's commands do as the host's. Without it
+/// macOS refuses them that without asking.
+#[cfg(target_os = "macos")]
+#[used]
+#[unsafe(link_section = "__TEXT,__info_plist")]
+static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
+    *include_bytes!("../../../packaging/macos/host-Info.plist");
+
 const USAGE: &str = "usage: ternd [serve | start | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Tern app, and devices paired with it, until stopped
@@ -22,13 +31,19 @@ const USAGE: &str = "usage: ternd [serve | start | add <folder> | invite | pair 
   hello       print the first frame this daemon sends to a device
   --version   print the daemon's version and the protocol it speaks
 
-A host starts `ternd tool` itself, for an agent: Tern's tools, over MCP.";
+A host starts `ternd tool` itself, for an agent: Tern's tools, over MCP. It starts
+`ternd permissions` to find what the system allows a program it starts, which that prints.";
 
 /// What a run that only prints should print.
 fn answer(arguments: &[String]) -> Result<String, String> {
     let version = env!("CARGO_PKG_VERSION");
     match arguments {
         [flag] if flag == "--version" || flag == "-V" => Ok(format!("ternd {version} ({PROTOCOL})")),
+        // As JSON, for the host that started it: a program of its own finds what it is allowed
+        // as an agent's program would.
+        [command] if command == "permissions" => {
+            Ok(serde_json::to_string(&ternd::permissions()).expect("what is allowed is plain data"))
+        }
         [command] if command == "hello" => {
             Ok(serde_json::to_string(&Hello::ours(version).named(tern_link::machine_name()))
                 .expect("a hello is plain data"))

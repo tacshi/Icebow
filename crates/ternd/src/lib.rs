@@ -8,15 +8,14 @@
 
 mod agent;
 mod attached;
-mod editors;
 mod errand;
 mod files;
 mod host;
 mod link;
+mod machine;
 mod projects;
 mod router;
 mod server;
-mod service;
 mod store;
 mod vouch;
 
@@ -25,8 +24,7 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::Result;
 
 pub use agent::{KnownAgent, Listing, serve_tools};
-pub use editors::Editor;
-pub use service::start as keep_running;
+pub use machine::{editors::Editor, permissions::here as permissions, service::start as keep_running};
 
 /// How a daemon is set up.
 #[derive(Debug, Clone)]

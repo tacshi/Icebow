@@ -1,7 +1,8 @@
 //! What a device hears from its connection to a host.
 
 use tern_proto::{
-    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, SessionId, SessionSummary,
+    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Permissions, Project, SessionId,
+    SessionSummary,
 };
 
 /// Whether the host can be reached.
@@ -101,6 +102,8 @@ pub enum Update {
     /// changed, or as the host said unasked when they changed by themselves (an agent it was
     /// installing is ready).
     Settings(HostSettings),
+    /// What the host's system allows the agents on it, as this device asked.
+    Permissions(Permissions),
     /// Who the host is on the link and where it can be reached now, as its own screen asked.
     Reach {
         host: HostId,

@@ -172,6 +172,16 @@ pub enum Call {
     /// them again (`settings`) once it is done. Only the host's own screen may ask.
     #[serde(rename = "agents.update")]
     UpdateAgents {},
+    /// What the host's system allows the agents on it, as it stands now (`Permissions`): see
+    /// the screen, use the mouse and keyboard, open every folder. It changes in the system's own
+    /// settings, so a screen that shows it asks again while it does. Any device may ask.
+    #[serde(rename = "permissions.list")]
+    Permissions {},
+    /// Asks the host's system for one of those, by its id: the system's own question, or its
+    /// settings opened where it is allowed, on the host's own screen. The answer is how they
+    /// stand then. Only the host's own screen may ask.
+    #[serde(rename = "permissions.ask")]
+    Allow { permission: String },
     /// Who the host is on the link and where it can be reached now: what a pairing code says,
     /// without the secret. Only the host's own screen may ask.
     #[serde(rename = "host.reach")]
@@ -407,6 +417,15 @@ mod tests {
         let later = json!({ "frame": "item", "session": "w1", "seq": 3, "item": "terminal_mark", "at": 12 });
         let Frame::Item { item, .. } = serde_json::from_value::<Frame>(later).unwrap() else { panic!("an item") };
         assert_eq!(item, Item::Unknown);
+    }
+
+    #[test]
+    fn asking_for_a_permission_names_it() {
+        let frame = Frame::Req { id: 9, call: Call::Allow { permission: "screen".into() } };
+        let json =
+            json!({ "frame": "req", "id": 9, "method": "permissions.ask", "params": { "permission": "screen" } });
+        assert_eq!(wire(&frame), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
     }
 
     #[test]

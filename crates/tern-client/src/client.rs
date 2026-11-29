@@ -413,6 +413,9 @@ impl Keeper {
                 if let Ok(settings) = serde_json::from_value(value["settings"].clone()) {
                     (self.hear)(Update::Settings(settings));
                 }
+                if let Ok(permissions) = serde_json::from_value(value["permissions"].clone()) {
+                    (self.hear)(Update::Permissions(permissions));
+                }
                 // Asked who it is on the link, a host says, and where it can be reached.
                 if let (Ok(host), Ok(reach)) =
                     (serde_json::from_value(value["host"].clone()), serde_json::from_value(value["reach"].clone()))

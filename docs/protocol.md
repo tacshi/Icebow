@@ -353,6 +353,8 @@ session, which must have ended; its projects are the ones it started in.
 | `host.set` `{key, value}` | Changes one of them: `name` (empty gives the machine's own back; said to devices as they next connect), `agent`, `command` (used by sessions that start or go on after it), `relays` (as `host.relays`), or `option:<id>` for one of the agent's own options (a value it offers, or empty to leave it as the agent has it; set at the start of each turn). Answers with the settings as they now stand. The host's own screen only. Built | N5 |
 | `agents.install` `{agent}` | Installs the host's own copy of one of the agents it knows, by its id, or brings the copy up to the newest version: from the ACP Registry, into a folder of the host's ([agent-adapter.md](agent-adapter.md), "Finding agents"). Answers at once with the settings, that agent `installing`, and sends `settings` once it is done. Refused for an agent the person has installed themselves. The host's own screen only. Built | H3 |
 | `agents.update` | Finds out now which of the host's copies have newer versions, and updates those; answers at once with the settings, `updating`, and sends `settings` once it is done. The host also does this by itself, a minute after it starts and every six hours. The host's own screen only. Built | H3 |
+| `permissions.list` | What the host's system allows the agents it starts: answers `{permissions: {program, needed}}`, where `program` is what the system's settings call the program they are allowed to (Tern's host, `ternd`, or the app or terminal that started it; empty where the system asks nothing), and each of `needed` is `{id, name, about, allowed, how, askable}`: what the host knows it by, what the system calls it, what an agent can do with it, whether it is allowed now (`null` where the system does not say), where a person allows it while it is not, and whether the host can ask for it. Checked in a program the host starts (`ternd permissions`), as one an agent starts finds it (see "Permissions" below). Any device may ask; a screen that shows them asks again every two seconds. Built | — |
+| `permissions.ask` `{permission}` | Asks the host's system for one of those, by its id, on the host's own screen: on a Mac, macOS's own question for Accessibility and Screen Recording, and System Settings opened at its list; for Full Disk Access, which has no question, the list, and the program shown in the Finder to be dragged there. Answers as `permissions.list`. The host's own screen only. Built | — |
 | `host.reach` | Who the host is on the link and where it can be reached now: `{host, reach, name}`, what a long code says without the secret. The host's own screen only. Built | X1 |
 | `hosts.join` `{host, reach, name}` | Asked by a device that is the screen of a host of its own: this host keeps that one among the computers its own screen sees (a folder under its own, as a device keeps a host), and answers `{screen, name}`, who its own screen will be when it dials there. Refused from a host's own screen, and for the host itself. Built | X1 |
 | `devices.trust` `{device, name}` | Trusts a device by its key, with no code: the other half of `hosts.join`, asked by the screen of the host that was joined to. The host's own screen only. Built | X1 |
@@ -365,6 +367,23 @@ session, which must have ended; its projects are the ones it started in.
 | `errands.ask` `{session, computer, text, to, folders, agent, wait}` | The agent of `session`, in a turn of it, asks for `text` to be done in another session of `computer`: one this host is paired with (a name from `hosts.list`, however capitalised, or an id), or this one when it is empty or named as this one is. A new session, in `folders` (their paths there, the first its working folder) and with `agent` where they are named; or the session `to`, which goes on with it as its next turn, once any turn it is in has ended. Refused for an agent whose session's turn is three hops from a person (`sessions.send`, `from`), and while four of its errands are going. Answers `{errand: {id, computer, session, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said at the end of that turn, in full; `files` where what it handed over now is on this host; `session` the session there that does it. Asked at the host's own door by Tern's tools for an agent; refused over the link. Built | X4, X5 |
 | `errands.computers` | What the host's agents are told of the computers they can have work done on: answers `{computers: [{name, here, unreached, system, agents, usual, projects, sessions}]}`, this one first, then each one it is paired with as that one says of itself now, over the link (eight seconds each at most, else `unreached` says why): its system, the agents installed and the one used when none is named, its projects, and its latest twelve sessions that are not archived. Asked at the host's own door by Tern's tools; refused over the link. Built | X2 |
 | `errands.wait` `{errand, wait}` | The same answer for an errand already asked. Built | X4 |
+
+### Permissions
+
+An agent is a child of the host, and what it runs is a child of the agent. macOS asks
+about every one of them as the program responsible for it: the host itself where launchd
+started it (`ternd`), else the app or terminal that started the host. So what that program
+is allowed, every agent is allowed, and a question macOS has for an agent's command (may it
+see the screen, use the mouse and keyboard, open Documents) is put as that program's, on the
+host's screen, while the command waits for an answer. Allowed once in Settings, under
+Permissions, nobody has to be at the computer while an agent works. The host checks them in a
+program it starts rather than in itself, because macOS tells a running process some of this
+once (Screen Recording among it) and does not tell it again. The Mac build signs `ternd` with
+the Apple Events entitlement and gives it a usage sentence (`packaging/macos`), so that an
+agent's command that controls another app is asked about rather than refused. An agent on a
+Mac is told where these are allowed. Windows asks nothing of a program for the screen or the
+mouse and keyboard; it keeps windows run as administrator, and its own prompts to allow a
+change, for a person.
 
 ### Subscriptions and resume
 

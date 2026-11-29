@@ -404,6 +404,67 @@ pub fn ways(
     view().accessible(true).label(name).gap_0p5().child(each(all, |way: &Way| way.key.clone(), way))
 }
 
+/// Something a computer's system allows a program, or does not, as a row: what it is, a sentence
+/// about it, and at the row's end a tick where it is allowed, else its own button or a word that
+/// says how it stands. While it is not allowed, how a person allows it is under the row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Allowance {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub about: SharedString,
+    /// Whether it is allowed: `None` where the system does not say.
+    pub allowed: Option<bool>,
+    /// How a person allows it, said while it is not allowed.
+    pub how: SharedString,
+    /// What its own button says ("Allow…"), or empty for none.
+    pub act: SharedString,
+}
+
+/// Such rows as a list. `on_act` is told whose button was pressed.
+pub fn allowances(
+    name: &'static str,
+    all: impl Fn() -> Vec<Allowance> + Copy + 'static,
+    on_act: impl Fn(&SharedString) + Copy + 'static,
+) -> View {
+    let row = move |one: ReadSignal<Allowance>, _| {
+        let end = dynamic(move || {
+            let (allowed, act, called) = one.with(|one| (one.allowed, one.act.clone(), one.name.clone()));
+            untracked(|| match (allowed, act.is_empty()) {
+                (Some(true), _) => view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .text_color(|| tokens::ink(Ink::Live))
+                    .child(icon(Icon::Check, 14.0))
+                    .child(label("Allowed", Type::Meta).font_weight(FontWeight::MEDIUM))
+                    .into_element(),
+                (_, false) => {
+                    let key = one.with_untracked(|one| one.key.clone());
+                    let spoken = SharedString::from(format!("{} {called}", act.trim_end_matches('\u{2026}')));
+                    row_button(act)
+                        .accessibility_label(move || Some(spoken.clone()))
+                        .on_press(move || on_act(&key))
+                        .into_element()
+                }
+                (Some(false), true) => quiet_word("Not allowed").into_element(),
+                (None, true) => quiet_word("Not known").into_element(),
+            })
+        });
+        let words = move || one.with(|one| (one.name.clone(), one.about.clone()));
+        let how = when(
+            move || one.with(|one| one.allowed != Some(true) && !one.how.is_empty()),
+            move || view().pb_1p5().child(note(move || one.with(|one| one.how.clone()))),
+        );
+        view().child(setting(move || words().0, move || words().1, end)).child(how)
+    };
+    view().accessible(true).label(name).child(each(all, |one: &Allowance| one.key.clone(), row))
+}
+
+/// A few words at a row's end, where there is nothing to press.
+fn quiet_word(says: &'static str) -> Text {
+    label(says, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)
+}
+
 /// A line of text to give, and a button that keeps it. `kept` is what stands now; the button
 /// is for pressing once what is typed differs, and Return in the field does the same.
 pub fn kept_field(

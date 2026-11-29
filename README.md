@@ -34,8 +34,11 @@ a real phone on mobile data has not yet.
 
 Settings (the gear in the bar, or Command and comma) hold what is chosen:
 the computer's name, light or dark and the app's icon (one of four),
-which agent takes the turns, the devices and computers it is paired
-with, and how it is reached away from home. Two
+which agent takes the turns, what the computer's system allows its agents
+(on a Mac, Accessibility, Screen Recording and Full Disk Access, asked for
+from Settings so that an agent can see the screen and use the mouse and
+keyboard with nobody at the computer to say yes), the devices and computers
+it is paired with, and how it is reached away from home. Two
 computers pair from one code and then see each other's sessions in one list:
 say what you want to the one you pick on the Line, and a file it hands over
 is saved to Downloads on the one in front of you. An agent can have work
@@ -65,7 +68,8 @@ tests/works     the home screen's flows, headless, against a daemon in the same 
 assets/fonts    the three typefaces the app ships, each with its licence
 prototype/      the interactive prototype (HTML)
 scripts/        the builds of each platform: a Mac app, a Windows app, iPhones and iPads, the simulator
-packaging/      what a build adds to what NSH packages: an iPhone's alternate icons
+packaging/      what a build adds to what NSH packages: an iPhone's alternate icons, and
+                what macOS is told of the Mac's host (its entitlements and Info.plist)
 docs/           the PRD and the design
 ```
 

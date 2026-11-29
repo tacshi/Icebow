@@ -70,8 +70,13 @@ fi
 SIGNING=(--force --sign "$IDENTITY")
 [[ "$IDENTITY" == - ]] || SIGNING+=(--options runtime)
 [[ "$IDENTITY" == - || "$MODE" == debug ]] || SIGNING+=(--timestamp)
+# The host may send Apple events, so that what an agent runs to control another app is asked
+# about rather than refused, and says why, in its own Info.plist and in the app's, which macOS
+# may read for a program in the app's folder (packaging/macos).
+HOST_INFO="$ROOT/packaging/macos/host-Info.plist"
+quiet plutil -replace NSAppleEventsUsageDescription -string   "$(plutil -extract NSAppleEventsUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 # What the app carries is signed before the app, whose signature covers it.
-quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host" "$HOST"
+quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host"   --entitlements "$ROOT/packaging/macos/host.entitlements" "$HOST"
 quiet codesign "${SIGNING[@]}" "$APP"
 quiet codesign --verify --deep --strict "$APP"
 

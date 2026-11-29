@@ -1,10 +1,14 @@
 //! Settings: what a person chose for this device (how it looks), for the host on this computer
-//! (its name, its agent, who may see it and how), and which other computers this device sees.
-//! A host's settings are the host's: its own screen changes them, and any device reads them.
+//! (its name, its agent, who may see it and how), what that computer's system allows its agents,
+//! and which other computers this device sees. A host's settings are the host's: its own screen
+//! changes them, and any device reads them.
+
+use std::time::Duration;
 
 use nsh_core::prelude::*;
 use tern_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, Permissions,
+    THIS_COMPUTER,
 };
 
 use crate::{
@@ -13,8 +17,8 @@ use crate::{
     host::Host,
     scanner::scans,
     ui::{
-        Devices, Icon, Paired, Part, Pick, Way, group_of, kept_field, listed, note, pairing, part_head, pick,
-        row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
+        Allowance, Devices, Icon, Paired, Part, Pick, Way, allowances, group_of, kept_field, listed, note, pairing,
+        part_head, pick, row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
     },
 };
 
@@ -25,6 +29,7 @@ pub(crate) type Open = Signal<Option<&'static str>>;
 const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 const AGENT: &str = "agent";
+const PERMISSIONS: &str = "permissions";
 /// The section for what is paired: a host's devices and its other computers, or a phone's hosts.
 pub(crate) const PAIRED: &str = "paired";
 const ABOUT: &str = "about";
@@ -45,6 +50,7 @@ fn parts(desk: Desk) -> Vec<Part> {
     }
     parts.push(part(APPEARANCE, "Appearance", Icon::Contrast));
     parts.push(part(AGENT, "Agent", Icon::Agent));
+    parts.push(part(PERMISSIONS, "Permissions", Icon::Shield));
     parts.push(part(PAIRED, if own { "Devices" } else { "Computers" }, if own { Icon::Phone } else { Icon::Computer }));
     parts.push(part(ABOUT, "About", Icon::About));
     parts
@@ -313,6 +319,74 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
         .child(none)
         .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row)))
         .child(says)
+}
+
+/// How often what a host's system allows is asked again while it is shown: it changes in the
+/// system's own settings, which tell the host nothing.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+/// What a host says its system allows its agents, as rows: each one not yet allowed with a
+/// button that asks for it, where this screen may ask (`changes`) and the host can.
+fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
+    let row = |permission: &tern_proto::Permission| Allowance {
+        key: permission.id.clone().into(),
+        name: permission.name.clone().into(),
+        about: permission.about.clone().into(),
+        allowed: permission.allowed,
+        how: permission.how.clone().into(),
+        act: if changes && permission.askable && permission.allowed != Some(true) {
+            "Allow\u{2026}".into()
+        } else {
+            SharedString::default()
+        },
+    };
+    stand.needed.iter().map(row).collect()
+}
+
+/// What the page says over those rows: that it is asking, that there is nothing to allow, or
+/// whom the system asks about for every agent.
+fn standing(stand: Option<&Permissions>, called: &str) -> String {
+    match stand {
+        None => format!("Asking {called} what its system allows\u{2026}"),
+        Some(stand) if stand.needed.is_empty() => format!("Tern knows of nothing {called} has to allow first."),
+        Some(stand) if stand.program.is_empty() => format!("Every agent Tern starts on {called} can do these."),
+        Some(Permissions { program, .. }) => format!(
+            "The system asks about every agent Tern starts on {called} as Tern\u{2019}s host, \u{201c}{program}\u{201d}: \
+             what it allows {program}, they all have, in every session. Nobody needs to be at the computer to say yes \
+             while one works."
+        ),
+    }
+}
+
+/// What a host's system allows the agents on it: see the screen, use the mouse and keyboard,
+/// open every folder. Each is allowed in the system's own settings, which the host's own screen
+/// opens; any other device reads how they stand.
+fn permissions(host: Host) -> impl IntoElement {
+    let changes = !host.elsewhere();
+    host.look_permissions();
+    set_interval(LOOK_AGAIN, move || host.look_permissions());
+    let says = move || SharedString::from(standing(host.permissions().as_ref(), &called(host)));
+    let all = move || host.permissions().map(|stand| allowances_of(&stand, changes)).unwrap_or_default();
+    // Where something there is allowed in the system's settings, where that is done.
+    let asks = move || host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
+    let whose = SharedString::from(if changes {
+        "What you change in the system\u{2019}s settings shows here as you change it.".to_owned()
+    } else {
+        format!("These are allowed on the screen of {}.", called(host))
+    });
+    let about = format!(
+        "What {}\u{2019}s system has to allow before an agent can use it as you do: see the screen, use the mouse \
+         and keyboard, open every folder.",
+        called(host)
+    );
+    view().child(part_head("Permissions", SharedString::from(about))).child(group_of(
+        "What agents may do",
+        view()
+            .gap_2()
+            .child(note(says))
+            .child(allowances("Permissions", all, move |key: &SharedString| host.allow(key)))
+            .child(when(asks, move || note(whose.clone()))),
+    ))
 }
 
 /// How a host is reached from other networks, as ways to choose among.
@@ -593,6 +667,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
                 untracked(|| match (part, desk.own()) {
                     (GENERAL, Some(own)) => general(own).into_element(),
                     (AGENT, own) => agent(own.unwrap_or_else(|| desk.current())).into_element(),
+                    (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
                     (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
                     (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
                     (ABOUT, _) => about(desk).into_element(),
@@ -642,6 +717,42 @@ mod tests {
             ..HostSettings::default()
         };
         assert_eq!(agent_ways(&none, true)[0].says, "None found");
+    }
+
+    #[test]
+    fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
+        let permission = |id: &str, allowed: Option<bool>, askable: bool| tern_proto::Permission {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            allowed,
+            askable,
+            ..tern_proto::Permission::default()
+        };
+        let stand = Permissions {
+            program: "ternd".to_owned(),
+            needed: vec![
+                permission("accessibility", Some(true), true),
+                permission("screen", Some(false), true),
+                permission("files", None, true),
+                permission("input", Some(false), false),
+            ],
+        };
+        let acts = |changes: bool| -> Vec<String> {
+            allowances_of(&stand, changes).into_iter().map(|row| row.act.to_string()).collect()
+        };
+        assert_eq!(acts(true), ["", "Allow\u{2026}", "Allow\u{2026}", ""]);
+        assert!(acts(false).iter().all(String::is_empty));
+    }
+
+    #[test]
+    fn the_permissions_page_says_whom_the_system_asks_about() {
+        assert_eq!(standing(None, "this computer"), "Asking this computer what its system allows\u{2026}");
+        let none = Permissions::default();
+        assert_eq!(standing(Some(&none), "Studio"), "Tern knows of nothing Studio has to allow first.");
+        let windows = Permissions { needed: vec![tern_proto::Permission::default()], ..Permissions::default() };
+        assert_eq!(standing(Some(&windows), "this computer"), "Every agent Tern starts on this computer can do these.");
+        let mac = Permissions { program: "ternd".to_owned(), ..windows };
+        assert!(standing(Some(&mac), "this computer").contains("as Tern\u{2019}s host, \u{201c}ternd\u{201d}"));
     }
 
     #[test]

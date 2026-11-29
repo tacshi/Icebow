@@ -15,8 +15,8 @@ use super::{
     line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, along_row, offer_list, options_menu},
     session::{SessionRow, Step, request_card, step_list},
     settings::{
-        Pick, Way, group_of, kept_field, listed as named_row, note, pick, row_button, segmented, setting, swatches,
-        ways,
+        Allowance, Pick, Way, allowances, group_of, kept_field, listed as named_row, note, pick, row_button, segmented,
+        setting, swatches, ways,
     },
     status::{Reach, Tone, host_mark, pill, status_glyph},
     text::{Type, heading, label, mono},
@@ -347,6 +347,34 @@ fn choices() -> impl IntoElement {
             "Computers",
             named_row(Icon::Computer, "The studio PC", "Here now", || true, row_button("Remove")),
         ))
+        // What a computer's system allows: one allowed, one to ask for, one only read.
+        .child(group_of("What agents may do", {
+            let allowed = signal(false);
+            let rows = move || {
+                let one = |key: &str, name: &str, about: &str, allowed: Option<bool>, how: &str, act: &str| Allowance {
+                    key: key.to_owned().into(),
+                    name: name.to_owned().into(),
+                    about: about.to_owned().into(),
+                    allowed,
+                    how: how.to_owned().into(),
+                    act: act.to_owned().into(),
+                };
+                let screen = if allowed.get() { (Some(true), "") } else { (Some(false), "Allow\u{2026}") };
+                vec![
+                    one("accessibility", "Accessibility", "Use the mouse and keyboard.", Some(true), "", ""),
+                    one(
+                        "screen",
+                        "Screen Recording",
+                        "See the screen: take screenshots and recordings of it.",
+                        screen.0,
+                        "In System Settings, Privacy & Security, Screen Recording, turn on ternd.",
+                        screen.1,
+                    ),
+                    one("files", "Full Disk Access", "Open every folder.", None, "", ""),
+                ]
+            };
+            allowances("Permissions", rows, move |_: &SharedString| allowed.set(true))
+        }))
         // One thing among a list too long to lay out: the agent's own model.
         .child(group_of("The agent\u{2019}s own settings", {
             let model = signal(SharedString::from("sonnet"));

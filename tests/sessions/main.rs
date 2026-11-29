@@ -1208,6 +1208,35 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
 }
 
 #[test]
+fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), String> {
+    let bench = Bench::new("permissions");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.press("text:/^Permissions$/")?;
+    app.wait_for("text:/^What this computer\u{2019}s system has to allow before an agent can use it/")?;
+    if cfg!(windows) {
+        // Windows asks nothing of a program for either: both are allowed, with nothing to press.
+        app.wait_for("text:/^Mouse and keyboard$/")?;
+        app.wait_for("Every agent Tern starts on this computer can do these.")?;
+        assert_eq!(app.screen().count("text:/^Allowed$/")?, 2);
+        assert_eq!(app.screen().count("label:/^Allow /")?, 0);
+    } else if cfg!(target_os = "macos") {
+        // Each is allowed already, or has a button that asks macOS for it.
+        app.wait_for("text:/^Full Disk Access$/")?;
+        app.wait_for("text:/^The system asks about every agent Tern starts on this computer/")?;
+        let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
+        assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
+    } else {
+        app.wait_for("Tern knows of nothing this computer has to allow first.")?;
+    }
+    app.press("label:Close Settings")?;
+    app.wait_for_gone("text:/^What agents may do$/", GONE)?;
+    Ok(())
+}
+
+#[test]
 fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String> {
     let bench = Bench::new("agents");
     let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
