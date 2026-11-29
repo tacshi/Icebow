@@ -6,6 +6,7 @@ mod frame;
 mod hello;
 mod id;
 mod permission;
+mod screen;
 mod session;
 mod settings;
 
@@ -17,6 +18,7 @@ pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use permission::{Permission, Permissions};
+pub use screen::{Area, Display, Key, Picture, Prompt};
 pub use session::{
     Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Project, Request, SessionState,
     SessionSummary,

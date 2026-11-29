@@ -2,9 +2,9 @@ use nsh_core::prelude::*;
 use tern_proto::SessionState;
 
 use super::{
-    button::{Size, Variant, button, icon_button, icon_text_button, tile_row, way_button},
+    button::{Size, Variant, button, icon_button, icon_text_button, tile_row, waiting_icon_button, way_button},
     chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip},
-    devices::{Computer, ComputerPicker},
+    devices::{Computer, ComputerPicker, screen_picture, secret_field},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
     line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, along_row, offer_list, options_menu},
@@ -216,6 +216,10 @@ fn buttons() -> impl IntoElement {
             way_button(Icon::ChevronLeft, "Back", || true),
             way_button(Icon::ChevronRight, "Forward", || false),
         ]))
+        .child(row([
+            waiting_icon_button(Icon::Computer, || "Screen".into(), || false),
+            waiting_icon_button(Icon::Computer, || "Screen: its system is asking".into(), || true),
+        ]))
 }
 
 fn marks() -> impl IntoElement {
@@ -248,6 +252,7 @@ fn marks() -> impl IntoElement {
                     name: name.to_owned().into(),
                     here,
                     says: says.to_owned().into(),
+                    beside: says.to_owned().into(),
                     chosen,
                 };
                 vec![
@@ -274,6 +279,22 @@ fn notices() -> impl IntoElement {
             button(Variant::Primary, Size::Md, "Try again"),
         )))
         .child(toast("That session is not running."))
+}
+
+fn screen() -> impl IntoElement {
+    let pressed = signal(SharedString::from("Press the screen."));
+    let sent = signal(false);
+    let picture = screen_picture(
+        || (SharedString::default(), SharedString::default()),
+        || Some((1600.0, 1000.0)),
+        move |x, y| pressed.set(format!("Pressed at {x:.2} across and {y:.2} down.").into()),
+    );
+    view()
+        .gap_2()
+        .child(view().h(px(220.0)).child(picture))
+        .child(note(move || pressed.get()))
+        .child(secret_field("Type on the computer", "Its password, then Return", move |_| sent.set(true)))
+        .child(note(move || SharedString::from(if sent.get() { "Sent, and cleared." } else { "" })))
 }
 
 fn choices() -> impl IntoElement {
@@ -575,6 +596,7 @@ fn content(sample: Sample) -> impl IntoElement {
         .child(section("Chips", chips()))
         .child(section("Notices", notices()))
         .child(section("Settings", choices()))
+        .child(section("Another computer\u{2019}s screen", screen()))
         .child(section(
             "Sessions",
             view().gap_1().child(each(

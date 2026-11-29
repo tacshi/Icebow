@@ -17,6 +17,7 @@ pub struct Computer {
     pub name: SharedString,
     pub here: bool,
     pub says: SharedString,
+    pub beside: SharedString,
     pub chosen: bool,
 }
 
@@ -45,7 +46,8 @@ where
         let chosen = move || computers().into_iter().find(|computer| computer.chosen);
         let name = move || chosen().map(|computer| computer.name).unwrap_or_default();
         let reach = move || if chosen().is_some_and(|computer| computer.here) { Reach::Here } else { Reach::Away };
-        let says = move || chosen().filter(|computer| !computer.here).map(|computer| computer.says).unwrap_or_default();
+        let says =
+            move || chosen().filter(|computer| !computer.here).map(|computer| computer.beside).unwrap_or_default();
         let trigger = nsh_base::button()
             .flex_row()
             .items_center()

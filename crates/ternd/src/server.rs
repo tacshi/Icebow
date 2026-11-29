@@ -12,7 +12,7 @@ use tokio::{
 use crate::{
     errand::{self, Asked, Errands},
     host::{Change, Host, Screen},
-    machine::permissions,
+    machine::{permissions, screen},
 };
 
 pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>) -> Result<()> {
@@ -115,6 +115,9 @@ impl Connection {
             host.present(device, true);
             Present(&host, device)
         });
+        if device.is_some() && host.asking() {
+            self.send(&Frame::Asking { asking: true }).await?;
+        }
         let (tell, mut told) = tokio::sync::oneshot::channel();
         let mut telling = false;
         if device.is_some()
@@ -321,7 +324,34 @@ impl Connection {
             Call::AddProject { path } => self.host.add_project(&path).map(|()| Value::Null),
             Call::Folders { path } => Ok(json!({ "listing": self.host.list_folders(path).await? })),
             Call::RemoveProject { project } => self.host.remove_project(&project).map(|()| Value::Null),
+            Call::Look { display, view, width } => {
+                self.on_link()?;
+                let picture = tokio::task::spawn_blocking(move || screen::look(display, view, width)).await??;
+                Ok(json!({ "picture": picture }))
+            }
+            Call::Click { display, x, y } => {
+                self.on_link()?;
+                tokio::task::spawn_blocking(move || screen::click(display, x, y)).await??;
+                Ok(Value::Null)
+            }
+            Call::Type { text } => {
+                self.on_link()?;
+                tokio::task::spawn_blocking(move || screen::type_text(&text)).await??;
+                Ok(Value::Null)
+            }
+            Call::Press { key } => {
+                self.on_link()?;
+                tokio::task::spawn_blocking(move || screen::press(key)).await??;
+                Ok(Value::Null)
+            }
         }
+    }
+
+    fn on_link(&self) -> Result<()> {
+        if self.screen() == Screen::Own {
+            bail!("A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself.")
+        }
+        Ok(())
     }
 
     fn screen(&self) -> Screen {
@@ -369,6 +399,11 @@ impl Connection {
             Change::Saying { session, text } => {
                 if self.watching.contains_key(&session) {
                     self.send(&Frame::Saying { session, text }).await?;
+                }
+            }
+            Change::Asking(asking) => {
+                if self.device.is_some() {
+                    self.send(&Frame::Asking { asking }).await?;
                 }
             }
         }

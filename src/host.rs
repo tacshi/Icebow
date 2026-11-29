@@ -5,9 +5,11 @@ use tern_client::{By, Client, Link, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
     AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing,
-    HandedFile, HostId, HostSettings, Opener, Permissions, Project, ProjectId, Saying, SessionId, SessionState,
+    HandedFile, HostId, HostSettings, Key, Opener, Permissions, Project, ProjectId, Saying, SessionId, SessionState,
     SessionSummary,
 };
+
+use crate::looking::Looking;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -61,6 +63,8 @@ fn folder_name(file: &std::path::Path) -> String {
 const OFFER_LASTS: Duration = Duration::from_secs(5 * 60);
 const TICK: Duration = Duration::from_secs(20);
 const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_millis(400);
+const LOOK_AFTER: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Said {
@@ -256,6 +260,8 @@ pub(crate) struct Host {
     settings: Signal<Option<HostSettings>>,
     updating: Signal<Option<(Vec<AgentOffer>, bool)>>,
     permissions: Signal<Option<Permissions>>,
+    looking: Signal<Option<Looking>>,
+    asking: Signal<bool>,
     host_name: Signal<Option<SharedString>>,
     devices: Signal<Vec<Device>>,
     computers: Signal<Vec<Computer>>,
@@ -308,6 +314,8 @@ impl Host {
             settings: signal(None),
             updating: signal(None),
             permissions: signal(None),
+            looking: signal(None),
+            asking: signal(false),
             host_name: signal(None),
             devices: signal(Vec::new()),
             computers: signal(Vec::new()),
@@ -401,6 +409,10 @@ impl Host {
                 if back && let Some(files) = self.files.get_untracked() {
                     self.ask(files.asks());
                 }
+                if back && self.looking.with_untracked(Option::is_some) {
+                    self.looking.update(|looking| looking.iter_mut().for_each(Looking::lost));
+                    self.look();
+                }
                 if back {
                     self.ask(Call::Settings {});
                     self.ask(Call::Computers {});
@@ -472,6 +484,14 @@ impl Host {
                     self.permissions.set(Some(stand));
                 }
             }
+            Update::Picture(picture) => {
+                if self.looking.with_untracked(Option::is_some) {
+                    self.looking
+                        .update(|looking| looking.iter_mut().for_each(|looking| looking.shown(*picture.clone())));
+                    self.look_in(LOOK_AGAIN);
+                }
+            }
+            Update::Asking(asking) => self.asking.set(asking),
             Update::Reach { .. } | Update::Joined { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => {
@@ -482,6 +502,10 @@ impl Host {
             }
             Update::Refused(why) => {
                 self.trying.set(false);
+                if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting)) {
+                    let why = SharedString::from(why.clone());
+                    self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(why.clone())));
+                }
                 if self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| shown.address.is_none())) {
                     self.shown.set(None);
                 }
@@ -848,6 +872,65 @@ impl Host {
 
     pub(crate) fn close_result(&self) {
         self.shown.set(None);
+    }
+
+    pub(crate) fn look_at_screen(&self) {
+        self.looking.set(Some(Looking::default()));
+        self.look();
+    }
+
+    pub(crate) fn computer(&self) -> Option<String> {
+        tern_link::host_of(self.place().home()).map(|host| host.0)
+    }
+
+    pub(crate) fn stop_looking(&self) {
+        self.looking.set(None);
+    }
+
+    pub(crate) fn looking(&self) -> Option<Looking> {
+        self.looking.get()
+    }
+
+    pub(crate) fn asking(&self) -> bool {
+        self.asking.get()
+    }
+
+    pub(crate) fn see_whole_screen(&self, whole: bool) {
+        self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.choose_whole(whole)));
+        self.look_in(LOOK_AFTER);
+    }
+
+    pub(crate) fn press_screen(&self, x: f64, y: f64) {
+        let landing = self.looking.with_untracked(|looking| looking.as_ref()?.landing(x, y));
+        if let Some(click) = landing {
+            self.ask(click);
+            self.look_in(LOOK_AFTER);
+        }
+    }
+
+    pub(crate) fn type_on_screen(&self, text: String) {
+        self.ask(Call::Type { text });
+        self.ask(Call::Press { key: Key::Return });
+        self.look_in(LOOK_AFTER);
+    }
+
+    fn look(&self) {
+        let next = self
+            .looking
+            .with_untracked(|looking| looking.as_ref().filter(|looking| !looking.waiting()).map(Looking::next));
+        if let Some(next) = next
+            && self.ask(next)
+        {
+            self.looking.update(|looking| looking.iter_mut().for_each(Looking::asking));
+        }
+    }
+
+    fn look_in(&self, wait: Duration) {
+        let host = *self;
+        self.task(async move {
+            timer(wait).await;
+            host.look();
+        });
     }
 
     pub(crate) fn projects(&self) -> Vec<(Project, bool)> {

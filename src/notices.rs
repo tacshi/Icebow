@@ -41,6 +41,28 @@ fn naming(id: &str) -> Option<(PathBuf, SessionId)> {
     Some((PathBuf::from(home), SessionId(session.to_owned())))
 }
 
+fn asking_named(home: &std::path::Path) -> String {
+    format!("screen:{}", home.display())
+}
+
+fn asking_naming(id: &str) -> Option<PathBuf> {
+    id.strip_prefix("screen:").map(PathBuf::from)
+}
+
+fn asking_notice(name: &str, home: &std::path::Path) -> Notification {
+    let says = "Its system asks to allow something. Open Tern to see its screen and answer from here.";
+    Notification::new(asking_named(home), format!("{name} is asking"), says)
+}
+
+fn show(notice: Notification) {
+    spawn(async move {
+        if notification_permission().await == NotificationPermission::Default {
+            request_notification_permission().await;
+        }
+        show_notification(notice).await;
+    });
+}
+
 pub(crate) fn watch(desk: Desk) {
     let seen = stored(HashMap::<(PathBuf, SessionId), SessionState>::new());
     let missed = stored(0_u32);
@@ -63,22 +85,33 @@ pub(crate) fn watch(desk: Desk) {
             if news == News::Done {
                 missed.with(|missed| *missed += 1);
             }
-            let notice = notice(news, &listed.session, named(listed));
-            spawn(async move {
-                if notification_permission().await == NotificationPermission::Default {
-                    request_notification_permission().await;
-                }
-                show_notification(notice).await;
-            });
+            show(notice(news, &listed.session, named(listed)));
         }
         let needing = sessions.iter().filter(|listed| listed.session.state == SessionState::Waiting).count() as u32;
         set_badge(needing + missed.get());
+    });
+    let asked = stored(HashMap::<PathBuf, bool>::new());
+    effect(move || {
+        let away = lifecycle() != Lifecycle::Active;
+        for host in desk.hosts().into_iter().filter(|host| host.elsewhere()) {
+            let (home, asking) = (host.place().home().clone(), host.asking());
+            let before = asked.with(|asked| asked.insert(home.clone(), asking)).unwrap_or(false);
+            if asking && !before && away {
+                let name = untracked(|| host.host_name()).unwrap_or_else(|| "A computer".into());
+                show(asking_notice(&name, &home));
+            }
+        }
     });
     spawn(async move {
         loop {
             let pressed = next_notification_press().await;
             if let Some((home, session)) = naming(&pressed) {
                 desk.open(&home, &session);
+            } else if let Some(home) = asking_naming(&pressed)
+                && let Some(host) = desk.hosts().into_iter().find(|host| *host.place().home() == home)
+            {
+                desk.show(&host);
+                host.look_at_screen();
             }
         }
     });
@@ -97,6 +130,15 @@ mod tests {
         assert_eq!(news(SessionState::Waiting, SessionState::Running), None);
         assert_eq!(news(SessionState::Done, SessionState::Running), None);
         assert_eq!(news(SessionState::Done, SessionState::Done), None);
+    }
+
+    #[test]
+    fn a_computer_asking_is_named_by_its_hosts_folder_and_not_taken_for_a_session() {
+        let home = PathBuf::from("/Users/ada/.tern/hosts/the studio: Mac");
+        let id = asking_named(&home);
+        assert_eq!(asking_naming(&id), Some(home));
+        assert_eq!(naming(&id), None);
+        assert_eq!(asking_naming("session:w12:/Users/ada/.tern"), None);
     }
 
     #[test]

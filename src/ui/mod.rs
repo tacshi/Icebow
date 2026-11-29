@@ -14,10 +14,11 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    Size, Updates, Variant, button, foot_icon_button, small_icon_button, tile_row, update_button, way_button,
+    Size, Updates, Variant, button, foot_icon_button, small_icon_button, tile_row, update_button, waiting_icon_button,
+    way_button,
 };
 pub(crate) use chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip};
-pub(crate) use devices::{Computer, ComputerPicker, Devices, Paired, pairing};
+pub(crate) use devices::{Computer, ComputerPicker, Devices, Paired, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::Icon;
 pub(crate) use layout::{

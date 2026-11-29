@@ -2,11 +2,13 @@ mod app_icon;
 mod desk;
 mod history;
 mod host;
+mod looking;
 mod notices;
 mod prefs;
 mod scanner;
 mod screens;
 mod ui;
+mod unlock;
 
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},

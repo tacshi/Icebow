@@ -20,7 +20,8 @@
       "NSBonjourServices": [
         "_tern._udp"
       ],
-      "NSCameraUsageDescription": "Tern reads the pairing code your host shows."
+      "NSCameraUsageDescription": "Tern reads the pairing code your host shows.",
+      "NSFaceIDUsageDescription": "Tern unlocks your computer with the password you kept here, once Face ID knows it is you."
     }
   }
 }

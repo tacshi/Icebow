@@ -4,7 +4,7 @@ use std::{path::Path, sync::mpsc::Receiver};
 
 use common::{Person, connected, device, elsewhere, home, invited, link_when, sessions_when, until};
 use tern_client::{Link, Update};
-use tern_proto::{Call, Device, SessionState};
+use tern_proto::{Call, Device, Key, SessionState};
 use ternd::{Config, Running};
 
 fn linked_host(home: &Path) -> Running {
@@ -98,6 +98,43 @@ fn a_device_pairs_with_a_code_and_is_a_device_like_the_hosts_own() {
     devices_when(&own_updates, |devices| devices.is_empty());
     link_when(&phone_updates, Link::Unpaired);
     drop(phone);
+}
+
+#[test]
+fn the_hosts_screen_is_shown_to_a_device_on_the_link_and_never_at_its_own_door() {
+    let (host_home, phone_home) = (home("link-screen"), home("link-screen-phone"));
+    let _host = linked_host(&host_home);
+    let (own, own_updates) = device(&host_home);
+    connected(&own_updates);
+    let itself = "A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself.";
+    let look = Call::Look { display: 0, view: None, width: 320 };
+    for call in [
+        look.clone(),
+        Call::Click { display: 0, x: 1.0, y: 1.0 },
+        Call::Type { text: "x".into() },
+        Call::Press { key: Key::Escape },
+    ] {
+        assert!(own.does(call));
+        let refused = until(&own_updates, |update| match update {
+            Update::Refused(why) => Some(why.clone()),
+            _ => None,
+        });
+        assert_eq!(refused, itself);
+    }
+    assert!(own.does(Call::Invite {}));
+    let code = invited(&own_updates);
+    let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(code));
+    link_when(&phone_updates, Link::Connected);
+    assert!(phone.does(look));
+    let answered = until(&phone_updates, |update| match update {
+        Update::Picture(picture) => Some(Ok((picture.width, picture.jpeg.0.starts_with(&[0xff, 0xd8])))),
+        Update::Refused(why) => Some(Err(why.clone())),
+        _ => None,
+    });
+    match answered {
+        Ok((width, jpeg)) => assert!(width > 0 && width <= 320 && jpeg, "{width} wide, a JPEG: {jpeg}"),
+        Err(why) => assert_ne!(why, itself),
+    }
 }
 
 #[test]

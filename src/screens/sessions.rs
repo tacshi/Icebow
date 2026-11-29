@@ -7,7 +7,10 @@ use tern_proto::{
     SessionState, SessionSummary,
 };
 
-use super::settings::{self, Open};
+use super::{
+    looking,
+    settings::{self, Open},
+};
 use crate::{
     desk::{self, Desk, Folds, Listed},
     history::{Go, History},
@@ -20,8 +23,8 @@ use crate::{
         bar, button, column_list, feed, fold, foot_icon_button, for_form, frame, group, home, listed as named_row,
         listing, note, notice, offer_list, offering, open_in, options_menu, pairing, panes, path_line, picture,
         place_mark, request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button,
-        stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting, waiting_list, way_button,
-        where_chip,
+        stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting, waiting_icon_button,
+        waiting_list, way_button, where_chip,
     },
 };
 
@@ -130,15 +133,20 @@ fn computer_picker(desk: Desk) -> impl IntoElement {
     let key = |host: Host| SharedString::from(host.place().home().to_string_lossy().into_owned());
     let computers = move || {
         let current = desk.current();
-        let seen = |host: Host| Computer {
-            key: key(host),
-            name: computer_name(host),
-            here: host.connected(),
-            says: match link_note(desk, &host.link()) {
+        let seen = |host: Host| {
+            let says: SharedString = match link_note(desk, &host.link()) {
                 "" if !host.elsewhere() => "This computer".into(),
                 note => note.into(),
-            },
-            chosen: host == current,
+            };
+            let beside = if host.link() == Link::Unreachable { SharedString::default() } else { says.clone() };
+            Computer {
+                key: key(host),
+                name: computer_name(host),
+                here: host.connected(),
+                says,
+                beside,
+                chosen: host == current,
+            }
         };
         desk.hosts().into_iter().map(seen).collect::<Vec<_>>()
     };
@@ -186,7 +194,7 @@ struct Ways {
 impl Ways {
     fn covered(&self) -> bool {
         let host = self.desk.current();
-        self.open.with(Option::is_some) || host.shown().is_some() || host.files().is_some()
+        self.open.with(Option::is_some) || host.shown().is_some() || host.files().is_some() || host.looking().is_some()
     }
 
     fn can(&self, go: Go) -> bool {
@@ -211,6 +219,7 @@ impl Ways {
         batch(|| {
             host.close_result();
             host.close_files();
+            host.stop_looking();
         });
     }
 
@@ -266,11 +275,19 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
         },
     );
     let computer = when(move || host().has_host(), move || computer_picker(desk));
+    let screen = when(
+        move || host().elsewhere() && host().connected(),
+        move || {
+            let name =
+                move || SharedString::from(if host().asking() { "Screen: its system is asking" } else { "Screen" });
+            waiting_icon_button(Icon::Computer, name, move || host().asking()).on_press(move || host().look_at_screen())
+        },
+    );
     let gear = (!panes()).then(|| {
         small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
     });
     let lead = view().flex_row().items_center().child(toggle).child(arrows).child(back).child(computer);
-    let trail = view().flex_row().items_center().gap_0p5().child(new).child(gear);
+    let trail = view().flex_row().items_center().gap_0p5().child(new).child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }
 
@@ -1246,6 +1263,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(when(move || panes() && !beside(desk), move || corner_foot(desk, open)))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| handed(host).into_element()))
+        .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     if panes() {
         let (bar, pane) = (top(desk, field, open, ways), pane(desk, field));

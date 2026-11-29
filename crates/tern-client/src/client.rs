@@ -310,6 +310,7 @@ impl Keeper {
                 Frame::Res { id, answer } => self.answered(id, answer),
                 Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
                 Frame::Reach { reach } => self.moved(&reach),
+                Frame::Asking { asking } => (self.hear)(Update::Asking(asking)),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }
@@ -381,6 +382,9 @@ impl Keeper {
                 }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     (self.hear)(Update::Computers(computers));
+                }
+                if let Ok(picture) = serde_json::from_value(value["picture"].clone()) {
+                    (self.hear)(Update::Picture(Box::new(picture)));
                 }
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))

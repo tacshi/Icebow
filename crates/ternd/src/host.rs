@@ -22,7 +22,7 @@ use crate::{
     agent::{self, Agents, Ask, Did, KnownAgent, Start},
     attached::{self, Pointed},
     files::{self, How, Line},
-    machine::editors::Editor,
+    machine::{editors::Editor, screen},
     projects,
     router::{self, Told},
     store::{Store, Taken},
@@ -68,7 +68,10 @@ pub(crate) enum Change {
     Untrusted(DeviceId),
     Settings,
     Saying { session: SessionId, text: String },
+    Asking(bool),
 }
+
+const PROMPTS: Duration = Duration::from_secs(2);
 
 const LOOKING: Duration = Duration::from_secs(3);
 
@@ -131,6 +134,7 @@ pub(crate) struct Host {
     raised: Mutex<HashMap<SessionId, Raised>>,
     probes: Mutex<HashMap<String, Probe>>,
     disowning: AtomicBool,
+    asking: AtomicBool,
 }
 
 impl Host {
@@ -162,6 +166,7 @@ impl Host {
             raised: Mutex::new(HashMap::new()),
             probes: Mutex::new(HashMap::new()),
             disowning: AtomicBool::new(false),
+            asking: AtomicBool::new(false),
         }))
     }
 
@@ -620,6 +625,27 @@ impl Host {
             Some(device) => self.untrust(&DeviceId(device)),
             None => Ok(()),
         }
+    }
+
+    pub(crate) fn watch_prompts(self: &Arc<Self>) {
+        if !screen::WATCHES {
+            return;
+        }
+        let host = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(PROMPTS).await;
+                let Some(host) = host.upgrade() else { return };
+                let asking = tokio::task::spawn_blocking(|| screen::prompt().is_some()).await.unwrap_or(false);
+                if host.asking.swap(asking, Ordering::AcqRel) != asking {
+                    host.tell(Change::Asking(asking));
+                }
+            }
+        });
+    }
+
+    pub(crate) fn asking(&self) -> bool {
+        self.asking.load(Ordering::Acquire)
     }
 
     pub(crate) fn disown_later(self: &Arc<Self>) {

@@ -1,0 +1,163 @@
+use std::ffi::{c_char, c_void};
+
+type Ref = *const c_void;
+
+#[repr(C)]
+struct Opaque {
+    _private: [u8; 0],
+}
+
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    static kSecClass: Ref;
+    static kSecClassGenericPassword: Ref;
+    static kSecAttrService: Ref;
+    static kSecAttrAccount: Ref;
+    static kSecAttrAccessControl: Ref;
+    static kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly: Ref;
+    static kSecValueData: Ref;
+    static kSecReturnData: Ref;
+    static kSecReturnAttributes: Ref;
+    static kSecMatchLimit: Ref;
+    static kSecMatchLimitOne: Ref;
+    static kSecUseOperationPrompt: Ref;
+    fn SecAccessControlCreateWithFlags(allocator: Ref, protection: Ref, flags: usize, error: *mut Ref) -> Ref;
+    fn SecItemAdd(attributes: Ref, result: *mut Ref) -> i32;
+    fn SecItemCopyMatching(query: Ref, result: *mut Ref) -> i32;
+    fn SecItemDelete(query: Ref) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFBooleanTrue: Ref;
+    static kCFTypeDictionaryKeyCallBacks: Opaque;
+    static kCFTypeDictionaryValueCallBacks: Opaque;
+    fn CFRelease(object: Ref);
+    fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
+    fn CFDataCreate(allocator: Ref, bytes: *const u8, length: isize) -> Ref;
+    fn CFDataGetLength(data: Ref) -> isize;
+    fn CFDataGetBytePtr(data: Ref) -> *const u8;
+    fn CFDictionaryCreate(
+        allocator: Ref,
+        keys: *const Ref,
+        values: *const Ref,
+        count: isize,
+        key_callbacks: *const Opaque,
+        value_callbacks: *const Opaque,
+    ) -> Ref;
+}
+
+const UTF8: u32 = 0x0800_0100;
+const BIOMETRY_CURRENT_SET: usize = 1 << 3;
+const FOUND: i32 = 0;
+const NOT_FOUND: i32 = -25300;
+const NOT_THEM: [i32; 2] = [-128, -25293];
+
+const SERVICE: &str = "app.capyvibe.tern.unlock";
+
+struct Owned(Ref);
+
+impl Owned {
+    fn new(object: Ref) -> Option<Owned> {
+        (!object.is_null()).then(|| Owned(object))
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+fn string(text: &str) -> Option<Owned> {
+    let text = std::ffi::CString::new(text).ok()?;
+    Owned::new(unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8) })
+}
+
+fn dictionary(pairs: &[(Ref, Ref)]) -> Option<Owned> {
+    let (keys, values): (Vec<Ref>, Vec<Ref>) = pairs.iter().copied().unzip();
+    Owned::new(unsafe {
+        CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            pairs.len() as isize,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks,
+        )
+    })
+}
+
+fn query(account: &Owned, service: &Owned, more: &[(Ref, Ref)]) -> Option<Owned> {
+    let mut pairs = unsafe {
+        vec![(kSecClass, kSecClassGenericPassword), (kSecAttrService, service.0), (kSecAttrAccount, account.0)]
+    };
+    pairs.extend_from_slice(more);
+    dictionary(&pairs)
+}
+
+fn names(host: &str) -> Option<(Owned, Owned)> {
+    Some((string(host)?, string(SERVICE)?))
+}
+
+pub(super) fn kept(host: &str) -> bool {
+    let Some((account, service)) = names(host) else { return false };
+    let more = unsafe { [(kSecReturnAttributes, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne)] };
+    let Some(asked) = query(&account, &service, &more) else { return false };
+    let mut found: Ref = std::ptr::null();
+    let status = unsafe { SecItemCopyMatching(asked.0, &mut found) };
+    drop(Owned::new(found));
+    status == FOUND
+}
+
+pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
+    let (account, service) = names(host).ok_or("That computer has no name to keep it under.")?;
+    forget(host);
+    let mut error: Ref = std::ptr::null();
+    let access = Owned::new(unsafe {
+        SecAccessControlCreateWithFlags(
+            std::ptr::null(),
+            kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+            BIOMETRY_CURRENT_SET,
+            &mut error,
+        )
+    });
+    drop(Owned::new(error));
+    let access = access.ok_or("This device has no passcode, so it cannot keep a password behind Face ID.")?;
+    let data = Owned::new(unsafe { CFDataCreate(std::ptr::null(), password.as_ptr(), password.len() as isize) })
+        .ok_or("The password could not be kept.")?;
+    let more = unsafe { [(kSecValueData, data.0), (kSecAttrAccessControl, access.0)] };
+    let item = query(&account, &service, &more).ok_or("The password could not be kept.")?;
+    match unsafe { SecItemAdd(item.0, std::ptr::null_mut()) } {
+        FOUND => Ok(()),
+        status => Err(format!("This device would not keep the password ({status}). Is Face ID set up?")),
+    }
+}
+
+pub(super) fn recall(host: &str, reason: &str) -> Result<Option<String>, String> {
+    let (account, service) = names(host).ok_or("That computer has no name it was kept under.")?;
+    let reason = string(reason).ok_or("The password could not be read.")?;
+    let more = unsafe {
+        [(kSecReturnData, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne), (kSecUseOperationPrompt, reason.0)]
+    };
+    let asked = query(&account, &service, &more).ok_or("The password could not be read.")?;
+    let mut found: Ref = std::ptr::null();
+    let status = unsafe { SecItemCopyMatching(asked.0, &mut found) };
+    let found = Owned::new(found);
+    match (status, found) {
+        (FOUND, Some(data)) => {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(CFDataGetBytePtr(data.0), CFDataGetLength(data.0) as usize) };
+            Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
+        }
+        (NOT_FOUND, _) => Ok(None),
+        (status, _) if NOT_THEM.contains(&status) => Ok(None),
+        (status, _) => Err(format!("The password could not be read ({status}).")),
+    }
+}
+
+pub(super) fn forget(host: &str) {
+    let Some((account, service)) = names(host) else { return };
+    let Some(asked) = query(&account, &service, &[]) else { return };
+    unsafe { SecItemDelete(asked.0) };
+}

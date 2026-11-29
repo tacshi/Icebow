@@ -200,6 +200,25 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
+pub fn waiting_icon_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    waits: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let dot = || {
+        view()
+            .absolute()
+            .top(px(4.0))
+            .right(px(4.0))
+            .size(px(8.0))
+            .rounded_full()
+            .border_2()
+            .border_color(|| theme().background)
+            .bg(|| tokens::ink(Ink::Attention))
+    };
+    small_button(name, Placement::Bottom).child(icon(glyph, 16.0)).child(when(waits, dot))
+}
+
 pub fn way_button(glyph: Icon, name: &'static str, open: impl Fn() -> bool + 'static) -> ButtonElement {
     small_button(move || name.into(), Placement::Bottom)
         .disabled(move || !open())

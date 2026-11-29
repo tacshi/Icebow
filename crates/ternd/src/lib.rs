@@ -75,6 +75,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let host = host::Host::open(&config.home, config.pace, config.agent, config.agents, config.editors, config.tool)?;
     host.keep_agents_up_to_date();
     host.disown_later();
+    host.watch_prompts();
     let link =
         if config.link { Some(link::listen(host.clone(), &relays_of(config.relays, &host)).await?) } else { None };
     let served = tokio::select! {
@@ -111,6 +112,7 @@ pub fn start(config: Config) -> Result<Running> {
             let Ok(host) = opened else { return };
             host.keep_agents_up_to_date();
             host.disown_later();
+            host.watch_prompts();
             let link = if config.link {
                 link::listen(host.clone(), &relays_of(config.relays, &host)).await.ok()
             } else {

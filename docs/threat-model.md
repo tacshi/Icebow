@@ -56,6 +56,14 @@ Said first, so that nothing below is read as more than it is.
   tokens) and does not claim more.
 - **A person who approves a harmful request** has approved it. Tern's
   job is to make the request say plainly what will happen.
+- **macOS's own questions do not hold back an agent on a host allowed
+  Accessibility.** An agent and its commands have what the host is allowed
+  (Settings, Permissions), and macOS takes a click posted by a program with
+  Accessibility as a person's, on its privacy questions too: tried on macOS
+  27.2, where such clicks allowed a Documents question and an Automation
+  question. So an agent's command can see a question with Screen Recording
+  and answer it itself. What keeps an agent from doing so is the agent, not
+  the system and not Tern.
 - **The agent's maker** sees what the agent sends it. That is between the
   person and that agent.
 
@@ -111,7 +119,16 @@ Someone holds a paired phone.
 | A paired device cannot pair another | [protocol.md](protocol.md) |
 
 Left: until it is removed, an unlocked phone can do everything its owner
-can, including approving requests and typing in a terminal. It can also list
+can, including approving requests and typing in a terminal, and, through the
+host's screen, everything a person at the computer can: see the screen, click
+and type on it, answer the system's questions, and unlock the computer with
+its password, which the phone's owner types there or kept on the phone
+behind Face ID (see "The screen" in [protocol.md](protocol.md)). A password kept
+that way is in the phone's keychain for that phone alone, read only after
+Face ID or Touch ID with the faces or fingers enrolled when it was kept;
+whoever has the phone and can pass its Face ID has the computer's password.
+The screen is answered only over the link, never at the host's own door,
+where an agent's tools ask. It can also list
 the names of the host's folders, anywhere the host can read
 (`folders.list`), and add any of them as a project: the folders' names are
 what it learns, not their files, which it could always ask an agent for. The first
@@ -281,7 +298,9 @@ In order of concern:
 
 1. The agent has the person's rights, and requests can be approved badly.
 2. Data sources for surfaces run unattended once approved.
-3. An unlocked, paired phone is as powerful as the host's own screen.
+3. An unlocked, paired phone is as powerful as a person at the host's
+   screen, and an agent on a host allowed Accessibility can answer the
+   system's questions itself.
 4. Running pages are unconfined until the sandbox exists (and are not
    shareable until then).
 5. Local software running as the person is largely out of scope.

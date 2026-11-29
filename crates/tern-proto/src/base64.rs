@@ -16,6 +16,12 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
+impl Bytes {
+    pub fn base64(&self) -> String {
+        to_base64(&self.0)
+    }
+}
+
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn to_base64(bytes: &[u8]) -> String {

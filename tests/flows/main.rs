@@ -26,8 +26,21 @@ fn the_gallery_shows_the_core_controls() -> Result<(), String> {
         app.wait_for(&format!("text:/^{shown}$/i"))?;
     }
     app.wait_for("label:Terminal")?;
+    app.wait_for("label:Screen: its system is asking")?;
     app.wait_for("storefront +2")?;
     app.wait_for("text:Say what you want…")?;
+    Ok(())
+}
+
+#[test]
+fn a_press_on_another_computers_screen_says_where_it_fell_and_a_password_is_sent_and_cleared() -> Result<(), String> {
+    let mut app = computer();
+    app.wait_for("text:Press the screen.")?;
+    app.press("label:The computer\u{2019}s screen")?;
+    app.wait_for("text:Pressed at 0.50 across and 0.50 down.")?;
+    app.type_text("label:Type on the computer", "correct horse")?;
+    app.press("text:Send")?;
+    app.wait_for("text:Sent, and cleared.")?;
     Ok(())
 }
 

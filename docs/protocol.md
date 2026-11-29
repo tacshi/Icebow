@@ -348,6 +348,7 @@ object whose `frame` field names its kind. After `hello`:
 | `saying` `{session, text}` | host → device | What the agent of a watched session is saying now, so far, as it writes: all of it each time, at most ten times a second. Not kept, and no item: the `note` or `message` item with the whole of it follows and replaces it, and a session that stops running drops it. Built |
 | `reach` `{reach}` | host → device | Where the host can be reached from anywhere now, as it tells a device that pairs: sent once to a device on the link, a moment after its hello, once the host is connected to its relay (not at all if it uses relays and reached none). The device keeps it, beside the host it paired with, and dials there next time. Not sent to the host's own screen. A device that does not know the frame skips it. Built |
 | `settings` `{…}` | host → device | The host's settings as they now stand (as `host.settings` gives them, beside `frame`), when they changed by themselves: an agent it was installing or updating is done, or it heard of a newer version of one. Sent to every device. A device that does not know the frame skips it, and is not out of step for that |
+| `asking` `{asking}` | host → device | The host's screen shows something only a person may answer (`true`), or no longer does: the system asking to allow a program something, or for an administrator's password. Sent to the devices on the link when it changes, and to one once after its hello while it is so (see "The screen" below). Built |
 | `bye` `{reason}` | either | The connection is ending, and why, in words a person can act on |
 
 Methods, first set. The first six are built (M1, slices 1 and 2).
@@ -407,6 +408,10 @@ session, which must have ended; its projects are the ones it started in.
 | `errands.ask` `{session, computer, text, to, folders, agent, wait}` | The agent of `session`, in a turn of it, asks for `text` to be done in another session of `computer`: one this host is paired with (a name from `hosts.list`, however capitalised, or an id), or this one when it is empty or named as this one is. A new session, in `folders` (their paths there, the first its working folder) and with `agent` where they are named; or the session `to`, which goes on with it as its next turn, once any turn it is in has ended. Refused for an agent whose session's turn is three hops from a person (`sessions.send`, `from`), and while four of its errands are going. Answers `{errand: {id, computer, session, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said at the end of that turn, in full; `files` where what it handed over now is on this host; `session` the session there that does it. Asked at the host's own door by Tern's tools for an agent; refused over the link. Built | X4, X5 |
 | `errands.computers` | What the host's agents are told of the computers they can have work done on: answers `{computers: [{name, here, unreached, system, agents, usual, projects, sessions}]}`, this one first, then each one it is paired with as that one says of itself now, over the link (eight seconds each at most, else `unreached` says why): its system, the agents installed and the one used when none is named, its projects, and its latest twelve sessions that are not archived. Asked at the host's own door by Tern's tools; refused over the link. Built | X2 |
 | `errands.wait` `{errand, wait}` | The same answer for an errand already asked. Built | X4 |
+| `screen.look` `{display, view, width}` | A picture of the host's screen: answers `{picture: {displays, display, view, jpeg, width, height, locked, prompt}}`. `display` is one of the host's displays by its place in `displays` (each `{width, height, main}` in points; the one with the menu bar first); `view` the part of it shown, `{x, y, width, height}` in points from its top left (all of it when none is asked); `jpeg` the picture, base64, at most `width` pixels wide and never larger than the screen has it; `locked` whether the computer's lock screen is up; `prompt` where the system is asking something, `{display, area}`, or `null`. A device asks for the next once it has shown the last. Refused at the host's own door. Built, on a Mac | — |
+| `screen.click` `{display, x, y}` | Clicks the host's screen at that point, in points on that display: the pointer goes there, rests 300 ms, and the left button is pressed and let go, as the hardware's are. Refused at the host's own door. Built, on a Mac | — |
+| `screen.type` `{text}` | Types `text` on the host's keyboard, into whatever has it. Refused at the host's own door. Built, on a Mac | — |
+| `screen.press` `{key}` | Presses one key that types no character: `return`, `escape`, `delete`, `tab`, `left`, `right`, `up` or `down`. Refused at the host's own door. Built, on a Mac | — |
 
 ### Permissions
 
@@ -424,6 +429,45 @@ agent's command that controls another app is asked about rather than refused. An
 Mac is told where these are allowed. Windows asks nothing of a program for the screen or the
 mouse and keyboard; it keeps windows run as administrator, and its own prompts to allow a
 change, for a person.
+
+### The screen
+
+Built 2026-11-29, for one thing: answering what the host's system asks while nobody is at the
+computer. An agent's command that wants a folder, the screen or another app waits on a question
+macOS puts on the screen, and only a person may answer it; a locked computer asks for its
+password first. So a device elsewhere sees the host's screen and clicks and types on it as a
+person there would. It is not a remote desktop: no dragging, scrolling or other button.
+
+The host watches its screen every two seconds for a window of the programs the system asks in
+(`UserNotificationCenter` for privacy questions, `universalAccessAuthWarn` for Accessibility's,
+`SecurityAgent` for an administrator's password, `CoreServicesUIAgent` for an app from the
+internet), and tells the devices on the link when one comes and goes (`asking`). A device that is
+not in front shows a notification, "<computer> is asking", that opens the screen; the bar's
+Screen button stands out while it asks. The screen opens on the question: the host says where it
+is in each picture (`prompt`), and the device asks for that part, with 24 points around it, at
+two pixels a point, a picture of some tens of kilobytes. The whole display is a press away, for a
+switch in System Settings. A press on the picture is a click where it shows; a field below types
+what the system asks for, nearly always a password, and presses Return. A device asks for the
+next picture 400 ms after one comes, so one picture at a time is on its way, on the control
+stream: a stream of its own would wait on nothing else being sent there.
+
+The host does all of it as itself, with what the system allows it (see "Permissions"): Screen
+Recording to see the screen, Accessibility to click and type. macOS takes a click posted that way
+as a person's, on its own questions too: tried on macOS 27.2, where a click on a Documents
+question and an Automation question allowed each, and a password typed as keys unlocked the lock
+screen. The question takes no click from a pointer that has only just arrived, so the host moves
+it first and waits. A picture is taken with `CGDisplayCreateImageForRect`, which Apple has
+deprecated for ScreenCaptureKit; the host looks for it when it needs it, so a macOS without it
+says so. A password is typed on the keys of the ABC and US layouts, since a lock screen's field
+takes keys and not text; other characters go as text. Every screen call is refused at the host's
+own door, where an agent's tools ask too, and answered only for a device on the link. Other
+systems say Tern does not show their screen yet.
+
+On an iPhone or iPad, a password that unlocked the computer may be kept for it, when the person
+says so: in the system's keychain, for that device alone, readable only after Face ID or Touch ID
+with the faces or fingers enrolled then (`kSecAccessControlBiometryCurrentSet`). The next time the
+computer is locked, "Unlock with Face ID" reads it and types it. It can be forgotten from the
+screen. Not run yet on a real phone: the Face ID part is built and compiled only.
 
 ### Subscriptions and resume
 

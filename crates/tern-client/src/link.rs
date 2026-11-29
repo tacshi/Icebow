@@ -52,4 +52,6 @@ pub enum Update {
     Computers(Vec<Computer>),
     Attached { session: SessionId, from: String, files: Vec<HandedFile> },
     Files { session: SessionId, from: String, files: Vec<HandedFile> },
+    Picture(Box<tern_proto::Picture>),
+    Asking(bool),
 }
