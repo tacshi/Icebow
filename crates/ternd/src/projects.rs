@@ -187,7 +187,8 @@ mod tests {
             std::fs::create_dir_all(here.join(folder)).unwrap();
         }
         std::fs::write(here.join("readme.txt"), "a file is no folder").unwrap();
-        let root = here.canonicalize().unwrap();
+        // Where it really is, as a person writes it: on Windows without `\\?\` in front.
+        let root = plain(here.canonicalize().unwrap());
         let api = root.join("api").to_string_lossy().into_owned();
         let listing = listed(here.to_str().unwrap(), std::slice::from_ref(&api)).unwrap();
         assert_eq!(listing.at.as_deref(), Some(root.to_str().unwrap()));
@@ -219,7 +220,7 @@ mod tests {
         std::fs::write(here.join("note.txt"), "x").unwrap();
         let repo = look(here.join("repo").to_str().unwrap()).unwrap();
         assert!(repo.repository);
-        assert_eq!(repo.path, here.join("repo").canonicalize().unwrap());
+        assert_eq!(repo.path, plain(here.join("repo").canonicalize().unwrap()));
         assert!(!look(here.to_str().unwrap()).unwrap().repository);
         assert!(look(here.join("note.txt").to_str().unwrap()).unwrap_err().to_string().contains("is a file"));
         assert!(look(here.join("gone").to_str().unwrap()).unwrap_err().to_string().starts_with("There is no folder"));
