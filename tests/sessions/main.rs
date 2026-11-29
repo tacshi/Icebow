@@ -646,6 +646,31 @@ fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said
 }
 
 #[test]
+fn on_a_phone_or_a_tablet_back_closes_what_covers_the_session_and_then_the_session() -> Result<(), String> {
+    let bench = Bench::new("back-key");
+    let _host = bench.host(5);
+    let mut phone = bench.app(390.0);
+    phone.wait_for("Nothing here yet")?;
+    say(&mut phone, "The first thing")?;
+    phone.wait_for(FOLDED)?;
+    phone.press("label:Settings")?;
+    phone.wait_for("label:Close Settings")?;
+    phone.back()?;
+    phone.wait_for_gone("label:Close Settings", GONE)?;
+    phone.wait_for(FOLDED)?;
+    phone.back()?;
+    phone.wait_for("Nothing is running")?;
+    phone.wait_for_gone(FOLDED, GONE)?;
+    let mut tablet = bench.app(PANES);
+    tablet.wait_for("text:/^Done$/")?;
+    tablet.press("text:/^Nothing was done/ >> nth=0")?;
+    tablet.wait_for(FOLDED)?;
+    tablet.back()?;
+    tablet.wait_for_gone(FOLDED, GONE)?;
+    Ok(())
+}
+
+#[test]
 fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), String> {
     let bench = Bench::new("home");
     let _host = bench.host(5);

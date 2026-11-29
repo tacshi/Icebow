@@ -27,7 +27,7 @@ pub enum Size {
 
 impl Size {
     pub(super) fn height(self) -> f32 {
-        match (self, tokens::compact()) {
+        match (self, tokens::fingers()) {
             (Size::Sm, false) => 30.0,
             (Size::Sm, true) => 34.0,
             (Size::Md, false) => 34.0,
@@ -236,8 +236,8 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
 
 pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     let scale = motion::press_scale(true);
-    let side = if tokens::compact() { 24.0 } else { 20.0 };
-    let reach = if tokens::compact() { 44.0 - side } else { 0.0 };
+    let side = if tokens::fingers() { 24.0 } else { 20.0 };
+    let reach = if tokens::fingers() { 44.0 - side } else { 0.0 };
     nsh_base::button()
         .size(px(side))
         .flex_shrink_0()
@@ -257,7 +257,7 @@ pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(hint_on(name, Placement::Top))
-        .child(icon(glyph, if tokens::compact() { 14.0 } else { 12.0 }))
+        .child(icon(glyph, if tokens::fingers() { 14.0 } else { 12.0 }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,7 +301,7 @@ pub fn update_button(stands: impl Fn() -> Updates + Copy + 'static, on_press: im
 fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
     let scale = motion::press_scale(true);
     nsh_base::button()
-        .size(px(28.0))
+        .size(px(tokens::small()))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -321,7 +321,7 @@ pub fn commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> &'static str + 'static,
 ) -> ButtonElement {
-    let side = if tokens::compact() { tokens::control() } else { LINE_BUTTON };
+    let side = if tokens::fingers() { tokens::control() } else { LINE_BUTTON };
     square(nsh_base::button())
         .size(px(side))
         .accessibility_label(move || Some(SharedString::from(name())))

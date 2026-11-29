@@ -53,7 +53,7 @@ pub(crate) fn shown_on() -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     return Some("The Dock shows it while Tern is open.");
     #[cfg(target_os = "ios")]
-    return ios::offered().then_some("Your home screen shows it. Your phone tells you when it changes.");
+    return ios::offered().then_some("Your home screen shows it. iOS tells you when it changes.");
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     None
 }

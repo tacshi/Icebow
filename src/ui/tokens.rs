@@ -70,12 +70,27 @@ pub fn compact() -> bool {
     window().width.0 < 520.0
 }
 
+pub fn fingers() -> bool {
+    !is_desktop() || compact()
+}
+
 pub fn panes() -> bool {
     window().width.0 >= 820.0
 }
 
 pub fn control() -> f32 {
-    if compact() { 40.0 } else { 34.0 }
+    if fingers() { 40.0 } else { 34.0 }
+}
+
+pub fn small() -> f32 {
+    if fingers() { 34.0 } else { 28.0 }
+}
+
+pub const MARGIN: f32 = 8.0;
+
+pub fn floating(width: f32) -> f32 {
+    let edges = safe_area();
+    width.min(window().width.0 - edges.left.0 - edges.right.0 - 2.0 * MARGIN)
 }
 
 pub fn inset() -> f32 {

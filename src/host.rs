@@ -34,6 +34,14 @@ pub(crate) fn device_name() -> String {
     })
 }
 
+pub(crate) fn this_device() -> &'static str {
+    match (idiom() == Idiom::Pad, cfg!(target_os = "ios")) {
+        (false, _) => "phone",
+        (true, true) => "iPad",
+        (true, false) => "tablet",
+    }
+}
+
 impl Place {
     pub(crate) fn home(&self) -> &PathBuf {
         match self {

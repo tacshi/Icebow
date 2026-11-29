@@ -13,7 +13,7 @@ use super::{
 use crate::{
     desk::{self, Desk, Folds, Listed, Offered},
     history::{Go, History},
-    host::{Host, Saved},
+    host::{Host, Saved, this_device},
     scanner::scans,
     timeline::{self, Block, is_picture},
     ui::{
@@ -262,6 +262,14 @@ impl Ways {
         }
         self.desk.current().close_session();
     }
+
+    fn takes_back(&self) -> bool {
+        let takes = untracked(|| self.covered() || (panes() && self.desk.current().open_session().is_some()));
+        if takes {
+            self.leave();
+        }
+        takes
+    }
 }
 
 fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElement {
@@ -295,7 +303,7 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
             move || {
                 small_icon_button(Icon::Back, || "Back to sessions".into())
                     .mr_1()
-                    .on_press(move || host().close_session())
+                    .on_press(move || back_to_list(host()))
             },
         )
     });
@@ -323,6 +331,13 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
     let lead = view().flex_row().items_center().child(toggle).child(arrows).child(back).child(computer);
     let trail = view().flex_row().items_center().gap_0p5().child(new).child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
+}
+
+fn back_to_list(host: Host) {
+    if !is_desktop() {
+        dismiss_keyboard();
+    }
+    host.close_session();
 }
 
 fn beside(desk: Desk) -> bool {
@@ -604,15 +619,17 @@ fn handed(host: Host) -> impl IntoElement {
             };
             let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
-            let words = match (attached, phone) {
-                (true, true) => "What was attached to what was said in this session. Save puts a file on this phone.",
-                (true, false) => {
-                    "What was attached to what was said in this session. Save puts a file in this computer\u{2019}s \
-                     Downloads folder."
+            let here = this_device();
+            let words = SharedString::from(match (attached, phone) {
+                (true, true) => {
+                    format!("What was attached to what was said in this session. Save puts a file on this {here}.")
                 }
-                (false, true) => "Save puts a file on this phone and offers where it goes from there.",
-                (false, false) => "Save puts a file in this computer\u{2019}s Downloads folder.",
-            };
+                (true, false) => "What was attached to what was said in this session. Save puts a file in this \
+                                  computer\u{2019}s Downloads folder."
+                    .to_owned(),
+                (false, true) => format!("Save puts a file on this {here} and offers where it goes from there."),
+                (false, false) => "Save puts a file in this computer\u{2019}s Downloads folder.".to_owned(),
+            });
             let list = feed(view().gap_1().pt_3().child(note(words)).child(view().child(each(files, known, file))));
             let body = view().flex_1().child(list).child(waits);
             let all = when(
@@ -1034,17 +1051,24 @@ fn nothing(desk: Desk, host: Host, field: ElementRef, showing: Showing) -> AnyEl
         .into_element(),
         Showing::Unpaired => notice(
             "Pair with your computer",
-            if scans() {
-                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
-                 it shows, or scan it. This phone needs to be on the same Wi\u{2011}Fi."
+            SharedString::from(if scans() {
+                format!(
+                    "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+                     code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
+                    this_device()
+                )
             } else if cfg!(target_os = "android") {
-                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
-                 it shows, or point this phone\u{2019}s camera at it. This phone needs to be on the same \
-                 Wi\u{2011}Fi."
+                format!(
+                    "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+                     code it shows, or point this {0}\u{2019}s camera at it. This {0} needs to be on the same \
+                     Wi\u{2011}Fi.",
+                    this_device()
+                )
             } else {
                 "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows. On another network, paste its long code instead."
-            },
+                    .to_owned()
+            }),
             pairing(
                 host.pairing(),
                 move || host.pairing_now(),
@@ -1087,7 +1111,7 @@ fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
         untracked(|| {
             open.map(|id| {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
-                stacked(key, move || host.close_session(), opened(desk, host, id))
+                stacked(key, move || back_to_list(host), opened(desk, host, id))
             })
         })
     });
@@ -1519,6 +1543,13 @@ pub(crate) fn sessions() -> impl IntoElement {
         for (key, go) in keys {
             on_key(key, move |_| ways.go(go));
         }
+    } else {
+        on_back_press(move || ways.takes_back());
+        effect(move || {
+            if ways.covered() {
+                dismiss_keyboard();
+            }
+        });
     }
     let whole = view().flex_1().test_id("screen");
     let whole = match is_desktop() {

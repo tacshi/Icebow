@@ -187,7 +187,7 @@ pub fn pairing(
     on_pair: impl Fn() + std::marker::Copy + 'static,
     on_given: impl Fn(&str) -> bool + std::marker::Copy + 'static,
 ) -> View {
-    let cell = if tokens::compact() { (36.0, 48.0, 22.0) } else { (30.0, 40.0, 18.0) };
+    let cell = if tokens::fingers() { (36.0, 48.0, 22.0) } else { (30.0, 40.0, 18.0) };
     let field = otp_input()
         .length(DIGITS)
         .groups(2u32)

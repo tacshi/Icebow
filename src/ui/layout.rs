@@ -87,6 +87,7 @@ pub fn fold<M>(
         .gap_1p5()
         .px_2p5()
         .py_1()
+        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
         .rounded(|| tokens::corner(Corner::Small))
         .text_color(|| theme().muted_foreground)
         .hover(|s| s.bg(|| theme().muted))

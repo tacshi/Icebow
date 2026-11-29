@@ -487,17 +487,22 @@ pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl
             }
             pairs
         };
-        let says = if own {
+        let says = SharedString::from(if own {
             "On the other computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
              code it shows here, or paste its long code if it is on another network. Each computer then sees the \
              other\u{2019}s sessions."
+                .to_owned()
         } else if scans() {
-            "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
-             shows, or scan it. This phone needs to be on the same Wi\u{2011}Fi."
+            format!(
+                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                 it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
+                crate::host::this_device()
+            )
         } else {
             "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
              shows, or paste its long code if it is on another network."
-        };
+                .to_owned()
+        });
         view()
             .gap_2()
             .max_w(px(360.0))

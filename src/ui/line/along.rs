@@ -33,7 +33,7 @@ impl Along {
 }
 
 fn side() -> f32 {
-    if tokens::compact() { 64.0 } else { 56.0 }
+    if tokens::fingers() { 64.0 } else { 56.0 }
 }
 
 fn card(thing: ReadSignal<Along>, glyph: Icon) -> View {
@@ -140,7 +140,7 @@ pub fn along_row(
 
 pub fn attach_button() -> ButtonElement {
     let attach = icon_button(Icon::Attach, "Attach files");
-    if tokens::compact() { attach } else { attach.size(px(LINE_BUTTON)) }
+    if tokens::fingers() { attach } else { attach.size(px(LINE_BUTTON)) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

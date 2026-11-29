@@ -37,7 +37,6 @@ pub fn agent_chip(
     line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), says, spoken)
 }
 
-const QUIET: f32 = 28.0;
 const BACKED: f32 = 0.88;
 
 fn line_chip(
@@ -46,7 +45,7 @@ fn line_chip(
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
     nsh_base::button()
-        .h(px(QUIET))
+        .h(px(tokens::small()))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
@@ -76,7 +75,7 @@ pub fn place_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> Vie
         several => format!("Runs in {}", chosen(several)).into(),
     };
     view()
-        .h(px(QUIET))
+        .h(px(tokens::small()))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
@@ -139,7 +138,7 @@ pub fn result_chip(
     };
     nsh_base::button()
         .bind_motion(&arrives)
-        .h(px(if tokens::compact() { 28.0 } else { 22.0 }))
+        .h(px(if tokens::fingers() { 28.0 } else { 22.0 }))
         .flex_row()
         .flex_shrink_0()
         .items_center()

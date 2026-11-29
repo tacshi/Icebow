@@ -131,7 +131,7 @@ where
             takes_return,
         } = self;
         let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
-        let phone = tokens::compact();
+        let fingers = tokens::fingers();
         let least = tokens::control();
         let empty = move || draft.with(|text| text.trim().is_empty());
         let send = move || {
@@ -157,7 +157,7 @@ where
                 handle.focus();
             }
         };
-        let size = if phone { 16.0 } else { 15.0 };
+        let size = if fingers { 16.0 } else { 15.0 };
         let field = input()
             .value(move || draft.get())
             .on_change(move |text: &str| draft.set(text.to_owned()))
@@ -216,7 +216,7 @@ where
                     .pointer_events(PointerEvents::None)
                     .child(part(false).flex_shrink_0().opacity(0.0))
                     .child(part(true).flex_shrink(1.0).min_w(px(0.0)).text_color(|| theme().muted_foreground))
-                    .child((!phone).then(|| {
+                    .child((!fingers).then(|| {
                         label("\u{21e5} Tab", Type::Micro)
                             .ml_2()
                             .flex_shrink_0()
@@ -229,9 +229,9 @@ where
         let offer = when(
             move || ghost().is_some(),
             move || {
-                if phone {
+                if fingers {
                     nsh_base::button()
-                        .h(px(28.0))
+                        .h(px(tokens::small()))
                         .px_2p5()
                         .justify_center()
                         .rounded(|| tokens::corner(Corner::Small))
@@ -253,7 +253,7 @@ where
         let going = computed(move || going.as_ref().is_some_and(|going| going()));
         let stops = move || going.get() && empty();
         let can_talk = on_talk.is_some();
-        let talks = move || !stops() && can_talk && phone && empty();
+        let talks = move || !stops() && can_talk && fingers && empty();
         let glyph = move || match (stops(), talks()) {
             (true, _) => Icon::Stop,
             (_, true) => Icon::Talk,

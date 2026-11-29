@@ -78,7 +78,7 @@ pub fn secret_field(
         .min_w(px(0.0))
         .h(px(tokens::control()))
         .px_3()
-        .text_size(px(if tokens::compact() { 16.0 } else { 14.0 }))
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)

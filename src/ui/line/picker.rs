@@ -235,7 +235,7 @@ where
                 _ => checklist().into_element(),
             });
             view()
-                .w(px(320.0))
+                .w(px(tokens::floating(320.0)))
                 .p_1p5()
                 .gap_0p5()
                 .rounded(|| tokens::corner(Corner::Large))
@@ -258,7 +258,7 @@ where
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(8.0))
+            .margin(px(tokens::MARGIN))
             .trigger(button)
             .child(dynamic(list))
     }

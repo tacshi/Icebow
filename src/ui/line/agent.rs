@@ -192,7 +192,7 @@ where
                 Some(key) => untracked(|| choices(key).into_element()),
             };
             view()
-                .w(px(320.0))
+                .w(px(tokens::floating(320.0)))
                 .p_1p5()
                 .rounded(|| tokens::corner(Corner::Large))
                 .border_1()
@@ -215,7 +215,7 @@ where
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(8.0))
+            .margin(px(tokens::MARGIN))
             .trigger(chip)
             .child(dynamic(list))
     }

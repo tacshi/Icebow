@@ -444,7 +444,7 @@ pub fn kept_field(
         .min_w(px(0.0))
         .h(px(tokens::control()))
         .px_3()
-        .text_size(px(if tokens::compact() { 16.0 } else { 14.0 }))
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
@@ -571,7 +571,7 @@ pub fn pick(
                 )
         };
         view()
-            .w(px(280.0))
+            .w(px(tokens::floating(280.0)))
             .p_1p5()
             .gap_0p5()
             .rounded(|| tokens::corner(Corner::Large))
@@ -591,7 +591,7 @@ pub fn pick(
         .placement(Placement::Bottom)
         .align(Align::End)
         .offset(px(6.0))
-        .margin(px(8.0))
+        .margin(px(tokens::MARGIN))
         .trigger(trigger)
         .child(dynamic(list))
 }

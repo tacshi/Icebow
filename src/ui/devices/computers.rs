@@ -51,6 +51,7 @@ where
             .flex_row()
             .items_center()
             .gap_1()
+            .min_h(px(tokens::small()))
             .py_1()
             .pr_1p5()
             .rounded(|| tokens::corner(Corner::Small))
@@ -123,7 +124,7 @@ where
             let rule = || view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border);
             let devices = devices.map(|devices| view().child(rule()).child(heading("Devices")).child(devices()));
             view()
-                .w(px(320.0))
+                .w(px(tokens::floating(320.0)))
                 .p_1p5()
                 .gap_0p5()
                 .rounded(|| tokens::corner(Corner::Large))
@@ -146,7 +147,7 @@ where
             .placement(Placement::Bottom)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(8.0))
+            .margin(px(tokens::MARGIN))
             .trigger(trigger)
             .child(dynamic(list))
     }

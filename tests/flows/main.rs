@@ -1,13 +1,15 @@
 use std::time::Duration;
 
+use nsh_core::platform::{Idiom, Os};
 use nsh_engine::{ColorScheme, EngineConfig, Environment, Points, Root, Size};
 use nsh_testing::Headless;
 
 const GONE: Duration = Duration::from_secs(2);
 
-fn start(width: f32) -> Headless {
+fn on(width: f32, environment: Environment) -> Headless {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(Points(width), Points(800.0)),
+        environment,
         ..EngineConfig::new(Root::of::<tern::Gallery>())
     })
     .unwrap();
@@ -15,8 +17,21 @@ fn start(width: f32) -> Headless {
     app
 }
 
+fn start(width: f32) -> Headless {
+    on(width, Environment::default())
+}
+
 fn computer() -> Headless {
-    start(1100.0)
+    on(1100.0, Environment { os: Os::MacOs, ..Environment::default() })
+}
+
+fn tablet() -> Headless {
+    on(1100.0, Environment { idiom: Idiom::Pad, ..Environment::default() })
+}
+
+fn tall(app: &Headless, selector: &str) -> Result<f32, String> {
+    let shown = app.screen().layout(selector)?.ok_or_else(|| format!("nothing is {selector}"))?;
+    Ok(shown.bounds.size.height.0)
 }
 
 #[test]
@@ -129,6 +144,18 @@ fn a_phone_gets_the_phone_form_and_a_wide_window_does_not() -> Result<(), String
     assert_eq!(wide.screen().count("label:Talk")?, 0);
     wide.set_viewport(Size::new(Points(390.0), Points(800.0)))?;
     wide.wait_for("label:Talk")?;
+    Ok(())
+}
+
+#[test]
+fn a_tablet_has_controls_for_a_finger_however_wide_it_is() -> Result<(), String> {
+    let mut tablet = tablet();
+    tablet.wait_for("label:Talk")?;
+    tablet.wait_for("text:Use")?;
+    assert_eq!(tablet.screen().count("text:Tab")?, 0);
+    let bar = "label:Screen: its system is asking";
+    assert_eq!(tall(&tablet, bar)?, 34.0);
+    assert_eq!(tall(&computer(), bar)?, 28.0);
     Ok(())
 }
 

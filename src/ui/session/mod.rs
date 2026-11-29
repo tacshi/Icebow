@@ -41,8 +41,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let state = move || face.with(|face| face.state);
         let settles = move || face.with(|face| face.settles);
         let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
-        let phone = tokens::compact();
-        let (step, line) = if phone { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
+        let fingers = tokens::fingers();
+        let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let name = label(move || face.with(|face| face.title.clone()), step)
             .font_weight(FontWeight::SEMIBOLD)
             .flex_1()
@@ -64,7 +64,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let glyph = view().h(px(line)).justify_center().child(session_badge(folders, state));
         let head = view().flex_row().items_start().gap_2p5().child(glyph).child(name).child(time);
         let says = move || face.with(|face| face.says.clone());
-        let sentence = label(says, if phone { Type::Body } else { Type::Step })
+        let sentence = label(says, if fingers { Type::Body } else { Type::Step })
             .mt_1()
             .text_pretty()
             .number_of_lines(1_u32)

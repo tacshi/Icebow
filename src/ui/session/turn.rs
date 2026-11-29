@@ -92,6 +92,7 @@ fn toggle(open: Signal<bool>, spoken: impl Fn() -> SharedString + 'static) -> Bu
         .gap_1p5()
         .py_1()
         .pr_1()
+        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
         .self_start()
         .max_w(relative(1.0))
         .rounded(|| tokens::corner(Corner::Small))
@@ -396,7 +397,7 @@ pub fn in_background(
         })
     });
     let details = nsh_base::button()
-        .h(px(26.0))
+        .h(px(if tokens::fingers() { tokens::small() } else { 26.0 }))
         .px_2()
         .flex_row()
         .items_center()
