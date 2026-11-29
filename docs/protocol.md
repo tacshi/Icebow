@@ -167,7 +167,9 @@ person's leave to use the local network, not the multicast entitlement Apple has
 Android it is `NsdManager`, called through NSH's JNI with its listeners implemented in Rust
 (`nsh::proxy`), so the app holds no multicast lock. On Windows it is the system's DNS-SD
 (`DnsServiceRegister`, `DnsServiceBrowse`, from Windows 10 1809), so a host does not share the
-mDNS port with the DNS Client service, which already speaks it. On Linux the `mdns-sd` crate
+mDNS port with the DNS Client service, which already speaks it. Its record names the computer's
+own host name: the service answers no other with an address, and a record that names another
+is heard but never resolves. On Linux the `mdns-sd` crate
 speaks mDNS itself. Wherever the host is, its firewall has to let devices on its network reach
 its port, as it does for any device there: Windows asks the first time `ternd` listens. An
 iPhone, and a Mac from macOS 15, ask the person once whether Tern may look on the local

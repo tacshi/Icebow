@@ -119,11 +119,13 @@ pub fn host(home: &Path, pace_ms: u64) -> Running {
 
 /// The command that starts the scripted agent, which cargo builds beside the tests.
 pub fn scripted_agent() -> Vec<String> {
-    // Somewhere above the test's own program is the folder cargo builds examples into.
+    // Somewhere above the test's own program is the folder cargo builds examples into, each a
+    // program as the system names one (`.exe` on Windows).
     let tests = std::env::current_exe().unwrap();
+    let program = format!("scripted_agent{}", std::env::consts::EXE_SUFFIX);
     let agent = tests
         .ancestors()
-        .map(|above| above.join("examples").join("scripted_agent"))
+        .map(|above| above.join("examples").join(&program))
         .find(|agent| agent.is_file())
         .expect("the scripted agent is built with the tests");
     vec![agent.to_string_lossy().into_owned()]

@@ -53,6 +53,25 @@ fn send(message: &Value) {
     let _ = out.flush();
 }
 
+/// The path a `file:` address names on this machine: `file:///home/ada/a%20b` is
+/// `/home/ada/a b`, and `file:///C:/Users/ada` is `C:/Users/ada`.
+fn path_of(uri: &str) -> String {
+    let path = uri.trim_start_matches("file://");
+    let path = match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
+        _ => path,
+    };
+    let (mut bytes, mut rest) = (Vec::new(), path.as_bytes());
+    while let [first, more @ ..] = rest {
+        let escaped = (*first == b'%').then(|| more.get(..2)).flatten();
+        match escaped.and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()) {
+            Some(byte) => (bytes.push(byte), rest = &more[2..]),
+            None => (bytes.push(*first), rest = more),
+        };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// What it lets its owner choose, as it stands: each one thing among a few, by name.
 fn config_options(model: &str, mode: &str) -> Value {
     let choice = |value: &str, name: &str, about: &str| json!({ "value": value, "name": name, "description": about });
@@ -140,13 +159,16 @@ impl Agent {
 
     fn place(&mut self, params: &Value) {
         self.place = params["cwd"].as_str().unwrap_or("").to_owned();
-        self.folder = self.place.rsplit('/').next().unwrap_or("").to_owned();
+        self.folder = self.place.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
         let more: Vec<&str> =
             params["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         // Where it hands files over is no folder of the Work's, and neither is where what
-        // another computer handed back arrives.
-        let hands = |folder: &str| folder.contains("/handed/");
-        let own = |folder: &str| hands(folder) || folder.contains("/received/") || folder.ends_with("/attached");
+        // another computer handed back arrives. Read with `/` between folders, as on Windows too.
+        let hands = |folder: &str| folder.replace('\\', "/").contains("/handed/");
+        let own = |folder: &str| {
+            let folder = folder.replace('\\', "/");
+            hands(&folder) || folder.contains("/received/") || folder.ends_with("/attached")
+        };
         self.outbox = more.iter().copied().find(|folder| hands(folder)).map(str::to_owned);
         self.more = more.iter().filter(|folder| !own(folder)).count();
         let tools = params["mcpServers"].as_array().and_then(|all| all.iter().find(|tools| tools["name"] == "tern"));
@@ -265,7 +287,7 @@ impl Agent {
         // What came with the words: each file by its name, and what it holds if that is text.
         let links = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "resource_link");
         for link in links {
-            let path = link["uri"].as_str().unwrap_or_default().trim_start_matches("file://").replace("%20", " ");
+            let path = path_of(link["uri"].as_str().unwrap_or_default());
             // A short text is said whole; anything else by how much there is of it.
             let holds = match std::fs::read(&path) {
                 Err(_) => "a folder".to_owned(),

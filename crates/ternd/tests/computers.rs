@@ -143,11 +143,18 @@ fn one_call_pairs_two_computers_both_ways_and_says_why_when_it_cannot() {
     let (own_digits, _) = common::offered(&mac_updates);
     let itself = tern_client::join(&mac_home, &own_digits, "The Mac", true).unwrap_err();
     assert!(itself.starts_with("That code is this computer\u{2019}s own"), "{itself}");
-    // The PC's digits, as `ternd pair 1234 5678` gives them, pair the two: each keeps the
-    // other, and the PC's screen is trusted by the Mac without a code of the Mac's.
-    let joined = tern_client::join(&mac_home, &format!("{} {}", &digits[..4], &digits[4..]), "The Mac", true).unwrap();
-    assert_eq!(joined.folder, tern_link::other(&mac_home, &pc_id));
-    assert_eq!(joined.name, tern_link::machine_name());
+    // The PC's digits, given to `ternd pair 1234 5678` in the Mac's terminal, pair the two: each
+    // keeps the other, and the PC's screen is trusted by the Mac without a code of the Mac's.
+    let paired = std::process::Command::new(env!("CARGO_BIN_EXE_ternd"))
+        .args(["pair", &digits[..4], &digits[4..]])
+        .env("TERN_HOME", &mac_home)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&paired.stdout);
+    assert!(paired.status.success(), "{said}{}", String::from_utf8_lossy(&paired.stderr));
+    let pc_name = tern_link::machine_name().unwrap_or_else(|| "The other computer".into());
+    assert_eq!(said.trim(), format!("{pc_name} and this computer now see each other's Works."));
+    assert_eq!(tern_link::others(&mac_home), [tern_link::other(&mac_home, &pc_id)]);
     let mac_at_pc = tern_link::other(&pc_home, &mac_id);
     assert_eq!(tern_link::others(&pc_home), std::slice::from_ref(&mac_at_pc));
     let (to_mac, to_mac_updates) = elsewhere(&mac_at_pc, "The PC", None);

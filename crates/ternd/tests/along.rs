@@ -74,7 +74,7 @@ fn a_file_attached_on_the_hosts_own_screen_reaches_the_agent_and_is_said_in_the_
         _ => None,
     });
     assert_eq!(listed.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["tide notes.txt", "photos"]);
-    assert!(listed[0].place.is_empty() && listed[1].place.ends_with("desk/photos"), "{listed:?}");
+    assert!(listed[0].place.is_empty() && Path::new(&listed[1].place).ends_with("desk/photos"), "{listed:?}");
     let saved = tern_client::save(&from, &tern_client::asked_by(&listed[0]), &home.join("downloads")).unwrap();
     assert_eq!(saved.file_name().unwrap(), "tide notes.txt");
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "High water at 04:12.\n");

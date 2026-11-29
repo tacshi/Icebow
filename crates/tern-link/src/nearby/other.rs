@@ -39,15 +39,11 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
 }
 
 /// Nobody's leave is asked to look here.
-pub(super) fn look(
-    least: Duration,
-    longest: Duration,
-    quiet: Duration,
-) -> Result<Vec<Vec<(String, String)>>, super::NotAllowed> {
+pub(super) fn look(least: Duration, longest: Duration, quiet: Duration) -> Result<Vec<super::Said>, super::NotAllowed> {
     Ok(heard(least, longest, quiet))
 }
 
-fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<Vec<(String, String)>> {
+fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<super::Said> {
     let Ok(daemon) = ServiceDaemon::new() else { return Vec::new() };
     let Ok(heard) = daemon.browse(&kind()) else { return Vec::new() };
     let (started, deadline) = (Instant::now(), Instant::now() + longest);

@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
@@ -217,14 +218,20 @@ impl Host {
     }
 
     /// What a person calls the agent a command starts: a known agent's name where the command
-    /// names its program, or else the program's own name without where it is.
+    /// names its program, or else the program's own name without where it is, and on Windows
+    /// without what makes it a program (`claude`, not `claude.cmd`).
     fn called(&self, command: &[String]) -> String {
         let line = command.join(" ");
         if let Some(known) = self.agents.iter().find(|agent| line.contains(&agent.id)) {
             return known.name.clone();
         }
-        let program = command.first().and_then(|program| Path::new(program).file_name());
-        program.map_or(line, |program| program.to_string_lossy().into_owned())
+        let program = command.first().map(Path::new);
+        let ran = |program: &Path| {
+            let runs = |ending: &OsStr| ["exe", "cmd", "bat"].iter().any(|runs| ending.eq_ignore_ascii_case(runs));
+            cfg!(windows) && program.extension().is_some_and(runs)
+        };
+        let name = program.and_then(|program| if ran(program) { program.file_stem() } else { program.file_name() });
+        name.map_or(line, |name| name.to_string_lossy().into_owned())
     }
 
     /// What takes a Work's turns now: what a person calls it, and the command that starts it.

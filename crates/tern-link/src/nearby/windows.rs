@@ -6,7 +6,6 @@
 
 use std::{
     ffi::c_void,
-    net::{Ipv4Addr, SocketAddr},
     ptr,
     sync::{
         Mutex, MutexGuard,
@@ -25,6 +24,7 @@ use windows_sys::Win32::{
         DnsServiceConstructInstance, DnsServiceDeRegister, DnsServiceFreeInstance, DnsServiceRegister,
         DnsServiceResolve, DnsServiceResolveCancel,
     },
+    System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW},
 };
 
 /// How long one host is given to say what it holds, and the system to take a record back.
@@ -36,7 +36,7 @@ struct Waiting<T>(Mutex<Vec<(usize, mpsc::Sender<T>)>>);
 
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 static NAMES: Waiting<String> = Waiting(Mutex::new(Vec::new()));
-static SAID: Waiting<Vec<(String, String)>> = Waiting(Mutex::new(Vec::new()));
+static SAID: Waiting<super::Said> = Waiting(Mutex::new(Vec::new()));
 static DONE: Waiting<()> = Waiting(Mutex::new(Vec::new()));
 
 impl<T> Waiting<T> {
@@ -133,31 +133,35 @@ impl Drop for Announced {
     }
 }
 
+/// This machine's own name on its network, the only one the system answers for with an
+/// address: its address on each network, on that network. A record that names any other host
+/// is heard, and never resolves, here or on a device that looks for its address.
+fn own_host() -> Option<String> {
+    let mut len = 0;
+    // SAFETY: asked with no room, the system only says how much it needs, ending zero and all.
+    unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, ptr::null_mut(), &mut len) };
+    let mut name = vec![0; len as usize];
+    // SAFETY: `len` units of room, as the system asked for.
+    if unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, name.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    name.truncate(len as usize);
+    Some(String::from_utf16_lossy(&name)).filter(|name| !name.is_empty())
+}
+
 pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option<Announced> {
-    let (service, host) = (wide(&named(name)), wide(&format!("{name}.local")));
-    // The address the host's name stands for: its own on its network, which it says too.
-    let address = said
-        .iter()
-        .find(|(key, _)| *key == "at")
-        .into_iter()
-        .flat_map(|(_, at)| at.split(','))
-        .filter_map(|place| place.parse::<SocketAddr>().ok())
-        .find_map(|place| match place.ip() {
-            std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
-            _ => None,
-        })
-        .unwrap_or(Ipv4Addr::LOCALHOST);
-    let ip4 = u32::from_ne_bytes(address.octets());
+    let (service, host) = (wide(&named(name)), wide(&format!("{}.local", own_host()?)));
     let (keys, values): (Vec<Vec<u16>>, Vec<Vec<u16>>) =
         said.iter().map(|(key, value)| (wide(key), wide(value))).unzip();
     let (keys, values): (Vec<*const u16>, Vec<*const u16>) =
         keys.iter().zip(&values).map(|(key, value)| (key.as_ptr(), value.as_ptr())).unzip();
+    // No address: the system gives its own for its own name. Devices take the host's from `at`.
     // SAFETY: every pointer is to something that outlives the call, which copies what it reads.
     let record = unsafe {
         DnsServiceConstructInstance(
             service.as_ptr(),
             host.as_ptr(),
-            &ip4,
+            ptr::null(),
             ptr::null(),
             port,
             0,
@@ -227,7 +231,7 @@ unsafe extern "system" fn resolved(status: u32, context: *const c_void, record: 
 }
 
 /// What one service found says of itself, asked of the system and waited for.
-fn resolve(name: &str) -> Option<Vec<(String, String)>> {
+fn resolve(name: &str) -> Option<super::Said> {
     let mut query = wide(name);
     let (number, answer) = SAID.add();
     let request = DNS_SERVICE_RESOLVE_REQUEST {
@@ -256,15 +260,11 @@ fn resolve(name: &str) -> Option<Vec<(String, String)>> {
 }
 
 /// Windows asks nobody's leave to look.
-pub(super) fn look(
-    least: Duration,
-    longest: Duration,
-    quiet: Duration,
-) -> Result<Vec<Vec<(String, String)>>, super::NotAllowed> {
+pub(super) fn look(least: Duration, longest: Duration, quiet: Duration) -> Result<Vec<super::Said>, super::NotAllowed> {
     Ok(heard(least, longest, quiet))
 }
 
-fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<Vec<(String, String)>> {
+fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<super::Said> {
     let query = wide(&format!("{}.local", super::SERVICE));
     let (number, found) = NAMES.add();
     let request = DNS_SERVICE_BROWSE_REQUEST {

@@ -45,11 +45,11 @@ fn plain(name: &str) -> bool {
 /// A device elsewhere can name only what it sent.
 pub(crate) fn taken(home: &Path, files: &[String], own: bool) -> Result<Vec<PathBuf>> {
     let kept = folder(home);
-    let kept = std::fs::canonicalize(&kept).unwrap_or(kept);
+    let kept = resolved(&kept).unwrap_or(kept);
     let take = |named: &String| {
         let gone = || format!("{named} is not there to attach.");
         // As the system resolves it: a path that climbs out of a folder is where it ends up.
-        let path = std::fs::canonicalize(named).with_context(gone)?;
+        let path = resolved(named).with_context(gone)?;
         if path.starts_with(&kept) {
             return Ok(path);
         }
@@ -108,8 +108,7 @@ pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
         return Some(HandedFile { name, bytes: 0, at: String::new(), place: file.to_string_lossy().into_owned() });
     }
     let kept = folder(home);
-    let within =
-        file.strip_prefix(&kept).ok().or_else(|| file.strip_prefix(std::fs::canonicalize(&kept).ok()?).ok())?;
+    let within = file.strip_prefix(&kept).ok().or_else(|| file.strip_prefix(resolved(&kept).ok()?).ok())?;
     let mut parts = within.components();
     let (at, name) = (parts.next()?, parts.next()?);
     let bytes = std::fs::metadata(file).ok().filter(std::fs::Metadata::is_file)?.len();
@@ -130,14 +129,51 @@ pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {
 
 /// A path as a `file:` address, for an agent that is given a link to it.
 pub(crate) fn address(path: &Path) -> String {
-    let mut address = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
+    let (machine, path) = place(&path.to_string_lossy());
+    let mut address = format!("file://{machine}");
+    for byte in path.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => address.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'.' | b'_' | b'~' => {
+                address.push(byte as char)
+            }
             other => address.push_str(&format!("%{other:02X}")),
         }
     }
     address
+}
+
+/// Where a path is, as a `file:` address says it: the machine it is on, if it is another, and
+/// the path there from `/`. On Windows `C:\a` is `/C:/a`, and `\\nas\share\a` is `/share/a`
+/// on `nas`, with or without the `\\?\` a resolved path begins with.
+fn place(written: &str) -> (String, String) {
+    if !cfg!(windows) {
+        return (String::new(), written.to_owned());
+    }
+    let written = match written.strip_prefix(r"\\?\UNC\") {
+        Some(shared) => format!(r"\\{shared}"),
+        None => written.strip_prefix(r"\\?\").unwrap_or(written).to_owned(),
+    };
+    let written = written.replace('\\', "/");
+    if let Some(shared) = written.strip_prefix("//") {
+        let (machine, there) = shared.split_once('/').unwrap_or((shared, ""));
+        return (machine.to_owned(), format!("/{there}"));
+    }
+    let path = if written.starts_with('/') { written } else { format!("/{written}") };
+    (String::new(), path)
+}
+
+/// A path as the system resolves it, as a person would write it: on Windows without the
+/// `\\?\` that the system begins a resolved path with, where a path on a drive needs none.
+fn resolved(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    if cfg!(windows)
+        && let Some(plain) = path.to_str().and_then(|written| written.strip_prefix(r"\\?\"))
+        && plain.as_bytes().get(1..3) == Some(b":\\")
+        && plain.len() < 260
+    {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(path)
 }
 
 /// Names in a sentence: "a.png", "a.png and b.pdf", "a.png, b.pdf and c.txt".
@@ -249,7 +285,7 @@ mod tests {
         assert!(own[0].starts_with(folder(&home)), "{:?}", own[0]);
         assert_eq!(own[0].file_name().unwrap(), "shot one.png");
         assert_eq!(std::fs::read(&own[0]).unwrap(), b"png");
-        assert_eq!(own[1], std::fs::canonicalize(desk.join("photos")).unwrap());
+        assert_eq!(own[1], resolved(desk.join("photos")).unwrap());
         // From elsewhere: what was sent ahead, and nothing else on the machine.
         let sent = put(&home, None, "from the phone.txt", 0, b"hello").unwrap();
         let sent = sent["path"].as_str().unwrap().to_owned();
@@ -266,6 +302,18 @@ mod tests {
     fn a_path_is_an_address_an_agent_can_follow() {
         assert_eq!(address(Path::new("/home/ada/shot one.png")), "file:///home/ada/shot%20one.png");
         assert_eq!(address(Path::new("/tmp/caf\u{e9}.txt")), "file:///tmp/caf%C3%A9.txt");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_is_an_address_an_agent_can_follow() {
+        assert_eq!(address(Path::new(r"C:\Users\ada\shot one.png")), "file:///C:/Users/ada/shot%20one.png");
+        assert_eq!(address(Path::new(r"\\?\C:\Users\ada\notes.txt")), "file:///C:/Users/ada/notes.txt");
+        assert_eq!(address(Path::new(r"\\nas\tides\week 1.csv")), "file://nas/tides/week%201.csv");
+        assert_eq!(address(Path::new(r"\\?\UNC\nas\tides\week.csv")), "file://nas/tides/week.csv");
+        // A path the system resolved is said without what it begins one with.
+        let here = resolved(std::env::temp_dir()).unwrap();
+        assert!(!here.to_string_lossy().starts_with(r"\\?\"), "{}", here.display());
     }
 
     #[test]

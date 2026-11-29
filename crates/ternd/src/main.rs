@@ -126,7 +126,12 @@ async fn main() -> std::process::ExitCode {
     let told = match arguments.as_slice() {
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
-        [command, code @ ..] if command == "pair" && !code.is_empty() => Some(pair(&code.join(" "))),
+        [command, code @ ..] if command == "pair" && !code.is_empty() => {
+            // Pairing waits on the link's own runtime, which cannot be waited on from inside
+            // this one: it waits on a thread of its own.
+            let code = code.join(" ");
+            Some(tokio::task::spawn_blocking(move || pair(&code)).await.unwrap_or_else(|why| Err(why.to_string())))
+        }
         [command, called] if command == "name" => Some(name(called)),
         [command] if command == "invite" => Some(invite()),
         _ => None,
