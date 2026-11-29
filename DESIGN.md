@@ -123,8 +123,8 @@ before it the rule was one column everywhere.
   to the session, and the bar's back arrow returns to the list. Until
   2026-11-28 a session in one column opened in place, on a card; a list whose
   rows grow into cards stops being a list. Open, a session shows its latest turn: what the agent showed (below),
-  its steps, its results, a request if one waits, and while it runs Terminal
-  and Stop. With none open the pane says what the Line is for, and under
+  its steps, its results, and a request if one waits; while it runs, the
+  Line's send button is its Stop. With none open the pane says what the Line is for, and under
   that what there is to go back to: up to three projects, the one worked in
   last first, each a way to start in it (pressing one makes it where the
   next request runs and puts the cursor in the Line), and the four sessions
@@ -165,8 +165,10 @@ before it the rule was one column everywhere.
   has a host, heard just now or not. A composer:
   what you say on top, and under it a row with the where chip (on which
   computer, where there are several, and in which folders) at one
-  end and the terminal and send at the other (send becomes talk on a phone
-  with nothing typed). The same on a computer and a phone: on a phone that
+  end and the terminal and send at the other. With nothing typed, send
+  becomes Stop while the open session's turn is going, and otherwise talk
+  on a phone; once something is typed it is send again, and what is sent
+  waits for the turn. The same on a computer and a phone: on a phone that
   row is also where it says which project the open session is connected to.
   A device that has not paired has no Line: its screen is the pairing and
   nothing else.
@@ -340,7 +342,7 @@ rest arrive with the screens that need them. The whole set:
 | Component | Variants and states |
 | --- | --- |
 | `button`, `IconButton` | Default (outlined), Primary (ink), Danger × Sm, Md, Lg; hover wash, pressed (0.97 / 0.94), disabled, on. Icon buttons are rounded squares |
-| `Line` | A composer. Empty, typing, listening; send or talk; focus halo; no host (nothing sends, what is typed stays). A long request wraps and the Line grows with it, to five lines; Return sends and the Line keeps the focus. With nothing to put under what is typed, it is one row: the text, and send beside it at the foot |
+| `Line` | A composer. Empty, typing, listening; send, talk, or Stop while a turn is going and nothing is typed; focus halo; no host (nothing sends, what is typed stays). A long request wraps and the Line grows with it, to five lines; Return sends and the Line keeps the focus. With nothing to put under what is typed, it is one row: the text, and send beside it at the foot |
 | `Bar` | 44pt. The window's title bar on a computer: it drags the window, keeps clear of the window's buttons, and holds a lead (the host mark), a title in the middle of the window, and a trail of small 28pt icon buttons |
 | `Frame`, `Feed` | A screen that fills its window: its bar, a body, the Line as its foot, and a toast floating over the foot. The feed is the body as one scrolling column |
 | `Answer`, `Said` | What the agent said when a turn ended, in full, as Markdown shown natively (tables, code, lists), selectable. Above it, in semibold, what the person said to continue the session. An open session shows its latest turn: said, answer, steps |

@@ -18,10 +18,10 @@ use crate::{
     scanner::scans,
     ui::{
         Act, Along, COMMANDS_OFFERED, Choosable, Computer, ComputerPicker, Devices, Icon, Line, Offer, Paired, Pick,
-        Place, ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Tone, Updates, Variant, Waiting, WherePicker,
-        along_row, answer, attach_button, bar, button, feed, fold, foot_icon_button, for_form, frame, group, home,
-        icon_text_button, listed as named_row, listing, note, notice, offer_list, offering, open_in, options_menu,
-        pairing, panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row, row_button, said,
+        Place, ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Stop, Tone, Updates, Variant, Waiting,
+        WherePicker, along_row, answer, attach_button, bar, button, feed, fold, foot_icon_button, for_form, frame,
+        group, home, listed as named_row, listing, note, notice, offer_list, offering, open_in, options_menu, pairing,
+        panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row, row_button, said,
         side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
         waiting_list, where_chip,
     },
@@ -760,9 +760,6 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
             session.request.map(|request| asks(host, session.id, request, place))
         })
     };
-    let tools = when(live, move || {
-        row(icon_text_button(Variant::Default, Size::Sm, Icon::Stop, "Stop").on_press(move || host.stop(&id())))
-    });
     // What it left behind: the files it changed, as a page the host serves.
     let changed = move || of().changes;
     let changes = when(
@@ -819,8 +816,7 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
         }))
         // Until the first step is heard, the list takes no room.
         .child(when(move || !steps().is_empty(), move || step_list(steps, move || state() == SessionState::Running)))
-        .child(queued(host, id, live))
-        .child(tools);
+        .child(queued(host, id, live));
     // Its answer in full and a request's card say what the sentence says.
     face(desk, host, of).opened(move || full() || waits(), results, detail)
 }
@@ -1270,6 +1266,15 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
                 ready: move || host().can_send(),
                 on_send: move |text: String| host().send(text),
                 on_talk: None,
+                stop: Some(Stop {
+                    going: Box::new(going),
+                    on_stop: Box::new(move || {
+                        let host = host();
+                        if let Some(session) = host.open_session() {
+                            host.stop(&session.id);
+                        }
+                    }),
+                }),
                 over: Some(goes_along(desk).into_element()),
                 on_drop: Some(Box::new(move |files| desk.attach(files))),
                 takes_return: Some(Box::new(move || desk.take_first())),

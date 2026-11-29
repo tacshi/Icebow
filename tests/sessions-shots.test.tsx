@@ -23,13 +23,14 @@ async function eventually(app: App, selector: string) {
   }
 }
 
-// The open session's turn has ended: it started (there was a Stop) and nothing is left to stop.
+// The Line's button while the open session's turn is going and nothing is typed.
+const stop = "label:/^Stop$/";
+
+// The open session's turn has ended: it started (the Line's button was Stop) and nothing is left
+// to stop, so the button is Send again.
 async function settled(app: App) {
-  await eventually(app, "text:Stop");
-  for (let tries = 0; app.texts().includes("Stop"); tries++) {
-    if (tries >= 600) throw new Error("the session never ended");
-    await new Promise((soon) => setTimeout(soon, 300));
-  }
+  await eventually(app, stop);
+  await eventually(app, "label:/^Send$/");
 }
 
 for (const size of sizes) {
@@ -58,7 +59,7 @@ for (const size of sizes) {
       await app.press("label:Send");
       await app.waitFor("Looking for an agent on this host");
       await app.screenshot(`out/sessions-${name}-running.png`);
-      await app.press("text:Stop");
+      await app.press(stop);
       await app.waitFor("Stopped by you.");
       // A new session, not more about the one just stopped: leaving the open session does what the
       // bar's plus does. (This runner's window is never the active one, and macOS gives a press

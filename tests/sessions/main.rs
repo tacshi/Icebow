@@ -151,6 +151,9 @@ const PANES: f32 = 1100.0;
 /// The Line's field, whatever it invites just now.
 const LINE: &str = "label:Say what you want";
 
+/// The Line's button while a turn is going and nothing is typed.
+const STOP: &str = "label:/^Stop$/";
+
 fn say(app: &mut Headless, words: &str) -> Result<(), String> {
     app.type_text(LINE, words)?;
     app.press("label:Send")
@@ -313,7 +316,7 @@ fn what_is_said_becomes_a_session_that_runs_to_its_last_sentence() -> Result<(),
     app.wait_for("text:/^Nothing was done: no agent is connected/")?;
     app.wait_for("Just now")?;
     // Finished: nothing left to stop, and the Line is empty, ready to hear more about this session.
-    app.wait_for_gone("text:Stop", GONE)?;
+    app.wait_for_gone(STOP, GONE)?;
     app.wait_for("text:Say more…")?;
     Ok(())
 }
@@ -326,9 +329,10 @@ fn stop_ends_a_running_session() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Something long")?;
     app.wait_for("Working")?;
-    app.press("text:Stop")?;
+    // While it runs and nothing is typed, the Line's button stops it.
+    app.press(STOP)?;
     app.wait_for("Stopped by you.")?;
-    app.wait_for_gone("text:Stop", GONE)?;
+    app.wait_for_gone(STOP, GONE)?;
     // Back at the list, the group is still there, and now holds nothing.
     app.press("label:Back to sessions")?;
     app.wait_for("Nothing is running")?;
@@ -436,6 +440,8 @@ fn saying_more_continues_the_open_session() -> Result<(), String> {
     say(&mut app, "Draft the notes")?;
     // While it is going, what is said waits under it for the turn to end.
     app.wait_for("Working")?;
+    // Its button stops the turn until something is typed, and then sends it.
+    app.wait_for(STOP)?;
     say(&mut app, "Shorter, please")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
     // Once the turn ends it is sent: it heads the steps that follow, and the same session answers.
@@ -574,7 +580,7 @@ fn the_inbox_puts_what_is_running_under_working() -> Result<(), String> {
     // Working holds it while it runs.
     app.wait_for("id:inbox >> A slow one")?;
     assert_eq!(app.screen().count("Nothing is running")?, 0);
-    app.press("text:Stop")?;
+    app.press(STOP)?;
     app.wait_for("Nothing is running")?;
     app.wait_for("text:/^Done$/")?;
     Ok(())
@@ -1396,7 +1402,7 @@ fn the_agents_commands_follow_a_slash_and_what_is_said_while_it_works_waits_its_
     say(&mut app, "slow")?;
     app.wait_for("text:/^\\/review slow$/")?;
     // What is said while the session runs waits under it, and can be taken back.
-    app.wait_for("text:/^Stop$/")?;
+    app.wait_for(STOP)?;
     say(&mut app, "Then tidy up")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
     app.press("label:Take back \u{201c}Then tidy up\u{201d}")?;
@@ -1404,7 +1410,7 @@ fn the_agents_commands_follow_a_slash_and_what_is_said_while_it_works_waits_its_
     // Stopped, the session keeps what waits until it is sent.
     say(&mut app, "Afterwards")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
-    app.press("text:/^Stop$/")?;
+    app.press(STOP)?;
     app.wait_for("text:/^Waiting to be sent$/")?;
     app.press("text:/^Send now$/")?;
     app.wait_for_gone("text:/^Waiting to be sent$/", GONE)?;

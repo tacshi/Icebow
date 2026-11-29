@@ -1,5 +1,6 @@
 //! The Line: the one input, always present (DESIGN.md, "Structure"). A composer: what you say on
-//! top, and under it where it runs, the terminal, and send.
+//! top, and under it where it runs, the terminal, and send, which stops a turn that is going
+//! while nothing is typed.
 
 mod along;
 mod options;
@@ -48,6 +49,9 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     /// The person asked to talk instead. Given one, a phone's button is for talking while
     /// nothing is typed.
     pub on_talk: Option<Box<dyn Fn()>>,
+    /// A turn the Line can stop. Given one, while it is going and nothing is typed the button
+    /// is for stopping it; typing makes it Send again, and what is sent waits for the turn.
+    pub stop: Option<Stop>,
     /// What stands over what is typed: the things that go with it ([`along_row`]), and what
     /// an "@" offers ([`offer_list`]).
     pub over: Option<AnyElement>,
@@ -56,6 +60,14 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     /// Asked when Return is pressed: true if something else took it (what "@" offers), and
     /// nothing is sent.
     pub takes_return: Option<Box<dyn Fn() -> bool>>,
+}
+
+/// The turn of the session the Line speaks to, which the Line's button stops.
+pub struct Stop {
+    /// Whether a turn is going.
+    pub going: Box<dyn Fn() -> bool>,
+    /// The person asked for it to stop.
+    pub on_stop: Box<dyn Fn()>,
 }
 
 /// Where a dropped file is, from the address the system gives for it.
@@ -100,8 +112,20 @@ where
     /// run) and `tools` before the send button (the terminal). With neither, the Line is one
     /// row: what is typed, and send beside it.
     pub fn build<S: IntoElement, T: IntoElement>(self, scope: Option<S>, tools: Option<T>) -> View {
-        let Self { draft, quote, predicts, asks, field: handle, ready, on_send, on_talk, over, on_drop, takes_return } =
-            self;
+        let Self {
+            draft,
+            quote,
+            predicts,
+            asks,
+            field: handle,
+            ready,
+            on_send,
+            on_talk,
+            stop,
+            over,
+            on_drop,
+            takes_return,
+        } = self;
         let phone = tokens::compact();
         // With one line in it the field is as tall as the controls beside and under it, so the
         // line sits level with them.
@@ -209,17 +233,34 @@ where
             },
         );
         let field = view().flex_row().items_center().gap_2().child(field).child(offer);
-        // On a phone with nothing typed, the button is for talking, where talking is on offer.
+        // With nothing typed, the button stops a turn that is going; else, on a phone, it is for
+        // talking, where talking is on offer. Once something is typed it sends.
+        let (going, on_stop) = match stop {
+            Some(Stop { going, on_stop }) => (Some(going), Some(on_stop)),
+            None => (None, None),
+        };
+        let going = computed(move || going.as_ref().is_some_and(|going| going()));
+        let stops = move || going.get() && empty();
         let can_talk = on_talk.is_some();
-        let talks = move || can_talk && phone && empty();
-        let glyph = move || if talks() { Icon::Talk } else { Icon::Send };
-        let name = move || if talks() { "Talk" } else { "Send" };
-        let commit = move || match &on_talk {
-            Some(talk) if talks() => talk(),
+        let talks = move || !stops() && can_talk && phone && empty();
+        let glyph = move || match (stops(), talks()) {
+            (true, _) => Icon::Stop,
+            (_, true) => Icon::Talk,
+            _ => Icon::Send,
+        };
+        let name = move || match (stops(), talks()) {
+            (true, _) => "Stop",
+            (_, true) => "Talk",
+            _ => "Send",
+        };
+        let commit = move || match (&on_stop, &on_talk) {
+            (Some(stop), _) if stops() => stop(),
+            (_, Some(talk)) if talks() => talk(),
             _ => send(),
         };
-        let commit =
-            commit_icon_button(glyph, name).disabled(move || !ready() || (!talks() && empty())).on_press(commit);
+        let commit = commit_icon_button(glyph, name)
+            .disabled(move || !ready() || (!stops() && !talks() && empty()))
+            .on_press(commit);
         let line = view()
             // The inset equals the difference between the Line's corner and its controls'.
             .p_2p5()
