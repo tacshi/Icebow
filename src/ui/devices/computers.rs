@@ -3,10 +3,9 @@ use nsh_core::prelude::*;
 
 use crate::ui::{
     button::focus_ring,
-    chip::dot,
     icons::{Icon, icon},
     motion,
-    status::{Reach, host_mark},
+    status::{Reach, computer_glyph, host_mark},
     text::{Type, label},
     tokens::{self, Corner, Ink},
 };
@@ -97,7 +96,10 @@ where
                             .flex_shrink_0()
                             .items_center()
                             .justify_center()
-                            .child(dot(move || computer.with(|computer| computer.here))),
+                            .child(computer_glyph(
+                                move || if computer.with(|computer| computer.here) { Reach::Here } else { Reach::Away },
+                                18.0,
+                            )),
                     )
                     .child(
                         view()

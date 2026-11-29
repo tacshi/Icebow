@@ -17,24 +17,34 @@ fn chosen(names: &[SharedString]) -> SharedString {
     }
 }
 
-pub(crate) fn dot(here: impl Fn() -> bool + 'static) -> View {
-    view().size(px(7.0)).flex_shrink_0().rounded_full().style_with(move |s| {
-        if here() { s.bg(|| tokens::ink(Ink::Live)) } else { s.bg(|| theme().muted_foreground.opacity(0.45)) }
-    })
-}
-
 pub fn where_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> ButtonElement {
-    line_chip(Some(icon(Icon::Folder, 14.0)), move || chosen(&names()), "Where")
+    let says = move || chosen(&names());
+    line_chip(Some(icon(Icon::Folder, 14.0)), says, move || format!("Where: {}", says()).into())
 }
 
-pub fn agent_chip(name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
-    line_chip(Some(icon_of(move || Icon::of_agent(&name()), 14.0)), name, "Agent")
+pub fn agent_chip(
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    model: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    let says = move || match model() {
+        model if model.is_empty() => agent(),
+        model => model,
+    };
+    let spoken = move || match (agent(), model()) {
+        (agent, model) if model.is_empty() => format!("Agent: {agent}").into(),
+        (agent, model) => format!("Agent: {agent} \u{00b7} {model}").into(),
+    };
+    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), says, spoken)
 }
 
 const QUIET: f32 = 28.0;
 const BACKED: f32 = 0.88;
 
-fn line_chip(lead: Option<Svg>, says: impl Fn() -> SharedString + Copy + 'static, what: &'static str) -> ButtonElement {
+fn line_chip(
+    lead: Option<Svg>,
+    says: impl Fn() -> SharedString + Copy + 'static,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> ButtonElement {
     nsh_base::button()
         .h(px(QUIET))
         .flex_row()
@@ -54,7 +64,7 @@ fn line_chip(lead: Option<Svg>, says: impl Fn() -> SharedString + Copy + 'static
         .ease_out()
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("{what}: {}", says()))))
+        .accessibility_label(move || Some(spoken()))
         .child(lead)
         .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 12.0)))

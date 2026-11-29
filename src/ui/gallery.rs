@@ -222,7 +222,7 @@ fn buttons() -> impl IntoElement {
             way_button(Icon::ChevronRight, "Forward", || false),
         ]))
         .child(row([
-            waiting_icon_button(Icon::Computer, || "Screen".into(), || false),
+            waiting_icon_button(Icon::Pair, || "Screen".into(), || false),
             waiting_icon_button(Icon::Computer, || "Screen: its system is asking".into(), || true),
         ]))
 }
@@ -424,9 +424,9 @@ fn chips() -> impl IntoElement {
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([
-            agent_chip(|| "Claude Code".into()),
-            agent_chip(|| "Codex".into()),
-            agent_chip(|| "node agent.js".into()),
+            agent_chip(|| "Claude Code".into(), || "Default (recommended)".into()),
+            agent_chip(|| "Codex".into(), SharedString::default),
+            agent_chip(|| "node agent.js".into(), SharedString::default),
         ]))
         .child(along_row(
             || {
@@ -486,7 +486,7 @@ fn chips() -> impl IntoElement {
                 on_open: || {},
                 on_choose: |_: &SharedString, _: &SharedString| {},
             }
-            .build(agent_chip(|| "Claude Code \u{00b7} Opus".into()))
+            .build(agent_chip(|| "Claude Code".into(), || "Opus".into()))
             .into_element()
         })))
         .child(view().max_w(px(420.0)).child(history(

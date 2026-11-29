@@ -123,7 +123,6 @@ fn place(
                 .gap_1()
                 .child(label("\u{00b7}", Type::Meta))
                 .child(icon_of(move || Icon::of_agent(&agent()), 12.0))
-                .child(label(agent, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         },
     );
     let spoken = move || match agent() {

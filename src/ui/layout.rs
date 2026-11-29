@@ -541,12 +541,14 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
     let arrives = motion().entering(motion::line_arrives());
     view().bind_motion(&arrives).items_center().pb_2().child(
         view()
-            .px_3p5()
-            .py_2p5()
+            .px_3()
+            .py_1p5()
             .rounded(|| tokens::corner(Corner::Medium))
-            .bg(|| theme().foreground)
-            .shadow_lg()
-            .child(label(content, Type::Step).text_color(|| theme().background)),
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_sm()
+            .child(label(content, Type::Meta).number_of_lines(2).text_color(|| theme().muted_foreground)),
     )
 }
 

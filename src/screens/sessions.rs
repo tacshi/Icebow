@@ -314,7 +314,7 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
         move || {
             let name =
                 move || SharedString::from(if host().asking() { "Screen: its system is asking" } else { "Screen" });
-            waiting_icon_button(Icon::Computer, name, move || host().asking()).on_press(move || host().look_at_screen())
+            waiting_icon_button(Icon::Pair, name, move || host().asking()).on_press(move || host().look_at_screen())
         },
     );
     let gear = (!panes()).then(|| {
@@ -1388,14 +1388,16 @@ fn agent(desk: Desk) -> impl IntoElement {
             takers.into_iter().find(|taker| taker.chosen).map(|taker| taker.name).or(only).unwrap_or_default()
         }
     };
-    let says = move || {
-        let model =
-            all().into_iter().find(|option| option.name.eq_ignore_ascii_case("model")).map(|option| option.says);
-        match (named(), model) {
-            (name, _) if name.is_empty() => SharedString::from("Agent"),
-            (name, Some(model)) if !model.is_empty() => format!("{name} \u{00b7} {model}").into(),
-            (name, _) => name,
-        }
+    let agent = move || match named() {
+        name if name.is_empty() => SharedString::from("Agent"),
+        name => name,
+    };
+    let model = move || {
+        all()
+            .into_iter()
+            .find(|option| option.name.eq_ignore_ascii_case("model"))
+            .map(|option| option.says)
+            .unwrap_or_default()
     };
     let shows = move || !named().is_empty() || takers().len() > 1 || !all().is_empty();
     when(shows, move || {
@@ -1407,7 +1409,7 @@ fn agent(desk: Desk) -> impl IntoElement {
             on_open: move || host().look_settings(),
             on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
         }
-        .build(agent_chip(says))
+        .build(agent_chip(agent, model))
     })
 }
 

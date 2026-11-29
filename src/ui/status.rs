@@ -48,22 +48,23 @@ pub enum Reach {
     Away,
 }
 
+pub fn computer_glyph(reach: impl Fn() -> Reach + 'static, size: f32) -> View {
+    view().transition_all().duration(motion::BASE).child(icon(Icon::Computer, size)).style_with(move |s| match reach() {
+        Reach::Here => s.text_color(|| theme().foreground),
+        Reach::Away => s.text_color(|| theme().muted_foreground).opacity(0.55),
+    })
+}
+
 pub fn host_mark(
     name: impl IntoReactive<SharedString>,
     reach: impl Fn() -> Reach + Copy + 'static,
     note: impl IntoReactive<SharedString>,
 ) -> View {
-    let dot = view().size(px(7.0)).rounded_full().transition_all().duration(motion::BASE).style_with(move |s| {
-        match reach() {
-            Reach::Here => s.bg(|| tokens::ink(Ink::Live)),
-            Reach::Away => s.bg(|| theme().muted_foreground.opacity(0.45)),
-        }
-    });
     view()
         .flex_row()
         .items_center()
         .gap_2p5()
-        .child(view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().child(dot))
+        .child(view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().child(computer_glyph(reach, 16.0)))
         .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
         .child(label(note, Type::Step).number_of_lines(1).text_color(|| theme().muted_foreground))
 }
