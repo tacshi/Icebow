@@ -63,12 +63,26 @@ before it the rule was one column everywhere.
   its owner stays removed there, until it is paired there with a code.
   **What goes with what is said.** A paper clip beside Send opens the
   system's file chooser; files let go over the Line are taken too, and the
-  Line shows its focus ring while they are held over it. Each file is a tag
-  over what is typed: a paper clip, its name, and a small cross to take it
-  off. Typing "@" and a few letters lists, over what is typed, the other
+  Line shows its focus ring while they are held over it. Pasted into the
+  Line, files are taken as well: files copied in a file manager are attached
+  where they are, and their names are not typed; a screenshot or a copied
+  picture becomes a file of its own, "Pasted image.png" ("Pasted image
+  2.png" beside another), kept on the device until it is taken off, or for a
+  day; the host keeps its own copy of what is sent. Copied words go in as
+  words, and a picture that comes with them is left out: it is the copying
+  app's picture of the words, as an office suite copies, unless the words are
+  only the picture's address. What is too large to paste (over 64 MB) says
+  so, and that the paper clip attaches it.
+  Each thing that goes along is a tile over what is typed, on the Line's own
+  edge where its chips stand: a picture shows itself, cut to a square, and a
+  file, a folder or a session is a card with its glyph on a small square,
+  its name, and under it what it is ("PNG · 6.0 KB", "Folder", "Session",
+  and which computer where a device sees several). A picture that cannot be
+  read is a file's card. A round cross at each tile's top corner takes it off.
+  Typing "@" and a few letters lists, over what is typed, the other
   sessions of the computer the Line speaks to whose request has those letters
   ("Point at another session"); pressing one, or Return for the first, takes
-  the "@" out of the sentence and adds the session as a tag with an "@" glyph.
+  the "@" out of the sentence and adds the session as a tile with an "@" glyph.
   The open session is never offered. Where a device sees several computers the
   sessions of all of them are offered, each saying which it is on, and one of
   another computer is carried to the agent by the device. Sent, the session says "Attached …" and
@@ -424,7 +438,7 @@ rest arrive with the screens that need them. The whole set:
 | `Allowances` | What a computer's system allows a program, a row each: its name and a sentence, and at the row's end "Allowed" after a tick in teal, or its own button ("Allow…"), or "Not allowed" or "Not known" in muted words where there is nothing to press. While it is not allowed, how to allow it is a note under the row |
 | `KeptField` | A line of text and a Save button that waits until what is typed differs; Return keeps it too |
 | `Listed`, `RowButton` | A row that names something there is one of (a computer, a handed file): glyph on a tile, name, a line under it that turns teal when live, and a small button at its end |
-| `AlongRow`, `AttachButton`, `OfferList` | Over what is typed in the Line. Tags for what goes with it: 26pt (30 on a phone), muted fill, small corner, a paper clip or an "@", the name cut at 220pt, a 20pt cross. The paper clip button, at the Line's control height beside Send. The sessions an "@" offers: a card on the Line's ground with "Point at another session" and rows of an "@", the request and when it last moved, the first marked as the one Return takes |
+| `AlongRow`, `AttachButton`, `OfferList` | Over what is typed in the Line, on its inner edge. Tiles for what goes with it, 56pt tall (64 on a phone), 8pt apart: a picture a square of itself, cut to fill, medium corner and a hairline; a file, folder or session a muted card in the medium corner, a 32pt glyph square on the card's own fill, the name (13pt semibold) over what it is (12pt, muted), cut at 240pt. On each tile's top corner a round 20pt cross (24, reaching 44, on a phone) on the card's fill with a hairline. The paper clip button, at the Line's control height beside Send. The sessions an "@" offers: a card on the Line's ground with "Point at another session" and rows of an "@", the request and when it last moved, the first marked as the one Return takes |
 | `OptionsMenu` | On the Line before the paper clip, only while the agent offers something: a sliders button at the Line's control height, teal while this session has a choice of its own; behind it a 300pt list in two steps, the options each with what it is at, then one option's choices with a tick, the first "As in Settings" |
 | `Picture` | A picture where it is listed: whole, never cropped, as wide as its column, 320pt tall at most, on the muted ground with the medium corner until it has loaded |
 | `Pick` | One thing among a list too long to lay out, at a setting's end: a 30pt button on the card's ground with a hairline, what is chosen and a chevron, 240pt at most; behind it a 280pt list of names, each with a few muted words under it and a tick on the one chosen |
@@ -470,6 +484,10 @@ changes stay.
 | A suggestion is used | The request fills the input and the chip changes with it | Same |
 | Talk | Four bars move in the send button while listening | Still bars |
 | A folder is added | Its row joins the list; a toast confirms | Same |
+| Something goes along (attached, pasted, pointed at) | Its tile grows from 0.9 and fades in, `BASE`, `OUT` | Appears |
+| A picture's tile loads | The picture fades in over the muted square, `INSTANT` | Same |
+| A tile is taken off | It leaves at once; the tiles after it and what is typed glide into place, `BASE`, ease in and out | Jumps |
+| A tile's cross | Hover washes it, `INSTANT`; pressed it darkens and scales to 0.94 | No scale |
 
 ### Surfaces
 

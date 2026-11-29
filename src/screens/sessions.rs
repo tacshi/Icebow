@@ -18,13 +18,13 @@ use crate::{
     scanner::scans,
     ui::{
         Act, Adding, AgentPicker, Along, COMMANDS_OFFERED, Choosable, Computer, ComputerPicker, Devices, Folder,
-        FolderBrowser, Icon, Line, Listing, Offer, Paired, Pick, Place, ResultKind, SESSIONS_OFFERED, SessionRow, Size,
-        Step, Stop, Taker, Tone, Updates, Variant, Waiting, WherePicker, agent_chip, along_row, answer, attach_button,
-        bar, button, column_list, feed, fold, foot_icon_button, for_form, frame, group, home, listed as named_row,
-        listing, note, notice, offer_list, offering, open_in, options_menu, pairing, panes, path_line, picture,
-        place_mark, request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button,
-        stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting, waiting_icon_button,
-        waiting_list, way_button, where_chip,
+        FolderBrowser, Given, Icon, Line, Listing, Offer, Paired, Pick, Place, ResultKind, SESSIONS_OFFERED,
+        SessionRow, Shown, Size, Step, Stop, Taker, Tone, Updates, Variant, Waiting, WherePicker, agent_chip,
+        along_row, answer, attach_button, bar, button, column_list, feed, fold, foot_icon_button, for_form, frame,
+        group, home, listed as named_row, listing, note, notice, offer_list, offering, open_in, options_menu, pairing,
+        panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row, row_button, said,
+        side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
+        waiting_icon_button, waiting_list, way_button, where_chip,
     },
 };
 
@@ -1111,14 +1111,34 @@ fn scope(desk: Desk) -> impl IntoElement {
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().child(shown)
 }
 
+fn along(thing: desk::Along, several: bool) -> Along {
+    let (key, name) = (thing.key().into(), thing.name());
+    let (under, shown) = match thing {
+        desk::Along::Session(at) if several => (format!("Session \u{00b7} {}", at.on).into(), Shown::Session),
+        desk::Along::Session(_) => ("Session".into(), Shown::Session),
+        desk::Along::File(file) if file.is_dir() => ("Folder".into(), Shown::Folder),
+        desk::Along::File(file) => {
+            let kind =
+                file.extension().map_or_else(|| "File".to_owned(), |ending| ending.to_string_lossy().to_uppercase());
+            let under = match std::fs::metadata(&file) {
+                Ok(about) => format!("{kind} \u{00b7} {}", size(about.len())),
+                Err(_) => kind,
+            };
+            let shown = if is_picture(&name) {
+                Shown::Picture(file.to_string_lossy().into_owned().into())
+            } else {
+                Shown::File
+            };
+            (under.into(), shown)
+        }
+    };
+    Along { key, name, under, shown }
+}
+
 fn goes_along(desk: Desk) -> impl IntoElement {
     let all = move || {
-        let thing = |thing: desk::Along| Along {
-            key: thing.key().into(),
-            name: thing.name(),
-            session: matches!(thing, desk::Along::Session(_)),
-        };
-        desk.along().into_iter().map(thing).collect::<Vec<_>>()
+        let several = desk.several();
+        desk.along().into_iter().map(|thing| along(thing, several)).collect::<Vec<_>>()
     };
     let known = |offered: &Listed| format!("{} {}", offered.host.place().home().display(), offered.session.id.0);
     let offers = move || {
@@ -1243,7 +1263,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                     }),
                 }),
                 over: Some(goes_along(desk).into_element()),
-                on_drop: Some(Box::new(move |files| desk.attach(files))),
+                on_files: Some(Box::new(move |given: Given| {
+                    desk.attach(given.found);
+                    desk.paste(given.made, given.too_large);
+                })),
                 takes_return: Some(Box::new(move || desk.take_first())),
             }
             .build(Some(scope(desk)), Some(line_tools(desk)))

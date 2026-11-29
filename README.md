@@ -50,7 +50,8 @@ hands over, once you say it may (`docs/across-hosts.md`, "Errands"). A
 session keeps its own agent, chosen on the Line where there is more than
 one, and a phone adds a folder of its computer's from the folders that
 computer lists. Files go with what you say
-by the paper clip or by letting them go over the Line, and another session by
+by the paper clip, by letting them go over the Line or by pasting them (a screenshot
+too), and another session by
 typing "@"; an agent is told it is working in Tern and what that means. A host on Windows answers its own
 screen on loopback instead of a socket; the app `scripts\build-windows.ps1`
 builds has connected to its host that way on one Windows PC.

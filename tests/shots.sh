@@ -46,8 +46,12 @@ if [[ " $parts " == *" works "* ]]; then
   TERN_HOME="$home" TERN_DAEMON="$home/no-such-program" nsh test --target macos tests/sessions-shots.test.tsx --filter "no host"
   rm -r "$home"; home=""
   TERN_AGENT="" host
-  nsh test --target macos tests/sessions-shots.test.tsx --filter "a host"
+  mkdir -p /tmp/tern-shots && cp tests/fixtures/tide-chart.png "/tmp/tern-shots/tide chart.png"
+  printf 'High water at 04:12.\n' > "/tmp/tern-shots/tide notes.txt"
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "a host" || status=$?
+  rm -r /tmp/tern-shots
   gone
+  [ -z "${status:-}" ] || exit "$status"
 fi
 
 if [[ " $parts " == *" resize "* ]]; then

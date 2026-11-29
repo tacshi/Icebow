@@ -1381,6 +1381,44 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
 }
 
 #[test]
+fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), String> {
+    let bench = Bench::new("paste");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.wait_for("label:Attach files")?;
+    let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
+    let mut shot = nsh_core::PasteEvent::new("");
+    shot.files = vec![nsh_core::PastedFile::image(chart.clone())];
+    app.paste(LINE, &shot)?;
+    app.wait_for("label:Attached: Pasted image.png")?;
+    app.paste(LINE, &shot)?;
+    app.wait_for("label:Attached: Pasted image 2.png")?;
+    app.press("label:Take off Pasted image 2.png")?;
+    app.wait_for_gone("label:Attached: Pasted image 2.png", GONE)?;
+    let kept = std::fs::read_dir(bench.home.join("pasted")).map_err(|why| why.to_string())?;
+    assert_eq!(kept.count(), 1);
+    let desk = bench.home.join("desk");
+    std::fs::create_dir_all(&desk).unwrap();
+    std::fs::write(desk.join("tide notes.txt"), "High water at 04:12.\n").unwrap();
+    let mut copied = nsh_core::PasteEvent::new("tide notes.txt");
+    copied.uris = vec![file_address(&desk.join("tide notes.txt"))];
+    app.paste(LINE, &copied)?;
+    app.wait_for("label:Attached: tide notes.txt")?;
+    let mut sheet = nsh_core::PasteEvent::new("Low water at 10:31. ");
+    sheet.files = vec![nsh_core::PastedFile::image(chart)];
+    app.paste(LINE, &sheet)?;
+    say(&mut app, "Read what I pasted")?;
+    app.wait_for("text:/^Attached Pasted image\\.png and tide notes\\.txt$/")?;
+    app.wait_for("text:/^Low water at 10:31\\. Read what I pasted/")?;
+    app.wait_for("label:Attached, 2 attached")?;
+    app.press("label:Attached, 2 attached")?;
+    app.wait_for("label:Picture: Pasted image.png")?;
+    app.wait_for("label:Save tide notes.txt")?;
+    Ok(())
+}
+
+#[test]
 fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     let bench = Bench::new("point");
     let _host = bench.host_with_agent();

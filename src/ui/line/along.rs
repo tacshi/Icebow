@@ -1,8 +1,8 @@
 use nsh_base::{ButtonElement, theme};
-use nsh_core::prelude::*;
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*};
 
 use crate::ui::{
-    button::{focus_ring, icon_button},
+    button::{corner_icon_button, focus_ring, icon_button},
     icons::{Icon, icon},
     motion,
     text::{Type, label},
@@ -10,69 +10,120 @@ use crate::ui::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    File,
+    Folder,
+    Session,
+    Picture(SharedString),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Along {
     pub key: SharedString,
     pub name: SharedString,
-    pub session: bool,
+    pub under: SharedString,
+    pub shown: Shown,
+}
+
+impl Along {
+    fn says(&self) -> SharedString {
+        let what = if self.shown == Shown::Session { "Pointed at" } else { "Attached" };
+        format!("{what}: {}", self.name).into()
+    }
+}
+
+fn side() -> f32 {
+    if tokens::compact() { 64.0 } else { 56.0 }
+}
+
+fn card(thing: ReadSignal<Along>, glyph: Icon) -> View {
+    let name = move || thing.with(|thing| thing.name.clone());
+    let under = move || thing.with(|thing| thing.under.clone());
+    view()
+        .h(px(side()))
+        .max_w(px(240.0))
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .pl_3()
+        .pr_7()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(|| theme().muted)
+        .child(
+            view()
+                .size(px(32.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(|| theme().card)
+                .text_color(|| theme().muted_foreground)
+                .child(icon(glyph, 16.0)),
+        )
+        .child(
+            view()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
+                .child(label(under, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)),
+        )
+}
+
+fn thumbnail(src: SharedString, failed: Signal<bool>) -> View {
+    view()
+        .size(px(side()))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .overflow_hidden()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted)
+        .child(
+            image(src)
+                .size_full()
+                .object_fit(nsh_core::ResizeMode::Cover)
+                .fade_duration(motion::INSTANT)
+                .on_error(move |_: &str| failed.set(true)),
+        )
 }
 
 pub fn along_row(
     all: impl Fn() -> Vec<Along> + Copy + 'static,
     on_remove: impl Fn(&SharedString) + Copy + 'static,
 ) -> impl IntoElement {
-    let tag = move |thing: ReadSignal<Along>, _| {
+    let take_off = move |key: &SharedString| {
+        if !reduce_motion() {
+            let glides = LayoutTransition::new(LayoutCurve::EaseInEaseOut, motion::BASE);
+            animate_layout(LayoutAnimation { create: None, update: Some(glides), delete: None });
+        }
+        on_remove(key);
+    };
+    let tile = move |thing: ReadSignal<Along>, _| {
         let key = thing.with_untracked(|thing| thing.key.clone());
         let name = move || thing.with(|thing| thing.name.clone());
-        let glyph = if thing.with_untracked(|thing| thing.session) { Icon::At } else { Icon::Attach };
-        let off = nsh_base::button()
-            .size(px(20.0))
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| theme().border).text_color(|| theme().foreground))
-            .focus_visible(focus_ring)
-            .accessibility_label(move || Some(SharedString::from(format!("Take off {}", name()))))
-            .on_press(move || on_remove(&key))
-            .child(icon(Icon::Close, 12.0));
+        let failed = signal(false);
+        let face = dynamic(move || match thing.with(|thing| thing.shown.clone()) {
+            Shown::Picture(src) if !failed.get() => thumbnail(src, failed),
+            Shown::Picture(_) | Shown::File => card(thing, Icon::File),
+            Shown::Folder => card(thing, Icon::Folder),
+            Shown::Session => card(thing, Icon::At),
+        });
+        let off = corner_icon_button(Icon::Close, move || format!("Take off {}", name()).into())
+            .absolute()
+            .top_1()
+            .right_1()
+            .on_press(move || take_off(&key));
+        let arrives = motion().entering(motion::along_arrives());
         view()
-            .h(px(if tokens::compact() { 30.0 } else { 26.0 }))
-            .max_w(px(220.0))
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .pl_2()
-            .pr_0p5()
-            .rounded(|| tokens::corner(Corner::Small))
-            .bg(|| theme().muted)
+            .relative()
+            .bind_motion(&arrives)
             .accessible(true)
-            .label(move || {
-                let what = if thing.with(|thing| thing.session) { "Pointed at" } else { "Attached" };
-                SharedString::from(format!("{what}: {}", name()))
-            })
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
-            .child(
-                label(name, Type::Meta)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .number_of_lines(1)
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0)),
-            )
+            .label(move || thing.with(Along::says))
+            .child(face)
             .child(off)
     };
     when(
         move || !all().is_empty(),
-        move || {
-            view().flex_row().flex_wrap().gap_1p5().px_3().pt_0p5().child(each(
-                all,
-                |thing: &Along| thing.key.clone(),
-                tag,
-            ))
-        },
+        move || view().flex_row().flex_wrap().gap_2().child(each(all, |thing: &Along| thing.key.clone(), tile)),
     )
 }
 

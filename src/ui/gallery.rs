@@ -7,7 +7,7 @@ use super::{
     devices::{Computer, ComputerPicker, screen_picture, secret_field},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
-    line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, along_row, offer_list, options_menu},
+    line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, Shown, along_row, offer_list, options_menu},
     session::{SessionRow, Step, request_card, step_list},
     settings::{
         Allowance, Pick, Way, allowances, group_of, kept_field, listed as named_row, note, pick, row_button, segmented,
@@ -425,14 +425,30 @@ fn chips() -> impl IntoElement {
         ]))
         .child(along_row(
             || {
-                let thing = |key: &'static str, name: &'static str, session: bool| Along {
+                const CHART: &[u8] = include_bytes!("../../tests/fixtures/tide-chart.png");
+                let chart = nsh_core::platform::clipboard::data_uri("image/png", CHART);
+                let thing = |key: &'static str, name: &'static str, under: &'static str, shown: Shown| Along {
                     key: key.into(),
                     name: name.into(),
-                    session,
+                    under: under.into(),
+                    shown,
                 };
                 vec![
-                    thing("file", "screenshot 2026-11-29 at 09.41.png", false),
-                    thing("session", "Rename postcode to postalCode in the API and both apps", true),
+                    thing("picture", "Pasted image.png", "PNG \u{00b7} 6.0 KB", Shown::Picture(chart.into())),
+                    thing("file", "tide notes for the harbour master.txt", "TXT \u{00b7} 1.2 KB", Shown::File),
+                    thing("folder", "photos", "Folder", Shown::Folder),
+                    thing(
+                        "session",
+                        "Rename postcode to postalCode in the API and both apps",
+                        "Session",
+                        Shown::Session,
+                    ),
+                    thing(
+                        "unread",
+                        "screenshot 2026-11-29 at 09.41.png",
+                        "PNG \u{00b7} 312 KB",
+                        Shown::Picture("/no/such/picture.png".into()),
+                    ),
                 ]
             },
             |_| {},
@@ -629,7 +645,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         on_talk: Some(Box::new(move || said.set("You asked to talk.".into()))),
                         stop: None,
                         over: None,
-                        on_drop: None,
+                        on_files: None,
                         takes_return: None,
                     }
                     .build(
@@ -656,7 +672,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         on_talk: None,
                         stop: None,
                         over: None,
-                        on_drop: None,
+                        on_files: None,
                         takes_return: None,
                     }
                     .build(None::<View>, None::<View>),
@@ -673,7 +689,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         on_talk: None,
                         stop: None,
                         over: None,
-                        on_drop: None,
+                        on_files: None,
                         takes_return: None,
                     }
                     .build(None::<View>, None::<View>),

@@ -230,6 +230,32 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
     small_button(name, Placement::Top).child(icon(glyph, 16.0))
 }
 
+pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    let scale = motion::press_scale(true);
+    let side = if tokens::compact() { 24.0 } else { 20.0 };
+    let reach = if tokens::compact() { (44.0 - side) / 2.0 } else { 0.0 };
+    nsh_base::button()
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .text_color(|| theme().muted_foreground)
+        .hit_slop(EdgeInsets::all(px(reach)))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .child(hint_on(name, Placement::Top))
+        .child(icon(glyph, if tokens::compact() { 14.0 } else { 12.0 }))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Updates {
     Unheard,

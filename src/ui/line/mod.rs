@@ -4,11 +4,11 @@ mod options;
 mod picker;
 
 pub use agents::{AgentPicker, Taker};
-pub use along::{Along, COMMANDS_OFFERED, Offer, SESSIONS_OFFERED, along_row, attach_button, offer_list};
+pub use along::{Along, COMMANDS_OFFERED, Offer, SESSIONS_OFFERED, Shown, along_row, attach_button, offer_list};
 pub use options::{Choosable, options_menu};
 pub use picker::{Adding, Folder, FolderBrowser, Listing, Place, WherePicker};
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use nsh_base::{input, theme};
 use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
@@ -22,6 +22,7 @@ use super::{
 };
 
 const LINE: f32 = 20.0;
+const PASTED_MOST: u64 = 64 << 20;
 
 pub struct Line<Predicts, Asks, Ready, Send> {
     pub draft: Signal<String>,
@@ -34,13 +35,47 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub on_talk: Option<Box<dyn Fn()>>,
     pub stop: Option<Stop>,
     pub over: Option<AnyElement>,
-    pub on_drop: Option<Box<dyn Fn(Vec<PathBuf>)>>,
+    pub on_files: Option<Box<dyn Fn(Given)>>,
     pub takes_return: Option<Box<dyn Fn() -> bool>>,
 }
 
 pub struct Stop {
     pub going: Box<dyn Fn() -> bool>,
     pub on_stop: Box<dyn Fn()>,
+}
+
+#[derive(Debug, Default)]
+pub struct Given {
+    pub found: Vec<PathBuf>,
+    pub made: Vec<PastedFile>,
+    pub too_large: Vec<PastedFile>,
+}
+
+impl Given {
+    fn is_empty(&self) -> bool {
+        self.found.is_empty() && self.made.is_empty() && self.too_large.is_empty()
+    }
+}
+
+fn picture(file: &PastedFile) -> bool {
+    file.mime.starts_with("image/")
+}
+
+fn an_address(text: &str) -> bool {
+    let text = text.trim();
+    let schemes = ["http://", "https://", "file:"];
+    !text.contains(char::is_whitespace) && schemes.iter().any(|scheme| text.starts_with(scheme))
+}
+
+fn pasted(paste: &PasteEvent) -> (Option<String>, Given) {
+    let found: Vec<PathBuf> = paste.uris.iter().filter_map(|uri| dropped(uri)).collect();
+    let files = || paste.files.iter().chain(&paste.too_large);
+    let real = !found.is_empty() || files().any(|file| !picture(file));
+    let named = files().any(picture) && an_address(&paste.text);
+    if !paste.text.trim().is_empty() && !real && !named {
+        return (Some(paste.text.clone()), Given::default());
+    }
+    (None, Given { found, made: paste.files.clone(), too_large: paste.too_large.clone() })
 }
 
 fn dropped(uri: &str) -> Option<PathBuf> {
@@ -89,9 +124,10 @@ where
             on_talk,
             stop,
             over,
-            on_drop,
+            on_files,
             takes_return,
         } = self;
+        let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
         let phone = tokens::compact();
         let least = tokens::control();
         let empty = move || draft.with(|text| text.trim().is_empty());
@@ -140,6 +176,20 @@ where
             .py(px((least - LINE) / 2.0))
             .px_3()
             .text_size(px(size));
+        let field = match on_files.clone() {
+            Some(on_files) => field.paste_behavior(PasteBehavior::Report).paste_max_size(PASTED_MOST).on_paste(
+                move |paste: &PasteEvent| {
+                    let (words, given) = pasted(paste);
+                    if let Some(words) = words {
+                        handle.insert_text(words);
+                    }
+                    if !given.is_empty() {
+                        on_files(given);
+                    }
+                },
+            ),
+            None => field,
+        };
         let behind = when(
             move || ghost().is_some(),
             move || {
@@ -226,13 +276,14 @@ where
                 s.border_color(|| theme().ring).outline(px(3.0)).outline_color(|| theme().ring.opacity(0.22))
             });
         let held = signal(false);
-        let line = match on_drop {
-            Some(on_drop) => line
+        let line = match on_files {
+            Some(on_files) => line
                 .on_file_drag_enter(move |_: &nsh_core::element::FileDragEvent| held.set(true))
                 .on_file_drag_leave(move || held.set(false))
                 .on_file_drop(move |files: &FileDropEvent| {
                     held.set(false);
-                    on_drop(files.uris.iter().filter_map(|uri| dropped(uri)).collect());
+                    let found = files.uris.iter().filter_map(|uri| dropped(uri)).collect();
+                    on_files(Given { found, ..Given::default() });
                 })
                 .style_when(
                     move || held.get(),
@@ -278,5 +329,37 @@ mod tests {
             assert_eq!(dropped("file:///Users/ada/tide%20notes.txt"), Some(PathBuf::from("/Users/ada/tide notes.txt")));
             assert_eq!(dropped("file://localhost/tmp/a.txt"), Some(PathBuf::from("/tmp/a.txt")));
         }
+    }
+
+    fn paste(text: &str, files: Vec<PastedFile>, uris: Vec<String>) -> PasteEvent {
+        let mut paste = PasteEvent::new(text);
+        paste.files = files;
+        paste.uris = uris;
+        paste
+    }
+
+    #[test]
+    fn a_paste_brings_its_words_or_its_files_and_not_a_picture_of_its_words() {
+        let shot = || PastedFile::image(vec![0x89, b'P', b'N', b'G']);
+        let (words, given) = pasted(&paste("High water at 04:12", Vec::new(), Vec::new()));
+        assert_eq!(words.as_deref(), Some("High water at 04:12"));
+        assert!(given.is_empty());
+        let (words, given) = pasted(&paste("", vec![shot()], Vec::new()));
+        assert_eq!(words, None);
+        assert_eq!(given.made.len(), 1);
+        let (words, given) = pasted(&paste("mon\t04:12", vec![shot()], Vec::new()));
+        assert_eq!(words.as_deref(), Some("mon\t04:12"));
+        assert!(given.is_empty());
+        let (words, given) = pasted(&paste("https://example.com/chart.png", vec![shot()], Vec::new()));
+        assert_eq!(words, None);
+        assert_eq!(given.made.len(), 1);
+        let uri = if cfg!(windows) { "file:///C:/tide%20notes.txt" } else { "file:///tmp/tide%20notes.txt" };
+        let (words, given) = pasted(&paste("tide notes.txt", Vec::new(), vec![uri.to_owned()]));
+        assert_eq!(words, None);
+        assert_eq!(given.found, dropped(uri).into_iter().collect::<Vec<_>>());
+        let document = PastedFile::new("tides.pdf", "application/pdf", b"%PDF".to_vec());
+        let (words, given) = pasted(&paste("tides.pdf", vec![document], Vec::new()));
+        assert_eq!(words, None);
+        assert_eq!(given.made.len(), 1);
     }
 }

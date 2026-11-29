@@ -38,6 +38,12 @@ pub fn result_opens() -> MotionSpec {
         .values(MotionChannel::TranslateY, [18.0, 0.0])
 }
 
+pub fn along_arrives() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.9, 1.0])
+}
+
 pub fn line_arrives() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
 }

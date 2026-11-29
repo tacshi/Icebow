@@ -73,6 +73,18 @@ for (const size of sizes) {
       await app.screenshot(`out/sessions-${name}-settled.png`);
     });
 
+    test(`a host, what is pasted, ${size.name}, ${colorScheme}`, async () => {
+      const app = await open("..", { width: size.width, height: size.height, colorScheme });
+      await app.waitFor("label:/, choose a computer$/");
+      await app.paste(line, { files: ["/tmp/tern-shots/tide chart.png"] });
+      await app.waitFor("label:Attached: Pasted image.png");
+      await app.paste(line, { text: "tide notes.txt", uris: ["file:///tmp/tern-shots/tide%20notes.txt"] });
+      await app.waitFor("label:Attached: tide notes.txt");
+      await app.type(line, "Mark Thursday’s high water on this chart");
+      await app.wait(600);
+      await app.screenshot(`out/sessions-${name}-pasted.png`);
+    });
+
     if (name !== "computer-light" && name !== "phone-dark") continue;
     test(`an agent, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });

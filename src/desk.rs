@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
-    path::PathBuf,
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 use nsh_core::prelude::*;
@@ -14,6 +14,71 @@ use crate::{
 };
 
 const OFFERED: usize = 6;
+const PASTED: &str = "pasted";
+const PASTED_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn numbered(name: String, taken: &[String]) -> String {
+    let (stem, ending) = match name.rsplit_once('.') {
+        Some((stem, ending)) if !stem.is_empty() => (stem, format!(".{ending}")),
+        _ => (name.as_str(), String::new()),
+    };
+    let mut count = 2;
+    let mut made = name.clone();
+    while taken.contains(&made) {
+        made = format!("{stem} {count}{ending}");
+        count += 1;
+    }
+    made
+}
+
+fn pasted_name(file: &PastedFile, taken: &[String]) -> String {
+    let picture = file.mime.starts_with("image/");
+    let own = Path::new(&file.name).file_name().map(|name| name.to_string_lossy().into_owned());
+    let unnamed = |name: &str| name.rsplit_once('.').map_or(name, |(stem, _)| stem) == "image";
+    let name = match own {
+        Some(own) if !own.is_empty() && !(picture && unnamed(&own)) => own,
+        own => {
+            let ending = own.as_deref().and_then(|own| own.rsplit_once('.')).map(|(_, ending)| format!(".{ending}"));
+            format!("Pasted {}{}", if picture { "image" } else { "file" }, ending.unwrap_or_default())
+        }
+    };
+    numbered(name, taken)
+}
+
+fn keep_pasted(folder: &Path, named: Vec<(String, Vec<u8>)>) -> Result<Vec<PathBuf>, String> {
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let mut count = 0;
+    let mut kept = Vec::new();
+    for (name, data) in named {
+        let unkept = |why: std::io::Error| format!("{name} could not be kept to attach it: {why}");
+        std::fs::create_dir_all(folder).map_err(unkept)?;
+        let made = loop {
+            count += 1;
+            let made = folder.join(format!("{stamp}-{count}"));
+            match std::fs::create_dir(&made) {
+                Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                done => break done.map(|()| made).map_err(unkept)?,
+            }
+        };
+        let file = made.join(&name);
+        std::fs::write(&file, data).map_err(unkept)?;
+        kept.push(file);
+    }
+    Ok(kept)
+}
+
+fn clear_pasted(folder: &Path) {
+    let Ok(all) = std::fs::read_dir(folder) else { return };
+    for made in all.flatten() {
+        let old = made
+            .metadata()
+            .and_then(|made| made.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > PASTED_LASTS));
+        if old {
+            let _ = std::fs::remove_dir_all(made.path());
+        }
+    }
+}
 
 fn command_asked(draft: &str) -> Option<&str> {
     draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
@@ -158,9 +223,11 @@ impl Desk {
             pairing: signal(false),
             met: stored(HashMap::new()),
             starting: signal(Starting::Idle),
-            prefs: Prefs::start(home),
+            prefs: Prefs::start(home.clone()),
             owner: Owner::current(),
         };
+        let pasted = home.join(PASTED);
+        drop(spawn(async move { off_thread(move || clear_pasted(&pasted)).await }));
         if own {
             effect(move || match desk.first().link() {
                 Link::NoHost if desk.starting.get_untracked() == Starting::Idle => desk.start_host(),
@@ -253,7 +320,10 @@ impl Desk {
     pub(crate) fn take_off(&self, key: &str) {
         for thing in self.along().into_iter().filter(|thing| thing.key() == key) {
             match thing {
-                Along::File(file) => self.shared.detach(&file),
+                Along::File(file) => {
+                    self.shared.detach(&file);
+                    self.forget_pasted(&file);
+                }
                 Along::Session(gone) => self.shared.keep_pointed(|at| *at != gone),
             }
         }
@@ -261,6 +331,40 @@ impl Desk {
 
     pub(crate) fn attach(&self, files: Vec<PathBuf>) {
         self.shared.attach(files);
+    }
+
+    fn forget_pasted(&self, file: &Path) {
+        let folder = self.home.with(|home| home.join(PASTED));
+        if let Some(made) = file.parent().filter(|made| made.parent() == Some(folder.as_path())) {
+            let _ = std::fs::remove_dir_all(made);
+        }
+    }
+
+    pub(crate) fn paste(&self, made: Vec<PastedFile>, too_large: Vec<PastedFile>) {
+        let named = |file: &std::path::PathBuf| file.file_name().map(|name| name.to_string_lossy().into_owned());
+        let mut taken: Vec<String> = self.shared.attached().iter().filter_map(named).collect();
+        if let Some(file) = too_large.first() {
+            let name = pasted_name(file, &taken);
+            self.current().say(format!("{name} is too large to paste. Attach it as a file with the paper clip."));
+        }
+        if made.is_empty() {
+            return;
+        }
+        let mut named = Vec::new();
+        for file in made {
+            let name = pasted_name(&file, &taken);
+            taken.push(name.clone());
+            named.push((name, file.data));
+        }
+        let (desk, folder) = (*self, self.home.with(|home| home.join(PASTED)));
+        let keeps = async move {
+            match off_thread(move || keep_pasted(&folder, named)).await {
+                Some(Ok(files)) => desk.attach(files),
+                Some(Err(why)) => desk.current().say(why),
+                None => desk.current().say("What was pasted could not be kept to attach it."),
+            }
+        };
+        self.owner.run(|| drop(spawn(keeps)));
     }
 
     pub(crate) fn choose_files(&self) {
@@ -531,7 +635,24 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::asked_for;
+    use nsh_core::prelude::PastedFile;
+
+    use super::{asked_for, pasted_name};
+
+    #[test]
+    fn a_pasted_picture_with_no_name_of_its_own_is_a_pasted_image_numbered_beside_the_others() {
+        let shot = PastedFile::image(vec![0x89, b'P', b'N', b'G']);
+        assert_eq!(pasted_name(&shot, &[]), "Pasted image.png");
+        let taken = ["Pasted image.png".to_owned(), "Pasted image 2.png".to_owned()];
+        assert_eq!(pasted_name(&shot, &taken[..1]), "Pasted image 2.png");
+        assert_eq!(pasted_name(&shot, &taken), "Pasted image 3.png");
+        let chart = PastedFile::new("tide chart.png", "image/png", Vec::new());
+        assert_eq!(pasted_name(&chart, &[]), "tide chart.png");
+        let document = PastedFile::new("tides.pdf", "application/pdf", Vec::new());
+        assert_eq!(pasted_name(&document, &["tides.pdf".to_owned()]), "tides 2.pdf");
+        let nameless = PastedFile::new("", "application/octet-stream", Vec::new());
+        assert_eq!(pasted_name(&nameless, &[]), "Pasted file");
+    }
 
     #[test]
     fn an_at_that_begins_a_word_and_ends_what_is_typed_asks_for_a_session() {

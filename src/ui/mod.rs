@@ -26,8 +26,8 @@ pub(crate) use layout::{
     side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Adding, AgentPicker, Along, COMMANDS_OFFERED, Choosable, Folder, FolderBrowser, Line, Listing, Offer, Place,
-    SESSIONS_OFFERED, Stop, Taker, WherePicker, along_row, attach_button, offer_list, options_menu,
+    Adding, AgentPicker, Along, COMMANDS_OFFERED, Choosable, Folder, FolderBrowser, Given, Line, Listing, Offer, Place,
+    SESSIONS_OFFERED, Shown, Stop, Taker, WherePicker, along_row, attach_button, offer_list, options_menu,
 };
 pub(crate) use open::open_in;
 pub(crate) use session::{
