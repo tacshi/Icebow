@@ -108,7 +108,9 @@ if [[ " $parts " == *" settings "* ]]; then
   TERN_HOME="$other" target/debug/ternd name "The studio PC"
   TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
-  target/debug/ternd pair "$(TERN_HOME="$other" target/debug/ternd invite)"
+  # `invite` prints the digits, then the long code on its last line: the long code pairs the two
+  # hosts with nothing asked of the network they are on.
+  target/debug/ternd pair "$(TERN_HOME="$other" target/debug/ternd invite | tail -n 1)"
   # A picture to attach, where the run can name it: a script is told no folder of this one's.
   mkdir -p /tmp/tern-shots && cp tests/fixtures/tide-chart.png "/tmp/tern-shots/tide chart.png"
   TERN_DOWNLOADS="$home/downloads" nsh test --target macos tests/settings-shots.test.tsx || status=$?
