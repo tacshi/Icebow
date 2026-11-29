@@ -1,6 +1,5 @@
 //! A second device, over the link: it pairs with a code made on the host's own screen, and
 //! from then on is a device like the host's own. Both ends are in this process, on loopback.
-#![cfg(unix)]
 
 mod common;
 
@@ -367,8 +366,10 @@ fn a_phone_far_away_pairs_through_a_relay_of_ones_own() {
 }
 
 /// The daemon as a person runs it, in a process of its own. It is ended when this goes.
+#[cfg(unix)]
 struct Daemon(std::process::Child);
 
+#[cfg(unix)]
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -376,6 +377,8 @@ impl Drop for Daemon {
     }
 }
 
+/// Asked by a signal, which Windows has no way to send to a program with no window.
+#[cfg(unix)]
 #[test]
 fn a_host_asked_to_stop_tells_its_devices_and_ends_well() {
     let (host_home, phone_home) = (home("stopped"), home("stopped-phone"));

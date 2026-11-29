@@ -70,9 +70,33 @@ fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<u32> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut host, 0);
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut host, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    {
+        std::os::windows::process::CommandExt::creation_flags(&mut host, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        keep_own_handles();
+    }
     let started = host.spawn().with_context(|| format!("could not start {}", program.display()))?;
     Ok(started.id())
+}
+
+/// Keeps this process's own input and output from the processes it starts. Windows gives a
+/// new process every handle of this one that may be passed on, not only those it is told of:
+/// the host would hold the pipe whoever started `ternd start` reads, and whoever reads it to
+/// its end, as Tern's app does, would wait for as long as the host runs.
+#[cfg(windows)]
+fn keep_own_handles() {
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    let own = [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()];
+    for handle in own {
+        // SAFETY: each is this process's own standard handle, or none, which the call refuses;
+        // only whether a child is given it changes.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 /// The person's PATH as their own shell makes it for a terminal, then what of this process's it

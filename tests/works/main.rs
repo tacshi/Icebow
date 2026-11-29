@@ -1,6 +1,5 @@
 //! The home screen against a real host: the app headless, and a daemon inside this process, on
-//! the same socket the two use when a person runs them.
-#![cfg(unix)]
+//! the same way in the two use when a person runs them (a socket, or loopback on Windows).
 
 use std::{
     path::PathBuf,
@@ -89,23 +88,30 @@ impl Bench {
     /// A host whose agent is the daemon's scripted one, which asks to be allowed things. Cargo
     /// builds it with the workspace's tests.
     fn host_with_agent(&self) -> Running {
-        let tests = std::env::current_exe().unwrap();
-        let agent = tests
-            .ancestors()
-            .map(|above| above.join("examples").join("scripted_agent"))
-            .find(|agent| agent.is_file())
-            .expect("the scripted agent is built: cargo build -p ternd --examples");
-        let agent = Some(vec![agent.to_string_lossy().into_owned()]);
-        // Its one editor writes down what it is asked to open: no real editor is started here.
-        let script = self.home.join("editor.sh");
+        let agent = Some(vec![built("examples/scripted_agent").to_string_lossy().into_owned()]);
+        // Its one editor writes down what it is asked to open, a thing a line: no real editor is
+        // started here. A shell's script, or on Windows a batch file.
         std::fs::create_dir_all(&self.home).unwrap();
-        std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
-        let quill = ternd::Editor {
-            id: "quill".into(),
-            name: "Quill".into(),
-            command: vec!["/bin/sh".into(), script.to_string_lossy().into_owned()],
-            at_line: Some("--goto".into()),
+        let command = if cfg!(windows) {
+            let script = self.home.join("editor.cmd");
+            let lines = [
+                // Where it writes is kept before it starts: `shift` moves the script's own name too.
+                "@echo off",
+                "set \"kept=%~dp0opened.txt\"",
+                ":next",
+                "if \"%~1\"==\"\" exit /b 0",
+                ">>\"%kept%\" echo(%~1",
+                "shift",
+                "goto next",
+            ];
+            std::fs::write(&script, lines.join("\r\n") + "\r\n").unwrap();
+            vec![script.to_string_lossy().into_owned()]
+        } else {
+            let script = self.home.join("editor.sh");
+            std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
+            vec!["/bin/sh".into(), script.to_string_lossy().into_owned()]
         };
+        let quill = ternd::Editor { id: "quill".into(), name: "Quill".into(), command, at_line: Some("--goto".into()) };
         ternd::start(Config {
             home: self.home.clone(),
             pace: Duration::ZERO,
@@ -172,11 +178,12 @@ impl Drop for Told {
     }
 }
 
-/// A program cargo built beside the tests, by its name.
+/// A program cargo built beside the tests, by its name (`.exe` on Windows).
 fn built(name: &str) -> PathBuf {
     let tests = std::env::current_exe().unwrap();
-    let found = tests.ancestors().map(|above| above.join(name)).find(|program| program.is_file());
-    found.unwrap_or_else(|| panic!("{name} is built: cargo build --workspace"))
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let found = tests.ancestors().map(|above| above.join(&name)).find(|program| program.is_file());
+    found.unwrap_or_else(|| panic!("{name} is built: cargo build --workspace --examples"))
 }
 
 /// A host the app started, ended when the test is over however it went.
@@ -188,15 +195,38 @@ impl Started {
     /// end it. The host reaches no relay, and its agent is the scripted one.
     fn program(bench: &Bench) -> (Self, PathBuf, Told) {
         std::fs::create_dir_all(&bench.home).unwrap();
-        let (script, process) = (bench.home.join("host.sh"), bench.home.join("host.pid"));
-        let runs = format!(
-            "#!/bin/sh\ntold=$('{}' \"$@\") || exit $?\n\
-             echo \"$told\" | sed -n 's/.*(process \\([0-9]*\\)).*/\\1/p' > '{}'\necho \"$told\"\n",
-            built("ternd").display(),
-            process.display()
-        );
-        std::fs::write(&script, runs).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let process = bench.home.join("host.pid");
+        let (ternd, written) = (built("ternd"), process.display());
+        #[cfg(unix)]
+        let script = {
+            let script = bench.home.join("host.sh");
+            let runs = format!(
+                "#!/bin/sh\ntold=$('{}' \"$@\") || exit $?\n\
+                 echo \"$told\" | sed -n 's/.*(process \\([0-9]*\\)).*/\\1/p' > '{written}'\necho \"$told\"\n",
+                ternd.display(),
+            );
+            std::fs::write(&script, runs).unwrap();
+            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            script
+        };
+        // A batch file, which keeps what `ternd start` said in a file of its own to read it.
+        #[cfg(windows)]
+        let script = {
+            let script = bench.home.join("host.cmd");
+            let runs = [
+                "@echo off".to_owned(),
+                format!("\"{}\" %* > \"%~dp0host.told\"", ternd.display()),
+                "if errorlevel 1 exit /b 1".to_owned(),
+                "set /p told=<\"%~dp0host.told\"".to_owned(),
+                "set \"process=%told:*(process =%\"".to_owned(),
+                "if \"%process%\"==\"%told%\" goto said".to_owned(),
+                format!(">\"{written}\" echo %process:).=%"),
+                ":said".to_owned(),
+                "echo %told%".to_owned(),
+            ];
+            std::fs::write(&script, runs.join("\r\n") + "\r\n").unwrap();
+            script
+        };
         let agent = built("examples/scripted_agent");
         let told = Told::that(&[("TERN_RELAY", "off".as_ref()), ("TERN_AGENT", agent.as_os_str())]);
         (Self(process), script, told)
@@ -206,7 +236,16 @@ impl Started {
 impl Drop for Started {
     fn drop(&mut self) {
         if let Ok(process) = std::fs::read_to_string(&self.0) {
-            let _ = std::process::Command::new("kill").args(["-TERM", process.trim()]).status();
+            // Windows sends no signal to a program with no window: the host, and its agents, end
+            // at once.
+            let ends: &[&str] = if cfg!(windows) { &["taskkill", "/F", "/T", "/PID"] } else { &["kill", "-TERM"] };
+            let quiet = std::process::Stdio::null;
+            let _ = std::process::Command::new(ends[0])
+                .args(&ends[1..])
+                .arg(process.trim())
+                .stdout(quiet())
+                .stderr(quiet())
+                .status();
         }
     }
 }
@@ -340,7 +379,7 @@ fn when_the_host_goes_its_works_stay_and_the_line_waits() -> Result<(), String> 
     assert!(!app.screen().enabled("label:Send")?);
     let _host = bench.host(5);
     app.wait_for_gone("text:/^(Disconnected|Not running)$/", GONE)?;
-    assert!(app.screen().enabled("label:Send")?);
+    app.wait_until("Send to be ready", GONE, |screen| screen.enabled("label:Send").unwrap_or(false))?;
     app.wait_for("Before the host stopped")?;
     Ok(())
 }
@@ -619,8 +658,9 @@ fn a_work_that_changed_files_has_changes_to_open() -> Result<(), String> {
         std::fs::read_to_string(&opened).ok().filter(|asked| asked.lines().count() >= 4)
     });
     let asked = asked.ok_or("the editor was never asked to open anything")?;
-    // The project's folder, then each changed file where it first differs.
-    let asked: Vec<&str> = asked.lines().collect();
+    // The project's folder, then each changed file where it first differs. Seen with one kind
+    // of slash, as Windows writes a path with the other.
+    let asked: Vec<String> = asked.lines().map(|line| line.replace('\\', "/")).collect();
     assert!(asked[0].ends_with("/code/tide-tables"), "{asked:?}");
     assert_eq!(asked[1], "--goto");
     assert!(asked[2].ends_with("/code/tide-tables/notes.txt:1"), "{asked:?}");
@@ -718,15 +758,12 @@ fn the_hosts_own_screen_adds_a_device_and_removes_it() -> Result<(), String> {
     let digits = |app: &Headless| app.screen().texts().into_iter().find(|text| digits_shown(text)).map(str::to_owned);
     let first = digits(&app).ok_or("no digits were shown")?;
     assert_eq!(app.screen().count("text:/^tern1:/")?, 0);
-    // Another code takes its place when asked for.
+    // Another code takes its place when asked for, once the host has announced it on the
+    // network: most of a second on Windows.
     app.press("text:/^New code$/")?;
-    for _ in 0..300 {
-        if digits(&app).is_some_and(|shown| shown != first) {
-            break;
-        }
-        app.wait_for("label:Pairing code, to scan")?;
-    }
-    assert_ne!(digits(&app), Some(first));
+    app.wait_until("another code", GONE, |screen| {
+        screen.texts().into_iter().find(|text| digits_shown(text)).is_some_and(|shown| shown != first)
+    })?;
     app.press("text:/^Copy a long code$/")?;
     let code = app.screen().clipboard().unwrap_or_default().to_owned();
     assert!(code.starts_with("tern1:"), "{code}");
@@ -927,13 +964,19 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.press("text:/^Dark$/")?;
     let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
     assert_eq!(kept(), "appearance=dark\nicon=ink\n");
-    // So is the icon the system shows for it.
-    app.wait_for("label:Ink, chosen")?;
-    app.press("label:Sea")?;
-    app.wait_for("label:Sea, chosen")?;
-    assert_eq!(kept(), "appearance=dark\nicon=sea\n");
+    // So is the icon the system shows for it, where the system lets an app choose one.
+    let icon = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        app.wait_for("label:Ink, chosen")?;
+        app.press("label:Sea")?;
+        app.wait_for("label:Sea, chosen")?;
+        assert_eq!(kept(), "appearance=dark\nicon=sea\n");
+        "sea"
+    } else {
+        assert_eq!(app.screen().count("label:Ink, chosen")?, 0);
+        "ink"
+    };
     app.press("text:/^System$/")?;
-    assert_eq!(kept(), "appearance=system\nicon=sea\n");
+    assert_eq!(kept(), format!("appearance=system\nicon={icon}\n"));
     // What the host says of itself, by the name it was just given.
     app.press("text:/^About$/")?;
     app.wait_for("text:/^The studio Mac: Tern\u{2019}s host /")?;
@@ -947,11 +990,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
 #[test]
 fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String> {
     let bench = Bench::new("agents");
-    let scripted = {
-        let tests = std::env::current_exe().unwrap();
-        let agent = tests.ancestors().map(|above| above.join("examples").join("scripted_agent"));
-        agent.clone().find(|agent| agent.is_file()).expect("the scripted agent is built").to_string_lossy().into_owned()
-    };
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
     let known = |id: &str, name: &str, found: bool| ternd::KnownAgent {
         id: id.into(),
         name: name.into(),
@@ -1034,9 +1073,7 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     // Another computer: a host in a folder of its own, with an agent, reached over the link.
     let pc_home = std::env::temp_dir().join(format!("mf-app-pc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&pc_home);
-    let scripted = std::env::current_exe().unwrap();
-    let scripted = scripted.ancestors().map(|above| above.join("examples").join("scripted_agent"));
-    let scripted = scripted.clone().find(|agent| agent.is_file()).expect("the scripted agent is built");
+    let scripted = built("examples/scripted_agent");
     let _pc = ternd::start(Config {
         home: pc_home.clone(),
         pace: Duration::ZERO,
@@ -1186,6 +1223,13 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     Ok(())
 }
 
+/// The address the system gives for a file let go over a window: `file:///Users/…`, or
+/// `file:///C:/Users/…` on Windows.
+fn file_address(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/").replace(' ', "%20");
+    if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
+}
+
 #[test]
 fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     let bench = Bench::new("attach");
@@ -1199,7 +1243,7 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     let desk = bench.home.join("desk");
     std::fs::create_dir_all(&desk).unwrap();
     std::fs::write(desk.join("tide notes.txt"), "High water at 04:12.\n").unwrap();
-    let dropped = || vec![format!("file://{}/tide%20notes.txt", desk.display())];
+    let dropped = || vec![file_address(&desk.join("tide notes.txt"))];
     app.drop_files(LINE, dropped())?;
     app.wait_for("label:Attached: tide notes.txt")?;
     // Taken off, it is gone; let go over the Line again, it is back, once.
@@ -1211,11 +1255,11 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     assert_eq!(app.screen().count("label:Attached: tide notes.txt")?, 1);
     // A picture goes with it too.
     std::fs::write(desk.join("chart.png"), b"PNG, though not a real one").unwrap();
-    app.drop_files(LINE, vec![format!("file://{}/chart.png", desk.display())])?;
+    app.drop_files(LINE, vec![file_address(&desk.join("chart.png"))])?;
     app.wait_for("label:Attached: chart.png")?;
     // And a folder, which is given to the agent where it is.
     std::fs::create_dir_all(desk.join("photos")).unwrap();
-    app.drop_files(LINE, vec![format!("file://{}/photos", desk.display())])?;
+    app.drop_files(LINE, vec![file_address(&desk.join("photos"))])?;
     app.wait_for("label:Attached: photos")?;
     say(&mut app, "Read what I attached")?;
     // The Work says what went with it, and the Line is clear for the next thing.
@@ -1229,7 +1273,7 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     app.wait_for("label:Save tide notes.txt")?;
     app.wait_for("label:Picture: chart.png")?;
     assert_eq!(app.screen().count("label:/^Picture: /")?, 1);
-    app.wait_for("text:/desk\\/photos$/")?;
+    app.wait_for("text:/desk[/\\\\]photos$/")?;
     assert_eq!(app.screen().count("label:Save photos")?, 0);
     Ok(())
 }

@@ -1,5 +1,5 @@
-//! A daemon and a device together, over the real socket: what M1's first slice promises.
-#![cfg(unix)]
+//! A daemon and a device together, over the real way in (a socket, or loopback on Windows):
+//! what M1's first slice promises.
 
 mod common;
 

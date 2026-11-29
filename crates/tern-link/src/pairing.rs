@@ -118,6 +118,12 @@ impl Offers {
     pub(crate) fn make(self: &Arc<Self>, host: &HostId, near: &[String]) -> (Code, String) {
         let (code, secret) = (Code::new(), carrier::secret());
         let until = Instant::now() + LASTS;
+        // The offer before is taken back first, its record on the network with it, outside the
+        // lock as that can take a moment: the new one has the same name, and Windows would give
+        // the new record another ("tern-…(1)"), which it then keeps announcing after the host
+        // has gone.
+        let before = self.offered().take();
+        drop(before);
         let announced = nearby::announce(host, near);
         let offer = Offer { code: Some(code.clone()), secret: secret.clone(), until, tries: TRIES, announced };
         *self.offered() = Some(offer);

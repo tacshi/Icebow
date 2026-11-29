@@ -78,7 +78,15 @@ fn dropped(uri: &str) -> Option<PathBuf> {
             }
         }
     }
-    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
+    let path = String::from_utf8(bytes).ok()?;
+    // On Windows the path begins at its drive, after the address's own slash: /C:/Users/… is
+    // C:\Users\….
+    if cfg!(windows)
+        && let Some(drive) = path.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+    {
+        return Some(PathBuf::from(drive.replace('/', "\\")));
+    }
+    Some(PathBuf::from(path))
 }
 
 impl<Predicts, Asks, Ready, Send> Line<Predicts, Asks, Ready, Send>
@@ -266,5 +274,22 @@ where
         let controls =
             view().flex_row().items_center().gap_1().child(scope).child(view().flex_1()).child(tools).child(commit);
         line.gap_1p5().child(about).child(over).child(field).child(controls)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_file_is_where_its_address_says_on_this_system() {
+        assert_eq!(dropped("https://example.com/notes.txt"), None);
+        if cfg!(windows) {
+            let path = dropped("file:///C:/Users/ada/tide%20notes.txt");
+            assert_eq!(path, Some(PathBuf::from(r"C:\Users\ada\tide notes.txt")));
+        } else {
+            assert_eq!(dropped("file:///Users/ada/tide%20notes.txt"), Some(PathBuf::from("/Users/ada/tide notes.txt")));
+            assert_eq!(dropped("file://localhost/tmp/a.txt"), Some(PathBuf::from("/tmp/a.txt")));
+        }
     }
 }

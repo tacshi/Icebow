@@ -134,15 +134,36 @@ pub fn scripted_agent() -> Vec<String> {
 /// An editor for a test's host: a script that writes down what it was asked to open, a thing a
 /// line, in `opened.txt` in the host's folder. No real editor is ever started by a test.
 pub fn editor(home: &Path) -> ternd::Editor {
-    std::fs::create_dir_all(home).unwrap();
-    let script = home.join("editor.sh");
-    std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
     ternd::Editor {
         id: "quill".into(),
         name: "Quill".into(),
-        command: vec!["/bin/sh".into(), script.to_string_lossy().into_owned()],
+        command: writes_down(home),
         at_line: Some("--goto".into()),
     }
+}
+
+/// The command of a script in `home` that writes what it is given into `opened.txt` beside it,
+/// a thing a line: the shell's, or on Windows a batch file.
+pub fn writes_down(home: &Path) -> Vec<String> {
+    std::fs::create_dir_all(home).unwrap();
+    if cfg!(windows) {
+        let script = home.join("editor.cmd");
+        // Where it writes is kept before it starts: `shift` moves the script's own name too.
+        let lines = [
+            "@echo off",
+            "set \"kept=%~dp0opened.txt\"",
+            ":next",
+            "if \"%~1\"==\"\" exit /b 0",
+            ">>\"%kept%\" echo(%~1",
+            "shift",
+            "goto next",
+        ];
+        std::fs::write(&script, lines.join("\r\n") + "\r\n").unwrap();
+        return vec![script.to_string_lossy().into_owned()];
+    }
+    let script = home.join("editor.sh");
+    std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
+    vec!["/bin/sh".into(), script.to_string_lossy().into_owned()]
 }
 
 /// A host whose agent is the scripted one (`examples/scripted_agent.rs`), which cargo builds

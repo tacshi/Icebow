@@ -1,6 +1,5 @@
-//! A host with an agent and projects, over the real socket. The agent is a scripted one that
+//! A host with an agent and projects, over the real way in (a socket, or loopback on Windows). The agent is a scripted one that
 //! speaks ACP as Claude Code's adapter does: what M1's second slice promises, without a model.
-#![cfg(unix)]
 
 mod common;
 
