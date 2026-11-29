@@ -3,9 +3,11 @@
 use tern_proto::{Call, Hello, PROTOCOL};
 use ternd::Config;
 
-const USAGE: &str = "usage: ternd [serve | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: ternd [serve | start | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Tern app, and devices paired with it, until stopped
+  start       keep the host running with no terminal: started now, and on a Mac again at each
+              login. What Tern's app does when it finds no host
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device: 8 digits for one on this network, and a long
               code for a computer on another. Either works once, for five minutes
@@ -48,7 +50,7 @@ fn ask(call: Call, answered: impl Fn(&tern_client::Update) -> Option<String>) ->
         match updates.recv_timeout(std::time::Duration::from_secs(10)) {
             Ok(Update::Link(Link::Connected)) => asked = client.ask(call.clone()),
             Ok(Update::Link(Link::NoHost)) => {
-                return Err("No Tern host is running here. Start one with: ternd serve".into());
+                return Err("No Tern host is running here. Start one with: ternd start".into());
             }
             Ok(Update::Link(Link::Lost(why)) | Update::Refused(why)) => return Err(why),
             // What was there before the asking arrives first; what follows it is the answer.
@@ -134,6 +136,7 @@ async fn main() -> std::process::ExitCode {
         }
         [command, called] if command == "name" => Some(name(called)),
         [command] if command == "invite" => Some(invite()),
+        [command] if command == "start" => Some(ternd::keep_running().map_err(|why| format!("{why:#}"))),
         _ => None,
     };
     if let Some(told) = told {

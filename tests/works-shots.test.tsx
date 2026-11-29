@@ -38,7 +38,7 @@ for (const size of sizes) {
 
     test(`no host, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("No host is running here");
+      await app.waitFor("Tern’s host did not start");
       await app.screenshot(`out/works-${name}-no-host.png`);
     });
 

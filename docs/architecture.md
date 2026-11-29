@@ -154,7 +154,7 @@ Rules:
 
 | Matter | Decision |
 | --- | --- |
-| Starting | The app installs a per-user service on first run: a launchd agent on macOS, a systemd user unit on Linux, a startup task on Windows. The service starts at login (H1) |
+| Starting | The app installs a per-user service when it finds no host, by `ternd start`: a launchd agent on macOS (`app.capyvibe.tern.host`, in `~/Library/LaunchAgents`), which starts the host at once, at each login and after a crash (H1). The service is given the PATH the person's login shell makes, since one the system starts has only the system's and would find no agent. Built on macOS; a systemd user unit on Linux and a startup task on Windows are not built yet, and there `ternd start` starts the host as a process of its own. So does a host built for development or kept in another folder (`TERN_HOME`), so that nothing in a checkout or a test starts at login |
 | Finding it | The app connects to the local socket. If nothing answers, it starts the service and retries |
 | Staying awake | While any Work is running the daemon holds a system sleep assertion and releases it when none is (H2) |
 | Versions | App and daemon exchange the protocol versions they speak before anything else ([protocol.md](protocol.md)). An app that is too old or too new says so and offers the fix |

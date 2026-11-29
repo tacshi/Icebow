@@ -16,6 +16,7 @@ mod link;
 mod projects;
 mod router;
 mod server;
+mod service;
 mod store;
 
 use std::{path::PathBuf, time::Duration};
@@ -24,6 +25,7 @@ use anyhow::Result;
 
 pub use agent::{KnownAgent, serve_tools};
 pub use editors::Editor;
+pub use service::start as keep_running;
 
 /// How a daemon is set up.
 #[derive(Debug, Clone)]

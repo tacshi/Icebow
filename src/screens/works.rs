@@ -18,7 +18,7 @@ use crate::{
     session::{Saved, Session},
     ui::{
         Along, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, ProjectPicker, Reach, ResultKind,
-        Size, Step, Tone, Variant, WorkRow, along_row, answer, attach_button, bar, button, code_tile, computer_chip,
+        Size, Step, Tone, Variant, WorkRow, along_row, answer, attach_button, bar, button, computer_chip,
         computer_mark, feed, fold, for_form, frame, group, home, host_mark, icon_text_button, listed as named_row,
         listing, note, notice, offer_list, open_in, options_menu, pairing, panes, path_line, picture, project_chip,
         project_mark, request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button,
@@ -86,11 +86,13 @@ fn projects_line(projects: &[String]) -> SharedString {
     if projects.is_empty() { "No folder".into() } else { projects.join(" · ").into() }
 }
 
-/// A few words for a host that cannot be heard, and none for one that can.
-fn link_note(link: &Link) -> &'static str {
+/// A few words for a host that cannot be heard, and none for one that can. The host on this
+/// machine is started whenever there is none, so it is starting until a start fails.
+fn link_note(desk: Desk, link: &Link) -> &'static str {
     match link {
         Link::Connected => "",
         Link::Connecting => "Connecting\u{2026}",
+        Link::NoHost if desk.start_failed().is_none() => "Starting\u{2026}",
         Link::NoHost => "Not running",
         Link::Lost(_) => "Disconnected",
         Link::Unpaired => "Not paired",
@@ -130,12 +132,12 @@ fn request_place(desk: Desk, host: Session, projects: &[String]) -> SharedString
 fn seen(desk: Desk) -> (SharedString, bool, SharedString) {
     let all = desk.sessions();
     if let [only] = all.as_slice() {
-        return (host_name(*only), only.connected(), link_note(&only.link()).into());
+        return (host_name(*only), only.connected(), link_note(desk, &only.link()).into());
     }
     let links: Vec<Link> = all.iter().map(Session::link).collect();
     let away = links.iter().filter(|link| !matches!(link, Link::Connected | Link::Connecting)).count();
     let note = match away {
-        0 if links.contains(&Link::Connecting) => link_note(&Link::Connecting).to_owned(),
+        0 if links.contains(&Link::Connecting) => link_note(desk, &Link::Connecting).to_owned(),
         0 => String::new(),
         away => format!("{away} not connected"),
     };
@@ -764,24 +766,15 @@ fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) ->
             )
             .into_element()
         }
-        // Where the app can find the host's program it starts it at a press. Otherwise the
-        // person starts it, and is told how.
-        Showing::NoHost if desk.can_start_host() => notice(
-            "No host is running here",
-            "Tern\u{2019}s host does the work on this computer, and keeps it going while this window is closed.",
-            view()
-                .w_full()
-                .gap_3()
-                .child(button(Variant::Primary, Size::Md, "Start the host").on_press(move || desk.start_host()))
-                .child(note("It keeps running after you close Tern.").text_center()),
-        )
-        .into_element(),
-        Showing::NoHost => notice(
-            "No host is running here",
-            "The host does the work, and keeps it going while this window is closed. Start it in a terminal and \
-             this window finds it.",
-            code_tile("ternd serve"),
-        )
+        // The host on this machine is started whenever there is none (`Desk::start`): the
+        // person sees that it is starting, or why it did not and a way to try again.
+        Showing::NoHost => dynamic(move || match desk.start_failed() {
+            Some(why) => untracked(|| {
+                let again = button(Variant::Primary, Size::Md, "Try again").on_press(move || desk.start_host());
+                notice("Tern\u{2019}s host did not start", why, again).into_element()
+            }),
+            None => untracked(|| view().flex_1().child(waiting("Starting Tern\u{2019}s host\u{2026}")).into_element()),
+        })
         .into_element(),
         Showing::Lost => notice(
             "The host cannot be reached",
@@ -968,7 +961,7 @@ fn computer(desk: Desk, open: Open, continuing: bool) -> AnyElement {
             key: host.place().home().to_string_lossy().into_owned().into(),
             name: host_name(host),
             here: host.connected(),
-            says: link_note(&host.link()).into(),
+            says: link_note(desk, &host.link()).into(),
             chosen: host == chosen,
         };
         desk.sessions().into_iter().map(seen).collect::<Vec<_>>()

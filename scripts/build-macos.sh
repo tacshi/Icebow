@@ -6,7 +6,9 @@
 #   scripts/build-macos.sh release   build/Tern-<version>-macos-<arch>.dmg, signed and notarized
 #
 # Both are the same program, which `nsh package` always builds optimized; they differ in how
-# they are signed and handed over. A debug app that is running is closed before it is replaced.
+# they are signed and handed over. Each carries its host, ternd, beside its own program: the app
+# starts it from there whenever it finds none. A debug app that is running is closed before it
+# is replaced, and so is a host that runs from it.
 #
 # Signing: TERN_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
 # Application: …" identity, or "-" for ad hoc. Unset, a debug build takes the keychain's
@@ -55,6 +57,10 @@ PACKAGE="$OUT/nsh/macos"
 nsh_package macos "$PACKAGE" --icon "$ROOT/src/app_icon/ink.png"
 APP="$PACKAGE/$APP_NAME.app"
 [[ -d "$APP" ]] || die "nsh package made no $APP"
+echo "Building its host, ternd"
+quiet cargo build --release -p ternd --manifest-path "$ROOT/Cargo.toml"
+HOST="$APP/Contents/MacOS/ternd"
+cp "$ROOT/target/release/ternd" "$HOST"
 
 if [[ "$IDENTITY" == - ]]; then
   echo "Signing ad hoc: the app will not pass Gatekeeper on other Macs." >&2
@@ -64,6 +70,8 @@ fi
 SIGNING=(--force --sign "$IDENTITY")
 [[ "$IDENTITY" == - ]] || SIGNING+=(--options runtime)
 [[ "$IDENTITY" == - || "$MODE" == debug ]] || SIGNING+=(--timestamp)
+# What the app carries is signed before the app, whose signature covers it.
+quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host" "$HOST"
 quiet codesign "${SIGNING[@]}" "$APP"
 quiet codesign --verify --deep --strict "$APP"
 
@@ -79,6 +87,17 @@ if [[ "$MODE" == debug ]]; then
     done
     RUNNING="$(pids_of "$DEBUG_APP/Contents/MacOS/$APP_NAME")"
     [[ -z "$RUNNING" ]] || kill -KILL $RUNNING 2>/dev/null || true
+  fi
+  # Asked to stop, the host ends well, and launchd leaves it stopped: the new app starts the
+  # new one.
+  HOSTS="$(pids_of "$DEBUG_APP/Contents/MacOS/ternd")"
+  if [[ -n "$HOSTS" ]]; then
+    echo "Stopping the host that runs from the debug app"
+    kill -TERM $HOSTS 2>/dev/null || true
+    for _ in {1..50}; do
+      [[ -n "$(pids_of "$DEBUG_APP/Contents/MacOS/ternd")" ]] || break
+      sleep 0.1
+    done
   fi
   rm -rf "$DEBUG_APP"
   ditto "$APP" "$DEBUG_APP"

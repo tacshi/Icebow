@@ -52,7 +52,8 @@ fi
 cargo build -p ternd
 if [[ " $parts " == *" works "* ]]; then
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  TERN_HOME="$home" nsh test --target macos tests/works-shots.test.tsx --filter "no host"
+  # The app starts a host wherever it finds none: given no program to start one with, it says so.
+  TERN_HOME="$home" TERN_DAEMON="$home/no-such-program" nsh test --target macos tests/works-shots.test.tsx --filter "no host"
   rm -r "$home"; home=""
   # No agent named: the stand-in takes every turn.
   TERN_AGENT="" host

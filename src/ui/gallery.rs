@@ -18,7 +18,7 @@ use super::{
         ways,
     },
     status::{Reach, Tone, host_mark, pill, status_glyph},
-    text::{Type, code_tile, heading, label, mono},
+    text::{Type, heading, label, mono},
     tokens::Brand,
     work::{Step, WorkRow, request_card, step_list},
 };
@@ -250,9 +250,9 @@ fn notices() -> impl IntoElement {
         .gap_3()
         // A notice fills the middle of a screen; here it gets a box to fill.
         .child(view().h(px(210.0)).child(notice(
-            "No host is running here",
-            "The host does the work, and keeps it going while this window is closed.",
-            code_tile("ternd serve"),
+            "Tern\u{2019}s host did not start",
+            "It was started, and has not answered.",
+            button(Variant::Primary, Size::Md, "Try again"),
         )))
         .child(toast("That Work is not running."))
 }

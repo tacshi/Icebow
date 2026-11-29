@@ -69,14 +69,22 @@ docs/           the PRD and the design
 Needs Rust and the [NSH](https://nsh.dev) command line at the version in `Cargo.toml`.
 
 ```sh
-make daemon   # the host on this machine: start it first, or let the app start it. It runs the
-              # agent chosen in Settings, else the one TERN_AGENT names, else claude-agent-acp
-              # or codex-acp from your path, or a stand-in if there is none
-make run      # the app on this machine
+make daemon   # the host on this machine, in this terminal. It runs the agent chosen in
+              # Settings, else the one TERN_AGENT names, else claude-agent-acp or codex-acp
+              # from your path, or a stand-in if there is none
+make run      # the app on this machine: it starts a host itself when it finds none
 make test     # unit tests and the headless flows
 make check    # formatting, lints and deslop-please
 make shots    # the gallery and the home screen on a real macOS window, to out/*.png
 ```
+
+Nobody needs a terminal to use Tern. The Mac app carries its host (`ternd`, beside its own
+program) and starts it whenever it finds none, with nothing pressed: as a login item of the
+person's own, a launchd agent (`app.capyvibe.tern.host`), so that it runs from each login and
+comes back if it crashes. It is given the PATH the person's shell gives a terminal, where it
+finds their agents. `ternd start` does the same from a terminal. A host built for development,
+or kept in another folder (`TERN_HOME`), is started as a process instead, never at login.
+What a host started either way says is kept in `~/.tern/host.log`.
 
 The builds of each platform are scripts, each with `--help`:
 

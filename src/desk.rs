@@ -8,6 +8,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use nsh_core::prelude::*;
+use tern_client::Link;
 use tern_proto::{WorkId, WorkSummary};
 
 use crate::{
@@ -100,6 +101,39 @@ fn daemon() -> Option<PathBuf> {
     beside.or_else(on_path).or_else(built)
 }
 
+/// Has the host's program keep the host on this machine running, as `ternd start` does: on a
+/// Mac from now and at each login. `Err` says why not, in words for the person.
+fn keep_host_running() -> Result<(), String> {
+    let Some(program) = daemon() else {
+        return Err("Tern could not find its host. Installing Tern again puts it back.".to_owned());
+    };
+    let told = std::process::Command::new(&program)
+        .arg("start")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|why| format!("Its program could not be run: {why}."))?;
+    if told.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&told.stderr);
+    let why = said.trim().trim_start_matches("ternd: ");
+    Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
+}
+
+/// How long a host that was started has to answer before the start is said to have failed.
+const HOST_ANSWERS: Duration = Duration::from_secs(30);
+
+/// How starting the host on this machine goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Starting {
+    /// Nothing is being started: there is a host, or one is about to be started.
+    Idle,
+    /// The host's program was asked to start it, and the host has not answered yet.
+    Asked,
+    /// It could not be started, for the reason given. It is tried again only at a press.
+    Failed(String),
+}
+
 /// How often the device looks for a computer that paired with its host, or one that let it go.
 const LOOKS: Duration = Duration::from_secs(2);
 
@@ -121,6 +155,8 @@ pub(crate) struct Desk {
     own: bool,
     /// Whether a code for one more host is being tried.
     pairing: Signal<bool>,
+    /// How starting the host on this machine goes, when there is none.
+    starting: Signal<Starting>,
     prefs: Prefs,
     /// What the desk was made under: sessions made later, and tasks begun by a press, last as
     /// long as it does and not only as long as the view that asked.
@@ -144,9 +180,19 @@ impl Desk {
             home: stored(home.clone()),
             own,
             pairing: signal(false),
+            starting: signal(Starting::Idle),
             prefs: Prefs::start(home),
             owner: Owner::current(),
         };
+        // Whenever the host on this machine cannot be found it is started, with nothing pressed:
+        // a person never needs a terminal for it. A start that failed waits for the person.
+        if own {
+            effect(move || match desk.first().link() {
+                Link::NoHost if desk.starting.get_untracked() == Starting::Idle => desk.start_host(),
+                Link::Connected if desk.starting.get_untracked() != Starting::Idle => desk.starting.set(Starting::Idle),
+                _ => {}
+            });
+        }
         desk.look();
         spawn(async move {
             loop {
@@ -165,29 +211,33 @@ impl Desk {
         desk
     }
 
-    /// Whether this app can start the host on this machine itself: it is a computer's, and it
-    /// can find the host's program.
-    pub(crate) fn can_start_host(&self) -> bool {
-        self.own && daemon().is_some()
+    /// Starts the host on this machine: what happens by itself when there is none, and again
+    /// when the person asks after a start failed. The host goes on running after this app has
+    /// closed: that is what a host is for. The screen finds it by itself once it answers.
+    pub(crate) fn start_host(&self) {
+        let (starting, own) = (self.starting, self.first());
+        starting.set(Starting::Asked);
+        let asks = async move {
+            let cut_short = || Err("Starting it was cut short.".to_owned());
+            let started = off_thread(keep_host_running).await.unwrap_or_else(cut_short);
+            if let Err(why) = started {
+                starting.set(Starting::Failed(why));
+                return;
+            }
+            timer(HOST_ANSWERS).await;
+            if starting.get_untracked() == Starting::Asked && !own.connected() {
+                starting.set(Starting::Failed("It was started, and has not answered.".to_owned()));
+            }
+        };
+        self.owner.run(|| drop(spawn(asks)));
     }
 
-    /// Starts the host on this machine, as `ternd serve` in a terminal does. It goes on
-    /// running after this app has closed: that is what a host is for. The screen finds it by
-    /// itself once it answers.
-    pub(crate) fn start_host(&self) {
-        let Some(program) = daemon() else { return };
-        let mut host = std::process::Command::new(program);
-        let quiet = std::process::Stdio::null;
-        host.arg("serve").stdin(quiet()).stdout(quiet()).stderr(quiet());
-        // Apart from this app's own group, so that what ends the app does not end the host.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut host, 0);
-        match host.spawn() {
-            // Waited for on a thread of its own, so that it leaves nothing behind if it ends
-            // while this app still runs.
-            Ok(mut started) => drop(std::thread::spawn(move || drop(started.wait()))),
-            Err(why) => self.current().say(format!("Tern\u{2019}s host could not be started: {why}.")),
-        }
+    /// Why the host on this machine could not be started, if the last try failed.
+    pub(crate) fn start_failed(&self) -> Option<String> {
+        self.starting.with(|starting| match starting {
+            Starting::Failed(why) => Some(why.clone()),
+            Starting::Idle | Starting::Asked => None,
+        })
     }
 
     /// This device's own choices.

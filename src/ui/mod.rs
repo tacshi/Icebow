@@ -43,6 +43,6 @@ pub(crate) use settings::{
     settings_frame, swatches, ways,
 };
 pub(crate) use status::{Reach, Tone, host_mark};
-pub(crate) use text::{code_tile, path_line};
+pub(crate) use text::path_line;
 pub(crate) use tokens::Brand;
 pub(crate) use work::{Step, WorkRow, answer, picture, request_card, said, step_list};

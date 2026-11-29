@@ -7,7 +7,7 @@
 #
 #   make run      the app on this machine
 #   make shots    the gallery and the home screen on a real macOS window, written to out/*.png
-#   make daemon   the host on this machine: what `make run` connects to
+#   make daemon   the host on this machine in this terminal: what `make run` connects to, or else starts
 #   make agent-test   the daemon against a real agent in a throwaway repository (a little usage)
 #
 # Builds of each platform are scripts: scripts/build-macos.sh debug|release, scripts/run-ios.sh
@@ -47,7 +47,9 @@ test:
 
 pr: check test
 
+# The app starts its host when it finds none: built first, so that it has one to start.
 run:
+	$(CARGO) build -p ternd
 	$(CARGO) run
 
 shots:

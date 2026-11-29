@@ -31,6 +31,10 @@ impl Bench {
         let _ = std::fs::remove_dir_all(&home);
         // SAFETY: tests that read or write the environment hold `ONE_AT_A_TIME`.
         unsafe { std::env::set_var("TERN_HOME", &home) };
+        // The app starts a host wherever it finds none. A test's host is its own to start, so
+        // the app is given no program to start one with, unless the test gives it one.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("TERN_DAEMON", home.join("no-such-program")) };
         Self { home, _turn: turn }
     }
 
@@ -178,6 +182,27 @@ fn built(name: &str) -> PathBuf {
 /// A host the app started, ended when the test is over however it went.
 struct Started(PathBuf);
 
+impl Started {
+    /// The host's program as the app runs it: `ternd` itself, by way of a script that writes
+    /// down which process became the host, from what `ternd start` says, so that the test can
+    /// end it. The host reaches no relay, and its agent is the scripted one.
+    fn program(bench: &Bench) -> (Self, PathBuf, Told) {
+        std::fs::create_dir_all(&bench.home).unwrap();
+        let (script, process) = (bench.home.join("host.sh"), bench.home.join("host.pid"));
+        let runs = format!(
+            "#!/bin/sh\ntold=$('{}' \"$@\") || exit $?\n\
+             echo \"$told\" | sed -n 's/.*(process \\([0-9]*\\)).*/\\1/p' > '{}'\necho \"$told\"\n",
+            built("ternd").display(),
+            process.display()
+        );
+        std::fs::write(&script, runs).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let agent = built("examples/scripted_agent");
+        let told = Told::that(&[("TERN_RELAY", "off".as_ref()), ("TERN_AGENT", agent.as_os_str())]);
+        (Self(process), script, told)
+    }
+}
+
 impl Drop for Started {
     fn drop(&mut self) {
         if let Ok(process) = std::fs::read_to_string(&self.0) {
@@ -187,42 +212,40 @@ impl Drop for Started {
 }
 
 #[test]
-fn a_host_is_started_from_the_screen_that_finds_none() -> Result<(), String> {
+fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), String> {
     let bench = Bench::new("start");
-    // The host's program, by way of a script that writes down which process it became, so
-    // that the test can end it. It reaches no relay, and its agent is the scripted one.
-    std::fs::create_dir_all(&bench.home).unwrap();
-    let (script, process) = (bench.home.join("host.sh"), bench.home.join("host.pid"));
-    let runs = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", process.display(), built("ternd").display());
-    std::fs::write(&script, runs).unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let agent = built("examples/scripted_agent");
-    let _told = Told::that(&[
-        ("TERN_DAEMON", script.as_os_str()),
-        ("TERN_RELAY", "off".as_ref()),
-        ("TERN_AGENT", agent.as_os_str()),
-    ]);
-    let _started = Started(process);
+    let (_started, program, _told) = Started::program(&bench);
+    let _given = Told::that(&[("TERN_DAEMON", program.as_os_str())]);
     let mut app = bench.app(COLUMN);
-    app.wait_for("No host is running here")?;
-    // No terminal is asked for where the app can start the host itself.
-    assert_eq!(app.screen().count("ternd serve")?, 0);
-    app.press("text:/^Start the host$/")?;
-    app.wait_for_gone("Not running", Duration::from_secs(20))?;
     app.wait_for("Nothing here yet")?;
+    app.wait_for_gone("Starting…", GONE)?;
+    // Nothing on the way asked for a terminal, or for a press.
+    assert_eq!(app.screen().count("ternd serve")?, 0);
+    assert_eq!(app.screen().count("text:/^Try again$/")?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Result<(), String> {
+    let bench = Bench::new("again");
+    // The bench gives the app no program to start a host with.
+    let mut app = bench.app(COLUMN);
+    app.wait_for("Tern’s host did not start")?;
+    app.wait_for("text:/^Tern could not find its host/")?;
+    app.wait_for("Not running")?;
+    let (_started, program, _told) = Started::program(&bench);
+    let _given = Told::that(&[("TERN_DAEMON", program.as_os_str())]);
+    app.press("text:/^Try again$/")?;
+    app.wait_for("Nothing here yet")?;
+    app.wait_for_gone("Not running", GONE)?;
     Ok(())
 }
 
 #[test]
 fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), String> {
     let bench = Bench::new("none");
-    // Where the app cannot find the host's program, the person starts it, and is told how.
-    let nowhere = bench.home.join("no-such-program");
-    let _told = Told::that(&[("TERN_DAEMON", nowhere.as_os_str())]);
     let mut app = bench.app(COLUMN);
-    app.wait_for("No host is running here")?;
-    assert_eq!(app.screen().count("text:/^Start the host$/")?, 0);
-    app.wait_for("ternd serve")?;
+    app.wait_for("Tern’s host did not start")?;
     app.wait_for("Not running")?;
     // What is typed has nowhere to go yet, and stays.
     app.type_text("text:Say what you want…", "Tidy the changelog")?;
