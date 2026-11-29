@@ -4,9 +4,11 @@
 
 writes, from the one drawing below:
 
-    src/app_icon/<name>.png        1024 px, the tile rounded out to its edges, for a computer: the
-                                   Dock (src/app_icon/macos.rs), scripts/build-macos.sh and
-                                   scripts/build-windows.ps1
+    src/app_icon/<name>.png        1024 px on Apple's grid, a tile inset with a shadow like the
+                                   Dock's other icons: the Dock (src/app_icon/macos.rs) and
+                                   scripts/build-macos.sh
+    src/app_icon/ink-windows.png   1024 px, the tile rounded out to its edges like the icons
+                                   beside it on a taskbar, for scripts/build-windows.ps1
     src/app_icon/ink-square.png    1024 px, full bleed, for nsh.json's "icon": a phone's system
                                    rounds it itself
     packaging/ios/icons/<name><size>.png
@@ -55,14 +57,30 @@ def full_bleed(tile, line, dot):
     )
 
 
-def desktop(tile, line, dot):
-    """A computer's icon: the tile out to the canvas's edges, with the corners of the icon shape
-    Settings shows (`ICON_CORNER` in src/ui/settings.rs) and no shadow, which has no room."""
+# How far a computer's tile stands in from each side of its 1024 px canvas. A Mac's Dock draws
+# every icon on Apple's grid, an 824 px tile with room around it for a shadow; Windows' taskbar
+# draws its icons out to their edges.
+MAC_INSET = 100
+WINDOWS_INSET = 0
+
+
+def desktop(tile, line, dot, inset):
+    """A computer's icon: the tile `inset` px in from the canvas's edges, with the corners of the
+    icon shape Settings shows (`ICON_CORNER` in src/ui/settings.rs), and a soft shadow below it
+    where there is room for one."""
     side = 1024
+    body = side - 2 * inset
+    shadow, cast = "", ""
+    if inset:
+        shadow = (
+            '<defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%">'
+            '<feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.3"/></filter></defs>'
+        )
+        cast = ' filter="url(#s)"'
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">'
-        f'<rect width="{side}" height="{side}" rx="{side * 0.2237:.1f}" fill="{tile}"/>'
-        f'<g transform="scale({side / 64})">{mark(line, dot)}</g></svg>'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">{shadow}'
+        f'<rect x="{inset}" y="{inset}" width="{body}" height="{body}" rx="{body * 0.2237:.1f}" fill="{tile}"{cast}/>'
+        f'<g transform="translate({inset} {inset}) scale({body / 64})">{mark(line, dot)}</g></svg>'
     )
 
 
@@ -72,8 +90,9 @@ def render(svg, out, px=1024):
 
 
 for name, colours in ICONS.items():
-    render(desktop(*colours), os.path.join(OUT, f"{name}.png"))
+    render(desktop(*colours, MAC_INSET), os.path.join(OUT, f"{name}.png"))
     if name != "ink":
         for size, px in IOS_SIZES.items():
             render(full_bleed(*colours), os.path.join(IOS, f"{name}{size}.png"), px)
+render(desktop(*ICONS["ink"], WINDOWS_INSET), os.path.join(OUT, "ink-windows.png"))
 render(full_bleed(*ICONS["ink"]), os.path.join(OUT, "ink-square.png"))

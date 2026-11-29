@@ -1,4 +1,4 @@
-# Builds Tern for this PC, with a computer's icon (src/app_icon/ink.png, rounded out to its
+# Builds Tern for this PC, with a PC's icon (src/app_icon/ink-windows.png, rounded out to its
 # edges: nsh.json's is square, for a phone's system to round).
 #
 #   scripts\build-windows.ps1 debug     build\Tern-<arch>-debug\Tern.exe, to run on this PC
@@ -191,7 +191,7 @@ if (Test-Path -LiteralPath $Package) { Remove-Item -LiteralPath $Package -Recurs
 Remove-StaleBuilds
 Push-Location $Root
 try {
-    Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\app_icon\ink.png'))
+    Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\app_icon\ink-windows.png'))
     Write-Host 'Building its host, ternd'
     Invoke-Logged 'cargo' @('build', '--release', '-p', 'ternd')
 } finally {

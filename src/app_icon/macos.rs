@@ -8,7 +8,7 @@ use objc2_foundation::NSData;
 
 use super::AppIcon;
 
-/// Each icon as a computer shows it: its tile rounded out to the picture's edges.
+/// Each icon as the Dock shows the others beside it: its tile on Apple's grid, with a shadow.
 fn picture(icon: AppIcon) -> &'static [u8] {
     match icon {
         AppIcon::Ink => include_bytes!("ink.png"),
