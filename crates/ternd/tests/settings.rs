@@ -8,7 +8,10 @@ use std::time::Duration;
 use common::{Person, connected, device, home, scripted_agent, until, works_when};
 use tern_client::Update;
 use tern_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, HostSettings, WorkState, WorkSummary};
-use ternd::{Config, KnownAgent, Listing};
+use ternd::{Config, KnownAgent};
+// Only the tests of installing an agent use it, and they run on macOS and Linux.
+#[cfg(unix)]
+use ternd::Listing;
 
 fn settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
     until(updates, |update| match update {
