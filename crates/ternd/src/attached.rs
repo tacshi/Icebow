@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tern_proto::HandedFile;
+use tern_proto::{Asker, HandedFile};
 
 /// The most one attached file may be.
 const MOST: u64 = 2 * 1024 * 1024 * 1024;
@@ -196,6 +196,19 @@ pub(crate) fn elsewhere(told: &str, on: &str) -> String {
         "{}\nThat work is on another of their computers, {}: its folders are there, not on this one.",
         cut.trim_end(),
         on.trim()
+    )
+}
+
+/// What an agent is told ahead of what another session's agent asked of it: that the words are
+/// that agent's and not the person's, where it is, and how to answer it.
+pub(crate) fn asked_by(asker: &Asker) -> String {
+    let Asker { session, title, on, .. } = asker;
+    let (title, on) = (title.trim(), on.trim());
+    format!(
+        "This comes from the agent of another piece of the person's work in Tern, not from the person: \
+         \u{201c}{title}\u{201d}, session {} on {on}. Your last message of this turn is passed back to it. To tell it \
+         something later, call message_session with session \"{}\" and computer \"{on}\".",
+        session.0, session.0
     )
 }
 

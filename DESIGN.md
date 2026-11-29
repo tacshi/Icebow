@@ -93,7 +93,21 @@ before it the rule was one column everywhere.
   what it is at; pressing one shows what it can be set to, the first being
   "As in Settings", and choosing goes back to the list. The button turns
   teal while the session has a choice of its own. Settings keeps the choice for
-  every session; this is for one.
+  every session; this is for one. The options are those of the session's own
+  agent, or with none open those of the agent chosen for the next session.
+  **Which agent.** Where the computer the Line speaks to has more than one
+  agent installed, an agent chip stands after the where chip: the agent the
+  next session goes to, the one Settings has until another is chosen. A
+  session keeps the agent it began with, so with one open there is no chip:
+  its line under the title names its agent. In the phone form the chip is the
+  agent's glyph alone, so that where the session runs stays whole beside it.
+  **Work passed between sessions.** An agent may start a session or say
+  something to one, on this computer or another, once the person allows it
+  on a request card ("Start a session on this computer in web and api with
+  Codex to do this?", "Pass this to “Fix the tax totals” on The studio
+  PC?"; Yes, "Yes, always", No). The session it starts says who asked as its
+  first step; what it says to a session stands over its words in that
+  session in quiet ink: "From the agent of “…” on The Mac".
   **What was attached** is a tag on the session's line with a paper clip, beside
   Changes and Files: the file's name, or "2 attached". It opens the same
   frame as Files, named "Attached", where each file is a row to save and a
@@ -180,8 +194,9 @@ before it the rule was one column everywhere.
 - **The Line.** Pinned to the bottom of sessions, present whenever the device
   has a host, heard just now or not. A composer:
   what you say on top, and under it a row with the where chip (on which
-  computer, where there are several, and in which folders) at one
-  end and the terminal and send at the other. With nothing typed, send
+  computer, where there are several, and in which folders) and, where there
+  is a choice, the agent chip at one end, and the terminal and send at the
+  other. With nothing typed, send
   becomes Stop while the open session's turn is going, and otherwise talk
   on a phone; once something is typed it is send again, and what is sent
   waits for the turn. The same on a computer and a phone: on a phone that
@@ -370,7 +385,10 @@ rest arrive with the screens that need them. The whole set:
 | `CodeTile` | A command or a path on a small tile, selectable: in a request, in a notice |
 | `WhereChip` | A button in the Line's lower row, as tall as its other controls (34pt; 40pt on a phone), 280pt at most: the folders chosen on the computer the bar names (none, one, "first +n"). With a session open, words in its place say where that one runs ("Runs in storefront") and nothing is pressed |
 | `PlaceMark` | In the chip's place while a session is open, when where it runs is settled: a folder glyph and the same words in muted ink ("Runs on The studio PC, in storefront" to a screen reader), at the chip's height, with no fill and no chevron. Nothing about it looks pressable, because nothing happens |
-| `WherePicker` | Opens from the where chip, upward, under "Where to work": a checklist of the projects of the computer the bar names (repository or folder glyph, name, path, a tick), a quiet button to forget one, and Add a folder when that computer is this one (a folder is picked on its own computer's screen). It stays open while projects are ticked; none ticked is no folder. No projects yet says what a project is |
+| `WherePicker` | Opens from the where chip, upward, under "Where to work": a checklist of the projects of the computer the bar names (repository or folder glyph, name, path, a tick), a quiet button to forget one, and Add a folder. On the computer the folder is on, that is the system's own picker; on a phone or another computer, the `FolderBrowser` takes the checklist's place. It stays open while projects are ticked; none ticked is no folder. No projects yet says what a project is |
+| `FolderBrowser` | In the picker's place, at its width: Back and the name of the folder it is in ("Choose a folder" among the places to begin from), then that folder's folders as tile rows (repository or folder glyph, name, "A project already" under one that is, a chevron), each opening, 320pt tall at most and scrolling. Back goes up a folder, from the top of a disk to the places, and from them to the checklist. Under them, in the folder it is in, "Add web", the one commit; added, the project is ticked and the checklist is back. "Looking…" while the computer is asked, "No folders in here.", or why the computer could not look, in its words |
+| `AgentChip` | After the where chip, at its height and fill: the name of the agent the next session goes to and a chevron, 280pt at most. In the phone form the agent's glyph and the chevron alone, "Agent: Codex" to a screen reader. Only where the computer has more than one agent installed, and no session is open |
+| `AgentPicker` | Opens from the agent chip, upward, under "Which agent": each agent installed on the computer as a tile row (agent glyph, name, "As in Settings" or its version under it, a tick on the one chosen). Choosing one closes it; choosing the one Settings has is no choice of the session's own |
 | `ProjectList` | Repository or folder glyph, name, path, how many sessions are running there; Add a folder |
 | `SurfaceSlot` | Holds a grown surface: dashed edge, title, "Made for you", remove; `List` and `Row` for what surfaces show |
 | `StatusGlyph` | Running (spinner), waiting (sulphur dot with halo), done (check), stopped (square) |

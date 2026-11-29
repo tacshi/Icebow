@@ -14,8 +14,8 @@ use tokio::{
 };
 
 use crate::{
-    errand::Errands,
-    host::{Change, Host, Said, Screen},
+    errand::{self, Asked, Errands},
+    host::{Change, Host, Screen},
 };
 
 /// Answers the host's own screen at its door on this machine, until the task is dropped. The
@@ -68,9 +68,10 @@ impl Drop for Present<'_> {
 /// What arrived from a device: the two things a device says that a host acts on, and the rest.
 enum Incoming {
     Hello(Hello),
+    /// A call, kept apart: what is said to start a session is far larger than the rest.
     Asked {
         id: u64,
-        call: Call,
+        call: Box<Call>,
     },
     /// A frame that is the host's to send, not a device's.
     Other,
@@ -107,7 +108,7 @@ impl Connection {
             if let Some(value) = reader.next_frame()? {
                 return Ok(match serde_json::from_value(value.clone()) {
                     Ok(Frame::Hello(hello)) => Incoming::Hello(hello),
-                    Ok(Frame::Req { id, call }) => Incoming::Asked { id, call },
+                    Ok(Frame::Req { id, call }) => Incoming::Asked { id, call: Box::new(call) },
                     Ok(_) => Incoming::Other,
                     Err(_) => Incoming::Unknown(value),
                 });
@@ -144,7 +145,7 @@ impl Connection {
                 incoming = Self::next(&mut self.read, &mut self.reader) => match incoming? {
                     Incoming::Closed => return Ok(()),
                     Incoming::Asked { id, call } => {
-                        let answer = match self.answer(call).await {
+                        let answer = match self.answer(*call).await {
                             Ok(value) => Answer::Ok(value),
                             Err(why) => Answer::Error(why.to_string()),
                         };
@@ -190,19 +191,8 @@ impl Connection {
                 self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
             }
-            Call::Send { text, projects, session, about, files, mentions, brought, chosen } => {
-                let said = Said {
-                    text: &text,
-                    projects: &projects,
-                    session: session.as_ref(),
-                    about: about.as_deref(),
-                    files: &files,
-                    mentions: &mentions,
-                    brought: &brought,
-                    chosen: &chosen,
-                };
-                Ok(json!({ "session": self.host.send(&said, self.screen())? }))
-            }
+            // The session, and the turn begun there or what it is held as.
+            Call::Send(said) => Ok(self.host.send(&said, self.screen())?.answer()),
             Call::Describe { session } => self.host.describe(&session),
             Call::Prefer { session, option, value } => {
                 self.host.prefer(&session, &option, &value).map(|()| Value::Null)
@@ -273,7 +263,7 @@ impl Connection {
                 self.host.set(&key, &value)?;
                 // Another agent may take the turns now: what it offers is found out if unknown.
                 if key == "agent" || key == "command" {
-                    self.host.probe_agent();
+                    self.host.probe_agents();
                 }
                 Ok(json!({ "settings": self.host.settings() }))
             }
@@ -323,15 +313,21 @@ impl Connection {
                 self.host.set_unasked(&host, unasked)?;
                 Ok(json!({ "computers": self.host.computers() }))
             }
-            Call::Errand { session, computer, text, wait } => {
+            Call::Errand { session, computer, text, to, folders, agent, wait } => {
                 let errands = self.errands()?;
-                let errand = errands.ask(&self.host, &session, &computer, &text)?;
+                let asked = Asked { computer, to, folders, agent, text };
+                let errand = errands.ask(&self.host, &session, asked)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
+            }
+            Call::Survey {} => {
+                self.errands()?;
+                Ok(json!({ "computers": errand::survey(&self.host).await }))
             }
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": self.errands()?.standing(&errand, wait).await? }))
             }
             Call::AddProject { path } => self.host.add_project(&path).map(|()| Value::Null),
+            Call::Folders { path } => Ok(json!({ "listing": self.host.list_folders(path).await? })),
             Call::RemoveProject { project } => self.host.remove_project(&project).map(|()| Value::Null),
         }
     }
@@ -346,7 +342,7 @@ impl Connection {
     fn errands(&self) -> Result<Arc<Errands>> {
         match &self.errands {
             Some(errands) => Ok(errands.clone()),
-            None => bail!("An agent asks another computer from the machine its host is on."),
+            None => bail!("An agent passes work to another session from the machine its host is on."),
         }
     }
 

@@ -197,9 +197,10 @@ change later, it is in the types now:
   device's, shared by every host it sees. A computer that is a host sees itself
   and the computers it paired with ([protocol.md](protocol.md), "Two
   computers"); a phone sees each host it paired with.
-- A host's agent asks another host to do work through the daemon
-  (`errand`), which dials it as the app does. Nothing else passes between
-  two daemons.
+- A host's agent has work done in another session through the daemon
+  (`errand`): on another host, which the daemon dials as the app does, or on
+  its own, at its own door as its own screen reaches it. Nothing else passes
+  between two daemons.
 - Trust is per host. A surface signed by one host never runs for another
   ([growing.md](growing.md)).
 

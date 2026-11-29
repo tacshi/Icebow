@@ -3,7 +3,9 @@
 //! A host's settings are the host's: its own screen changes them, and any device reads them.
 
 use nsh_core::prelude::*;
-use tern_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostSettings};
+use tern_proto::{
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, THIS_COMPUTER,
+};
 
 use crate::{
     app_icon::{self, AppIcon},
@@ -374,18 +376,28 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 .on_press(move || desk.forget(&host))
         });
         // Once the person has said this computer's agents may ask that one without a word
-        // to them first, here is where it is said, and taken back.
-        let id = stored(host.host_id());
-        let unasked = move || desk.own().zip(id.get()).is_some_and(|(host, id)| host.unasked(&id));
+        // to them first, here is where it is said, and taken back. Of this computer, it is
+        // whether they start and message sessions here unasked.
+        let own = desk.own().is_some_and(|own| own == host);
+        let id = stored(if own { Some(HostId(THIS_COMPUTER.to_owned())) } else { host.host_id() });
+        let unasked = move || match own {
+            true => host.settings().is_some_and(|settings| settings.unasked),
+            false => desk.own().zip(id.get()).is_some_and(|(host, id)| host.unasked(&id)),
+        };
         let asks = when(unasked, move || {
             let first = row_button("Ask me first")
                 .accessibility_label(move || Some(SharedString::from(format!("Ask me first before asking {}", name()))))
                 .on_press(move || {
                     if let Some((host, id)) = desk.own().zip(id.get()) {
                         host.ask_first(&id);
+                        host.look_settings();
                     }
                 });
-            let says = note("Agents on this computer ask it to do work without asking you first.");
+            let says = note(if own {
+                "Agents on this computer start and message sessions here without asking you first."
+            } else {
+                "Agents on this computer ask it to do work without asking you first."
+            });
             view()
                 .flex_row()
                 .items_center()

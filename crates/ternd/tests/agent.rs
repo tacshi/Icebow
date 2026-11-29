@@ -185,7 +185,7 @@ fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole()
             heard.push(text.clone());
             None
         }
-        Update::Message { session: of, text } if *of == session => Some(text.clone()),
+        Update::Message { session: of, text, .. } if *of == session => Some(text.clone()),
         _ => None,
     });
     assert_eq!(whole, "Thinking it over, one word at a time. Done pondering.");

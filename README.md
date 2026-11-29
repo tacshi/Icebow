@@ -38,9 +38,14 @@ which agent takes the turns, the devices and computers it is paired
 with, and how it is reached away from home. Two
 computers pair from one code and then see each other's sessions in one list:
 say what you want to the one you pick on the Line, and a file it hands over
-is saved to Downloads on the one in front of you. An agent on one can ask
-the other to do a piece of work and bring back what it hands over, once you
-say it may (`docs/across-hosts.md`, "Errands"). Files go with what you say
+is saved to Downloads on the one in front of you. An agent can have work
+done in another session, on this computer or another, in folders and by an
+agent it names (Claude Code can have Codex do something), or say something
+to a session that is already there and hear back, and bring back what it
+hands over, once you say it may (`docs/across-hosts.md`, "Errands"). A
+session keeps its own agent, chosen on the Line where there is more than
+one, and a phone adds a folder of its computer's from the folders that
+computer lists. Files go with what you say
 by the paper clip or by letting them go over the Line, and another session by
 typing "@"; an agent is told it is working in Tern and what that means. A host on Windows answers its own
 screen on loopback instead of a socket; the app `scripts\build-windows.ps1`

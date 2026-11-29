@@ -1,5 +1,5 @@
-//! Chips: where a session runs (in which folders), what it left behind, and a request someone
-//! might send.
+//! Chips: where a session runs (in which folders) and with which agent, what it left behind,
+//! and a request someone might send.
 
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
@@ -31,7 +31,41 @@ pub(crate) fn dot(here: impl Fn() -> bool + 'static) -> View {
 /// Where the next request will run: a button as tall as the Line's other controls, saying the
 /// folders chosen on the computer the bar names.
 pub fn where_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> ButtonElement {
-    let says = move || chosen(&names());
+    line_chip(move || chosen(&names()), "Where")
+}
+
+/// Which agent the next request goes to: the same button, saying that agent's name. In the
+/// phone form the row has no room for two names, and where a session runs matters more at a
+/// glance than which agent takes it: there it is the agent's glyph alone, its name heard by a
+/// screen reader and read in the list it opens.
+pub fn agent_chip(name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    if !tokens::compact() {
+        return line_chip(name, "Agent");
+    }
+    nsh_base::button()
+        .h(px(tokens::control()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .pl_2p5()
+        .pr_2()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(|| theme().muted)
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().border))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(SharedString::from(format!("Agent: {}", name()))))
+        .child(icon(Icon::Agent, 16.0))
+        .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)))
+}
+
+/// A chip in the Line's lower row: what is chosen, and a chevron for the list it opens. A
+/// screen reader hears what it is for (`what`) before what it says.
+fn line_chip(says: impl Fn() -> SharedString + Copy + 'static, what: &'static str) -> ButtonElement {
     nsh_base::button()
         .h(px(tokens::control()))
         .flex_row()
@@ -50,7 +84,7 @@ pub fn where_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> But
         .ease_out()
         .hover(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Where: {}", says()))))
+        .accessibility_label(move || Some(SharedString::from(format!("{what}: {}", says()))))
         .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)))
 }

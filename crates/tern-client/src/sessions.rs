@@ -109,6 +109,7 @@ mod tests {
             held: Vec::new(),
             agent: String::new(),
             since_ms: 0,
+            turns: 1,
             archived: false,
         }
     }

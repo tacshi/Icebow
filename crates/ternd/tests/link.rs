@@ -412,3 +412,50 @@ fn a_host_asked_to_stop_tells_its_devices_and_ends_well() {
     assert!(ended.success(), "{ended}");
     drop((own, phone));
 }
+
+#[test]
+fn a_device_elsewhere_finds_a_folder_of_the_hosts_and_adds_it_as_a_project() {
+    let (host_home, phone_home) = (home("link-folders"), home("link-folders-phone"));
+    let _host = linked_host(&host_home);
+    let (own, own_updates) = device(&host_home);
+    connected(&own_updates);
+    assert!(own.does(Call::Invite {}));
+    let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(invited(&own_updates)));
+    link_when(&phone_updates, Link::Connected);
+    let listing = |path: Option<&std::path::Path>| {
+        assert!(phone.does(Call::Folders { path: path.map(|path| path.to_string_lossy().into_owned()) }));
+        until(&phone_updates, |update| match update {
+            Update::Folders(listing) => Some(listing.clone()),
+            _ => None,
+        })
+    };
+    // With nothing named, the places to begin from, home first.
+    let places = listing(None);
+    assert_eq!(places.folders.first().map(|place| place.name.as_str()), Some("Home"));
+    // A folder of the host's lists its folders, and one of them is added from the phone.
+    let code = host_home.join("code");
+    std::fs::create_dir_all(code.join("web/.git")).unwrap();
+    std::fs::create_dir_all(code.join("notes")).unwrap();
+    let inside = listing(Some(&code));
+    let names: Vec<(&str, bool)> =
+        inside.folders.iter().map(|folder| (folder.name.as_str(), folder.repository)).collect();
+    assert_eq!(names, [("notes", false), ("web", true)]);
+    assert!(inside.up.is_some() && inside.unreadable.is_none());
+    let web = inside.folders[1].path.clone();
+    assert!(phone.does(Call::AddProject { path: web.clone() }));
+    let added = until(&phone_updates, |update| match update {
+        Update::Projects(projects) if !projects.is_empty() => Some(projects.clone()),
+        _ => None,
+    });
+    assert_eq!((added[0].name.as_str(), added[0].path.as_str(), added[0].repository), ("web", web.as_str(), true));
+    // Listed again, it says it is a project, and the folder the projects are in is a place.
+    assert!(listing(Some(&code)).folders[1].project);
+    assert!(listing(None).folders.iter().any(|place| place.name == "code"));
+    // A folder that is not there is said not to be.
+    assert!(phone.does(Call::Folders { path: Some(code.join("gone").to_string_lossy().into_owned()) }));
+    let refused = until(&phone_updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(refused.starts_with("There is no folder at"), "{refused}");
+}

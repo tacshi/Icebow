@@ -31,7 +31,22 @@ any of them (V6).
 
 - **Adding** (P1): the person picks a folder, or ticks one Tern suggested.
   The daemon stores the path, a name (the folder's name, changeable), and
-  whether it is a Git repository.
+  whether it is a Git repository. On the host's own screen the folder is
+  picked with the system's own picker. A device elsewhere, a phone above
+  all, has no picker for another computer's files: the host lists its
+  folders to it (`folders.list`, [protocol.md](protocol.md)), from places to
+  begin (home, the folders in it where code is often kept, the folders the
+  projects are in, each disk on Windows) down through any folder the host
+  can read, and the device adds the one chosen. A folder the host's system
+  will not let it read says so; on a Mac, one its owner has not yet let Tern
+  into (Documents, Desktop, Downloads, a disk plugged in) asks them on the
+  Mac's own screen, and the device is told to answer it there.
+- **Named by an agent**: an agent that starts a session in folders by their
+  paths ([across-hosts.md](across-hosts.md), "Errands") makes each a project
+  if it is not one, once the person has said it may.
+- **Paths** are kept as the host's system writes them, links followed: on
+  Windows that is `C:\src\web`, not the `\\?\C:\src\web` that finding where a
+  folder really is gives there. Home is `HOME`, or on Windows `USERPROFILE`.
 - **Suggesting** (P2): the daemon looks for repositories under folders the
   person points it at, a few levels deep, and for folders the installed
   agents have worked in before. Suggestions are only shown. Nothing is added

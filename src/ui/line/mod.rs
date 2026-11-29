@@ -2,13 +2,15 @@
 //! top, and under it where it runs, the terminal, and send, which stops a turn that is going
 //! while nothing is typed.
 
+mod agents;
 mod along;
 mod options;
 mod picker;
 
+pub use agents::{AgentPicker, Taker};
 pub use along::{Along, COMMANDS_OFFERED, Offer, SESSIONS_OFFERED, along_row, attach_button, offer_list};
 pub use options::{Choosable, options_menu};
-pub use picker::{Place, WherePicker};
+pub use picker::{Adding, Folder, FolderBrowser, Listing, Place, WherePicker};
 
 use std::path::PathBuf;
 

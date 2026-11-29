@@ -163,6 +163,8 @@ impl Agents {
                 installable: agent.listed.is_some(),
                 installing: now.installing.contains(&agent.id),
                 trouble: now.trouble.get(&agent.id).cloned().unwrap_or_default(),
+                // What it offers is kept by the host, which adds it.
+                ..AgentOffer::default()
             }
         };
         self.known.iter().map(offer).collect()

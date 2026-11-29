@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     held TEXT,
     agent TEXT,
     since_ms INTEGER NOT NULL DEFAULT 0,
-    archived INTEGER NOT NULL DEFAULT 0
+    archived INTEGER NOT NULL DEFAULT 0,
+    agent_choice TEXT,
+    hops INTEGER NOT NULL DEFAULT 0
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL);
@@ -105,6 +107,16 @@ pub(crate) struct Store {
     db: Connection,
 }
 
+/// Who takes a turn that begins: the agent, by what a person calls it, the choice of agent it
+/// comes of (`auto`, `custom` or an agent's id; kept by a new session only), and how many agents
+/// passed the work along before it, since a person last said something.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taken<'a> {
+    pub agent: &'a str,
+    pub choice: &'a str,
+    pub hops: u32,
+}
+
 /// One repository of a session, as a turn found it and left it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Kept {
@@ -158,7 +170,7 @@ const BETWEEN: char = '\u{1f}';
 
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
-    settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived
+    settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns
     FROM sessions";
 
 /// What a session's list says of the files attached in it: how many, how much, and the first by
@@ -201,6 +213,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         agent: row.get(14)?,
         since_ms: row.get::<_, i64>(15)? as u64,
         archived: row.get(16)?,
+        turns: row.get::<_, i64>(17)? as u64,
     })
 }
 
@@ -278,6 +291,9 @@ impl Store {
             ("held", "TEXT"),
             ("agent", "TEXT"),
             ("since_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("agent_choice", "TEXT"),
+            ("hops", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let kept: i64 =
                 db.query_row("SELECT count(*) FROM pragma_table_info('sessions') WHERE name = ?1", [column], |row| {
@@ -336,14 +352,16 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// A new session, running, with its first sentence, in `projects` in the order given.
-    pub(crate) fn start(&mut self, title: &str, says: &str, projects: &[Project], agent: &str) -> Result<Event> {
+    /// A new session, running, with its first sentence, in `projects` in the order given. Its
+    /// turns are taken by the agent its owner chooses as `choice` (`auto`, `custom` or an agent's
+    /// id), now called `agent`. Its first turn is `hops` agents from a person.
+    pub(crate) fn start(&mut self, title: &str, says: &str, projects: &[Project], taken: Taken<'_>) -> Result<Event> {
         let tx = self.db.transaction()?;
         let now = now_ms();
         tx.execute(
-            "INSERT INTO sessions (title, state, says, updated_ms, turns, agent, since_ms)
-             VALUES (?1, 'running', ?2, ?3, 1, ?4, ?3)",
-            params![title, says, now, agent],
+            "INSERT INTO sessions (title, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops)
+             VALUES (?1, 'running', ?2, ?3, 1, ?4, ?3, ?5, ?6)",
+            params![title, says, now, taken.agent, taken.choice, taken.hops],
         )?;
         let id = tx.last_insert_rowid();
         for (position, project) in projects.iter().enumerate() {
@@ -357,29 +375,29 @@ impl Store {
         Ok(event)
     }
 
-    /// A session that had ended runs again, with what the person said to continue it, its turn
-    /// taken by `agent`. `None` if it has not ended.
+    /// A session that had ended runs again, with what was said to continue it (`said`: whose
+    /// words, about what, and from which other session's agent, if one said it), its turn taken
+    /// by `taken.agent`. `None` if it has not ended.
     pub(crate) fn again(
         &mut self,
         session: &SessionId,
-        said: &str,
-        about: Option<&str>,
+        said: Item,
         says: &str,
-        agent: &str,
+        taken: Taken<'_>,
     ) -> Result<Option<(Seq, Item, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let place = tx
             .query_row(
                 "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
-                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, archived = 0
+                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, archived = 0, hops = ?5
                  WHERE id = ?1 AND state IN ('done', 'stopped') RETURNING items",
-                params![id, says, now_ms(), agent],
+                params![id, says, now_ms(), taken.agent, taken.hops],
                 seq,
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
-        let item = Item::Said { text: said.to_owned(), about: about.map(str::to_owned) };
+        let item = said;
         tx.execute(
             "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
             params![id, place.0 as i64, serde_json::to_string(&item)?, now_ms()],
@@ -392,7 +410,7 @@ impl Store {
     /// Holds what a person said to a session while a turn of it runs, to be sent once the turn
     /// ends: `text` is their words, and `sent` all of what was sent, as it came. `None` if no
     /// turn of it runs.
-    pub(crate) fn hold(&mut self, session: &SessionId, text: &str, sent: Value) -> Result<Option<Event>> {
+    pub(crate) fn hold(&mut self, session: &SessionId, text: &str, sent: Value) -> Result<Option<(String, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let going: Option<String> = tx
@@ -410,7 +428,7 @@ impl Store {
         held.push(json!({ "id": held_id, "text": text, "sent": sent }));
         let event = keep_held(&tx, id, &held)?;
         tx.commit()?;
-        Ok(Some(event))
+        Ok(Some((held_id, event)))
     }
 
     /// Takes back what is held for a session as `held`. `None` if nothing is held by that id.
@@ -701,6 +719,31 @@ impl Store {
         Ok(())
     }
 
+    /// One session as the list shows it, if it is on this host.
+    pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
+        Ok(self.db.query_row(&format!("{SUMMARY} WHERE id = ?1"), [row(session)?], summary).optional()?)
+    }
+
+    /// How many agents passed the work along before the session's latest turn, since a person
+    /// last said something: 0 when a person did.
+    pub(crate) fn hops(&self, session: &SessionId) -> Result<u32> {
+        let hops: Option<i64> = self
+            .db
+            .query_row("SELECT hops FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0))
+            .optional()?;
+        Ok(hops.unwrap_or(0) as u32)
+    }
+
+    /// Which agent takes the session's turns, as its owner chooses one: `None` for a session
+    /// from before sessions kept theirs, whose turns the host's choice takes.
+    pub(crate) fn agent_choice(&self, session: &SessionId) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT agent_choice FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0))
+            .optional()?
+            .flatten())
+    }
+
     /// What the session's agent needs to pick its own session up again, if it gave any.
     pub(crate) fn agent_session(&self, session: &SessionId) -> Result<Option<String>> {
         Ok(self
@@ -925,7 +968,9 @@ mod tests {
             .unwrap();
         }
         let mut store = Store::open(&path).unwrap();
-        let Event::Session { session, .. } = store.start("Now", "Starting", &[], "Codex").unwrap() else {
+        let Event::Session { session, .. } =
+            store.start("Now", "Starting", &[], Taken { agent: "Codex", choice: "codex-acp", hops: 0 }).unwrap()
+        else {
             panic!("a session that starts says so")
         };
         let step = Item::Step { text: "Reading what you asked".to_owned() };

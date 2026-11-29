@@ -340,11 +340,17 @@ impl Keeper {
                     if timeline.cursor.is_none_or(|heard| seq > heard) {
                         timeline.cursor = Some(seq);
                         match item {
-                            Item::Step { text } => timeline.steps.push(Step { text, by: By::Agent, about: None }),
-                            Item::Said { text, about } => timeline.steps.push(Step { text, by: By::Person, about }),
-                            Item::Note { text } => timeline.steps.push(Step { text, by: By::AgentSaid, about: None }),
-                            Item::Message { text } => {
-                                (self.hear)(Update::Message { session, text });
+                            Item::Step { text } => {
+                                timeline.steps.push(Step { text, by: By::Agent, about: None, from: None });
+                            }
+                            Item::Said { text, about, from } => {
+                                timeline.steps.push(Step { text, by: By::Person, about, from });
+                            }
+                            Item::Note { text } => {
+                                timeline.steps.push(Step { text, by: By::AgentSaid, about: None, from: None });
+                            }
+                            Item::Message { text, turn } => {
+                                (self.hear)(Update::Message { session, text, turn });
                                 continue;
                             }
                             Item::Unknown => continue,
@@ -374,7 +380,11 @@ impl Keeper {
                 if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
                     let session = SessionId(session.to_owned());
                     self.shared.watch(&session);
-                    (self.hear)(Update::Started(session));
+                    (self.hear)(Update::Started(session.clone()));
+                    let (turn, held) = (value["turn"].as_u64(), value["held"].as_str().map(str::to_owned));
+                    if turn.is_some() || held.is_some() {
+                        (self.hear)(Update::Sent { session, turn, held });
+                    }
                 }
                 // Asking for a session's Changes answers with where they are served.
                 if let (Some(of), Some(url)) = (value["of"].as_str(), value["url"].as_str()) {
@@ -419,6 +429,12 @@ impl Keeper {
                 {
                     self.shared.reach_result(from);
                     (self.hear)(Update::Attached { session: SessionId(by.to_owned()), from: from.to_owned(), files });
+                }
+                // Asked for the folders in one of its folders, a host lists them.
+                if let Some(listing) = value.get("listing")
+                    && let Ok(listing) = serde_json::from_value(listing.clone())
+                {
+                    (self.hear)(Update::Folders(listing));
                 }
                 // Asked which other computers it can ask, a host lists them.
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {

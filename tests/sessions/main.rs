@@ -1097,6 +1097,45 @@ fn a_pairing_code_that_opens_the_app_pairs_a_device_with_no_host() -> Result<(),
     Ok(())
 }
 
+#[test]
+fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists() -> Result<(), String> {
+    let bench = Bench::new("browse");
+    let _elsewhere = Elsewhere::new();
+    let host_home = bench.home.join("host");
+    let _host = linked_host(&host_home);
+    let (own, heard) = device(&host_home, None);
+    let code = host_home.join("code");
+    std::fs::create_dir_all(code.join("tide-tables/.git")).unwrap();
+    std::fs::create_dir_all(code.join("notes")).unwrap();
+    let digits = invited(&own, &heard)?.0;
+    // One of its folders is a project already: the folder it is in is a place to begin from.
+    assert!(own.ask(tern_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
+    let mut app = bench.app(COLUMN);
+    app.wait_for("Pair with your computer")?;
+    app.open_with_url(&format!("tern1:{digits}"))?;
+    app.wait_for("Nothing here yet")?;
+    // The phone has no picker for its computer's files: it is shown that computer's folders.
+    app.press("label:Where: No folder")?;
+    app.wait_for("label:notes")?;
+    app.press("text:/^Add a folder/")?;
+    app.wait_for("Choose a folder")?;
+    app.wait_for("text:/^Home$/")?;
+    // A place is a folder like any other: in it, its folders, and back goes up.
+    app.press("text:/^code$/")?;
+    app.wait_for("text:/^tide-tables$/")?;
+    app.wait_for("A project already")?;
+    app.press("text:/^tide-tables$/")?;
+    app.wait_for("No folders in here.")?;
+    app.press("label:Back")?;
+    app.wait_for("text:/^notes$/")?;
+    app.press("text:/^tide-tables$/")?;
+    // Added, it is a project, ticked for what is said next.
+    app.press("text:/^Add tide-tables$/")?;
+    app.wait_for("label:tide-tables, chosen")?;
+    app.wait_for("label:Where: tide-tables")?;
+    Ok(())
+}
+
 /// What a test saves goes in a folder of the test's own, for as long as this is kept: never
 /// among a person's own downloads.
 struct Downloads(PathBuf);
@@ -1212,6 +1251,45 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.press("label:Close Settings")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/Looked\\./ >> nth=0")?;
+    Ok(())
+}
+
+#[test]
+fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String> {
+    let bench = Bench::new("line-agent");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let known = |id: &str, name: &str| ternd::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: vec![scripted.clone()],
+        found: true,
+        listed: None,
+    };
+    let _host = ternd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("quill-acp", "Quill"), known("wren-acp", "Wren")],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(tern_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.app(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    // The one Settings has is chosen until another is.
+    app.wait_for("label:Agent: Quill")?;
+    app.press("label:Agent: Quill")?;
+    app.wait_for("Which agent")?;
+    app.wait_for("label:Quill, chosen")?;
+    app.press("label:Wren")?;
+    app.wait_for("label:Agent: Wren")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/Looked\\./ >> nth=0")?;
+    // The session says which agent took it, and with it open there is no agent to choose.
+    app.wait_for("text:/No folder \u{00b7} Wren/")?;
+    assert_eq!(app.screen().count("label:Agent: Wren")?, 0);
     Ok(())
 }
 
@@ -1399,10 +1477,10 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     // to which computer, and what "always" would stand for.
     app.wait_for("Ask The studio PC to do this?")?;
     app.wait_for("text:/^On this computer, in no folder$/")?;
-    app.wait_for("text:/^Ask, always: let agents on this computer ask The studio PC without asking you first$/")?;
-    assert_eq!(app.screen().count("text:/^Ask$/")?, 1);
-    assert_eq!(app.screen().count("text:/^Don\u{2019}t ask$/")?, 1);
-    app.press("text:/^Ask, always$/")?;
+    app.wait_for("text:/^Yes, always: let agents on this computer ask The studio PC without asking you first$/")?;
+    assert_eq!(app.screen().count("text:/^Yes$/")?, 1);
+    assert_eq!(app.screen().count("text:/^No$/")?, 1);
+    app.press("text:/^Yes, always$/")?;
     // What was asked of whom and what came back are steps of the session, and the other
     // computer's own session is in the list with it.
     app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;

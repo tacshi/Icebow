@@ -6,6 +6,7 @@
 mod base64;
 mod control;
 mod errand;
+mod folder;
 mod frame;
 mod hello;
 mod id;
@@ -13,8 +14,9 @@ mod session;
 mod settings;
 
 pub use base64::Bytes;
-pub use control::{Answer, Brought, Call, Frame, Item};
-pub use errand::{Computer, Errand, ErrandState};
+pub use control::{Answer, Asker, Brought, Call, Frame, Item, Saying};
+pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
+pub use folder::{FolderEntry, FolderListing};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};

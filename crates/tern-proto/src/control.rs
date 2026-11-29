@@ -60,31 +60,7 @@ pub enum Call {
     /// that session in the projects it already has; while a turn of that session runs, what was said
     /// is held, and sent once the turn ends (`held` on its summary).
     #[serde(rename = "sessions.send")]
-    Send {
-        text: String,
-        #[serde(default)]
-        projects: Vec<ProjectId>,
-        #[serde(default)]
-        session: Option<SessionId>,
-        /// Words the session showed that this is about, as the person selected them.
-        #[serde(default)]
-        about: Option<String>,
-        /// Files that go with it, each by its whole path on the host: one sent ahead with
-        /// `files.put`, or, from the host's own screen, any file or folder on that machine.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        files: Vec<String>,
-        /// Other sessions of this host the person points at: the agent is told of each.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        mentions: Vec<SessionId>,
-        /// Sessions of other hosts the person points at, as the device was told of each by the
-        /// host that has it (`sessions.describe`): the agent is told of these too.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        brought: Vec<Brought>,
-        /// What is chosen for this session alone among its agent's own options, from this turn
-        /// on: each in place of what the host's owner chose for every session.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        chosen: Vec<Chosen>,
-    },
+    Send(Saying),
     /// Chooses one of its agent's own options for one session alone, from its next turn on:
     /// `value` is one the agent offers, or empty to go back to what the host's owner chose.
     #[serde(rename = "sessions.option")]
@@ -144,6 +120,14 @@ pub enum Call {
     /// Forgets a project. Its folder is left as it is.
     #[serde(rename = "projects.remove")]
     RemoveProject { project: ProjectId },
+    /// The folders in `path` on the host, for a device to pick one to add as a project: with no
+    /// path, the places to begin from (`FolderListing`). Any device may ask: that is how a phone
+    /// adds a folder of its computer's.
+    #[serde(rename = "folders.list")]
+    Folders {
+        #[serde(default)]
+        path: Option<String>,
+    },
     /// Makes a pairing code: what a new device is given, once, to be trusted by this host. It
     /// works once and for five minutes. Only the host's own screen may ask.
     #[serde(rename = "devices.invite")]
@@ -225,19 +209,35 @@ pub enum Call {
     /// first. Only the host's own screen may ask.
     #[serde(rename = "hosts.unasked")]
     Unasked { host: HostId, unasked: bool },
-    /// The agent of `session`, in a turn of it, asks `computer` (another computer's name, or its
-    /// id) to do `text`: an errand. The person is asked first, unless they said that computer
-    /// may be asked unasked. The answer is the errand as it stands when it is over, or after
-    /// `wait` seconds if it is not over by then. Only the host's own screen may ask: Tern's
-    /// own tools for an agent do, from the machine the host is on.
+    /// The agent of `session`, in a turn of it, asks for `text` to be done in a session of
+    /// `computer` (one of the computers this host is paired with, by its name or its id, or
+    /// this one when empty): a new session, in `folders` (one or several, by their paths
+    /// there, the first its working folder) with `agent` where they are named, or the session
+    /// `to`, which it goes on with. That is an errand. The person is asked first,
+    /// unless they said that computer may be asked unasked. The answer is the errand as it
+    /// stands when it is over, or after `wait` seconds if it is not over by then. Only the
+    /// host's own screen may ask: Tern's own tools for an agent do, from the machine the host
+    /// is on.
     #[serde(rename = "errands.ask")]
     Errand {
         session: SessionId,
+        #[serde(default)]
         computer: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         #[serde(default)]
         wait: u64,
     },
+    /// What a host's agents are told of the computers they can do work on: this one and each it
+    /// is paired with, as each says of itself now (`Described`). Only the host's own screen may
+    /// ask: Tern's own tools for an agent do.
+    #[serde(rename = "errands.computers")]
+    Survey {},
     /// An errand as it stands when it is over, or after `wait` seconds if it is not over by
     /// then. Only the host's own screen may ask.
     #[serde(rename = "errands.wait")]
@@ -246,6 +246,66 @@ pub enum Call {
         #[serde(default)]
         wait: u64,
     },
+}
+
+/// Something said to a host, to start a session or to continue one (`sessions.send`), and what
+/// goes along with it. All but `text` may be left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saying {
+    pub text: String,
+    /// The projects a new session runs in, by their ids.
+    #[serde(default)]
+    pub projects: Vec<ProjectId>,
+    /// The session it continues, if it continues one.
+    #[serde(default)]
+    pub session: Option<SessionId>,
+    /// Words the session showed that this is about, as the person selected them.
+    #[serde(default)]
+    pub about: Option<String>,
+    /// Files that go with it, each by its whole path on the host: one sent ahead with
+    /// `files.put`, or, from the host's own screen, any file or folder on that machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Other sessions of this host the person points at: the agent is told of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<SessionId>,
+    /// Sessions of other hosts the person points at, as the device was told of each by the
+    /// host that has it (`sessions.describe`): the agent is told of these too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brought: Vec<Brought>,
+    /// What is chosen for this session alone among its agent's own options, from this turn
+    /// on: each in place of what the host's owner chose for every session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<Chosen>,
+    /// The agent a new session is to have, by its id or its name (`host.settings` lists
+    /// them): one installed on the host. With none, the one its owner chose for every session.
+    /// The session keeps it for all its turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Folders on the host a new session runs in, by their whole paths, after `projects`: each
+    /// that is not a project becomes one, as `projects.add` would make it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// The session whose agent says this, when an agent does and not a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Asker>,
+}
+
+/// Another session whose agent says something to a host (`Saying::from`): what the agent told
+/// is told of it, so that it knows who asked and how to answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asker {
+    /// Its id, on the computer it is on.
+    pub session: SessionId,
+    /// The request it began with.
+    pub title: String,
+    /// What the computer it is on is called.
+    pub on: String,
+    /// How many agents passed the work along before it reached that session's turn, since a
+    /// person last said something: 0 when a person started that turn. A host refuses work
+    /// passed along too often, so that agents cannot keep each other busy without end.
+    #[serde(default)]
+    pub hops: u32,
 }
 
 /// A session of another host that a person points at, as a device carries it to this one.
@@ -275,14 +335,22 @@ pub enum Item {
     /// One thing the agent did, in a sentence.
     Step { text: String },
     /// What the person said to continue the session, and the words of the session it was about, if
-    /// they pointed at any.
+    /// they pointed at any. `from` is the other session whose agent said it, in a person's
+    /// words ("“Fix the tax totals” on The studio PC"), when an agent did and not the person.
     Said {
         text: String,
         #[serde(default)]
         about: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
-    /// What the agent said when its turn ended, in full. It may be Markdown.
-    Message { text: String },
+    /// What the agent said when its turn ended, in full. It may be Markdown. `turn` is that
+    /// turn's place in the session, from 1.
+    Message {
+        text: String,
+        #[serde(default)]
+        turn: u64,
+    },
     /// What the agent said on its way, before it went on working. It may be Markdown.
     Note { text: String },
     /// A kind of item this build does not know. It is skipped.
@@ -302,16 +370,11 @@ mod tests {
 
     #[test]
     fn a_request_reads_as_the_protocol_document_shows_it() {
-        let call = Call::Send {
+        let call = Call::Send(Saying {
             text: "Fix the test".into(),
             projects: vec![ProjectId("p2".into())],
-            session: None,
-            about: None,
-            files: Vec::new(),
-            mentions: Vec::new(),
-            brought: Vec::new(),
-            chosen: Vec::new(),
-        };
+            ..Saying::default()
+        });
         let frame = Frame::Req { id: 7, call };
         let params = json!({ "text": "Fix the test", "projects": ["p2"], "session": null, "about": null });
         let json = json!({ "frame": "req", "id": 7, "method": "sessions.send", "params": params });

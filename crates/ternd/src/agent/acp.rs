@@ -54,10 +54,13 @@ into the folder named next, and say that you did: Tern then offers it to them on
 hold. Put nothing else there. The folder:";
 
 /// Added after that for an agent that is given Tern's own tools, and followed by the folder
-/// where what another computer hands back arrives.
-const OTHERS: &str = "This person may have other computers paired with this one. The tern tools list them, and \
-ask one of them to do a piece of work there with its own agent, files and programs: that is how something is built, \
-run or checked on another machine. Files such a computer hands back arrive in the folder named next. The folder:";
+/// where what another session hands back arrives.
+const OTHERS: &str = "Other pieces of this person's work run in Tern beside this one, on this computer and on \
+their other computers paired with it, whatever system each runs. The tern tools list those computers with their \
+agents, folders and sessions; start a new session on any of them, in folders you name and with an agent you name, \
+to have work done there by its own agent with its own files and programs (that is how something is built, run or \
+checked on another machine, or done by another agent); and say something to a session that is there and hear its \
+answer. Files such a session hands back arrive in the folder named next. The folder:";
 
 /// The agent's process and the two ends of its pipe.
 struct Wire {

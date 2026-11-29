@@ -5,10 +5,12 @@ pair from one code, and each one's screen then sees the other's sessions in one
 list with its own; a session is started on the computer chosen on the Line, and
 what it hands over is saved on the computer in front of the person
 ([protocol.md](protocol.md), "Two computers"; [results.md](results.md),
-"Handed over"). And an agent on one computer can ask another to do a piece
-of work, once the person says it may: an errand, below. That is X1, and Hand
-off (X4, X5, X6) in a first form. Reach, the list a host gives of itself,
-and code that travels (X2, X3, X7) are not built.
+"Handed over"). And an agent can have a piece of work done in another session,
+on its own computer or another, once the person says it may: a new session, in
+the folders and with the agent it names, or a session that is there already,
+which it messages and hears back from. That is an errand, below: X1, Hand off
+(X4, X5, X6) and the list a host gives of itself (X2) in a first form. Reach
+and code that travels (X3, X7) are not built.
 
 A person works across machines and expects Tern to follow: "test the app
 on the Windows" said on the Mac should run there and answer here. This file
@@ -64,52 +66,86 @@ Reach comes first: it is small, and it covers most requests of this kind.
 - **Permission** (X6): the first reach from a project to a host is a request
   to the person. Yes is kept as a rule for that project and host.
 
-## Errands (built 2026-11-29)
+## Errands (built 2026-11-29, widened the same day)
 
-Hand off, as it is built. An agent on one computer asks another, by name, to
-do something said in plain words. Nothing of the first agent's session
-crosses: the other computer starts a session of its own, with its own agent.
+Hand off, as it is built. A session's agent has work done in another session,
+said in plain words: on this computer or another of the person's, whatever
+system each runs. Nothing of the first agent's session crosses: the other
+session has its own agent, folders and turns.
 
 - **The tools.** Every agent a host starts is given Tern's own tools
   ([agent-adapter.md](agent-adapter.md), "The `tern` tool server"):
-  `list_computers`, `ask_computer(computer, request, seconds?)` and
-  `wait_for_computer(errand, seconds?)`. The computers are the ones this
-  host is paired with, by the names their owners gave them.
-- **The person is asked first**, on the session whose agent asks: "Ask The
-  studio PC to do this?", with the request in full, and three answers: Ask;
-  Ask, always (from then on this host's agents ask that computer with no
-  word to the person, until that is taken back in Settings, under Devices);
-  Don't ask. Until they answer nothing is sent. The rule is kept per
-  computer for the whole host, not per project as X6 has it.
-- **The asking.** The host dials the other computer as its own screen does,
-  with the key it was paired by, and says the request with `sessions.send`: to
-  that computer it is a device it trusts starting a session. So the session is in
-  that computer's list, and in the one list of every screen that sees it. It
-  is not drawn as a child of the session that asked.
-- **What comes back.** The host follows that session. When it is done, the
-  agent that asked is told what the other agent said, in full, and any file
-  that session handed over is fetched into `received/<session>/` in the host's
-  folder, which the agent may read. The session that asked gets steps in the
-  host's own words: "Asked The studio PC: …", "The studio PC finished: …",
-  "Brought a file back from The studio PC".
+  - `list_computers`: this computer and each one it is paired with, as each
+    says of itself now (`errands.computers`): its system, the agents
+    installed on it and the one it uses when none is named, its projects
+    with their paths there, and its latest sessions with their ids. One that
+    does not answer in eight seconds is listed with why.
+  - `start_session(request, computer?, folders?, agent?, seconds?)`: a new
+    session, on this computer when none is named. `folders` are one or
+    several, by their paths there, the first the working folder; each that
+    is not a project becomes one. `agent` is any installed there, by name, so
+    Claude Code can have Codex do something, or the other way round.
+  - `message_session(session, message, computer?, seconds?)`: says something
+    to a session that is there, as its next turn. One that is in a turn takes
+    it once that turn ends, as what a person says to a session that is going
+    is held ([protocol.md](protocol.md), `sessions.send`).
+  - `wait_for_session(errand, seconds?)`: waits on for one not over.
+- **The person is asked first**, on the session whose agent asks, once the
+  other computer has been reached (and the session messaged has been found):
+  "Ask The studio PC to do this?", "Start a session on this computer in web
+  and api with Codex to do this?", "Pass this to “Fix the tax totals” on The
+  studio PC?", with the request in full, and three answers: Yes; Yes, always
+  (from then on this host's agents do that there with no word to the person,
+  until that is taken back in Settings, under Devices, on that computer's
+  row, this computer's included); No. Until they answer nothing is said
+  there. The rule is kept per computer for the whole host, this one counting
+  as one (`here`), not per project as X6 has it.
+- **The asking.** The host reaches the other host as a screen does: its own
+  at its door on this machine, another over the link with the key it was
+  paired by. It says the request with `sessions.send`, with who asks
+  (`from`: the session, its request, its computer, and how many agents
+  passed the work along since a person last said something). So the work is
+  a session in that computer's list, in the one list of every screen that
+  sees it, and it is not drawn as a child of the session that asked. Its
+  first step says who asked ("Asked by the agent of “…” on The Mac"); a
+  message is drawn over what it said ("From the agent of “…” on The Mac").
+  Its agent is told the words are another agent's, which session's, and that
+  its last message of the turn goes back.
+- **What comes back.** The host follows that one turn: the host there says
+  which turn the request began, or what it is held as until the turn it
+  waits for ends, and the turn's last message carries its number. When it is
+  done, the agent that asked is told what the other agent said, in full, and
+  any file that session handed over is fetched into `received/<session>/` in
+  the host's folder, which the agent may read. The session that asked gets
+  steps in the host's own words: "Asked The studio PC: …", "Started a
+  session: …", "Passed to “…”: …", "… finished: …", "Brought a file back
+  from The studio PC".
 - **Waiting.** A build takes longer than an agent lets one tool call run.
-  `ask_computer` answers when the errand is over or after `seconds` (50
-  unless said, 600 at most), with where it stands and an id;
-  `wait_for_computer` waits on. An errand not over reads as: the person is
-  being asked, the computer is being reached, it is working (with its
-  sentence), or its agent waits for the person there.
-- **Stopping.** Stopping the session that asked stops the session it started on
-  the other computer. A turn that ends while an errand runs leaves it
-  running: the other computer's session is its own.
+  Each tool answers when the errand is over or after `seconds` (50 unless
+  said, 600 at most), with where it stands and an id; `wait_for_session`
+  waits on. An errand not over reads as: the computer is being reached, the
+  person is being asked, it is working (with its sentence), it waits for the
+  session's turn to end, or its agent waits for the person there.
+- **Stopping.** Stopping the session that asked stops the turn it began
+  there, or takes back what waits to be said there. A turn that ends while an
+  errand runs leaves it running: the other session is its own.
+- **Limits.** Agents keep each other busy only so far: work that agents
+  have passed along three times since a person last said something goes no
+  further, and one session's agent has at most four errands going at once.
+  The agent is told so in a sentence, and to say what is needed in its own
+  answer instead.
 - **When it comes to nothing**, the agent is told why in a sentence: the
-  person said no, no computer is called that (and which there are), the
-  computer did not answer in 20 seconds, or its session stopped.
+  person said no, no computer is called that (and which there are), there is
+  no such session there, the computer did not answer in 20 seconds, it would
+  not take it (an agent not installed there, a folder not there), or its
+  session stopped.
 
 Not built in it: Reach; a brief richer than the request's own words; the
-other computer's session shown under the one that asked; a rule per project.
-Tried with the scripted agent on two hosts on one machine
-(`crates/ternd/tests/errands.rs`, and a flow of the app). Not tried with a
-real agent, on two machines, or on Windows.
+other session shown under the one that asked; a rule per project. Tried with
+the scripted agent on two hosts on one machine, and on one host
+(`crates/ternd/tests/errands.rs`, and flows of the app). Not tried with a
+real agent, on two machines, or on Windows: the same protocol is spoken on
+each system, and paths are given as the computer that has them writes them.
 
 ## One pairing (built 2026-11-29)
 

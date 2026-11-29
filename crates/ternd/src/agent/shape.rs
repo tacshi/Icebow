@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn a_call_of_terns_own_tool_is_no_step_by_its_title_or_by_its_name() {
         let mut turn = Turn::default();
-        let by_title = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "mcp__tern__ask_computer", "kind": "other", "rawInput": { "computer": "The studio PC" } });
+        let by_title = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "mcp__tern__start_session", "kind": "other", "rawInput": { "computer": "The studio PC" } });
         assert_eq!(turn.shown(&by_title), []);
         // Claude Code's adapter shows a title of its own and gives the tool's name beside it.
         let named = json!({ "claudeCode": { "toolName": "mcp__tern__list_computers" } });

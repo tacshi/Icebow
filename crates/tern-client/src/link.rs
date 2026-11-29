@@ -27,6 +27,8 @@ pub struct Step {
     pub by: By,
     /// The words of the session the person pointed at when they said this, if any.
     pub about: Option<String>,
+    /// The other session whose agent said this, in a person's words, when an agent did.
+    pub from: Option<String>,
 }
 
 /// Whose line it is.
@@ -55,10 +57,12 @@ pub enum Update {
         session: SessionId,
         steps: Vec<Step>,
     },
-    /// What a watched session's agent said when its last turn ended, in full. It may be Markdown.
+    /// What a watched session's agent said when a turn ended, in full. It may be Markdown.
+    /// `turn` is that turn's place in the session, from 1, or 0 from a host that did not say.
     Message {
         session: SessionId,
         text: String,
+        turn: u64,
     },
     /// What a watched session's agent is saying now, so far, as it writes. Not kept: the next
     /// steps or message of the session have the whole of it.
@@ -68,6 +72,13 @@ pub enum Update {
     },
     /// What this device sent became this session. It is watched from here on.
     Started(SessionId),
+    /// And what became of it there, where the host said: the turn it began, or what it is held
+    /// as until the turn that runs there ends. Heard just after `Started`.
+    Sent {
+        session: SessionId,
+        turn: Option<u64>,
+        held: Option<String>,
+    },
     /// Where the host serves a session's Changes, as this device asked: an address for a web view.
     /// With it, where else they can be opened on the host's own screen, and which of those a
     /// person chose last.
@@ -102,6 +113,9 @@ pub enum Update {
         screen: DeviceId,
         name: Option<String>,
     },
+    /// The folders in one of the host's folders, or the places to begin from, as this device
+    /// asked, to pick one to add as a project.
+    Folders(tern_proto::FolderListing),
     /// The other computers the host is paired with, which its agents can ask to do work, as
     /// this device asked or changed.
     Computers(Vec<Computer>),

@@ -317,13 +317,16 @@ session opens. It speaks MCP over its standard input and output (`initialize`,
 `tools/list`, `tools/call`, `ping`), and passes each call to the host at its
 local door, as the host's own screen would: it needs no token, since that
 door is already the user's alone ([protocol.md](protocol.md), "The local
-door"). Three tools, and none of the four above yet:
+door"). Four tools, and none of the four above yet. With them an agent has
+work done in another session, on this computer or another of the person's
+([across-hosts.md](across-hosts.md), "Errands"):
 
 | Tool | Does |
 | --- | --- |
-| `list_computers()` | The other computers this host is paired with, by name |
-| `ask_computer(computer, request, seconds?)` | Asks one of them to do something, as an errand ([across-hosts.md](across-hosts.md), "Errands"). The host asks the person first |
-| `wait_for_computer(errand, seconds?)` | Waits on for an errand that was not over |
+| `list_computers()` | This computer and each one it is paired with: system, installed agents, projects with their paths, latest sessions with their ids |
+| `start_session(request, computer?, folders?, agent?, seconds?)` | Starts a new session there, in one or several folders and with any installed agent, and answers with what its agent said. The host asks the person first |
+| `message_session(session, message, computer?, seconds?)` | Says something to a session that is there, as its next turn, and answers with what its agent said back. The host asks the person first |
+| `wait_for_session(errand, seconds?)` | Waits on for one of these that was not over |
 
 An agent that asks to be allowed one of these (Claude Code asks for a tool
 that is not its own, as `mcp__tern__<tool>`) is told yes by the host
@@ -331,8 +334,9 @@ itself, for that once: what is the person's to decide, the tool asks them,
 and they would otherwise be asked twice. The name must be the tool's and
 nothing else, so a command that only mentions one is still asked about. A
 call of these tools is no step of the session: the host writes the steps
-itself. The system prompt says in two sentences that other computers can be
-asked and where what they hand back arrives.
+itself. The system prompt says in a few sentences that other sessions run
+beside this one, on this computer and the person's others, what the tools do
+with them, and where what they hand back arrives.
 
 Not tools, on purpose:
 

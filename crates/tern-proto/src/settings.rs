@@ -37,6 +37,13 @@ pub struct AgentOffer {
     /// install, in words a person can act on. Empty when nothing went wrong.
     #[serde(default)]
     pub trouble: String,
+    /// What it lets its owner choose, and the commands it takes, as the host last heard from
+    /// it: a session of this agent's shows these. None until the host has asked it, or a
+    /// session of its has started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<AgentOption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<AgentCommand>,
 }
 
 /// Something an agent lets its owner choose for it, in the agent's own words: its model, how
@@ -136,6 +143,10 @@ pub struct HostSettings {
     /// Where it keeps its files, on its own machine.
     #[serde(default)]
     pub home: String,
+    /// Whether its agents start and message sessions on it with no word to the person first:
+    /// its owner said so, and takes it back with `hosts.unasked` for [`THIS_COMPUTER`].
+    #[serde(default)]
+    pub unasked: bool,
 }
 
 /// One file of a session's, for a person to see or save on the device in their hand: one it

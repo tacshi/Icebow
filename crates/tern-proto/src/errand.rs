@@ -3,7 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::HostId;
+use crate::{Project, SessionId, SessionSummary, id::HostId};
+
+/// What `hosts.unasked` calls the host itself, beside the computers it is paired with: whether
+/// its agents start and message sessions on it with no word to the person first.
+pub const THIS_COMPUTER: &str = "here";
 
 /// Another computer a host is paired with, which its agents can ask to do work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +64,10 @@ pub struct Errand {
     pub id: String,
     /// The computer that was asked, by its name.
     pub computer: String,
+    /// The session there that does it, once that computer has said which: one it started, or
+    /// the one it was asked to go on with.
+    #[serde(default)]
+    pub session: Option<SessionId>,
     pub state: ErrandState,
     /// One sentence: what that computer's session says now, or why this came to nothing.
     #[serde(default)]
@@ -70,4 +78,33 @@ pub struct Errand {
     /// The files it handed over, where they now are on the computer that asked.
     #[serde(default)]
     pub files: Vec<String>,
+}
+
+/// A computer a host's agents can do work on, as it says of itself now: the answer to
+/// `errands.computers`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Described {
+    /// What its owner calls it.
+    pub name: String,
+    /// Whether it is the computer the agent asking is on.
+    #[serde(default)]
+    pub here: bool,
+    /// Why it could not say what it has now, when it could not: it is not reached.
+    #[serde(default)]
+    pub unreached: Option<String>,
+    /// Its operating system: macOS, Windows, Linux.
+    #[serde(default)]
+    pub system: String,
+    /// The agents installed on it, by their names, and the one that takes a session when none
+    /// is named.
+    #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub usual: Option<String>,
+    /// Its projects: folders a session can run in.
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    /// Its sessions that are in its list, newest activity first.
+    #[serde(default)]
+    pub sessions: Vec<SessionSummary>,
 }

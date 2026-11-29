@@ -111,7 +111,10 @@ Someone holds a paired phone.
 | A paired device cannot pair another | [protocol.md](protocol.md) |
 
 Left: until it is removed, an unlocked phone can do everything its owner
-can, including approving requests and typing in a terminal. The first
+can, including approving requests and typing in a terminal. It can also list
+the names of the host's folders, anywhere the host can read
+(`folders.list`), and add any of them as a project: the folders' names are
+what it learns, not their files, which it could always ask an agent for. The first
 version has no second check inside the app. Requiring the phone's own
 unlock before an approval or terminal input is the obvious addition and is
 not yet planned for a milestone.
@@ -232,6 +235,18 @@ back is fetched into a folder the first agent reads. The other computer
 gains nothing: it already trusted this one's screen to start sessions there.
 Only the host's own door takes `errands.ask`, so a device elsewhere cannot
 have a host ask another computer for it.
+
+Widened the same day: an errand may also start a session on the agent's own
+computer, in folders and with an agent it names, or say something to a
+session that is already there, here or on another computer. The same card
+asks first, with where and which agent in its question, and this computer
+counts as one for "always". What is left, beyond the above: a folder an agent
+names becomes a project, so a steered agent could have a session started in
+any folder of the host the person allows on the card; a message reaches
+another session's agent, which is told it is an agent's and not the
+person's, but may still be steered by it; and two agents could keep each
+other busy, which Tern stops at three hops from the last thing a person said
+and four errands going from one session.
 
 What a person attaches (2026-11-29) is kept under `attached/` in the host's
 folder. A device the host trusts can write files there, each in a folder of

@@ -402,7 +402,7 @@ impl Desk {
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
         let draft = self.draft().get();
         let Some(asked) = command_asked(&draft).map(str::to_lowercase) else { return Vec::new() };
-        let all = self.current().settings().map(|settings| settings.commands).unwrap_or_default();
+        let all = self.current().agent_commands();
         all.into_iter().filter(|command| command.name.to_lowercase().starts_with(&asked)).take(OFFERED).collect()
     }
 

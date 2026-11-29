@@ -18,7 +18,7 @@ fn done(sessions: &[SessionSummary]) -> bool {
 /// What the agent of the newest session said when it finished, in full.
 fn answer(updates: &Receiver<Update>) -> (SessionId, String) {
     until(updates, |update| match update {
-        Update::Message { session, text } => Some((session.clone(), text.clone())),
+        Update::Message { session, text, .. } => Some((session.clone(), text.clone())),
         _ => None,
     })
 }
@@ -212,17 +212,8 @@ fn a_session_of_another_computer_is_carried_by_the_device_that_sees_both() {
     assert!(told.starts_with("The person points at another piece of their work in Tern"), "{told}");
     // The device carries them to the Mac with what is said there, and names the computer.
     let brought = vec![Brought { title, on: "The studio PC".into(), text: told }];
-    let (text, projects) = ("Write the release notes for that build".to_owned(), Vec::new());
-    assert!(mac.does(Call::Send {
-        text,
-        projects,
-        session: None,
-        about: None,
-        files: Vec::new(),
-        mentions: Vec::new(),
-        brought,
-        chosen: Vec::new(),
-    }));
+    let text = "Write the release notes for that build".to_owned();
+    assert!(mac.does(Call::Send(tern_proto::Saying { text, brought, ..Default::default() })));
     let (session, said) = answer(&mac_updates);
     assert!(said.contains("which began with this request: \u{201c}Build the Windows version\u{201d}"), "{said}");
     let there = "That work is on another of their computers, The studio PC: its folders are there, not on this one.";

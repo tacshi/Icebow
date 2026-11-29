@@ -173,13 +173,23 @@ pub fn offering(
 }
 
 /// What the person said to continue a session, in their own words, under the words of the session
-/// they pointed at, if any: it heads what the agent then said and did.
+/// they pointed at, if any: it heads what the agent then said and did. Said by another session's
+/// agent and not the person, a quiet line over it says which (`from`).
 pub fn said(
     text: impl IntoReactive<SharedString>,
     about: impl Fn() -> Option<SharedString> + Copy + 'static,
+    from: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> impl IntoElement {
     view()
         .gap_1p5()
+        .child(when(
+            move || from().is_some(),
+            move || {
+                label(move || format!("From the agent of {}", from().unwrap_or_default()), Type::Meta)
+                    .text_pretty()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ))
         .child(when(move || about().is_some(), move || quoted(move || about().unwrap_or_default())))
         .child(label(text, Type::Body).font_weight(FontWeight::SEMIBOLD).text_pretty())
 }

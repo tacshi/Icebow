@@ -7,8 +7,8 @@ use nsh_core::{file_dialog::OpenDialog, platform::Idiom, prelude::*, time::unix_
 use tern_client::{By, Client, Link, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
-    AgentOffer, Brought, Call, Chosen, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project,
-    ProjectId, SessionId, SessionState, SessionSummary,
+    AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing,
+    HandedFile, HostId, HostSettings, Opener, Project, ProjectId, Saying, SessionId, SessionState, SessionSummary,
 };
 
 /// Where a host is, for the device this app is.
@@ -85,6 +85,8 @@ const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
 pub(crate) struct Said {
     pub text: SharedString,
     pub about: Option<SharedString>,
+    /// The other session whose agent said it, when an agent did and not the person.
+    pub from: Option<SharedString>,
 }
 
 /// A result that is open: whose it is, and where the host serves it, once the host has said.
@@ -296,8 +298,14 @@ pub(crate) struct Host {
     projects: Signal<Vec<Project>>,
     /// The projects the next new session will run in, in the order they were ticked.
     chosen: Signal<Vec<ProjectId>>,
+    /// The agent the next new session will have, by its id: none for the one Settings has. A
+    /// session keeps the agent it began with.
+    agent: Signal<Option<String>>,
     /// Whether a folder is being added from here: the project it becomes is ticked when it arrives.
     adding: Signal<bool>,
+    /// The host's folders as it last listed them, to pick one to add from a device elsewhere:
+    /// `None` while a listing is asked for.
+    listing: Signal<Option<FolderListing>>,
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
     /// What each watched session's agent said last, in full.
     answers: Signal<HashMap<SessionId, SharedString>>,
@@ -375,7 +383,9 @@ impl Host {
             sessions: signal(Vec::new()),
             projects: signal(Vec::new()),
             chosen: signal(Vec::new()),
+            agent: signal(None),
             adding: signal(false),
+            listing: signal(None),
             steps: signal(HashMap::new()),
             answers: signal(HashMap::new()),
             saying: signal(HashMap::new()),
@@ -544,13 +554,16 @@ impl Host {
                 self.saying.update(|all| drop(all.remove(&session)));
                 self.steps.update(|all| drop(all.insert(session, steps)));
             }),
-            Update::Message { session, text } => batch(|| {
+            Update::Message { session, text, .. } => batch(|| {
                 self.saying.update(|all| drop(all.remove(&session)));
                 self.answers.update(|all| drop(all.insert(session, text.into())));
             }),
             Update::Saying { session, text } => self.saying.update(|all| drop(all.insert(session, text))),
             // What this device asked for opens by itself.
             Update::Started(session) => self.open.set(Some(session)),
+            // Which turn it began is for an agent's errands: the session shows its turns itself.
+            Update::Sent { .. } => {}
+            Update::Folders(listing) => self.listing.set(Some(listing)),
             // The host says where the result this device opened is served.
             Update::Opened { session, url, openers, opener } => {
                 let heard = Shown { session, address: Some(url), openers, opener };
@@ -698,8 +711,11 @@ impl Host {
         self.steps.with(|all| {
             let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
             let from = steps.iter().rposition(|step| step.by == By::Person);
-            let said = from
-                .map(|at| Said { text: steps[at].text.clone().into(), about: steps[at].about.clone().map(Into::into) });
+            let said = from.map(|at| Said {
+                text: steps[at].text.clone().into(),
+                about: steps[at].about.clone().map(Into::into),
+                from: steps[at].from.clone().map(Into::into),
+            });
             let did = |step: &Step| Did { text: step.text.clone().into(), said: step.by == By::AgentSaid };
             let mut steps: Vec<Did> = steps[from.map_or(0, |at| at + 1)..].iter().map(did).collect();
             // What the agent is writing now stands last, in its own words, as it grows.
@@ -1081,16 +1097,35 @@ impl Host {
             match pick_paths(dialog).await {
                 Ok(Some(folders)) => {
                     for folder in folders {
-                        host.adding.set(true);
-                        if !host.ask(Call::AddProject { path: folder.to_string_lossy().into_owned() }) {
-                            host.say("The host did not hear that.");
-                        }
+                        host.add_folder(folder.to_string_lossy().into_owned());
                     }
                 }
                 Ok(None) => {}
                 Err(why) => host.say(format!("The folder picker could not open: {why}")),
             }
         });
+    }
+
+    /// The host's folders as it last listed them, or `None` while a listing is asked for.
+    pub(crate) fn listing(&self) -> Option<FolderListing> {
+        self.listing.get()
+    }
+
+    /// Asks the host for the folders in `path`, one of its own, or with none for the places to
+    /// begin from: how a device elsewhere finds one of its folders to add.
+    pub(crate) fn browse(&self, path: Option<String>) {
+        self.listing.set(None);
+        if !self.ask(Call::Folders { path }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Has the host add its folder at `path` as a project, which is ticked when it arrives.
+    pub(crate) fn add_folder(&self, path: String) {
+        self.adding.set(true);
+        if !self.ask(Call::AddProject { path }) {
+            self.say("The host did not hear that.");
+        }
     }
 
     /// Has the host forget a project. Its folder is left as it is.
@@ -1190,15 +1225,21 @@ impl Host {
                 host.say(why);
             }
         };
-        let said = move |files: Vec<String>, brought: Vec<Brought>| Call::Send {
-            text,
-            projects,
-            session: open,
-            about,
-            files,
-            mentions,
-            brought,
-            chosen: preferred,
+        // A new session goes to the agent chosen for it; one that goes on keeps its own.
+        let agent = if open.is_none() { self.agent.get_untracked() } else { None };
+        let said = move |files: Vec<String>, brought: Vec<Brought>| {
+            Call::Send(Saying {
+                text,
+                projects,
+                session: open,
+                about,
+                files,
+                mentions,
+                brought,
+                chosen: preferred,
+                agent,
+                ..Saying::default()
+            })
         };
         // On this machine the host reads the files where they are.
         let crosses = self.elsewhere && !files.is_empty();
@@ -1240,6 +1281,56 @@ impl Host {
     /// What is chosen among the agent's own options for the session the Line speaks of: the open
     /// Session's own, as its host has them, or with none open what the next new session will start
     /// with.
+    /// The agents installed on the host, in the order it prefers them, as it last said.
+    pub(crate) fn agents(&self) -> Vec<AgentOffer> {
+        let all = self.settings().map(|settings| settings.agents).unwrap_or_default();
+        all.into_iter().filter(|agent| agent.found).collect()
+    }
+
+    /// The agent the next new session will have, by its id, where one other than Settings' was
+    /// chosen for it.
+    pub(crate) fn next_agent(&self) -> Option<String> {
+        self.agent.get()
+    }
+
+    /// Chooses the agent the next new session will have, or with none the one Settings has.
+    /// What was chosen among another agent's options does not go with it.
+    pub(crate) fn choose_agent(&self, agent: Option<String>) {
+        if self.agent.get_untracked() != agent {
+            self.preferred.set(Vec::new());
+            self.agent.set(agent);
+        }
+    }
+
+    /// The agent that takes what is said next, as the host says it, where that is not the one
+    /// that takes the turns for every session: the open session's own, or the one chosen for the
+    /// next. `None` for the one Settings has, whose options the settings carry themselves.
+    fn taker(&self) -> Option<AgentOffer> {
+        let settings = self.settings()?;
+        let usual = settings.taking;
+        let mut agents = settings.agents.into_iter().filter(|agent| Some(&agent.name) != usual.as_ref());
+        match self.open_session() {
+            Some(open) => agents.find(|agent| agent.name == open.agent),
+            None => self.agent.get().and_then(|chosen| agents.find(|agent| agent.id == chosen)),
+        }
+    }
+
+    /// What the agent that takes what is said next lets its owner choose, as the host last heard.
+    pub(crate) fn agent_options(&self) -> Vec<AgentOption> {
+        match self.taker() {
+            Some(taker) => taker.options,
+            None => self.settings().map(|settings| settings.options).unwrap_or_default(),
+        }
+    }
+
+    /// The commands that agent takes after a "/", as the host last heard.
+    pub(crate) fn agent_commands(&self) -> Vec<AgentCommand> {
+        match self.taker() {
+            Some(taker) => taker.commands,
+            None => self.settings().map(|settings| settings.commands).unwrap_or_default(),
+        }
+    }
+
     pub(crate) fn preferred(&self) -> Vec<Chosen> {
         match self.open_session() {
             Some(open) => open.chosen,

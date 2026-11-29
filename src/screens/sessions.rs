@@ -18,13 +18,14 @@ use crate::{
     host::{Host, Saved},
     scanner::scans,
     ui::{
-        Act, Along, COMMANDS_OFFERED, Choosable, Computer, ComputerPicker, Devices, Icon, Line, Offer, Paired, Pick,
-        Place, ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Stop, Tone, Updates, Variant, Waiting,
-        WherePicker, along_row, answer, attach_button, bar, button, column_list, feed, fold, foot_icon_button,
-        for_form, frame, group, home, listed as named_row, listing, note, notice, offer_list, offering, open_in,
-        options_menu, pairing, panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row,
-        row_button, said, side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast,
-        update_button, waiting, waiting_list, way_button, where_chip,
+        Act, Adding, AgentPicker, Along, COMMANDS_OFFERED, Choosable, Computer, ComputerPicker, Devices, Folder,
+        FolderBrowser, Icon, Line, Listing, Offer, Paired, Pick, Place, ResultKind, SESSIONS_OFFERED, SessionRow, Size,
+        Step, Stop, Taker, Tone, Updates, Variant, Waiting, WherePicker, agent_chip, along_row, answer, attach_button,
+        bar, button, column_list, feed, fold, foot_icon_button, for_form, frame, group, home, listed as named_row,
+        listing, note, notice, offer_list, offering, open_in, options_menu, pairing, panes, path_line, picture,
+        place_mark, request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button,
+        stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting, waiting_list, way_button,
+        where_chip,
     },
 };
 
@@ -406,6 +407,7 @@ fn gone(id: &SessionId) -> SessionSummary {
         held: Vec::new(),
         agent: String::new(),
         since_ms: 0,
+        turns: 0,
         archived: false,
     }
 }
@@ -876,6 +878,7 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
                 said(
                     move || more().map(|said| said.text).unwrap_or_default(),
                     move || more().and_then(|said| said.about),
+                    move || more().and_then(|said| said.from),
                 )
             },
         ))
@@ -1174,8 +1177,26 @@ fn runs(desk: Desk) -> impl IntoElement {
     place_mark(names)
 }
 
-/// Where the next thing said will run: folders of `host`, the computer the bar names. A
-/// folder is added on its computer's own screen: its files are not this device's.
+/// The host's folders as the browser lists them.
+fn folder_listing(host: Host) -> Option<Listing> {
+    let said = host.listing()?;
+    let folder = |entry: tern_proto::FolderEntry| Folder {
+        name: entry.name.into(),
+        path: entry.path.into(),
+        repository: entry.repository,
+        project: entry.project,
+    };
+    Some(Listing {
+        at: said.at.map(Into::into),
+        up: said.up.map(Into::into),
+        folders: said.folders.into_iter().map(folder).collect(),
+        unreadable: said.unreadable.map(Into::into),
+    })
+}
+
+/// Where the next thing said will run: folders of `host`, the computer the bar names. A folder
+/// of this computer's is added with this device's own picker; one of another computer's is
+/// found among that computer's folders, as it lists them, since its files are not this device's.
 fn place(desk: Desk, host: Host) -> impl IntoElement {
     let places = move || {
         let place = |(project, chosen): (tern_proto::Project, bool)| Place {
@@ -1191,9 +1212,53 @@ fn place(desk: Desk, host: Host) -> impl IntoElement {
         places,
         on_toggle: move |place: &SharedString| host.toggle_project(&ProjectId(place.to_string())),
         on_remove: move |place: &SharedString| host.remove_project(&ProjectId(place.to_string())),
-        on_add: desk.own().filter(|own| *own == host).map(|own| move || own.add_project()),
+        adding: match desk.own().filter(|own| *own == host) {
+            Some(own) => Adding::Here(move || own.add_project()),
+            None => Adding::There(FolderBrowser {
+                listing: move || folder_listing(host),
+                on_open: move |path: Option<SharedString>| host.browse(path.map(|path| path.to_string())),
+                on_take: move |path: SharedString| host.add_folder(path.to_string()),
+            }),
+        },
     };
-    picker.build(where_chip(move || host.chosen_names()))
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .child(picker.build(where_chip(move || host.chosen_names())))
+        .child(agent(host))
+}
+
+/// Which agent the next session goes to, among those installed on `host`: there only where
+/// there is more than one to choose from. The one Settings has is chosen until another is.
+fn agent(host: Host) -> impl IntoElement {
+    let takers = move || {
+        let usual = host.settings().and_then(|settings| settings.taking);
+        let next = host.next_agent();
+        let taker = |agent: tern_proto::AgentOffer| {
+            let is_usual = usual.as_deref() == Some(agent.name.as_str());
+            let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
+            let under = match (is_usual, agent.version.is_empty()) {
+                (true, _) => "As in Settings".to_owned(),
+                (false, true) => "Installed".to_owned(),
+                (false, false) => format!("Version {}", agent.version),
+            };
+            Taker { key: agent.id.into(), name: agent.name.into(), under: under.into(), chosen }
+        };
+        host.agents().into_iter().map(taker).collect::<Vec<_>>()
+    };
+    let named = move || {
+        takers().into_iter().find(|taker| taker.chosen).map_or_else(|| SharedString::from("Agent"), |taker| taker.name)
+    };
+    // The one Settings has is no choice of the next session's own.
+    let choose = move |key: &SharedString| {
+        let usual = host.settings().and_then(|settings| settings.taking);
+        let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
+        host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
+    };
+    when(move || takers().len() > 1, move || AgentPicker { takers, on_choose: choose }.build(agent_chip(named)))
 }
 
 /// Where the next thing said will run, on the computer the bar names, or with a session open
@@ -1294,7 +1359,7 @@ fn line_tools(desk: Desk) -> impl IntoElement {
                 chosen: own.unwrap_or_default().into(),
             }
         };
-        host.settings().map(|settings| settings.options).unwrap_or_default().into_iter().map(option).collect::<Vec<_>>()
+        host.agent_options().into_iter().map(option).collect::<Vec<_>>()
     };
     let title = move || {
         SharedString::from(if host().open_session().is_some() { "For this session" } else { "For the next session" })

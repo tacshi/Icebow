@@ -144,14 +144,81 @@ fn the_agent_chosen_takes_the_next_sessions_turns() {
     assert!(done[0].says.starts_with("Nothing was done"), "{}", done[0].says);
     // The stand-in is no agent: the session says none took its turn, and when the turn began.
     assert!(done[0].agent.is_empty() && done[0].since_ms > 0, "{:?}", done[0]);
-    // Chosen by name, the installed one takes the next session's.
+    // Chosen by name, the installed one takes the next session's. The host may say its settings
+    // by itself first, having asked an installed agent what it offers.
     assert!(own.does(set("agent", "quill-acp")));
-    assert_eq!(settings(&updates).taking.as_deref(), Some("Quill"));
+    settings_where(&updates, |settings| settings.taking.as_deref() == Some("Quill"));
     assert!(own.send("Look again", &[], None, None));
     let done = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "Look again");
     assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
     // Each session says which agent took its latest turn.
     assert_eq!(done[0].agent, "Quill");
+}
+
+#[test]
+fn a_session_keeps_the_agent_it_began_with_whatever_settings_say_later() {
+    let home = home("settings-own-agent");
+    // Two installed agents, both the scripted one under other names, and one that is not there.
+    let known = |id: &str, name: &str, found: bool| KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: if found { scripted_agent() } else { vec![id.into()] },
+        found,
+        listed: None,
+    };
+    let _host = ternd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![
+            known("quill-acp", "Quill", true),
+            known("wren-acp", "Wren", true),
+            known("absent-acp", "Absent", false),
+        ],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(tern_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let with = |text: &str, agent: &str| {
+        Call::Send(tern_proto::Saying { text: text.into(), agent: Some(agent.into()), ..Default::default() })
+    };
+    // Named by its name, however it is written, the other agent takes the session's turns.
+    assert!(own.does(with("Look around", "wren")));
+    let first = sessions_when(&updates, ended).remove(0);
+    assert_eq!(first.agent, "Wren");
+    // With none named, a session has what Settings has, and keeps it once Settings changes.
+    assert!(own.send("Look again", &[], None, None));
+    let usual = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "Look again").remove(0);
+    assert_eq!(usual.agent, "Quill");
+    assert!(own.does(set("agent", "wren-acp")));
+    settings_where(&updates, |settings| settings.taking.as_deref() == Some("Wren"));
+    assert!(own.send("And once more", &[], Some(&usual.id), None));
+    let went_on = sessions_when(&updates, |sessions| {
+        ended(sessions) && sessions[0].id == usual.id && sessions[0].says != usual.says
+    });
+    assert_eq!(went_on[0].agent, "Quill");
+    // An agent that is not installed, or not known, is refused with what there is.
+    let refused = |call: Call| {
+        assert!(own.does(call));
+        until(&updates, |update| match update {
+            Update::Refused(why) => Some(why.clone()),
+            _ => None,
+        })
+    };
+    let absent = refused(with("Look", "Absent"));
+    assert_eq!(absent, "Absent is not installed on this computer. Installed on it: Quill, Wren.");
+    let unknown = refused(with("Look", "Gemini"));
+    assert_eq!(unknown, "This computer has no agent called Gemini. Installed on it: Quill, Wren.");
+    // A session that goes on keeps its own.
+    let mut again = with("Look", "Wren");
+    if let Call::Send(said) = &mut again {
+        said.session = Some(first.id.clone());
+    }
+    assert!(refused(again).starts_with("A session keeps the agent it began with"));
 }
 
 #[test]
@@ -303,16 +370,7 @@ fn a_session_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_
     assert!(said("You said: A second one").ends_with("Set to: model large, mode ask."));
     sessions_when(&updates, |sessions| ended(sessions) && sessions[0].id != first.id);
     let chosen = vec![tern_proto::Chosen { id: "model".into(), value: "default".into() }];
-    assert!(own.does(Call::Send {
-        text: "A third one".to_owned(),
-        projects: Vec::new(),
-        session: None,
-        about: None,
-        files: Vec::new(),
-        mentions: Vec::new(),
-        brought: Vec::new(),
-        chosen,
-    }));
+    assert!(own.does(Call::Send(tern_proto::Saying { text: "A third one".to_owned(), chosen, ..Default::default() })));
     let third = said("You said: A third one");
     assert!(!third.contains("Set to:"), "{third}");
     let third = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "A third one").remove(0);

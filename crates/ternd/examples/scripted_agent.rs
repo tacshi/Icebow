@@ -7,8 +7,10 @@
 //! - `crash`: goes without a word;
 //! - `quiet`: does as below, and predicts nothing afterwards;
 //! - `deliver`: does as below, and hands over a file where it was told to put one;
-//! - `delegate to <computer>: <request>`: asks that computer to do the request, with the tool
-//!   Tern gave it, and says what came of it;
+//! - `delegate to <computer>: <request>`: asks that computer to do the request in a new session,
+//!   with the tool Tern gave it, and says what came of it;
+//! - `use tern.<tool> <arguments>`: calls that tool of Tern's with those arguments, as JSON, on
+//!   the rest of the line, waits for it as above, and says what came of it;
 //!
 //! It lets its owner choose two things, as Claude Code's adapter does: a model and a mode. Set
 //! to anything but what it starts at, it says so at the end of each turn.
@@ -34,7 +36,8 @@ struct Agent {
     /// The program that is Tern's tools, as it was told to start it, if it was given any.
     tools: Option<(String, Vec<String>)>,
     /// What it is to ask of another computer once it is allowed its tool: which, and what.
-    errand: Option<(String, String)>,
+    /// A tool of Tern's it is to call once it is allowed, and what with.
+    errand: Option<(String, Value)>,
     resumed: bool,
     turns: u32,
     /// The prompt waiting on a cancel or on the person's answer.
@@ -94,10 +97,10 @@ fn answer(id: &Value, result: Value) {
     send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
 }
 
-/// Asks `computer` to do `request` with Tern's tools, started as `program` with `arguments`
+/// Calls Tern's tool `tool` with what is `given`, the tools started as `program` with `arguments`
 /// and spoken to over MCP: what the tools said at the end. It lists the tools and the
 /// computers first, as an agent would, and waits a second at a time until the errand is over.
-fn ask_computer(program: &str, arguments: &[String], computer: &str, request: &str) -> Result<String, String> {
+fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value) -> Result<String, String> {
     let gone = |_| "Tern\u{2019}s tools went.".to_owned();
     let mut tools =
         Command::new(program).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(gone)?;
@@ -123,12 +126,12 @@ fn ask_computer(program: &str, arguments: &[String], computer: &str, request: &s
     call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": info }))?;
     let offered = call("tools/list", json!({}))?;
     let has = |name: &str| offered["tools"].as_array().is_some_and(|all| all.iter().any(|tool| tool["name"] == name));
-    if !has("ask_computer") || !has("wait_for_computer") {
-        return Err("Tern\u{2019}s tools offer no way to ask a computer.".to_owned());
+    if !has(tool) || !has("wait_for_session") {
+        return Err(format!("Tern\u{2019}s tools offer no {tool}."));
     }
     call("tools/call", json!({ "name": "list_computers", "arguments": {} }))?;
-    let given = json!({ "computer": computer, "request": request, "seconds": 1 });
-    let mut said = call("tools/call", json!({ "name": "ask_computer", "arguments": given }))?;
+    given["seconds"] = json!(1);
+    let mut said = call("tools/call", json!({ "name": tool, "arguments": given }))?;
     loop {
         let errand = &said["_meta"]["tern"];
         let over = matches!(errand["state"].as_str(), Some("done" | "refused" | "failed"));
@@ -136,7 +139,7 @@ fn ask_computer(program: &str, arguments: &[String], computer: &str, request: &s
             return Ok(said["content"][0]["text"].as_str().unwrap_or_default().to_owned());
         }
         let given = json!({ "errand": errand["id"], "seconds": 1 });
-        said = call("tools/call", json!({ "name": "wait_for_computer", "arguments": given }))?;
+        said = call("tools/call", json!({ "name": "wait_for_session", "arguments": given }))?;
     }
 }
 
@@ -179,13 +182,13 @@ impl Agent {
         });
     }
 
-    /// Asks the other computer what it was told to, now that it may use its tool, and ends
-    /// the turn with what came of it.
+    /// Calls the tool it was told to, now that it may, and ends the turn with what came of it.
     fn run_errand(&mut self, prompt: &Value) {
-        let Some((computer, request)) = self.errand.take() else { return };
-        self.tool("t-errand", "other", "mcp__tern__ask_computer", "mcp__tern__ask_computer");
+        let Some((tool, given)) = self.errand.take() else { return };
+        let named = format!("mcp__tern__{tool}");
+        self.tool("t-errand", "other", &named, &named);
         let came = match &self.tools {
-            Some((program, arguments)) => ask_computer(program, arguments, &computer, &request),
+            Some((program, arguments)) => use_tool(program, arguments, &tool, given),
             None => Err("I was given no tools of Tern\u{2019}s.".to_owned()),
         };
         match came {
@@ -209,11 +212,22 @@ impl Agent {
         // request says: that is for the other computer's agent. First it asks to be
         // allowed the tool by its full name, as Claude Code's adapter does for a tool that is
         // not its own: the host says yes to that itself, since the tool asks the person.
-        let delegated = asked.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": "));
-        if let Some((computer, request)) = delegated {
-            self.errand = Some((computer.trim().to_owned(), request.trim().to_owned()));
-            let given = json!({ "computer": computer, "request": request });
-            let call = json!({ "toolCallId": "t-errand", "title": "mcp__tern__ask_computer", "kind": "other", "rawInput": given });
+        // Only what was said itself, its last paragraph: what Tern puts before it, such as which
+        // other session asked, quotes that session's own request.
+        let said = asked.rsplit("\n\n").next().unwrap_or_default();
+        let delegated =
+            said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
+                ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))
+            });
+        let used = said.split_once("use tern.").and_then(|(_, rest)| {
+            let line = rest.lines().next()?;
+            let (tool, given) = line.split_once(' ')?;
+            Some((tool.to_owned(), serde_json::from_str::<Value>(given.trim()).ok()?))
+        });
+        if let Some((tool, given)) = delegated.or(used) {
+            self.errand = Some((tool.clone(), given.clone()));
+            let title = format!("mcp__tern__{tool}");
+            let call = json!({ "toolCallId": "t-errand", "title": title, "kind": "other", "rawInput": given });
             let options = json!([
                 { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
                 { "optionId": "no", "name": "No", "kind": "reject_once" }

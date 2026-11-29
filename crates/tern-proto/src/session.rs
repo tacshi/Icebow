@@ -114,6 +114,9 @@ pub struct SessionSummary {
     /// When its latest turn began, in milliseconds since 1970.
     #[serde(default)]
     pub since_ms: u64,
+    /// How many turns it has had: its latest turn's place, from 1.
+    #[serde(default)]
+    pub turns: u64,
     /// It was put away: it is out of the list, kept on the host, and can be brought back. A
     /// session that goes on is back in the list.
     #[serde(default)]

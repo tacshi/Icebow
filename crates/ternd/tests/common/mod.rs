@@ -9,7 +9,7 @@ use std::{
 };
 
 use tern_client::{Client, Link, Update};
-use tern_proto::{Call, ProjectId, SessionId, SessionSummary};
+use tern_proto::{Call, ProjectId, Saying, SessionId, SessionSummary};
 use ternd::{Config, Running};
 
 pub const SOON: Duration = Duration::from_secs(5);
@@ -32,32 +32,24 @@ pub trait Person {
     fn does(&self, call: Call) -> bool;
 
     fn send(&self, text: &str, projects: &[ProjectId], session: Option<&SessionId>, about: Option<&str>) -> bool {
-        let (text, about) = (text.to_owned(), about.map(str::to_owned));
-        let (files, mentions, brought) = (Vec::new(), Vec::new(), Vec::new());
-        self.does(Call::Send {
-            text,
+        self.does(Call::Send(Saying {
+            text: text.to_owned(),
             projects: projects.to_vec(),
             session: session.cloned(),
-            about,
-            files,
-            mentions,
-            brought,
-            chosen: Vec::new(),
-        })
+            about: about.map(str::to_owned),
+            ..Saying::default()
+        }))
     }
 
     /// Says something with files attached and other sessions pointed at.
     fn send_with(&self, text: &str, session: Option<&SessionId>, files: &[&str], mentions: &[&SessionId]) -> bool {
-        self.does(Call::Send {
+        self.does(Call::Send(Saying {
             text: text.to_owned(),
-            projects: Vec::new(),
             session: session.cloned(),
-            about: None,
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             mentions: mentions.iter().map(|session| (*session).clone()).collect(),
-            brought: Vec::new(),
-            chosen: Vec::new(),
-        })
+            ..Saying::default()
+        }))
     }
 
     fn choose(&self, session: &SessionId, request: &str, choice: &str) -> bool {
