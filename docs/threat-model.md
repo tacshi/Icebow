@@ -127,6 +127,7 @@ relay.
 | Both ends are identified by key; the host refuses unknown keys before reading a frame | [protocol.md](protocol.md) |
 | A pairing works once and for five minutes. Its eight digits are checked by SPAKE2 between the two link keys, so they cannot be guessed offline or passed on by something in between; three wrong tries end them; and the host takes them only from a device on its own network. The long code's secret is 128 bits | [protocol.md](protocol.md) |
 | A relay of the person's own can replace the default (D6): `tern-relay`, which serves only who brings its token | [protocol.md](protocol.md) |
+| A device is vouched for at another computer only by a computer that one is paired with, both ways, from a code: so a device trusted by one of a person's computers is trusted by the others it is paired with, and a device one of them lets go, the others it vouched for it at let go too. One a computer's owner removed there is not taken again by vouching | [protocol.md](protocol.md), "One pairing, every computer" |
 | Notifications carry a short line and no content that matters (R4) | [protocol.md](protocol.md) |
 
 Left: a relay sees who talks to whom and when. A relay's token is in every

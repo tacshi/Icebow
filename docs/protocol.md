@@ -239,6 +239,29 @@ Since then a host also dials the other itself, with that same key, for an errand
 do something, and the person said it may. To the host that is dialed it is the other's screen
 asking, and nothing new: `sessions.send`, `sessions.watch`, `results.files`, `sessions.stop`.
 
+### One pairing, every computer (built 2026-11-29)
+
+A device paired with one of a person's computers sees the others that one is paired with,
+with no code of theirs. Each time it reaches a host elsewhere, and each time that host's
+devices change, the app asks it for its computers (`hosts.list`). For each one it does not see
+(`tern_client::introduce`):
+
+1. it makes a key of its own for that computer, in `hosts/<host id>/`, and keeps nothing else
+   there yet;
+2. it asks the host it sees to vouch for that key there (`hosts.introduce`); that host dials
+   the computer as its own screen does, as it does for an errand, and asks `devices.vouch`;
+3. once the computer has taken it, the device keeps it as a host, as pairing does, and dials
+   it; a device that is a computer's own screen then brings its own host (`hosts.join`), as
+   pairing two computers does.
+
+A computer that could not be reached is asked again after five minutes. A host that stops
+trusting a device, because its owner removed it or a computer took it back, tells each
+computer it is paired with (`devices.disown`), and those let go of the device it vouched for,
+and tell theirs. A device removed by a computer's owner after it was vouched for there is not
+taken again from another computer: it is paired there with a code. Tried with two hosts and
+two phones on one machine (`crates/ternd/tests/computers.rs`, and a flow of the app); not on
+two machines.
+
 ### The local door (built 2026-11-29)
 
 A host answers its own screen on its own machine: a Unix socket in its folder where the system
@@ -333,7 +356,10 @@ session, which must have ended; its projects are the ones it started in.
 | `hosts.join` `{host, reach, name}` | Asked by a device that is the screen of a host of its own: this host keeps that one among the computers its own screen sees (a folder under its own, as a device keeps a host), and answers `{screen, name}`, who its own screen will be when it dials there. Refused from a host's own screen, and for the host itself. Built | X1 |
 | `devices.trust` `{device, name}` | Trusts a device by its key, with no code: the other half of `hosts.join`, asked by the screen of the host that was joined to. The host's own screen only. Built | X1 |
 | `results.files` `{session}` | The files a session handed over: answers `{handed: [{name, bytes}], from, by}`. `from` is what each file's address begins with on the host's router (`http://127.0.0.1:<port>/get/<key>/`, the file's name after it); a device elsewhere reaches that port through a tunnel, as it does a result's page. Refused if the session handed over nothing. Built | V5 |
-| `hosts.list` | The other computers this host is paired with, which its agents can ask to do work: answers `{computers: [{id, name, unasked}]}`. `unasked` is whether its agents ask that one with no word to the person first. Any device may ask. Built | X4 |
+| `hosts.list` | The other computers this host is paired with, which its agents can ask to do work: answers `{computers: [{id, name, unasked, reach}]}`. `unasked` is whether its agents ask that one with no word to the person first; `reach` where it was last reached. Any device may ask. Built | X4 |
+| `hosts.introduce` `{host, device, name}` | The device asking, which this host trusts, is to be trusted by `host`, one of the computers this host is paired with: `device` is who it will be there, by a key of its own for that computer. This host vouches for it there (`devices.vouch`) and answers `{introduced}` once that computer has taken it. Refused from a host's own screen, and for a computer this host is not paired with. Built | X1 |
+| `devices.vouch` `{device, name, of}` | Asked by the screen of a computer this host is paired with: trusts `device`, called `name`, which that computer trusts as `of`, and keeps that it did. Refused from any other device, and for a device this host's owner removed after it was vouched for. Built | X1 |
+| `devices.disown` `{of}` | Asked by the screen of a computer this host is paired with: that computer no longer trusts its device `of`, so this host no longer trusts the device it vouched for as `of`. A host tells each computer it is paired with of every device it stops trusting, and tries again every minute where one cannot be reached. Built | X1 |
 | `hosts.unasked` `{host, unasked}` | Keeps whether they may, and answers as `hosts.list`. The person's "always" in answer to an errand's request sets it; Settings takes it back. The host's own screen only. Built | X6 |
 | `errands.ask` `{session, computer, text, wait}` | The agent of `session`, in a turn of it, asks `computer` (a name from `hosts.list`, however capitalised, or an id) to do `text`. Answers `{errand: {id, computer, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said, in full; `files` where what it handed over now is on this host. Asked at the host's own door by Tern's tools for an agent; refused over the link. Built | X4, X5 |
 | `errands.wait` `{errand, wait}` | The same answer for an errand already asked. Built | X4 |

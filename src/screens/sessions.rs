@@ -17,9 +17,9 @@ use crate::{
     host::{Host, Saved},
     scanner::scans,
     ui::{
-        Act, Along, COMMANDS_OFFERED, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, Reach,
-        ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Tone, Updates, Variant, Waiting, WherePicker, along_row,
-        answer, attach_button, bar, button, feed, fold, foot_icon_button, for_form, frame, group, home, host_mark,
+        Act, Along, COMMANDS_OFFERED, Choosable, Computer, ComputerPicker, Devices, Icon, Line, Offer, Paired, Pick,
+        Place, ResultKind, SESSIONS_OFFERED, SessionRow, Size, Step, Tone, Updates, Variant, Waiting, WherePicker,
+        along_row, answer, attach_button, bar, button, feed, fold, foot_icon_button, for_form, frame, group, home,
         icon_text_button, listed as named_row, listing, note, notice, offer_list, offering, open_in, options_menu,
         pairing, panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row, row_button, said,
         side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
@@ -145,26 +145,70 @@ fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     format!("On {computer}, in {folders}").into()
 }
 
-/// What the bar says of the computers this device sees: the one by its name, or how many there
-/// are; whether each is heard; and a few words when one is not.
-fn seen(desk: Desk) -> (SharedString, bool, SharedString) {
-    let all = desk.hosts();
-    if let [only] = all.as_slice() {
-        return (host_name(*only), only.connected(), link_note(desk, &only.link()).into());
-    }
-    let links: Vec<Link> = all.iter().map(Host::link).collect();
-    let away = links.iter().filter(|link| !matches!(link, Link::Connected | Link::Connecting)).count();
-    let note = match away {
-        0 if links.contains(&Link::Connecting) => link_note(desk, &Link::Connecting).to_owned(),
-        0 => String::new(),
-        away => format!("{away} not connected"),
-    };
-    (format!("{} computers", all.len()).into(), away == 0, note.into())
+/// What a computer is called in the bar and its list: the name it gives itself, or else as
+/// the list of sessions calls it.
+fn computer_name(host: Host) -> SharedString {
+    host.host_name().unwrap_or_else(|| host_name(host))
 }
 
-/// The screen's bar: the list's toggle where there are two panes, the computers this device
-/// sees and whether they are heard, the session the Line continues, Settings, and a way to start
-/// a new session.
+/// The computer the Line speaks to, and the list that chooses it: every computer this device
+/// sees, a way to add one, and on a host's own screen the devices it trusts.
+fn computer_picker(desk: Desk) -> impl IntoElement {
+    // Whether the list is open: it closes once a computer has been added from it.
+    let shown = signal(false);
+    let key = |host: Host| SharedString::from(host.place().home().to_string_lossy().into_owned());
+    let computers = move || {
+        let current = desk.current();
+        let seen = |host: Host| Computer {
+            key: key(host),
+            name: computer_name(host),
+            here: host.connected(),
+            says: match link_note(desk, &host.link()) {
+                "" if !host.elsewhere() => "This computer".into(),
+                note => note.into(),
+            },
+            chosen: host == current,
+        };
+        desk.hosts().into_iter().map(seen).collect::<Vec<_>>()
+    };
+    // Another computer takes the Line there: a session open here is left, for a new one there.
+    let on_choose = move |chosen: &SharedString| {
+        let Some(host) = desk.hosts().into_iter().find(|host| key(*host) == *chosen) else { return };
+        let current = desk.current();
+        if host != current {
+            current.close_session();
+            desk.show(&host);
+        }
+    };
+    let devices = desk.own().map(|own| {
+        move || {
+            Devices {
+                devices: move || {
+                    let paired = |device: Device| Paired {
+                        key: device.id.0.into(),
+                        name: device.name.into(),
+                        here: device.here,
+                    };
+                    desk.devices().into_iter().map(paired).collect::<Vec<_>>()
+                },
+                code: move || own.invited(),
+                on_invite: move || own.invite(),
+                on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
+                on_name: move |device: &SharedString, name: String| {
+                    own.name_device(&DeviceId(device.to_string()), name);
+                },
+                on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
+            }
+            .rows()
+        }
+    });
+    let add = move || settings::add_computer(desk, move || shown.set(false));
+    ComputerPicker { computers, on_choose }.build(shown, add, devices)
+}
+
+/// The screen's bar: the list's toggle where there are two panes, the computer the Line speaks
+/// to with the list that chooses it, the session the Line continues, a way to start a new
+/// session, and in one column Settings.
 fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
     // The host the Line speaks to: the open session's, or the one the next session will run on.
     let host = move || desk.current();
@@ -195,7 +239,7 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
             },
         )
     });
-    // A device with no host yet has no session to start.
+    // A device with no host yet has no session to start, and no computer to name.
     let new = when(
         move || host().has_host(),
         move || {
@@ -205,44 +249,15 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
             })
         },
     );
-    // The host's own screen is where its devices are added and removed.
-    // Whether the Devices are open: they close once a computer has been added from them.
-    let shown = signal(false);
-    let devices = desk.own().map(|own| {
-        Devices {
-            devices: move || {
-                let paired =
-                    |device: Device| Paired { key: device.id.0.into(), name: device.name.into(), here: device.here };
-                desk.devices().into_iter().map(paired).collect::<Vec<_>>()
-            },
-            code: move || own.invited(),
-            on_invite: move || own.invite(),
-            on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
-            on_name: move |device: &SharedString, name: String| {
-                own.name_device(&DeviceId(device.to_string()), name);
-            },
-            on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
-        }
-        // Another computer is added here too, as in Settings: its code, and once it has joined
-        // the list the Devices step aside for it.
-        .build(shown, move || settings::add_computer(desk, move || shown.set(false)).into_element())
+    let computer = when(move || host().has_host(), move || computer_picker(desk));
+    // Where there are two panes Settings stands at the bottom left, with the list or without
+    // it; in one column, here.
+    let gear = (!panes()).then(|| {
+        small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
     });
-    let mark = host_mark(
-        move || seen(desk).0,
-        move || if seen(desk).1 { Reach::Here } else { Reach::Away },
-        move || seen(desk).2,
-    );
-    // Settings stands at the foot of the list at the side; with no list there, it is here.
-    let gear = when(
-        move || !beside(desk),
-        move || {
-            small_icon_button(Icon::Settings, || "Settings".into())
-                .on_press(move || open.set(Some(settings::first(desk))))
-        },
-    );
-    let lead = view().flex_row().items_center().child(toggle).child(back).child(mark);
+    let lead = view().flex_row().items_center().child(toggle).child(back).child(computer);
     // What starts something leads; what is only looked at now and then follows it.
-    let trail = view().flex_row().items_center().gap_0p5().child(new).child(devices).child(gear);
+    let trail = view().flex_row().items_center().gap_0p5().child(new).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }
 
@@ -254,12 +269,15 @@ fn beside(desk: Desk) -> bool {
     panes() && desk.side() && (desk.has_sessions() || showing(desk.current()) == Showing::Nothing)
 }
 
-/// The foot of the list at the side: Settings, and on a computer that is a host, the button
-/// that finds out which of the agents it installed have newer versions and brings them.
-fn side_foot(desk: Desk, open: Open) -> impl IntoElement {
-    let gear =
-        foot_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))));
-    let update = desk.own().map(|own| {
+/// Settings, at the foot of the list at the side or where that foot would be.
+fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
+    foot_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
+}
+
+/// On a computer that is a host, the button that finds out which of the agents it installed
+/// have newer versions and brings them.
+fn agents_update(desk: Desk) -> Option<impl IntoElement> {
+    desk.own().map(|own| {
         let stands = move || {
             let Some(settings) = own.settings() else { return Updates::Unheard };
             let busy = settings.updating || settings.agents.iter().any(|agent| agent.installing);
@@ -273,8 +291,32 @@ fn side_foot(desk: Desk, open: Open) -> impl IntoElement {
             }
         };
         update_button(stands, move || own.update_agents())
-    });
-    view().flex_1().flex_row().items_center().justify_between().child(gear).child(update)
+    })
+}
+
+/// The foot of the list at the side: Settings, and the agents' updates.
+fn side_foot(desk: Desk, open: Open) -> impl IntoElement {
+    view()
+        .flex_1()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(settings_button(desk, open))
+        .child(agents_update(desk))
+}
+
+/// The same where the list is not at the side, folded away or not there yet: at the window's
+/// bottom left, where the list's foot stands, so that Settings does not move.
+fn corner_foot(desk: Desk, open: Open) -> impl IntoElement {
+    view()
+        .absolute()
+        .left(px(8.0))
+        .bottom(px(8.0))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(settings_button(desk, open))
+        .child(agents_update(desk))
 }
 
 /// What a session that is gone from the list is drawn from, for the moment before it is not drawn.
@@ -1050,27 +1092,19 @@ fn pane(desk: Desk, field: ElementRef) -> impl IntoElement {
     })
 }
 
-/// The computer the Line speaks to, where it is not this one and there is a choice of several:
-/// what the where chip and the mark name before the folders.
-fn elsewhere_name(desk: Desk) -> Option<SharedString> {
-    let host = desk.current();
-    (desk.several() && host.elsewhere()).then(|| host_name(host))
-}
-
 /// Where an open session runs, said and not chosen: that was settled when it started.
 fn runs(desk: Desk) -> impl IntoElement {
     let names = move || {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    place_mark(move || elsewhere_name(desk), names)
+    place_mark(names)
 }
 
-/// Where the next thing said will run, chosen in one place: a folder of one of the computers
-/// this device sees, or none there. A folder is on one computer, so choosing it chooses both.
-fn place(desk: Desk) -> impl IntoElement {
-    let computers = move || {
-        let chosen = desk.current();
+/// Where the next thing said will run: folders of `host`, the computer the bar names. A
+/// folder is added on its computer's own screen: its files are not this device's.
+fn place(desk: Desk, host: Host) -> impl IntoElement {
+    let places = move || {
         let place = |(project, chosen): (tern_proto::Project, bool)| Place {
             key: project.id.0.into(),
             name: project.name.into(),
@@ -1078,63 +1112,25 @@ fn place(desk: Desk) -> impl IntoElement {
             repository: project.repository,
             chosen,
         };
-        let seen = |host: Host| Computer {
-            key: host.place().home().to_string_lossy().into_owned().into(),
-            name: host_name(host),
-            here: host.connected(),
-            says: link_note(desk, &host.link()).into(),
-            chosen: host == chosen,
-            places: host.projects().into_iter().map(place).collect(),
-        };
-        desk.hosts().into_iter().map(seen).collect::<Vec<_>>()
-    };
-    let host_of = move |key: &SharedString| {
-        desk.hosts().into_iter().find(|host| host.place().home().to_string_lossy() == key.as_str())
+        host.projects().into_iter().map(place).collect::<Vec<_>>()
     };
     let picker = WherePicker {
-        computers,
-        // A folder of the computer the Line speaks to is ticked or unticked; one of another
-        // computer's takes the Line there, in that folder alone.
-        on_toggle: move |computer: &SharedString, place: &SharedString| {
-            let Some(host) = host_of(computer) else { return };
-            let project = ProjectId(place.to_string());
-            if host == desk.current() {
-                host.toggle_project(&project);
-            } else {
-                desk.show(&host);
-                host.work_in(&project);
-            }
-        },
-        // No folder is this computer's, or a phone's first: another computer's work with no
-        // folder goes by asking it, through this one's agent.
-        on_none: move || {
-            let first = desk.first();
-            desk.show(&first);
-            first.no_folder();
-        },
-        on_remove: move |computer: &SharedString, place: &SharedString| {
-            if let Some(host) = host_of(computer) {
-                host.remove_project(&ProjectId(place.to_string()));
-            }
-        },
-        // A folder is picked on the host's own screen: its files are not this device's.
-        on_add: desk.own().map(|own| {
-            move || {
-                desk.show(&own);
-                own.add_project();
-            }
-        }),
+        places,
+        on_toggle: move |place: &SharedString| host.toggle_project(&ProjectId(place.to_string())),
+        on_remove: move |place: &SharedString| host.remove_project(&ProjectId(place.to_string())),
+        on_add: desk.own().filter(|own| *own == host).map(|own| move || own.add_project()),
     };
-    let on = move || elsewhere_name(desk).map(|name| (name, desk.current().connected()));
-    picker.build(where_chip(on, move || desk.current().chosen_names()))
+    picker.build(where_chip(move || host.chosen_names()))
 }
 
-/// Where the next thing said will run, or with a session open where that one runs.
+/// Where the next thing said will run, on the computer the bar names, or with a session open
+/// where that one runs.
 fn scope(desk: Desk) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
+    let speaks_to = computed(move || desk.current());
     let shown = dynamic(move || {
-        let continuing = continuing.get();
-        untracked(|| if continuing { runs(desk).into_element() } else { place(desk).into_element() })
+        let (continuing, host) = (continuing.get(), speaks_to.get());
+        untracked(|| if continuing { runs(desk).into_element() } else { place(desk, host).into_element() })
     });
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().child(shown)
 }
@@ -1294,6 +1290,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
+        .child(when(move || panes() && !beside(desk), move || corner_foot(desk, open)))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| handed(host).into_element()))
         .child(settings::settings(desk, open));

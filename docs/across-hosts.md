@@ -111,6 +111,13 @@ Tried with the scripted agent on two hosts on one machine
 (`crates/ternd/tests/errands.rs`, and a flow of the app). Not tried with a
 real agent, on two machines, or on Windows.
 
+## One pairing (built 2026-11-29)
+
+A phone paired with the Mac sees the PC the Mac is paired with, with no code of the PC's: the
+Mac vouches for the phone there. A person's computers that are paired with each other trust
+the same devices, and let one go together when it is removed where it was vouched for
+([protocol.md](protocol.md), "One pairing, every computer").
+
 ## What it does not do
 
 - No agent session moves between machines, and none spans two.

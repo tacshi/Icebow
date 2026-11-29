@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -29,6 +29,7 @@ use crate::{
     projects,
     router::{self, Told},
     store::Store,
+    vouch,
 };
 
 /// The most files handed to an editor at once: a turn that changed more opens these, in a
@@ -115,6 +116,17 @@ const OPTION: &str = "option:";
 /// What the host remembers under, with a computer's id after it, that its agents may ask
 /// that computer with no word to the person first.
 const UNASKED: &str = "unasked:";
+/// What the host remembers of a device another computer vouched for: under `vouched:` and the
+/// device, which computer did and as which of its devices; under `vouched-for:`, that computer
+/// and its device, the device here. Under `refused:`, a computer and its device this host's
+/// owner removed after it was vouched for. Under `disown:`, a computer and a device of this
+/// host's it is still to be told this host no longer trusts.
+const VOUCHED: &str = "vouched:";
+const VOUCHED_FOR: &str = "vouched-for:";
+const REFUSED: &str = "refused:";
+const DISOWN: &str = "disown:";
+/// How long the host waits before it tries again to tell a computer it could not reach.
+const DISOWN_AGAIN: Duration = Duration::from_secs(60);
 
 /// How asking an agent what it offers, before any session of its, went.
 #[derive(Debug, Clone)]
@@ -172,6 +184,8 @@ pub(crate) struct Host {
     /// The agents, by name, the host has started on their own while it runs, to hear what they
     /// offer before any session of theirs, and how that went.
     probes: Mutex<HashMap<String, Probe>>,
+    /// Whether the host is telling other computers which of its devices it no longer trusts.
+    disowning: AtomicBool,
 }
 
 impl Host {
@@ -203,6 +217,7 @@ impl Host {
             tool,
             raised: Mutex::new(HashMap::new()),
             probes: Mutex::new(HashMap::new()),
+            disowning: AtomicBool::new(false),
         }))
     }
 
@@ -474,7 +489,7 @@ impl Host {
         let computer = |folder: std::path::PathBuf| {
             let id = tern_link::host_of(&folder)?;
             let name = tern_link::host_name(&folder).unwrap_or_else(|| "Another computer".to_owned());
-            Some(Computer { unasked: self.unasked(&id), id, name })
+            Some(Computer { unasked: self.unasked(&id), reach: tern_link::reach_of(&folder), id, name })
         };
         tern_link::others(&self.home).into_iter().filter_map(computer).collect()
     }
@@ -578,14 +593,139 @@ impl Host {
         Ok(())
     }
 
-    /// Stops trusting a device: its connections end, and it must pair again to come back.
-    pub(crate) fn remove_device(&self, device: &DeviceId) -> Result<()> {
+    /// Stops trusting a device, as this host's owner asked: its connections end, and it must
+    /// pair again to come back. One another computer vouched for is not taken again from that
+    /// computer. The computers this host vouched for it at are told.
+    pub(crate) fn remove_device(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
+        let vouched = self.store().setting(&format!("{VOUCHED}{}", device.0))?;
+        if let Some((computer, of)) = vouched.as_deref().and_then(|vouched| vouched.split_once(' ')) {
+            self.store().set(&format!("{REFUSED}{computer}:{of}"), "")?;
+        }
+        self.untrust(device)
+    }
+
+    /// No longer trusts `device`, and tells the computers this host is paired with, which may
+    /// trust it because this host vouched for it.
+    fn untrust(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
         if !self.store().untrust(device)? {
             bail!("That device is not paired with this host.")
         }
+        self.forget_vouched(device)?;
         self.tell(Change::Untrusted(device.clone()));
         self.tell_devices();
+        for computer in self.computers() {
+            self.store().set(&format!("{DISOWN}{}:{}", computer.id.0, device.0), "")?;
+        }
+        self.disown_later();
         Ok(())
+    }
+
+    /// Forgets which computer vouched for `device`, if one did.
+    fn forget_vouched(&self, device: &DeviceId) -> Result<()> {
+        let mut store = self.store();
+        if let Some(vouched) = store.setting(&format!("{VOUCHED}{}", device.0))? {
+            let (computer, of) = vouched.split_once(' ').unwrap_or_default();
+            store.unset(&format!("{VOUCHED_FOR}{computer}:{of}"))?;
+            store.unset(&format!("{VOUCHED}{}", device.0))?;
+        }
+        Ok(())
+    }
+
+    /// Asks `computer`, one this host is paired with, to trust `device`, called `name`: the key
+    /// a device of this host's, `of`, will use there. Once that computer has, the device sees it.
+    pub(crate) async fn introduce(
+        &self,
+        of: &DeviceId,
+        computer: &HostId,
+        device: &DeviceId,
+        name: &str,
+    ) -> Result<()> {
+        let Some(there) = self.computers().into_iter().find(|known| known.id == *computer) else {
+            bail!("This computer is not paired with that one.")
+        };
+        let vouch = Call::Vouch { device: device.clone(), name: name.trim().to_owned(), of: of.clone() };
+        let name = self.name().unwrap_or_else(|| "Another computer".to_owned());
+        match vouch::ask(&self.home, computer, name, vouch).await {
+            Ok(_) => Ok(()),
+            Err(why) => bail!("{} did not take this device: {why:#}", there.name),
+        }
+    }
+
+    /// The computer whose screen here is `by` vouches for `device`, called `name`, which it
+    /// trusts as `of`: this host trusts it too. Not one this host's owner removed after it was
+    /// vouched for: they pair it here with a code if they want it back.
+    pub(crate) fn vouch(&self, by: &DeviceId, device: &DeviceId, name: &str, of: &DeviceId) -> Result<()> {
+        let Some(computer) = vouch::computer_screened_by(&self.home, by) else {
+            bail!("Only a computer this host is paired with can vouch for a device.")
+        };
+        if self.store().setting(&format!("{REFUSED}{}:{}", computer.0, of.0))?.is_some() {
+            let here = self.name().unwrap_or_else(|| "this computer".to_owned());
+            bail!("That device was removed on {here}. It can be paired there again with a code.")
+        }
+        let mut store = self.store();
+        store.trust(device, name.trim())?;
+        store.set(&format!("{VOUCHED}{}", device.0), &format!("{} {}", computer.0, of.0))?;
+        store.set(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0), &device.0)?;
+        drop(store);
+        self.tell_devices();
+        Ok(())
+    }
+
+    /// The computer whose screen here is `by` no longer trusts its device `of`: nor does this
+    /// host trust the device it vouched for as `of`.
+    pub(crate) fn disown(self: &Arc<Self>, by: &DeviceId, of: &DeviceId) -> Result<()> {
+        let Some(computer) = vouch::computer_screened_by(&self.home, by) else {
+            bail!("Only a computer this host is paired with can take back a device.")
+        };
+        self.store().unset(&format!("{REFUSED}{}:{}", computer.0, of.0))?;
+        let vouched = self.store().setting(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0))?;
+        match vouched {
+            Some(device) => self.untrust(&DeviceId(device)),
+            None => Ok(()),
+        }
+    }
+
+    /// Tells the computers this host is paired with which of its devices it no longer trusts,
+    /// as it kept to tell them, and tries again later where one could not be reached. One no
+    /// longer paired with is not told.
+    pub(crate) fn disown_later(self: &Arc<Self>) {
+        if self.disowning.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let kept = host.store().settings_under(DISOWN).unwrap_or_default();
+                let known: Vec<HostId> = host.computers().into_iter().map(|computer| computer.id).collect();
+                let name = host.name().unwrap_or_else(|| "Another computer".to_owned());
+                for (key, _) in &kept {
+                    let (computer, of) = key[DISOWN.len()..].split_once(':').unwrap_or_default();
+                    let computer = HostId(computer.to_owned());
+                    let told = !known.contains(&computer)
+                        || vouch::ask(
+                            &host.home,
+                            &computer,
+                            name.clone(),
+                            Call::Disown { of: DeviceId(of.to_owned()) },
+                        )
+                        .await
+                        .is_ok();
+                    if told {
+                        let _ = host.store().unset(key);
+                    }
+                }
+                let left = |host: &Host| host.store().settings_under(DISOWN).is_ok_and(|left| !left.is_empty());
+                if !left(&host) {
+                    host.disowning.store(false, Ordering::Release);
+                    // One kept after the look and before the flag fell is told now, not later.
+                    if !left(&host) || host.disowning.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                tokio::time::sleep(DISOWN_AGAIN).await;
+            }
+        });
     }
 
     /// Whether `port` is one a result is served on: the only ports a device may reach.

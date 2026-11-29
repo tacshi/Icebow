@@ -18,6 +18,7 @@ mod router;
 mod server;
 mod service;
 mod store;
+mod vouch;
 
 use std::{path::PathBuf, time::Duration};
 
@@ -111,6 +112,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let door = tern_link::open_locally(&config.home, tern_link::Local::of_this_machine())?;
     let host = host::Host::open(&config.home, config.pace, config.agent, config.agents, config.editors, config.tool)?;
     host.keep_agents_up_to_date();
+    host.disown_later();
     let link =
         if config.link { Some(link::listen(host.clone(), &relays_of(config.relays, &host)).await?) } else { None };
     let served = tokio::select! {
@@ -150,6 +152,7 @@ pub fn start(config: Config) -> Result<Running> {
             let opened = host::Host::open(&config.home, config.pace, config.agent, agents, editors, config.tool);
             let Ok(host) = opened else { return };
             host.keep_agents_up_to_date();
+            host.disown_later();
             let link = if config.link {
                 link::listen(host.clone(), &relays_of(config.relays, &host)).await.ok()
             } else {

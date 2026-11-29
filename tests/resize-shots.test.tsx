@@ -4,7 +4,7 @@ import { open, test } from "nsh/test";
 
 test("a window made narrow and wide again", async () => {
   const app = await open("..", { width: 900, height: 700, colorScheme: "dark" });
-  await app.waitFor("This computer");
+  await app.waitFor("label:/, choose a computer$/");
   // With a session on the host, so that the narrow window has a list to show.
   await app.type("label:Say what you want", "Look around");
   await app.press("label:Send");
@@ -21,11 +21,11 @@ test("a window made narrow and wide again", async () => {
   await drag(900, 660);
   await drag(660, 900);
   await drag(900, 660);
-  await app.waitFor("This computer");
+  await app.waitFor("label:/, choose a computer$/");
   await new Promise((soon) => setTimeout(soon, 400));
   await app.screenshot("out/resize-2-narrow.png");
   await drag(660, 900);
-  await app.waitFor("This computer");
+  await app.waitFor("label:/, choose a computer$/");
   await new Promise((soon) => setTimeout(soon, 400));
   await app.screenshot("out/resize-3-wide-again.png");
 });

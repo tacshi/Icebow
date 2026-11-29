@@ -291,6 +291,23 @@ impl Connection {
                 self.own_screen("Where a host is reached is asked")?;
                 self.host.reach().await
             }
+            Call::Introduce { host, device, name } => {
+                let Some(asking) = &self.device else {
+                    bail!("This computer\u{2019}s own screen sees its computers already.")
+                };
+                self.host.introduce(asking, &host, &device, &name).await?;
+                Ok(json!({ "introduced": host }))
+            }
+            Call::Vouch { device, name, of } => {
+                let Some(asking) = &self.device else { bail!("Only another computer vouches for a device.") };
+                self.host.vouch(asking, &device, &name, &of)?;
+                Ok(json!({ "vouched": device }))
+            }
+            Call::Disown { of } => {
+                let Some(asking) = &self.device else { bail!("Only another computer takes back a device.") };
+                self.host.disown(asking, &of)?;
+                Ok(Value::Null)
+            }
             Call::Join { host, reach, name } => {
                 // Only a device on the link is another computer's screen.
                 let Some(asking) = &self.device else { bail!("A host's own screen has no other host to bring.") };

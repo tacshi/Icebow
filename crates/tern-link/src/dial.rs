@@ -51,6 +51,26 @@ pub fn host_of(home: &Path) -> Option<HostId> {
     serde_json::from_slice::<Paired>(&kept).ok().map(|paired| paired.host)
 }
 
+/// Who the host that keeps its folder at `home` is on the link, if one has run there: on a
+/// computer that is a host, its own.
+pub fn own_host(home: &Path) -> Option<HostId> {
+    let key = home.join("host.key");
+    key.is_file().then(|| id_of(&key).ok().map(HostId)).flatten()
+}
+
+/// Where the host of the device whose folder is `home` was last reached, if it is paired.
+pub fn reach_of(home: &Path) -> Vec<String> {
+    let Ok(kept) = std::fs::read(kept(home)) else { return Vec::new() };
+    serde_json::from_slice::<Paired>(&kept).map(|paired| paired.reach).unwrap_or_default()
+}
+
+/// Who the device whose folder is `home` is to its host: its key there, made the first time it
+/// is asked for. No host is kept: this is for a device about to be vouched for by another of
+/// that person's computers (`pair_with` then keeps the host).
+pub fn device_of(home: &Path) -> anyhow::Result<DeviceId> {
+    Ok(DeviceId(id_of(&home.join("device.key"))?))
+}
+
 /// Where a device keeps what its host called itself last, beside the host it paired with.
 fn named(home: &Path) -> std::path::PathBuf {
     home.join("host.name")
@@ -79,7 +99,7 @@ pub(crate) fn keep(home: &Path, host: &HostId, reach: &[String]) -> anyhow::Resu
 /// `reach`, as pairing does, and says who the device is to it. No host is asked: this is for a
 /// host that has agreed some other way to trust that device.
 pub fn pair_with(home: &Path, host: &HostId, reach: &[String], name: &str) -> anyhow::Result<DeviceId> {
-    let device = DeviceId(id_of(&home.join("device.key"))?);
+    let device = device_of(home)?;
     keep(home, host, reach)?;
     keep_host_name(home, name);
     Ok(device)

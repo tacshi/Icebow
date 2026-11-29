@@ -56,6 +56,7 @@ none and renames none.
 | --- | --- |
 | Plan updated | The session's steps and status sentence |
 | Tool call started or updated | A step. A command's output comes from the daemon's own terminal, or from the call when the agent uses its own shell |
+| Thought from the agent (`agent_thought_chunk`) | A step for each name the agent gives a thought on a line of its own in bold, as Codex names its reasoning ("**Checking required guidance**"). The thoughts themselves are not shown or kept |
 | Message from the agent | An item. What it says before it goes on working (it reaches for a tool, begins to sum up, or takes up the next thing on its plan) is a `note`, kept whole among the steps where it said it, and its opening is the session's sentence for the moment. What it says last is the turn's `message` |
 | Request raised | A request ([below](#requests)) |
 | Turn ended | The session's state; `projects` looks for changes |

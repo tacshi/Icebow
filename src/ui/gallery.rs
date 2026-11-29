@@ -7,8 +7,9 @@ use nsh_core::prelude::*;
 use tern_proto::SessionState;
 
 use super::{
-    button::{Size, Variant, button, icon_button, icon_text_button},
+    button::{Size, Variant, button, icon_button, icon_text_button, tile_row},
     chip::{ResultKind, place_mark, result_chip, suggestion, where_chip},
+    devices::{Computer, ComputerPicker},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
     line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, along_row, offer_list, options_menu},
@@ -242,6 +243,29 @@ fn marks() -> impl IntoElement {
             host_mark("This computer", || Reach::Here, "").pr_3(),
             host_mark("Studio Mac", || Reach::Away, "Disconnected"),
         ]))
+        // The computer the Line speaks to, in the bar, and the list it opens.
+        .child(row([ComputerPicker {
+            computers: || {
+                let computer = |key: &str, name: &str, here: bool, says: &str, chosen: bool| Computer {
+                    key: key.to_owned().into(),
+                    name: name.to_owned().into(),
+                    here,
+                    says: says.to_owned().into(),
+                    chosen,
+                };
+                vec![
+                    computer("mac", "Studio Mac", true, "This computer", true),
+                    computer("pc", "The studio PC", false, "Out of reach", false),
+                ]
+            },
+            on_choose: |_: &SharedString| {},
+        }
+        .build(
+            signal(false),
+            || tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view()),
+            None::<fn() -> View>,
+        )
+        .into_element()]))
 }
 
 fn notices() -> impl IntoElement {
@@ -345,23 +369,15 @@ fn choices() -> impl IntoElement {
 
 fn chips() -> impl IntoElement {
     let chosen = |names: &'static [&'static str]| {
-        where_chip(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
+        where_chip(move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
     let said = |names: &'static [&'static str]| {
-        place_mark(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
+        place_mark(move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
-    // On another computer, where a device sees several: heard, and not heard, and only said,
-    // for a session that is open there.
-    let on = |here: bool| {
-        where_chip(move || Some(("The studio PC".into(), here)), || vec![SharedString::from("storefront")])
-            .into_element()
-    };
-    let runs_on = place_mark(|| Some("The studio PC".into()), || vec![SharedString::from("storefront")]).into_element();
     view()
         .gap_3()
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
-        .child(row([on(true), on(false), runs_on]))
         // What goes with what is said: a file attached and a session pointed at, and the sessions
         // an "@" offers.
         .child(along_row(
@@ -577,7 +593,7 @@ fn content(sample: Sample) -> impl IntoElement {
                     }
                     .build(
                         Some(
-                            where_chip(|| None, || vec![SharedString::from("storefront")])
+                            where_chip(|| vec![SharedString::from("storefront")])
                                 .on_press(move || said.set("You asked where to work.".into())),
                         ),
                         Some(

@@ -279,7 +279,12 @@ mod tests {
     #[test]
     fn with_no_other_computer_the_list_says_how_one_is_added() {
         assert!(listed(&[]).starts_with("No other computer is paired with this one."));
-        let one = [Computer { id: tern_proto::HostId("aa".into()), name: "The studio PC".into(), unasked: false }];
+        let one = [Computer {
+            id: tern_proto::HostId("aa".into()),
+            name: "The studio PC".into(),
+            unasked: false,
+            reach: Vec::new(),
+        }];
         assert_eq!(listed(&one), "This person's other computers:\n- The studio PC\n\nAsk one with ask_computer.");
     }
 }

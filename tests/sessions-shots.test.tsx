@@ -44,7 +44,7 @@ for (const size of sizes) {
 
     test(`a host, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("This computer");
+      await app.waitFor("label:/, choose a computer$/");
       // Only the first of these runs finds the host with nothing asked of it.
       if (app.texts().includes("Nothing here yet")) {
         await app.screenshot(`out/sessions-${name}-nothing.png`);
@@ -92,7 +92,7 @@ for (const size of sizes) {
     if (name !== "computer-light" && name !== "phone-dark") continue;
     test(`an agent, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("This computer");
+      await app.waitFor("label:/, choose a computer$/");
       await app.press("label:Where: No folder");
       await app.waitFor("label:tide-tables");
       await app.press("label:tide-tables");
@@ -110,7 +110,7 @@ for (const size of sizes) {
     // A test of its own: a real agent's two turns do not always fit in one test's time.
     test(`an agent, asked more, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("This computer");
+      await app.waitFor("label:/, choose a computer$/");
       // The session the test before this one left, newest first.
       await app.press("text:/^Which town are these tide tables for/ >> nth=0");
       // Open, its agent's prediction stands in the Line where "Say more…" would.
@@ -123,12 +123,13 @@ for (const size of sizes) {
   }
 }
 
-// The host's own screen with a device being added: the pairing code as a picture to scan.
+// The host's own screen with a device being added, from the bar's computer: the pairing code
+// as a picture to scan.
 for (const colorScheme of schemes) {
   test(`the devices, computer, ${colorScheme}`, async () => {
     const app = await open("..", { width: 900, height: 700, colorScheme });
-    await app.waitFor("This computer");
-    await app.press("label:Devices");
+    await app.waitFor("label:/, choose a computer$/");
+    await app.press("label:/, choose a computer$/");
     await app.waitFor("text:/^No other devices yet/");
     await app.press("text:/^Add a device/");
     await app.waitFor("label:Pairing code, to scan");
@@ -145,7 +146,7 @@ for (const shot of [
 ] as const) {
   test(`the changes, ${shot.name}`, async () => {
     const app = await open("..", { width: shot.width, height: shot.height, colorScheme: shot.colorScheme });
-    await app.waitFor("This computer");
+    await app.waitFor("label:/, choose a computer$/");
     // With no session open, a wide window offers the project to start in, and from the second
     // run on the sessions before it.
     if (shot.width >= 820) {
@@ -181,7 +182,7 @@ for (const shot of [
 for (const size of sizes) {
   test(`the choices, ${size.name}, light`, async () => {
     const app = await open("..", { width: size.width, height: size.height, colorScheme: "light" });
-    await app.waitFor("This computer");
+    await app.waitFor("label:/, choose a computer$/");
     await app.type(line, "Please allow it");
     await app.press("label:Send");
     await app.waitFor("text:/^Yes, always$/");
@@ -193,7 +194,7 @@ for (const size of sizes) {
 
 test("a request, computer, light", async () => {
   const app = await open("..", { width: 900, height: 700, colorScheme: "light" });
-  await app.waitFor("This computer");
+  await app.waitFor("label:/, choose a computer$/");
   await app.press("label:Where: No folder");
   await app.waitFor("label:tide-tables");
   await app.press("label:tide-tables");

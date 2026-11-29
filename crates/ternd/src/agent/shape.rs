@@ -49,6 +49,29 @@ pub(super) struct Turn {
     message: String,
     /// The summing up last said, by the agent's id for it.
     summing: Option<String>,
+    /// What the agent thought since the last name it gave a thought, and that name.
+    thought: String,
+    thinking: String,
+}
+
+/// The last name the agent gave a thought in `thought`, as Codex names each with a line of its
+/// own in bold ("**Checking the tests**"), and where in `thought` that bold run ends. A bold
+/// run within a line names nothing, and one not yet closed is not counted yet.
+fn named(thought: &str) -> Option<(String, usize)> {
+    let marks: Vec<usize> = thought.match_indices("**").map(|(at, _)| at).collect();
+    // The marks pair up in order, each pair a bold run.
+    let (pairs, _) = marks.as_chunks::<2>();
+    let end = pairs.last()?[1] + 2;
+    let own_line = |start: usize| {
+        let before = thought[..start].trim_end_matches([' ', '\t']);
+        before.is_empty() || before.ends_with('\n')
+    };
+    let name = pairs
+        .iter()
+        .rev()
+        .find(|[start, _]| own_line(*start))
+        .map(|[start, end]| line(&thought[start + 2..*end], STEP));
+    Some((name.unwrap_or_default(), end))
 }
 
 /// One line, no longer than `most`, cut at a word.
@@ -103,7 +126,7 @@ impl Turn {
         let went_on = match kind {
             "tool_call" => true,
             "compaction_update" => update["status"] != "cancelled",
-            "plan" => step.is_some(),
+            "plan" | "agent_thought_chunk" => step.is_some(),
             _ => false,
         };
         let said = if went_on { self.said() } else { None };
@@ -116,6 +139,22 @@ impl Turn {
             "agent_message_chunk" => {
                 self.message.push_str(update["content"]["text"].as_str().unwrap_or(""));
                 None
+            }
+            // What it is thinking, by the names it gives its thoughts. Its thoughts themselves are
+            // its own.
+            "agent_thought_chunk" => {
+                self.thought.push_str(update["content"]["text"].as_str().unwrap_or(""));
+                let Some((name, end)) = named(&self.thought) else {
+                    if !self.thought.contains("**") {
+                        self.thought.clear();
+                    }
+                    return None;
+                };
+                self.thought.drain(..end);
+                (!name.is_empty() && name != self.thinking).then(|| {
+                    self.thinking.clone_from(&name);
+                    name
+                })
             }
             "plan" => {
                 let doing = update["entries"].as_array()?.iter().find(|entry| entry["status"] == "in_progress")?;
@@ -292,6 +331,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_names_codex_gives_its_thoughts_are_steps_and_a_thought_with_none_is_not() {
+        let mut turn = Turn::default();
+        let thought =
+            |text: &str| json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": text } });
+        let mut shown = Vec::new();
+        for text in [
+            "**Checking requ",
+            "ired guidance**\n\nI need to look at the **AGENTS.md** first.",
+            "\n\n**Reading the docs**\n\nThen",
+        ] {
+            shown.extend(turn.shown(&thought(text)));
+        }
+        assert_eq!(
+            shown,
+            vec![Shown::Step("Checking required guidance".to_owned()), Shown::Step("Reading the docs".to_owned())]
+        );
+        assert!(turn.shown(&thought("I should read the file before I change it.")).is_empty());
+        assert_eq!(turn.message(), "");
+    }
 
     #[test]
     fn a_call_named_in_an_update_becomes_one_step() {

@@ -204,6 +204,23 @@ pub enum Call {
     /// (`Computer`). Any device may ask.
     #[serde(rename = "hosts.list")]
     Computers {},
+    /// The device asking, which this host trusts, is to be trusted by `host` too, one of the
+    /// computers this host is paired with: a device paired with one of a person's computers sees
+    /// them all. `device` is who it will be there, by a key of its own for that computer, and
+    /// `name` what it calls itself. This host vouches for it there (`devices.vouch`) and answers
+    /// `{introduced}` once that computer has taken it. Refused from a host's own screen, which
+    /// sees its computers already.
+    #[serde(rename = "hosts.introduce")]
+    Introduce { host: HostId, device: DeviceId, name: String },
+    /// Asked by the screen of a computer this host is paired with: trusts `device`, called
+    /// `name`, which that computer trusts as `of`. Refused from anyone else, and for a device
+    /// this host's owner removed after it was vouched for.
+    #[serde(rename = "devices.vouch")]
+    Vouch { device: DeviceId, name: String, of: DeviceId },
+    /// Asked by the screen of a computer this host is paired with: that computer no longer
+    /// trusts its device `of`, so this host no longer trusts the device it vouched for as `of`.
+    #[serde(rename = "devices.disown")]
+    Disown { of: DeviceId },
     /// Whether this host's agents may ask the computer `host` with no word to the person
     /// first. Only the host's own screen may ask.
     #[serde(rename = "hosts.unasked")]

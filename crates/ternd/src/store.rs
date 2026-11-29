@@ -77,6 +77,30 @@ CREATE TABLE IF NOT EXISTS items (
     PRIMARY KEY (session_id, seq)
 );";
 
+/// What a store kept before a session was called one is let go, as its owner chose: its history
+/// names sessions by numbers the list now gives again, and the tables it is in take nothing
+/// written now. The list starts afresh. The devices the host trusts, what was chosen for it and
+/// its projects stay.
+const AFRESH: &str = "
+DROP TABLE IF EXISTS items;
+DROP TABLE IF EXISTS turns;
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS session_projects;
+DROP TABLE IF EXISTS works;
+DROP TABLE IF EXISTS work_projects;";
+
+/// Whether the store holds history from before a session was called one.
+fn kept_before_sessions(db: &Connection) -> Result<bool> {
+    let found: i64 = db.query_row(
+        "SELECT (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('works', 'work_projects'))
+              + (SELECT count(*) FROM pragma_table_info('items') WHERE name = 'work_id')
+              + (SELECT count(*) FROM pragma_table_info('turns') WHERE name = 'work_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(found > 0)
+}
+
 pub(crate) struct Store {
     db: Connection,
 }
@@ -236,6 +260,9 @@ impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
+        if kept_before_sessions(&db)? {
+            db.execute_batch(AFRESH)?;
+        }
         db.execute_batch(SCHEMA)?;
         // A store made before sessions kept their agent's session, or could be settled.
         for (column, kind) in [
@@ -481,6 +508,13 @@ impl Store {
     /// What a person chose for this host under `key`, if they have.
     pub(crate) fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self.db.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()?)
+    }
+
+    /// What was kept under each key that begins with `prefix`, by key.
+    pub(crate) fn settings_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut kept = self.db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
+        let rows = kept.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn set(&mut self, key: &str, value: &str) -> Result<()> {
@@ -859,5 +893,52 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_from_before_sessions_starts_its_list_afresh_and_keeps_its_devices_and_settings() {
+        let folder = std::env::temp_dir().join(format!("tern-store-before-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("state.sqlite");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE works (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+                 CREATE TABLE items (work_id INTEGER NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL,
+                     at_ms INTEGER NOT NULL, PRIMARY KEY (work_id, seq));
+                 CREATE TABLE turns (work_id INTEGER NOT NULL, turn INTEGER NOT NULL, position INTEGER NOT NULL,
+                     name TEXT NOT NULL, path TEXT NOT NULL, before TEXT NOT NULL, after TEXT,
+                     files INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (work_id, turn, position));
+                 INSERT INTO works (id, title) VALUES (1, 'Before');
+                 INSERT INTO items VALUES (1, 1, 'kept before', 0);
+                 CREATE TABLE devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL);
+                 INSERT INTO devices VALUES ('phone', 'iPad', 0);
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO settings VALUES ('agent', 'codex');",
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        let Event::Session { session, .. } = store.start("Now", "Starting", &[], "Codex").unwrap() else {
+            panic!("a session that starts says so")
+        };
+        let step = Item::Step { text: "Reading what you asked".to_owned() };
+        assert!(store.append(&session.id, &step, Some("Reading")).unwrap().is_some());
+        let steps: Vec<Item> =
+            store.items_after(&session.id, None).unwrap().into_iter().map(|(_, item)| item).collect();
+        assert_eq!(steps, vec![step]);
+        assert!(store.trusts(&DeviceId("phone".to_owned())).unwrap());
+        assert_eq!(store.setting("agent").unwrap().as_deref(), Some("codex"));
+        drop(store);
+        // Opened again, it is the store it now is: nothing more is let go.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.items_after(&session.id, None).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

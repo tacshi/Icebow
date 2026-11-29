@@ -5,9 +5,9 @@ mod common;
 
 use std::{path::Path, sync::mpsc::Receiver, time::Duration};
 
-use common::{Person, connected, device, elsewhere, home, invited, sessions_when, until};
-use tern_client::Update;
-use tern_proto::{Call, DeviceId, HostId, SessionState, SessionSummary};
+use common::{Person, connected, device, elsewhere, home, invited, link_when, sessions_when, until};
+use tern_client::{Link, Update};
+use tern_proto::{Call, Computer, Device, DeviceId, HostId, SessionState, SessionSummary};
 use ternd::{Config, Running};
 
 fn computer(home: &Path, agent: Option<Vec<String>>) -> Running {
@@ -177,4 +177,79 @@ fn one_call_pairs_two_computers_both_ways_and_says_why_when_it_cannot() {
     let spent = tern_client::join(&other_phone, &for_phone, "Another phone", false).unwrap_err();
     assert_eq!(spent, "That computer is not showing a code now. Make a new one there.");
     assert!(tern_link::others(&other_phone).is_empty());
+}
+
+/// The devices a host's own screen is told it trusts, once `wanted` holds of them.
+fn devices_when(updates: &Receiver<Update>, wanted: impl Fn(&[Device]) -> bool) -> Vec<Device> {
+    until(updates, |update| match update {
+        Update::Devices(devices) if wanted(devices) => Some(devices.clone()),
+        _ => None,
+    })
+}
+
+fn named(devices: &[Device], name: &str) -> Option<DeviceId> {
+    devices.iter().find(|device| device.name == name).map(|device| device.id.clone())
+}
+
+#[test]
+fn a_phone_paired_with_one_computer_is_vouched_for_at_the_other_and_let_go_with_it() {
+    let (mac_home, pc_home) = (home("vouch-mac"), home("vouch-pc"));
+    let _mac = computer(&mac_home, None);
+    let _pc = computer(&pc_home, None);
+    let (mac_own, mac_updates) = device(&mac_home);
+    let (pc_own, pc_updates) = device(&pc_home);
+    connected(&mac_updates);
+    connected(&pc_updates);
+    let (pc_id, _) = whereabouts(&pc_own, &pc_updates);
+    assert!(pc_own.does(Call::Invite {}));
+    tern_client::join(&mac_home, &invited(&pc_updates), "The Mac", true).unwrap();
+    // A phone pairs with the Mac alone, and asks it which computers it is paired with.
+    let phone_home = home("vouch-phone");
+    assert!(mac_own.does(Call::Invite {}));
+    let mac = tern_client::join(&phone_home, &invited(&mac_updates), "The phone", false).unwrap();
+    let via = tern_client::Host::Linked { home: mac.folder.clone(), code: None, name: "The phone".into() };
+    let listed = tern_client::ask(&via, Call::Computers {}).unwrap();
+    let computers: Vec<Computer> = serde_json::from_value(listed["computers"].clone()).unwrap();
+    assert_eq!(computers.iter().map(|computer| computer.id.clone()).collect::<Vec<_>>(), std::slice::from_ref(&pc_id));
+    assert!(!computers[0].reach.is_empty());
+    // The Mac vouches for it at the PC: it sees the PC with no code of the PC's, and the PC's own
+    // screen lists it among its devices.
+    let pc = tern_client::introduce(&phone_home, &via, &computers[0], "The phone", false).unwrap();
+    assert!(tern_link::paired(&pc.folder));
+    let (to_pc, to_pc_updates) = elsewhere(&pc.folder, "The phone", None);
+    connected(&to_pc_updates);
+    assert!(pc_own.does(Call::Devices {}));
+    devices_when(&pc_updates, |devices| named(devices, "The phone").is_some());
+    let again = tern_client::introduce(&phone_home, &via, &computers[0], "The phone", false).unwrap_err();
+    assert_eq!(again, "This device already sees that computer.");
+    // Only a computer the PC is paired with vouches for a device there: not a phone.
+    let stranger =
+        Call::Vouch { device: DeviceId("a".repeat(64)), name: "A stranger".into(), of: DeviceId("b".into()) };
+    assert!(to_pc.does(stranger));
+    let refused = until(&to_pc_updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert_eq!(refused, "Only a computer this host is paired with can vouch for a device.");
+    // The Mac's owner removes the phone: the PC lets it go too.
+    assert!(mac_own.does(Call::Devices {}));
+    let at_mac = named(&devices_when(&mac_updates, |devices| named(devices, "The phone").is_some()), "The phone");
+    assert!(mac_own.does(Call::RemoveDevice { device: at_mac.unwrap() }));
+    link_when(&to_pc_updates, Link::Unpaired);
+    devices_when(&pc_updates, |devices| named(devices, "The phone").is_none());
+    drop(to_pc);
+    // A second phone, vouched for the same way, is removed on the PC by the PC's owner: the
+    // Mac cannot vouch for it there again. It can be paired there with a code.
+    let other_home = home("vouch-phone-2");
+    assert!(mac_own.does(Call::Invite {}));
+    let mac = tern_client::join(&other_home, &invited(&mac_updates), "The tablet", false).unwrap();
+    let via = tern_client::Host::Linked { home: mac.folder.clone(), code: None, name: "The tablet".into() };
+    let pc = tern_client::introduce(&other_home, &via, &computers[0], "The tablet", false).unwrap();
+    let at_pc = named(&devices_when(&pc_updates, |devices| named(devices, "The tablet").is_some()), "The tablet");
+    assert!(pc_own.does(Call::RemoveDevice { device: at_pc.unwrap() }));
+    devices_when(&pc_updates, |devices| named(devices, "The tablet").is_none());
+    std::fs::remove_dir_all(&pc.folder).unwrap();
+    let refused = tern_client::introduce(&other_home, &via, &computers[0], "The tablet", false).unwrap_err();
+    assert!(refused.contains("That device was removed on"), "{refused}");
+    assert!(!tern_link::paired(&pc.folder));
 }

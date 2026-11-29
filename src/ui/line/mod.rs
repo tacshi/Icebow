@@ -7,7 +7,7 @@ mod picker;
 
 pub use along::{Along, COMMANDS_OFFERED, Offer, SESSIONS_OFFERED, along_row, attach_button, offer_list};
 pub use options::{Choosable, options_menu};
-pub use picker::{Computer, Place, WherePicker};
+pub use picker::{Place, WherePicker};
 
 use std::path::PathBuf;
 

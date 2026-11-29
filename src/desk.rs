@@ -5,11 +5,15 @@
 //! (`tern_link::other`), which a computer's host also makes when another computer pairs with
 //! it.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use nsh_core::prelude::*;
 use tern_client::Link;
-use tern_proto::{AgentCommand, SessionId, SessionSummary};
+use tern_proto::{AgentCommand, Computer, HostId, SessionId, SessionSummary};
 
 use crate::{
     host::{Host, Place, Pointed, Shared, device_name, off_thread},
@@ -155,6 +159,9 @@ enum Starting {
 
 /// How often the device looks for a computer that paired with its host, or one that let it go.
 const LOOKS: Duration = Duration::from_secs(2);
+/// How long the device waits before it asks again to be vouched for at a computer, after
+/// asking did not work: the computer may have been off.
+const MEET_AGAIN: Duration = Duration::from_secs(300);
 
 /// Every host this device sees. `Copy`: made once, by the screen that shows them.
 #[derive(Clone, Copy)]
@@ -175,6 +182,8 @@ pub(crate) struct Desk {
     own: bool,
     /// Whether a code for one more host is being tried.
     pairing: Signal<bool>,
+    /// The computers this device last asked to be vouched for at, and when.
+    met: Stored<HashMap<HostId, Instant>>,
     /// How starting the host on this machine goes, when there is none.
     starting: Signal<Starting>,
     prefs: Prefs,
@@ -200,6 +209,7 @@ impl Desk {
             home: stored(home.clone()),
             own,
             pairing: signal(false),
+            met: stored(HashMap::new()),
             starting: signal(Starting::Idle),
             prefs: Prefs::start(home),
             owner: Owner::current(),
@@ -220,6 +230,8 @@ impl Desk {
                 desk.look();
             }
         });
+        // Each computer that a host this device sees is paired with is one this device sees too.
+        effect(move || desk.meet());
         // A pairing code is a link of a scheme the app claims: a camera that reads one from a
         // host's screen opens the app with it. It is for the device's first host.
         spawn(async move {
@@ -520,6 +532,44 @@ impl Desk {
             self.remove(&host);
             self.current().say(format!("{name} no longer shares its sessions with this device."));
         }
+    }
+
+    /// The computers the hosts this device sees are paired with and it does not see yet: a host
+    /// that trusts this device is asked to vouch for it at each, and it sees that computer from
+    /// then on. A device paired with one of a person's computers comes to see them all. The
+    /// host on this machine is not asked: its computers are this device's already.
+    fn meet(&self) {
+        let hosts = self.hosts.get();
+        let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
+        seen.extend(self.home.with(|home| tern_link::own_host(home)));
+        for host in hosts {
+            if !matches!(host.place(), Place::Elsewhere { .. }) {
+                continue;
+            }
+            for computer in host.computers() {
+                let due = self.met.with(|met| met.get(&computer.id).is_none_or(|asked| asked.elapsed() >= MEET_AGAIN));
+                if seen.contains(&computer.id) || !due {
+                    continue;
+                }
+                seen.push(computer.id.clone());
+                self.met.with(|met| met.insert(computer.id.clone(), Instant::now()));
+                self.introduce(host, computer);
+            }
+        }
+    }
+
+    /// Asks `via` to vouch for this device at `computer`, and sees that computer once it has.
+    fn introduce(&self, via: Host, computer: Computer) {
+        let (desk, home, own, by) = (*self, self.home.get(), self.own, via.place().host());
+        let meets = async move {
+            let name = computer.name.clone();
+            let met = off_thread(move || tern_client::introduce(&home, &by, &computer, &device_name(), own)).await;
+            if let Some(Ok(_)) = met {
+                desk.look();
+                desk.current().say(format!("This device now sees {name} too."));
+            }
+        };
+        self.owner.run(|| drop(spawn(meets)));
     }
 
     /// Stops seeing a host that is not this device's first: its connection ends, and what was

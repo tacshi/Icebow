@@ -45,7 +45,7 @@ impl Place {
     }
 
     /// How the connection is told to reach it.
-    fn host(&self) -> tern_client::Host {
+    pub(crate) fn host(&self) -> tern_client::Host {
         match self {
             Place::Here(home) => tern_client::Host::Here(home.clone()),
             Place::Elsewhere { home, code } => {
@@ -503,9 +503,11 @@ impl Host {
                     self.ask(files.asks());
                 }
                 // What was chosen for a host is asked of it each time it is back: it may have
-                // been changed on another screen, or by a newer host.
+                // been changed on another screen, or by a newer host. So are the computers it is
+                // paired with, which this device may not see yet.
                 if back {
                     self.ask(Call::Settings {});
+                    self.ask(Call::Computers {});
                 }
             }
             Update::Host(name) => self.host_name.set(Some(name.into())),
@@ -561,6 +563,14 @@ impl Host {
                 // A code is for one device: once another device is there, it has been used.
                 if devices.len() > self.devices.with_untracked(Vec::len) {
                     self.invited.set(None);
+                }
+                // Another device or computer paired with the host, or left it: it may be paired
+                // with another computer now.
+                let ids = |devices: &Vec<tern_proto::Device>| {
+                    devices.iter().map(|device| device.id.clone()).collect::<Vec<_>>()
+                };
+                if self.devices.with_untracked(ids) != ids(&devices) {
+                    self.ask(Call::Computers {});
                 }
                 self.devices.set(devices);
             }
@@ -894,6 +904,11 @@ impl Host {
         self.ask(Call::Computers {});
     }
 
+    /// The other computers the host is paired with, as far as this device has heard.
+    pub(crate) fn computers(&self) -> Vec<Computer> {
+        self.computers.get()
+    }
+
     /// Whether the host's agents may ask `computer` with no word to the person first, as far
     /// as this device has heard.
     pub(crate) fn unasked(&self, computer: &HostId) -> bool {
@@ -1045,11 +1060,6 @@ impl Host {
     /// Has the next new session run in `project`, and in it alone.
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.chosen.set(vec![project.clone()]);
-    }
-
-    /// Has the next new session run in no folder of this host's.
-    pub(crate) fn no_folder(&self) {
-        self.chosen.set(Vec::new());
     }
 
     /// Ticks or unticks a project for the next new session.

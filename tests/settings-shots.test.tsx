@@ -25,7 +25,7 @@ for (const size of sizes) {
 
     test(`settings, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("text:2 computers");
+      await app.waitFor("label:/, choose a computer$/");
       // A button with no words says what it is for while the pointer rests on it.
       await app.hover("label:Settings");
       await app.wait(900);
@@ -49,13 +49,23 @@ for (const size of sizes) {
         }
       }
       await app.press("label:Close Settings");
-      // On the Line: where the next request runs, each computer over its folders.
       await app.screenshot(`out/settings-${name}-list.png`);
+      // The bar's computer: every computer this device sees, a way to add one, and this
+      // computer's devices. The PC takes the Line there, and where is among its folders.
+      await app.press("label:/, choose a computer$/");
+      await app.waitFor("label:The studio PC");
+      await app.wait(250);
+      await app.screenshot(`out/settings-${name}-computers.png`);
+      await app.press("label:The studio PC");
+      await app.waitFor("label:The studio PC, choose a computer");
       await app.press("label:Where: No folder");
       await app.waitFor("label:windows-build");
-      await app.screenshot(`out/settings-${name}-computers.png`);
+      await app.screenshot(`out/settings-${name}-where.png`);
       await app.press("label:windows-build");
-      await app.waitFor("label:Where: The studio PC \u00b7 windows-build");
+      await app.waitFor("label:Where: windows-build");
+      // The list stays open while folders are ticked: its chip closes it.
+      await app.press("label:Where: windows-build");
+      await app.wait(300);
       await app.type(line, `Build the Windows version and deliver it (${name})`);
       await app.press("label:Send");
       await app.waitFor("label:/^Files, /");
@@ -94,7 +104,7 @@ for (const size of sizes) {
     // on the same hosts, which begins with no session open and the Line on this computer.
     test(`going along, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("text:2 computers");
+      await app.waitFor("label:/, choose a computer$/");
       // The open session is left without the bar's buttons, which a scripted press does not
       // reach once the Line has been typed in: by its row again on a computer, and by the
       // system's way back on a phone.
@@ -115,7 +125,7 @@ for (const size of sizes) {
       // An "@" offers the other sessions of every computer, and the one chosen goes with what
       // is said: here one that is on the other computer.
       await leave(`delegate to The studio PC: .*\\(${name}\\)`);
-      await app.waitFor("text:2 computers");
+      await app.waitFor("label:/, choose a computer$/");
       await app.type(line, "Do the same as @deliver");
       await app.waitFor("label:/^Point at /");
       await app.wait(300);

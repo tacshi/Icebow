@@ -16,6 +16,10 @@ pub struct Computer {
     /// so, and can take it back.
     #[serde(default)]
     pub unasked: bool,
+    /// Where it was last reached, for a device of this host to be introduced to it
+    /// (`hosts.introduce`) and to reach it then.
+    #[serde(default)]
+    pub reach: Vec<String>,
 }
 
 /// Where an errand stands.

@@ -7,8 +7,8 @@
 //! The files here are the design's values (tokens, type, motion, glyphs) and the controls and
 //! parts drawn from them, which use one another freely. A piece that belongs to one part lives
 //! in that part's folder: the QR code under the devices list, where nothing else sees it, the
-//! computers a device sees beside it, and the project picker under the Line, whose button
-//! opens it.
+//! computers a device sees beside it, and the folder picker under the Line, whose button opens
+//! it.
 
 mod button;
 mod chip;
@@ -29,7 +29,7 @@ pub(crate) use button::{
     Size, Updates, Variant, button, foot_icon_button, icon_text_button, small_icon_button, tile_row, update_button,
 };
 pub(crate) use chip::{ResultKind, place_mark, result_chip, suggestion, where_chip};
-pub(crate) use devices::{Devices, Paired, pairing};
+pub(crate) use devices::{Computer, ComputerPicker, Devices, Paired, pairing};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::Icon;
 pub(crate) use layout::{
@@ -37,8 +37,8 @@ pub(crate) use layout::{
     stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Along, COMMANDS_OFFERED, Choosable, Computer, Line, Offer, Place, SESSIONS_OFFERED, WherePicker, along_row,
-    attach_button, offer_list, options_menu,
+    Along, COMMANDS_OFFERED, Choosable, Line, Offer, Place, SESSIONS_OFFERED, WherePicker, along_row, attach_button,
+    offer_list, options_menu,
 };
 pub(crate) use open::open_in;
 pub(crate) use session::{
@@ -48,6 +48,6 @@ pub(crate) use settings::{
     Part, Pick, Way, group_of, kept_field, listed, note, part_head, pick, row_button, segmented, setting,
     settings_frame, swatches, ways,
 };
-pub(crate) use status::{Reach, Tone, host_mark};
+pub(crate) use status::Tone;
 pub(crate) use text::path_line;
 pub(crate) use tokens::Brand;

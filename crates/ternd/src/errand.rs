@@ -389,7 +389,7 @@ mod tests {
     use super::*;
 
     fn computer(id: &str, name: &str) -> Computer {
-        Computer { id: HostId(id.to_owned()), name: name.to_owned(), unasked: false }
+        Computer { id: HostId(id.to_owned()), name: name.to_owned(), unasked: false, reach: Vec::new() }
     }
 
     #[test]

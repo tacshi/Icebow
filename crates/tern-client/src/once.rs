@@ -72,7 +72,14 @@ impl Asking {
 /// would, and waits for the answer for as long as the host takes over it. `Err` is why not,
 /// in words a person can read.
 pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
-    Asking::open(&Host::Here(home.to_path_buf()))?.ask(call)
+    ask(&Host::Here(home.to_path_buf()), call)
+}
+
+/// Asks `host` for one thing, on a connection of its own that is kept no longer, and waits for
+/// the answer for as long as the host takes over it. It waits on the host, so it is called off
+/// the thread that draws. `Err` is why not, in words a person can read.
+pub fn ask(host: &Host, call: Call) -> Result<Value, String> {
+    Asking::open(host)?.ask(call)
 }
 
 /// What `host` would tell an agent of one of its sessions that a person points at

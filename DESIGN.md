@@ -24,24 +24,29 @@ before it the rule was one column everywhere.
   There the list and the open session are the system's own pages, so its own
   way back works too: on a phone, a swipe from the screen's left edge.
   A device that has not paired has no plus: it has no session to start.
-  As built (2026-11-29) the bar's end holds Devices (on a host's own
-  screen), Settings and the plus, and every button with no words on it says
-  what it is for while the pointer rests on it. The bar's start says which
-  computers this device sees and whether they are heard, and is not pressed:
-  the one by its name, or "2 computers" with "1 not connected" when one is
-  not.
+  As built (2026-11-29) the bar's end holds the plus (and in one column
+  Settings), and every button with no words on it says what it is for while
+  the pointer rests on it. The bar's start names the computer the Line
+  speaks to, with its dot and a chevron, and a few words when it cannot be
+  heard ("ROCKYPC  Out of reach"): the `ComputerPicker`. Where there are two
+  panes, Settings stands at the bottom left, at the foot of the list at the
+  side, and where that list is folded away or not there yet (a device not
+  yet paired) at the same place in the window, so that it never moves.
   **One list for every computer.** A device that sees several computers has
   their sessions in one inbox, newest activity first, and each session says which
   computer it is on before its folders ("The studio PC · tide-tables"), in
   its row and when it is open. A device that sees one says nothing of which.
   One session is open at a time. The Line speaks to one computer: the open
-  session's, said in words beside its folders ("The studio PC", a computer
-  glyph before it), or with none open the one the next session will run on,
-  which is a chip before the folder chip, with a dot for whether that
-  computer is heard. Behind the chip are all the computers, each with its
-  dot and a few words when it is not heard, a tick on the one chosen, and
-  "Add a computer…", which opens Settings at Devices. What is typed stays
-  when another computer is chosen.
+  session's, or with none open the one the next session will run on. The
+  bar names it, and choosing another there moves the Line to it: a session
+  open is left, for a new one there. The where chip then offers that
+  computer's folders. What is typed stays when another computer is chosen.
+  **One pairing, every computer.** A device paired with one of a person's
+  computers comes to see the others that one is paired with, with no code
+  of theirs: that computer vouches for it there, and the device says "This
+  device now sees ROCKYPC too." A device removed on the computer that vouched
+  for it is let go by the others too; one removed on another computer by
+  its owner stays removed there, until it is paired there with a code.
   **What goes with what is said.** A paper clip beside Send opens the
   system's file chooser; files let go over the Line are taken too, and the
   Line shows its focus ring while they are held over it. Each file is a tag
@@ -58,7 +63,9 @@ before it the rule was one column everywhere.
   **What an agent says on its way** stands among its steps, where it said
   it: its own words at 13pt in the page's ink, Markdown shown as such, with
   no dot, between the quiet dotted lines of what it did. Its last message
-  still leads the session, in full.
+  still leads the session, in full. What it is thinking shows by the names it
+  gives its thoughts, as Codex does ("Checking required guidance"), each a
+  step of its own; its thoughts themselves stay its own.
   **The agent's own settings**, in Settings under Agent: what the agent
   lets its owner choose, by its own names (Model, Effort, Mode), a row each
   with the agent's sentence about it and a chooser at its end. The chooser
@@ -79,8 +86,8 @@ before it the rule was one column everywhere.
   picture is shown under its name, whole, no taller than 320pt, on any device
   that sees the session. A folder that was attached where it is has a row with
   a folder glyph and where it is, and nothing to save.
-  **The bar's end** reads plus, Devices, Settings: what starts something
-  leads. **The list at the side** of a wide window is there as soon as there
+  **The bar's end** reads plus, and in one column Settings: what starts
+  something leads. **The list at the side** of a wide window is there as soon as there
   is a host to say something to, with sessions or without, so the first session
   moves nothing; only a screen with no host to hear has none.
   **An agent asks another computer** through a request on its session, as it
@@ -340,11 +347,12 @@ rest arrive with the screens that need them. The whole set:
 | `Notice` | What the body says when there is nothing to list: a heading, a sentence, and at most one thing under them, all to one 320pt measure, so a field there is as wide as the words above it and has room at its sides on a phone. Nothing here yet (with three things a newcomer might say, as `Suggestion`s: pressed, one is in the Line to change or send, and nothing is sent for it); no host on this computer, which the app starts by itself, with nothing pressed and no terminal: "Starting Tern's host…" in the quiet words of a wait while it starts, and if it did not, "Tern's host did not start" with the reason and "Try again"; the host cannot be reached (with the reason). It scrolls if it must, so a tap beside a field in it lets the keyboard go |
 | `Home`, `Listing`, `TileRow` | The pane with no session open: a notice's heading and sentence, and under them short lists, each under its name, set to one 440pt measure and read from its edge. "Projects" holds tile rows (repository or folder glyph on a tile, name, path on one line); "Recent" holds session rows. A tile row is the where picker's row too |
 | `Stack`, `Stacked` | One column's body as the system's pages: the list under, the open session over it, neither with a header of its own. Going back is the system's (a swipe from the left edge on a phone) as well as the bar's |
-| `HostMark` | In the bar: a dot (teal while every host is heard, grey while one is not), the host's name ("This computer", or elsewhere its machine's name) or how many computers there are, and a few words when one cannot be heard. The dot sits in a session glyph's slot, so the name starts where session titles do |
+| `HostMark` | A dot (teal while the computer is heard, grey while it is not), its name, and a few words when it cannot be heard. The dot sits in a session glyph's slot, so the name starts where session titles do |
+| `ComputerPicker` | In the bar's start, once the device has a host: the `HostMark` of the computer the Line speaks to (the name it gives itself) and a chevron, pressed to open a list under it. Under "Computers", each computer the device sees: its dot on a tile's width, its name, "This computer" or why it cannot be heard under it, and a tick on the one chosen; choosing one moves the Line there and closes the list. Under them "Add a computer…", as in Settings, Devices; the list closes once the two are paired. On a host's own screen, under a rule, "Devices": its devices, as `Devices` lists them, with "Add a device…" |
 | `CodeTile` | A command or a path on a small tile, selectable: in a request, in a notice |
-| `WhereChip` | A button in the Line's lower row, as tall as its other controls (34pt; 40pt on a phone), 280pt at most: the folders (none, one, "first +n"), and before them, where the next request runs on another computer than this one and the device sees several, a dot for whether that computer is heard and its name: "The studio PC · storefront". One chip for both, since a folder is on one computer |
+| `WhereChip` | A button in the Line's lower row, as tall as its other controls (34pt; 40pt on a phone), 280pt at most: the folders chosen on the computer the bar names (none, one, "first +n"). With a session open, words in its place say where that one runs ("Runs in storefront") and nothing is pressed |
 | `PlaceMark` | In the chip's place while a session is open, when where it runs is settled: a folder glyph and the same words in muted ink ("Runs on The studio PC, in storefront" to a screen reader), at the chip's height, with no fill and no chevron. Nothing about it looks pressable, because nothing happens |
-| `WherePicker` | Opens from the where chip, upward, under "Where to work": a checklist of projects (repository or folder glyph, name, path, a tick), a quiet button to forget one, and Add a folder (on the host's own screen only: a device elsewhere cannot pick among the host's folders). It stays open while projects are ticked. Where a device sees several computers, one "No folder" leads, which is this computer's (a phone's first): work for another computer with no folder of its goes through this computer's agent, which asks it. Under it each computer with folders stands over them, named with its dot and a few words when it is not heard; ticking another computer's folder moves the next request there and closes the list. A computer is added from the bar's Devices, or Settings. No projects yet says what a project is |
+| `WherePicker` | Opens from the where chip, upward, under "Where to work": a checklist of the projects of the computer the bar names (repository or folder glyph, name, path, a tick), a quiet button to forget one, and Add a folder when that computer is this one (a folder is picked on its own computer's screen). It stays open while projects are ticked; none ticked is no folder. No projects yet says what a project is |
 | `ProjectList` | Repository or folder glyph, name, path, how many sessions are running there; Add a folder |
 | `SurfaceSlot` | Holds a grown surface: dashed edge, title, "Made for you", remove; `List` and `Row` for what surfaces show |
 | `StatusGlyph` | Running (spinner), waiting (sulphur dot with halo), done (check), stopped (square) |
@@ -353,7 +361,7 @@ rest arrive with the screens that need them. The whole set:
 | `RequestCard` | Title, command, where, the agent's own choices on one line, each a button with a short name. A choice for more than this once says how much it covers, which is a sentence and not a button: its button says "always" ("Yes, always" beside a plain "Yes", else "Always allow"), and the agent's words stand in full on a line under the choices. Nothing is cut with an ellipsis; a name that cannot be shortened takes the next line. For a command, "always" names how the command starts and never covers every command; stacked on a phone. It leads the open session, and the session's sentence steps aside for it. Outside the limit: the command, the agent's reason, what could not be written; Run once without the limit, No |
 | `ResultChip` | One line, on the session's project line: that line says where, so the chip says only what ("5 files", a file's name, a page's name and time left; "2 files in storefront-web" when not every project changed). A glyph and those words: changes (plus-minus), file, page (a small lifespan ring). 22pt, a tag in a line of text, and 28pt on a phone for a finger; filled, a rounded rectangle, never a pill and never outlined. In two panes it is in the open session's pane and not in the list. It was a two-line tile on a row of its own, which said the projects twice and took a row to do it |
 | `LifeRing` | A page's time left as an arc; kept (full, sulphur, pin); low (red) |
-| `Devices`, `pairing` | On the host's own screen, from a phone glyph in the bar: the devices it trusts (name, "Here now" in teal or "Away"), each with a remove button, and "Add a device…". A device's name is a field that looks like its name until it is pointed at or typed in: the host's owner gives it the name they know it by, with Return, since a phone can say only "iPhone". "Add a device…" becomes the pairing code: a sentence ("On the other device, type this code into Tern, or scan it. It works on this network, once, for five minutes."), the eight digits in two groups (`1234 5678`, 30pt semibold, tabular, selectable, read one digit at a time to a screen reader), the same as a `QrCode` 176pt across, centred, and under it "Copy a long code" and "New code" side by side, with "A long code pairs a computer on another network." under them. The code goes when a device pairs or its five minutes are up. Under a rule, "Add a computer…", the same as in Settings, Devices: the other computer's code is typed or pasted here too. On a device with no host, and in "Add a computer…": eight cells for the digits in two groups of four (nsh-base's `OtpInput`), which take digits only and bring up a phone's number pad, and Pair under them. The last digit typed pairs too. While a code is being tried, the button says "Pairing…" and waits. Where the build has a scanner, Scan stands beside Pair: it puts the `Viewfinder` in the cells' place, with "No code in view yet" and Cancel under it, until a pairing code is read. If the camera may not be used, or there is none, the cells are back with a sentence under them that says so. Where it has none, "Paste a long code" stands under Pair, and says so under it when the clipboard holds none. Nothing else is on that screen: no Line and no plus until the device has a host. A device its host lets go is back at this screen, with none of that host's sessions |
+| `Devices`, `pairing` | On the host's own screen, in the bar's `ComputerPicker` and in Settings: the devices it trusts (name, "Here now" in teal or "Away"), each with a remove button, and "Add a device…". A device's name is a field that looks like its name until it is pointed at or typed in: the host's owner gives it the name they know it by, with Return, since a phone can say only "iPhone". "Add a device…" becomes the pairing code: a sentence ("On the other device, type this code into Tern, or scan it. It works on this network, once, for five minutes."), the eight digits in two groups (`1234 5678`, 30pt semibold, tabular, selectable, read one digit at a time to a screen reader), the same as a `QrCode` 176pt across, centred, and under it "Copy a long code" and "New code" side by side, with "A long code pairs a computer on another network." under them. The code goes when a device pairs or its five minutes are up. On a device with no host, and in "Add a computer…": eight cells for the digits in two groups of four (nsh-base's `OtpInput`), which take digits only and bring up a phone's number pad, and Pair under them. The last digit typed pairs too. While a code is being tried, the button says "Pairing…" and waits. Where the build has a scanner, Scan stands beside Pair: it puts the `Viewfinder` in the cells' place, with "No code in view yet" and Cancel under it, until a pairing code is read. If the camera may not be used, or there is none, the cells are back with a sentence under them that says so. Where it has none, "Paste a long code" stands under Pair, and says so under it when the clipboard holds none. Nothing else is on that screen: no Line and no plus until the device has a host. A device its host lets go is back at this screen, with none of that host's sessions |
 | `QrCode` | Text as a QR code for a camera: black on white whatever the theme, with the four-module quiet margin, on a tile with small corners. The least error correction, since a screen is clean and larger squares read from further. Named for whoever cannot see it. The pairing code's holds only `tern1:` and the digits, so its squares are few and large |
 | `OpenIn` | At the end of a result's bar: one control in two parts at one height. "Open in Browser" opens where a person chose last; the chevron lists the other places with a tick on that one. Choosing opens there and becomes what the button says. With one place it is one part |
 | `ResultFrame` | Bar and body; a page adds Keep, Share, Let go. Built for Changes: back, the result's glyph on a tile, its name, what of ("2 files · tide-tables"), and `OpenIn`; the body is a web view on the page the host serves, so the Changes page is HTML with the same tokens, in the system's light or dark. Until the page has loaded the web view is not drawn (it is a white sheet until then): the body is the app's ground, with "Opening…" in its middle once the wait is worth remarking. The page starts with the files: it has no heading and no sentence of its own, since the bar above it and the window's title already say what it is, how much, and what was asked |

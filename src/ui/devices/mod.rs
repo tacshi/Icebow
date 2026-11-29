@@ -1,15 +1,17 @@
 //! Who is paired with whom (DESIGN.md, "The `ui` layer"). A host's devices: on the host's own
 //! screen, the devices it trusts and a way to add one, which shows a pairing code. A device's
-//! hosts: the computers it sees, on the Line ([`computer_chip`]). And between the two, where a
-//! pairing code is typed ([`pairing`]).
+//! hosts: the computers it sees, named in the bar ([`ComputerPicker`]). And between the two,
+//! where a pairing code is typed ([`pairing`]).
 
+mod computers;
 mod finder;
 mod qr;
 
-use nsh_base::{ButtonElement, OtpInputCompleteEvent, PopoverEvent, input, otp_input, popover, theme};
+use nsh_base::{ButtonElement, OtpInputCompleteEvent, input, otp_input, theme};
 use nsh_core::prelude::*;
 use tern_link::{Invitation, Ticket};
 
+pub use computers::{Computer, ComputerPicker};
 use finder::viewfinder;
 use qr::qr_code;
 
@@ -195,50 +197,6 @@ where
             .child(each(devices, |device: &Paired| device.key.clone(), device))
             .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
             .child(adding)
-    }
-
-    /// The list, opening from a button for a screen's bar, with `more` under the way to add a
-    /// device: the way to add another computer, where the screen has one. `shown` is whether it
-    /// is open: the button opens it, and the screen may close it, as once a computer is added.
-    pub fn build(
-        self,
-        shown: Signal<bool>,
-        more: impl Fn() -> AnyElement + std::marker::Copy + 'static,
-    ) -> impl IntoElement {
-        let list = move || {
-            view()
-                .w(px(320.0))
-                .p_1p5()
-                .gap_0p5()
-                .rounded(|| tokens::corner(Corner::Large))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .shadow_lg()
-                .child(
-                    label("Devices", Type::Meta)
-                        .px_1p5()
-                        .py_1p5()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(self.rows())
-                .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
-                .child(view().px_1p5().child(more()))
-        };
-        popover()
-            .open(move || Some(shown.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    shown.set(*open);
-                }
-            })
-            .placement(Placement::Bottom)
-            .align(Align::End)
-            .offset(px(8.0))
-            .margin(px(8.0))
-            .trigger(small_icon_button(Icon::Phone, || "Devices".into()))
-            .child(dynamic(list))
     }
 }
 
