@@ -53,7 +53,8 @@ where
                 let under = label(move || taker.with(|taker| taker.under.clone()), Type::Meta)
                     .number_of_lines(1)
                     .text_color(|| theme().muted_foreground);
-                tile_row(Icon::Agent, move || taker.with(|taker| taker.name.clone()), Some(under), tick)
+                let logo = taker.with_untracked(|taker| Icon::of_agent(&taker.name));
+                tile_row(logo, move || taker.with(|taker| taker.name.clone()), Some(under), tick)
                     .accessibility_label(move || {
                         let name = taker.with(|taker| taker.name.clone());
                         Some(SharedString::from(if ticked() { format!("{name}, chosen") } else { name.to_string() }))

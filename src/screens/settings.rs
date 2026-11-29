@@ -126,6 +126,7 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
     let found = settings.agents.iter().find(|agent| agent.found).map(|agent| agent.name.clone());
     let auto = Way {
         key: AGENT_AUTO.into(),
+        glyph: None,
         name: "Choose for me".into(),
         about: "The first agent found on the computer.".into(),
         act: SharedString::default(),
@@ -138,6 +139,7 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
     };
     let known = settings.agents.iter().map(|agent| Way {
         key: agent.id.clone().into(),
+        glyph: Some(Icon::of_agent(&agent.name)),
         name: agent.name.clone().into(),
         about: agent_about(agent).into(),
         says: match (agent.installing, agent.version.is_empty(), agent.found) {
@@ -158,6 +160,7 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
     });
     let custom = Way {
         key: AGENT_CUSTOM.into(),
+        glyph: None,
         name: "Another agent".into(),
         about: "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
         says: SharedString::default(),
@@ -316,6 +319,7 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
 fn reach_ways(owning: bool) -> Vec<Way> {
     let way = |key: &str, name: &str, about: &str| Way {
         key: key.to_owned().into(),
+        glyph: None,
         name: name.to_owned().into(),
         about: about.to_owned().into(),
         says: SharedString::default(),

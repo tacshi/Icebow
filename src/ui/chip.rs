@@ -6,7 +6,7 @@ use nsh_core::prelude::*;
 
 use super::{
     button::focus_ring,
-    icons::{Icon, data_url, icon},
+    icons::{Icon, data_url, icon, icon_of},
     motion,
     text::{Type, label},
     tokens::{self, Corner, Ink},
@@ -31,16 +31,17 @@ pub(crate) fn dot(here: impl Fn() -> bool + 'static) -> View {
 /// Where the next request will run: a button as tall as the Line's other controls, saying the
 /// folders chosen on the computer the bar names.
 pub fn where_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> ButtonElement {
-    line_chip(move || chosen(&names()), "Where")
+    line_chip(None, move || chosen(&names()), "Where")
 }
 
-/// Which agent the next request goes to: the same button, saying that agent's name. In the
-/// phone form the row has no room for two names, and where a session runs matters more at a
-/// glance than which agent takes it: there it is the agent's glyph alone, its name heard by a
-/// screen reader and read in the list it opens.
+/// Which agent the next request goes to: the same button, with its maker's logo before that
+/// agent's name. In the phone form the row has no room for two names, and where a session runs
+/// matters more at a glance than which agent takes it: there it is the logo alone, the agent's
+/// name heard by a screen reader and read in the list it opens.
 pub fn agent_chip(name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    let logo = move || icon_of(move || Icon::of_agent(&name()), 16.0);
     if !tokens::compact() {
-        return line_chip(name, "Agent");
+        return line_chip(Some(logo()), name, "Agent");
     }
     nsh_base::button()
         .h(px(tokens::control()))
@@ -59,13 +60,16 @@ pub fn agent_chip(name: impl Fn() -> SharedString + Copy + 'static) -> ButtonEle
         .hover(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("Agent: {}", name()))))
-        .child(icon(Icon::Agent, 16.0))
+        .child(logo())
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)))
 }
 
-/// A chip in the Line's lower row: what is chosen, and a chevron for the list it opens. A
-/// screen reader hears what it is for (`what`) before what it says.
-fn line_chip(says: impl Fn() -> SharedString + Copy + 'static, what: &'static str) -> ButtonElement {
+/// A chip in the Line's lower row: what is chosen, after a glyph for it where it has one (`lead`),
+/// and a chevron for the list it opens. A screen reader hears what it is for (`what`) before
+/// what it says.
+fn line_chip(lead: Option<Svg>, says: impl Fn() -> SharedString + Copy + 'static, what: &'static str) -> ButtonElement {
+    // A glyph has room of its own around it, so it stands as near the edge as the phone form's.
+    let inset = if lead.is_some() { 10.0 } else { 12.0 };
     nsh_base::button()
         .h(px(tokens::control()))
         .flex_row()
@@ -74,7 +78,7 @@ fn line_chip(says: impl Fn() -> SharedString + Copy + 'static, what: &'static st
         .max_w(px(280.0))
         .items_center()
         .gap_1p5()
-        .pl_3()
+        .pl(px(inset))
         .pr_2()
         .rounded(|| tokens::corner(Corner::Medium))
         .bg(|| theme().muted)
@@ -85,6 +89,7 @@ fn line_chip(says: impl Fn() -> SharedString + Copy + 'static, what: &'static st
         .hover(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("{what}: {}", says()))))
+        .child(lead)
         .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)))
 }

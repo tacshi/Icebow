@@ -8,7 +8,7 @@ use tern_proto::SessionState;
 
 use super::{
     button::{Size, Variant, button, icon_button, icon_text_button, tile_row, way_button},
-    chip::{ResultKind, place_mark, result_chip, suggestion, where_chip},
+    chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip},
     devices::{Computer, ComputerPicker},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
@@ -45,6 +45,7 @@ struct SampleWork {
     id: u32,
     title: SharedString,
     projects: SharedString,
+    agent: SharedString,
     state: SessionState,
     says: SharedString,
     when: SharedString,
@@ -68,6 +69,7 @@ impl Sample {
             id,
             title: title.into(),
             projects: "storefront".into(),
+            agent: "Claude Code".into(),
             state: SessionState::Done,
             says: says.into(),
             when: when.into(),
@@ -81,6 +83,7 @@ impl Sample {
                 id: 4,
                 title: "Add a cache to the tax lookup".into(),
                 projects: "storefront".into(),
+                agent: "Claude Code".into(),
                 state: SessionState::Waiting,
                 says: "Waiting for you. It wants to install a package.".into(),
                 when: "Needs you".into(),
@@ -100,6 +103,7 @@ impl Sample {
                 id: 3,
                 title: "Rename postcode to postalCode in the API and both apps".into(),
                 projects: "storefront · storefront-web · storefront-ios".into(),
+                agent: "Codex".into(),
                 state: SessionState::Running,
                 says: "storefront-web: updating the API types and the address form".into(),
                 when: "Working".into(),
@@ -181,6 +185,7 @@ impl Sample {
                     id,
                     title: text.into(),
                     projects: "storefront".into(),
+                    agent: "Claude Code".into(),
                     state: SessionState::Running,
                     says: "Starting".into(),
                     when: "Working".into(),
@@ -295,6 +300,7 @@ fn choices() -> impl IntoElement {
     let agents = || {
         let way = |key: &str, name: &str, about: &str, says: &str, open: bool, act: &str| Way {
             key: key.to_owned().into(),
+            glyph: (key != "auto").then(|| Icon::of_agent(name)),
             name: name.to_owned().into(),
             about: about.to_owned().into(),
             says: says.to_owned().into(),
@@ -383,6 +389,12 @@ fn chips() -> impl IntoElement {
         .gap_3()
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
+        // Which agent: its maker's logo, or the glyph of any agent for one Tern does not know.
+        .child(row([
+            agent_chip(|| "Claude Code".into()),
+            agent_chip(|| "Codex".into()),
+            agent_chip(|| "node agent.js".into()),
+        ]))
         // What goes with what is said: a file attached and a session pointed at, and the sessions
         // an "@" offers.
         .child(along_row(
@@ -469,7 +481,8 @@ fn face(
 ) -> SessionRow<
     impl Fn() -> SessionState + Copy + 'static,
     impl IntoReactive<SharedString>,
-    impl IntoReactive<SharedString>,
+    impl Fn() -> SharedString + Copy + 'static,
+    impl Fn() -> SharedString + Copy + 'static,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
 > {
@@ -477,6 +490,7 @@ fn face(
         state: move || session.with(|session| session.state),
         title: move || session.with(|session| session.title.clone()),
         projects: move || session.with(|session| session.projects.clone()),
+        agent: move || session.with(|session| session.agent.clone()),
         says: move || session.with(|session| session.says.clone()),
         when: move || session.with(|session| session.when.clone()),
     }

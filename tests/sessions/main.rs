@@ -1288,7 +1288,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
     say(&mut app, "Look around")?;
     app.wait_for("text:/Looked\\./ >> nth=0")?;
     // The session says which agent took it, and with it open there is no agent to choose.
-    app.wait_for("text:/No folder \u{00b7} Wren/")?;
+    app.wait_for("label:/No folder \u{00b7} Wren/")?;
     assert_eq!(app.screen().count("label:Agent: Wren")?, 0);
     Ok(())
 }
@@ -1402,8 +1402,8 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:New session")?;
     app.wait_for("label:Settled: 2, folded")?;
     app.press("label:Settled: 2, folded")?;
-    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} windows-build \u{00b7} scripted_agent$/")?;
-    app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
+    app.wait_for("id:inbox >> label:/^The studio PC \u{00b7} windows-build \u{00b7} scripted_agent$/")?;
+    app.wait_for("id:inbox >> label:/^This computer \u{00b7} No folder$/")?;
     // A session of the other computer is pointed at from this one: the device asks that computer
     // about it and carries what it says, and the session here says where the other one is.
     app.type_text(LINE, "And the notes for @Build")?;
@@ -1485,8 +1485,8 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     // computer's own session is in the list with it.
     app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;
     app.wait_for("text:/^Brought a file back from The studio PC$/")?;
-    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
-    app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder \u{00b7} scripted_agent$/")?;
+    app.wait_for("id:inbox >> label:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
+    app.wait_for("id:inbox >> label:/^This computer \u{00b7} No folder \u{00b7} scripted_agent$/")?;
     // Settings says that computer is now asked unasked, and is where that is taken back.
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;

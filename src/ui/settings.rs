@@ -292,6 +292,8 @@ fn mark((tile, line, dot): (Brand, Brand, Brand), side: f32) -> View {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Way {
     pub key: SharedString,
+    /// A glyph before its name, where it has one: an agent's maker's logo.
+    pub glyph: Option<Icon>,
     pub name: SharedString,
     pub about: SharedString,
     pub says: SharedString,
@@ -333,19 +335,22 @@ pub fn ways(
                     .bg(|| tokens::ink(Ink::Live))
                     .style_when(move || !on.get(), |s| s.opacity(0.0)),
             );
-        let words = view()
-            .flex_1()
-            .min_w(px(0.0))
-            .gap_0p5()
-            .child(label(move || way.with(|way| way.name.clone()), Type::Body).font_weight(FontWeight::MEDIUM))
-            .child(when(
-                move || way.with(|way| !way.about.is_empty()),
-                move || {
-                    label(move || way.with(|way| way.about.clone()), Type::Step)
-                        .text_pretty()
-                        .text_color(|| theme().muted_foreground)
-                },
-            ));
+        // A way is known by its key, so its glyph never changes under it.
+        let glyph = way.with_untracked(|way| way.glyph).map(|glyph| icon(glyph, 16.0));
+        let name = view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(glyph)
+            .child(label(move || way.with(|way| way.name.clone()), Type::Body).font_weight(FontWeight::MEDIUM));
+        let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(name).child(when(
+            move || way.with(|way| !way.about.is_empty()),
+            move || {
+                label(move || way.with(|way| way.about.clone()), Type::Step)
+                    .text_pretty()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ));
         // A few words at the row's end. They give way to the way's own name and sentence.
         let says = label(move || way.with(|way| way.says.clone()), Type::Meta)
             .number_of_lines(1)

@@ -9,7 +9,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
     button::{focus_ring, small_icon_button},
-    icons::Icon,
+    icons::{Icon, icon_of},
     motion,
     status::status_glyph,
     text::{Type, code_tile, label, quoted},
@@ -20,23 +20,26 @@ use super::{
 const UNDER_TITLE: f32 = 30.0;
 
 /// What every drawing of a session shows. Each can follow a signal.
-pub struct SessionRow<State, Title, Where, Says, When> {
+pub struct SessionRow<State, Title, Where, By, Says, When> {
     pub state: State,
     /// The request, as the person wrote it.
     pub title: Title,
     /// The projects it runs in.
     pub projects: Where,
+    /// What a person calls the agent that took its latest turn: empty for none.
+    pub agent: By,
     /// One sentence a person can read.
     pub says: Says,
     /// When it last moved, or that it is working or needs you.
     pub when: When,
 }
 
-impl<State, Title, Where, Says, When> SessionRow<State, Title, Where, Says, When>
+impl<State, Title, Where, By, Says, When> SessionRow<State, Title, Where, By, Says, When>
 where
     State: Fn() -> SessionState + Copy + 'static,
     Title: IntoReactive<SharedString>,
-    Where: IntoReactive<SharedString>,
+    Where: Fn() -> SharedString + Copy + 'static,
+    By: Fn() -> SharedString + Copy + 'static,
     Says: IntoReactive<SharedString>,
     When: IntoReactive<SharedString>,
 {
@@ -44,7 +47,7 @@ where
     /// and to go under it where it runs and its one sentence. `listed` is a row's size and
     /// single lines; otherwise the open session's, whole.
     fn parts(self, listed: bool) -> (View, View, Text) {
-        let Self { state, title, projects, says, when } = self;
+        let Self { state, title, projects, agent, says, when: moved } = self;
         let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
         // A phone's rows are a step larger than a sidebar's: they are read at arm's length.
         let phone = tokens::compact();
@@ -61,7 +64,7 @@ where
             .line_height(px(line))
             .number_of_lines(lines);
         let time =
-            label(when, Type::Meta).line_height(px(line)).number_of_lines(1).style_with(move |s| match state() {
+            label(moved, Type::Meta).line_height(px(line)).number_of_lines(1).style_with(move |s| match state() {
                 SessionState::Running => s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::Live)),
                 SessionState::Waiting => {
                     s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::AttentionText))
@@ -78,11 +81,38 @@ where
             .style_with(move |s| {
                 if live() { s.text_color(|| theme().foreground) } else { s.text_color(|| theme().muted_foreground) }
             });
-        let place = label(projects, Type::Meta)
-            .number_of_lines(1)
+        let folders = label(projects, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0));
+        // After where it runs, the agent that took its turn: its maker's logo and its name.
+        let by = when(
+            move || !agent().is_empty(),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap_1()
+                    .child(label("\u{00b7}", Type::Meta))
+                    .child(icon_of(move || Icon::of_agent(&agent()), 12.0))
+                    .child(label(agent, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+            },
+        );
+        // Heard as one line ("storefront · Claude Code"): the logo is a picture of the name beside it.
+        let spoken = move || match agent() {
+            agent if agent.is_empty() => projects(),
+            agent => format!("{} \u{00b7} {agent}", projects()).into(),
+        };
+        let place = view()
+            .flex_row()
             .flex_shrink(1.0)
             .min_w(px(0.0))
-            .text_color(|| theme().muted_foreground);
+            .items_center()
+            .gap_1()
+            .text_color(|| theme().muted_foreground)
+            .accessible(true)
+            .label(spoken)
+            .child(folders)
+            .child(by);
         let place = view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(place);
         (head, place, sentence)
     }

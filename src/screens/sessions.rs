@@ -129,12 +129,11 @@ fn host_name(host: Host) -> SharedString {
     }
 }
 
-/// Where a session runs, as it says under its title: its folders and the agent that took its
-/// latest turn, and before them its computer on a device that sees several.
-fn place_line(desk: Desk, host: Host, projects: &[String], agent: &str) -> SharedString {
+/// Where a session runs, as it says under its title: its folders, and before them its computer
+/// on a device that sees several. The agent that took its latest turn follows, with its logo.
+fn place_line(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     let folders = projects_line(projects);
-    let with = if agent.is_empty() { folders.to_string() } else { format!("{folders} \u{00b7} {agent}") };
-    if desk.several() { format!("{} \u{00b7} {with}", host_name(host)).into() } else { with.into() }
+    if desk.several() { format!("{} \u{00b7} {folders}", host_name(host)).into() } else { folders }
 }
 
 /// Where a request's session runs, as its card says.
@@ -748,17 +747,16 @@ fn face(
 ) -> SessionRow<
     impl Fn() -> SessionState + Copy + 'static,
     impl IntoReactive<SharedString>,
-    impl IntoReactive<SharedString>,
+    impl Fn() -> SharedString + Copy + 'static,
+    impl Fn() -> SharedString + Copy + 'static,
     impl IntoReactive<SharedString>,
     impl IntoReactive<SharedString>,
 > {
     SessionRow {
         state: move || of().state,
         title: move || SharedString::from(of().title),
-        projects: move || {
-            let session = of();
-            place_line(desk, host, &session.projects, &session.agent)
-        },
+        projects: move || place_line(desk, host, &of().projects),
+        agent: move || SharedString::from(of().agent),
         says: move || SharedString::from(of().says),
         when: move || when_line(&of(), host.now_ms()),
     }

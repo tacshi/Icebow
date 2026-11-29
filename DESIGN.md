@@ -100,7 +100,7 @@ before it the rule was one column everywhere.
   next session goes to, the one Settings has until another is chosen. A
   session keeps the agent it began with, so with one open there is no chip:
   its line under the title names its agent. In the phone form the chip is the
-  agent's glyph alone, so that where the session runs stays whole beside it.
+  agent's logo alone, so that where the session runs stays whole beside it.
   **Work passed between sessions.** An agent may start a session or say
   something to one, on this computer or another, once the person allows it
   on a request card ("Start a session on this computer in web and api with
@@ -238,7 +238,8 @@ before it the rule was one column everywhere.
   and the app's icon, one of four, which the Dock shows while Tern is
   open, or a phone's home screen in a build that carries them),
   *Agent* (which agent takes the turns: Choose for me, each agent Tern
-  knows with Installed or Not installed, or a command of one's own),
+  knows by its logo and name with Installed or Not installed, or a command
+  of one's own),
   *Devices* (the phones that see this computer, and "Add a device…", which
   shows a pairing code; the computers it is paired with, each one row though
   each sees the other, and "Add a computer…", which takes the other
@@ -333,6 +334,7 @@ page or component code.
   ink, the one Tern is packaged with), *Sea* (sun on teal), *Sun* (teal on
   sulphur) and *Night* (sun on ink). They are `icon-*` in `theme.json`; the
   icon's sulphur is a picture's colour, not a sign that something waits.
+  So is the terracotta of Claude's spark (see Icons).
 - **Type:** Geist for the interface; Archivo for the wordmark,
   sheet titles and headings on first-party pages (22pt bold); JetBrains Mono
   for the terminal, commands and paths only. All three ship with the app
@@ -355,7 +357,10 @@ page or component code.
   phone. No control is thinner than 30pt; a result on a session's project line
   is not a control in a bar but a tag in a line of text, and is 22pt.
 - **Icons:** Lucide outlines, 1.75 stroke, 14–18pt. A repository is a branch
-  glyph, a plain folder a folder glyph. An icon-only button is a rounded
+  glyph, a plain folder a folder glyph. An agent Tern knows is its maker's
+  logo wherever it is named, filled and drawn as its maker draws it: Claude
+  Code is Claude's spark in its terracotta, Codex OpenAI's blossom in the
+  ink of where it sits. Any other agent is the agent glyph. An icon-only button is a rounded
   square, never a circle.
 - **Focus:** a 2pt `ring` outline, offset 2pt. The Line shows focus on its
   own edge with a soft halo. Inside the terminal the outline is `term-you`.
@@ -387,12 +392,12 @@ rest arrive with the screens that need them. The whole set:
 | `PlaceMark` | In the chip's place while a session is open, when where it runs is settled: a folder glyph and the same words in muted ink ("Runs on The studio PC, in storefront" to a screen reader), at the chip's height, with no fill and no chevron. Nothing about it looks pressable, because nothing happens |
 | `WherePicker` | Opens from the where chip, upward, under "Where to work": a checklist of the projects of the computer the bar names (repository or folder glyph, name, path, a tick), a quiet button to forget one, and Add a folder. On the computer the folder is on, that is the system's own picker; on a phone or another computer, the `FolderBrowser` takes the checklist's place. It stays open while projects are ticked; none ticked is no folder. No projects yet says what a project is |
 | `FolderBrowser` | In the picker's place, at its width: Back and the name of the folder it is in ("Choose a folder" among the places to begin from), then that folder's folders as tile rows (repository or folder glyph, name, "A project already" under one that is, a chevron), each opening, 320pt tall at most and scrolling. Back goes up a folder, from the top of a disk to the places, and from them to the checklist. Under them, in the folder it is in, "Add web", the one commit; added, the project is ticked and the checklist is back. "Looking…" while the computer is asked, "No folders in here.", or why the computer could not look, in its words |
-| `AgentChip` | After the where chip, at its height and fill: the name of the agent the next session goes to and a chevron, 280pt at most. In the phone form the agent's glyph and the chevron alone, "Agent: Codex" to a screen reader. Only where the computer has more than one agent installed, and no session is open |
-| `AgentPicker` | Opens from the agent chip, upward, under "Which agent": each agent installed on the computer as a tile row (agent glyph, name, "As in Settings" or its version under it, a tick on the one chosen). Choosing one closes it; choosing the one Settings has is no choice of the session's own |
+| `AgentChip` | After the where chip, at its height and fill: the logo and name of the agent the next session goes to and a chevron, 280pt at most. In the phone form the logo and the chevron alone, "Agent: Codex" to a screen reader. Only where the computer has more than one agent installed, and no session is open |
+| `AgentPicker` | Opens from the agent chip, upward, under "Which agent": each agent installed on the computer as a tile row (its logo, name, "As in Settings" or its version under it, a tick on the one chosen). Choosing one closes it; choosing the one Settings has is no choice of the session's own |
 | `ProjectList` | Repository or folder glyph, name, path, how many sessions are running there; Add a folder |
 | `SurfaceSlot` | Holds a grown surface: dashed edge, title, "Made for you", remove; `List` and `Row` for what surfaces show |
 | `StatusGlyph` | Running (spinner), waiting (sulphur dot with halo), done (check), stopped (square) |
-| `SessionRow` | Listed (a row pressed anywhere, one-line title and sentence, the open session's row marked; a step larger on a phone) and opened (the room to itself, whole); running, waiting, done, stopped; its project line |
+| `SessionRow` | Listed (a row pressed anywhere, one-line title and sentence, the open session's row marked; a step larger on a phone) and opened (the room to itself, whole); running, waiting, done, stopped; its project line: where it runs, then a dot and the logo and name of the agent that took its latest turn |
 | `StepList` | Past steps muted; the live step in `foreground` with a teal dot |
 | `RequestCard` | Title, command, where, the agent's own choices on one line, each a button with a short name. A choice for more than this once says how much it covers, which is a sentence and not a button: its button says "always" ("Yes, always" beside a plain "Yes", else "Always allow"), and the agent's words stand in full on a line under the choices. Nothing is cut with an ellipsis; a name that cannot be shortened takes the next line. For a command, "always" names how the command starts and never covers every command; stacked on a phone. It leads the open session, and the session's sentence steps aside for it. Outside the limit: the command, the agent's reason, what could not be written; Run once without the limit, No |
 | `ResultChip` | One line, on the session's project line: that line says where, so the chip says only what ("5 files", a file's name, a page's name and time left; "2 files in storefront-web" when not every project changed). A glyph and those words: changes (plus-minus), file, page (a small lifespan ring). 22pt, a tag in a line of text, and 28pt on a phone for a finger; filled, a rounded rectangle, never a pill and never outlined. In two panes it is in the open session's pane and not in the list. It was a two-line tile on a row of its own, which said the projects twice and took a row to do it |
@@ -407,7 +412,7 @@ rest arrive with the screens that need them. The whole set:
 | `Swatches`, `Mark` | One icon among a few, each drawn as it looks: the mark on its tile, 52pt, with a hairline at its edge so an ink icon keeps its shape on a dark page, its name under it, and a 2pt teal ring 3pt outside the one chosen, its corners following the icon's. Named "Sea, chosen" for whoever cannot see it |
 | `SettingsFrame`, `Part` | Settings' cover: bar, sections by name (side list or top row), and the open section in a scrolling 560pt measure |
 | `Setting`, `GroupOf`, `Note` | A row that names one thing to choose, with a sentence and its control at the row's end (under the words on a phone); a group of rows under a small name with a line above; a muted sentence where nothing is chosen |
-| `Ways` | One way among several where each needs a sentence: a round mark filled for the chosen one, a name, a sentence, and a few words at the end ("Installed") that give way to the name. A way that cannot be chosen is shown dimmed |
+| `Ways` | One way among several where each needs a sentence: a round mark filled for the chosen one, a name (after its logo, for an agent), a sentence, and a few words at the end ("Installed") that give way to the name. A way that cannot be chosen is shown dimmed |
 | `KeptField` | A line of text and a Save button that waits until what is typed differs; Return keeps it too |
 | `Listed`, `RowButton` | A row that names something there is one of (a computer, a handed file): glyph on a tile, name, a line under it that turns teal when live, and a small button at its end |
 | `AlongRow`, `AttachButton`, `OfferList` | Over what is typed in the Line. Tags for what goes with it: 26pt (30 on a phone), muted fill, small corner, a paper clip or an "@", the name cut at 220pt, a 20pt cross. The paper clip button, at the Line's control height beside Send. The sessions an "@" offers: a card on the Line's ground with "Point at another session" and rows of an "@", the request and when it last moved, the first marked as the one Return takes |
