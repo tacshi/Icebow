@@ -62,9 +62,8 @@ before it the rule was one column everywhere.
   **The agent's own settings**, in Settings under Agent: what the agent
   lets its owner choose, by its own names (Model, Effort, Mode), a row each
   with the agent's sentence about it and a chooser at its end. The chooser
-  says what is chosen and lists the rest behind it with a tick; its first
-  entry, "As it is: …", sets nothing, and while it is chosen the chooser says
-  only what the agent has. Before the agent has taken a turn the
+  says what is chosen, or with nothing chosen what the agent has, and lists
+  the agent's choices behind it with a tick on that one. Before the agent has taken a turn the
   group says they will show once it has. On a device elsewhere they are
   read, not chosen.
   **A session's own settings.** Where the agent offers anything to choose, a

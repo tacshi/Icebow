@@ -314,19 +314,14 @@ fn choices() -> impl IntoElement {
         ))
         // One thing among a list too long to lay out: the agent's own model.
         .child(group_of("The agent\u{2019}s own settings", {
-            let model = signal(SharedString::from(""));
+            let model = signal(SharedString::from("sonnet"));
             let models = || {
                 let one = |key: &'static str, name: &'static str, about: &'static str| Pick {
                     key: key.into(),
                     name: name.into(),
                     about: about.into(),
-                    says: SharedString::default(),
                 };
                 vec![
-                    Pick {
-                        says: "Sonnet".into(),
-                        ..one("", "As it is: Sonnet", "Tern sets nothing, and the agent keeps what it has.")
-                    },
                     one("opus", "Opus", "Most capable, for hard work"),
                     one("sonnet", "Sonnet", "Fast, for everyday work"),
                 ]
@@ -390,12 +385,11 @@ fn chips() -> impl IntoElement {
                     key: key.into(),
                     name: name.into(),
                     about: about.into(),
-                    says: SharedString::default(),
                 };
                 vec![Choosable {
                     key: "mode".into(),
                     name: "Mode".into(),
-                    says: if own { "Plan only" } else { "As it is" }.into(),
+                    says: if own { "Plan only" } else { "Ask first" }.into(),
                     own,
                     choices: vec![
                         one("", "As in Settings", "Left to the agent"),

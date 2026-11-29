@@ -1327,11 +1327,11 @@ fn the_agents_own_settings_are_listed_before_its_first_session_and_are_chosen_in
     app.wait_for("label:Model: Default")?;
     app.wait_for("label:Mode: Ask first")?;
     assert_eq!(app.screen().count("text:/shows here once Tern has heard from it/")?, 0);
-    // One is chosen from the list behind it, which begins with leaving it as it is, and the row
-    // then says what was chosen.
+    // One is chosen from the list behind it, which holds the agent's choices and nothing else,
+    // and the row then says what was chosen.
     app.press("label:Model: Default")?;
     app.wait_for("text:/^Slower, for hard work$/")?;
-    app.wait_for("label:Model: As it is: Default")?;
+    assert_eq!(app.screen().count("text:/^As it is/")?, 0);
     app.press("label:Model: Large")?;
     app.wait_for_gone("text:/^Slower, for hard work$/", GONE)?;
     app.wait_for("label:Model: Large")?;
@@ -1354,8 +1354,8 @@ fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), Str
     app.wait_for("label:/^The agent\u{2019}s settings$/")?;
     app.press("label:/^The agent\u{2019}s settings$/")?;
     app.wait_for("text:/^For the next session$/")?;
-    app.wait_for("label:Model: As it is")?;
-    app.press("label:Mode: As it is")?;
+    app.wait_for("label:Model: Default")?;
+    app.press("label:Mode: Ask first")?;
     app.wait_for("label:As in Settings")?;
     app.press("label:Plan only")?;
     // Back at the list, it says what this session will have, and the button says there is one.

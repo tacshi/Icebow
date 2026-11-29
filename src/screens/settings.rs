@@ -250,9 +250,6 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     )
 }
 
-/// The choice that leaves one of an agent's options as the agent has it.
-const AS_IT_IS: &str = "";
-
 /// What the agent that takes the turns lets its owner choose, in the agent's own words: its
 /// model, how much it asks, how hard it thinks. The host hears of them when a session of the
 /// agent's starts, so the screen asks again as it opens.
@@ -275,22 +272,17 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
             return setting(name, about, note(move || SharedString::from(now()))).into_element();
         }
         let all = move || {
-            // In the list it says that it sets nothing; on the button, only what the agent has.
-            let unset = Pick {
-                key: AS_IT_IS.into(),
-                name: format!("As it is: {}", now()).into(),
-                about: "Tern sets nothing, and the agent keeps what it has.".into(),
-                says: now().into(),
-            };
-            let offered = option.with(|option| option.choices.clone()).into_iter().map(|choice| Pick {
-                key: choice.value.into(),
-                name: choice.name.into(),
-                about: choice.about.into(),
-                says: SharedString::default(),
-            });
-            std::iter::once(unset).chain(offered).collect::<Vec<_>>()
+            let offered = option.with(|option| option.choices.clone()).into_iter();
+            offered
+                .map(|choice| Pick { key: choice.value.into(), name: choice.name.into(), about: choice.about.into() })
+                .collect()
         };
-        let chosen = move || SharedString::from(option.with(|option| option.chosen.clone()));
+        // What Tern sets it to, or with nothing chosen here, what the agent has.
+        let chosen = move || {
+            let at = option
+                .with(|option| if option.chosen.is_empty() { option.current.clone() } else { option.chosen.clone() });
+            SharedString::from(at)
+        };
         let choose = move |value: &SharedString| host.set(&format!("option:{}", id.get()), value);
         setting(name, about, pick(name, all, chosen, choose)).into_element()
     };
