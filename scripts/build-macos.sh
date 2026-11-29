@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds Tern for this Mac, with a computer's icon (src/app_icon/ink.png, rounded out to its
-# edges: nsh.json's is square, for a phone's system to round).
+# Builds Tern for this Mac, with a Mac's icon (src/app_icon/ink.png, on Apple's grid like the
+# Dock's other icons: nsh.json's is square, for a phone's system to round).
 #
 #   scripts/build-macos.sh debug     build/Tern-<arch>-debug.app, to run on this Mac
 #   scripts/build-macos.sh release   build/Tern-<version>-macos-<arch>.dmg, signed and notarized
