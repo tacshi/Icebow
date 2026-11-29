@@ -100,8 +100,9 @@ pub enum Update {
     Relays(String),
     /// What the host says of itself and what its owner chose for it, as this device asked or
     /// changed, or as the host said unasked when they changed by themselves (an agent it was
-    /// installing is ready).
-    Settings(HostSettings),
+    /// installing is ready). Boxed: they are far larger than any other update, and every
+    /// update is as large as the largest.
+    Settings(Box<HostSettings>),
     /// What the host's system allows the agents on it, as this device asked.
     Permissions(Permissions),
     /// Who the host is on the link and where it can be reached now, as its own screen asked.

@@ -143,7 +143,10 @@ device; the host shows each newly paired device, and it can be removed.
 Someone on the network can also spoil a code with three wrong tries, and
 the host makes another. While a code is up, the host's key and its
 addresses are announced on its network by Bonjour, so anyone there learns
-that a Tern host is pairing, and where. The notification service sees that
+that a Tern host is pairing, and where. A host on a tailnet puts its
+address there in every long code and in what each device it pairs is told,
+and anyone on that tailnet whom its rules let through can reach the host's
+port, though not speak to it without a paired key. The notification service sees that
 something happened and when.
 
 ### 5. A visitor to a shared link

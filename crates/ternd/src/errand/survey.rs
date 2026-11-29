@@ -72,7 +72,7 @@ async fn there(host: Arc<Host>, computer: Computer) -> Described {
                 Update::Link(Link::Unpaired) => return None,
                 Update::Sessions(now) => sessions = Some(now),
                 Update::Projects(now) => projects = Some(now),
-                Update::Settings(now) => settings = Some(now),
+                Update::Settings(now) => settings = Some(*now),
                 _ => {}
             }
             if let (Some(sessions), Some(projects), Some(settings)) = (&sessions, &projects, &settings) {

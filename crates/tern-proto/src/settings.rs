@@ -135,6 +135,11 @@ pub struct HostSettings {
     /// The relays it is reached through across networks: `public`, `off`, or an address.
     #[serde(default)]
     pub relays: String,
+    /// Its addresses on a tailnet (Tailscale) its machine is on, as a person writes them: a
+    /// device on the same tailnet reaches it there from any network, with no relay. None if it
+    /// is on none.
+    #[serde(default)]
+    pub tailnet: Vec<String>,
     /// Its build, and the system it runs on, as a person names them.
     #[serde(default)]
     pub build: String,

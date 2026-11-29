@@ -6,7 +6,7 @@
 //! says what the stream is, and then carries that thing's own bytes.
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::Path,
     str::FromStr,
 };
@@ -175,13 +175,11 @@ pub(crate) fn name_of(id: EndpointId) -> String {
     id.to_string()
 }
 
-/// Where `endpoint` can be reached, most direct first: this machine itself, its address on the
-/// network it reaches the world by, and then the relay it is connected to, if it uses one of
-/// `relays`. A relay of one's own is given as it was chosen, token and all: a device that is
-/// told where the host's relay is has to be served by it too.
-pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays) -> Vec<String> {
+/// Where `endpoint` can be reached on this machine's own network: this machine itself, and its
+/// address on the network it reaches the world by.
+pub(crate) fn near(endpoint: &Endpoint) -> Vec<String> {
     let Some(port) = port_of(endpoint) else { return Vec::new() };
-    let mut reach = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port)).to_string()];
+    let mut near = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port)).to_string()];
     // Which address this machine has on its network: the one a packet to anywhere would leave
     // by. Nothing is sent.
     let outward = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
@@ -190,7 +188,39 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays) -> Vec<String> {
         && !outward.ip().is_loopback()
         && !outward.ip().is_unspecified()
     {
-        reach.push(SocketAddr::new(outward.ip(), port).to_string());
+        near.push(SocketAddr::new(outward.ip(), port).to_string());
+    }
+    near
+}
+
+/// Whether `ip` is an address on a tailnet. Tailscale gives each machine on one an address in
+/// 100.64.0.0/10, and one in fd7a:115c:a1e0::/48, and carries what is sent to either to that
+/// machine from whatever network the sender is on, as long as both are on the same tailnet.
+fn on_tailnet(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => matches!(ip.octets(), [100, 64..=127, _, _]),
+        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+/// Where `endpoint` can be reached on a tailnet this machine is on: none if it is on none. The
+/// endpoint listens on every way the machine has onto a network, and knows each of them, with
+/// the port it listens on there.
+pub(crate) fn tailnet(endpoint: &Endpoint) -> Vec<SocketAddr> {
+    endpoint.addr().ip_addrs().copied().filter(|at| on_tailnet(at.ip())).collect()
+}
+
+/// Where `endpoint` can be reached, most direct first: on this machine's own network, on a
+/// tailnet it is on, and then through the relay it is connected to, if it uses one of `relays`.
+/// A relay of one's own is given as it was chosen, token and all: a device that is told where
+/// the host's relay is has to be served by it too.
+pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays) -> Vec<String> {
+    let mut reach = near(endpoint);
+    for at in tailnet(endpoint).iter().map(ToString::to_string) {
+        // The way out may be the tailnet itself, where Tailscale carries all of it.
+        if !reach.contains(&at) {
+            reach.push(at);
+        }
     }
     let own = match relays {
         Relays::Own(own) => relay(own).map(|(url, _)| (url, own)),
@@ -245,6 +275,19 @@ mod tests {
         );
         assert_eq!(relay(own).unwrap().1, None);
         assert!(relay("127.0.0.1:4433").is_none() && relay("ftp://relay.example.com").is_none());
+    }
+
+    #[test]
+    fn a_tailnets_addresses_are_tailscales_two_ranges_and_no_others() {
+        let on = |ip: &str| on_tailnet(ip.parse().unwrap());
+        for tailnet in ["100.64.0.1", "100.77.132.90", "100.127.255.254", "fd7a:115c:a1e0::1", "::ffff:100.100.1.2"] {
+            assert!(on(tailnet), "{tailnet} is on a tailnet");
+        }
+        for other in
+            ["100.63.255.255", "100.128.0.1", "192.168.1.20", "10.0.0.1", "127.0.0.1", "fd7a:115c:a1e1::1", "::1"]
+        {
+            assert!(!on(other), "{other} is not on a tailnet");
+        }
     }
 
     #[test]

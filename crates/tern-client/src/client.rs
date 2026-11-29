@@ -361,7 +361,7 @@ impl Keeper {
                 Frame::Saying { session, text } => (self.hear)(Update::Saying { session, text }),
                 Frame::Res { id, answer } => self.answered(id, answer),
                 // What changed in the host's settings without this device asking.
-                Frame::Settings(settings) => (self.hear)(Update::Settings(settings)),
+                Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }
@@ -411,7 +411,7 @@ impl Keeper {
                     (self.hear)(Update::Relays(relays.to_owned()));
                 }
                 if let Ok(settings) = serde_json::from_value(value["settings"].clone()) {
-                    (self.hear)(Update::Settings(settings));
+                    (self.hear)(Update::Settings(Box::new(settings)));
                 }
                 if let Ok(permissions) = serde_json::from_value(value["permissions"].clone()) {
                     (self.hear)(Update::Permissions(permissions));

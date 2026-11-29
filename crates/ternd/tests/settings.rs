@@ -15,7 +15,7 @@ use ternd::Listing;
 
 fn settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
     until(updates, |update| match update {
-        Update::Settings(settings) => Some(settings.clone()),
+        Update::Settings(settings) => Some((**settings).clone()),
         _ => None,
     })
 }
@@ -24,7 +24,7 @@ fn settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
 /// offers, heard when the host asks it) may come between a change and its answer.
 fn settings_where(updates: &std::sync::mpsc::Receiver<Update>, wanted: impl Fn(&HostSettings) -> bool) -> HostSettings {
     until(updates, |update| match update {
-        Update::Settings(settings) if wanted(settings) => Some(settings.clone()),
+        Update::Settings(settings) if wanted(settings) => Some((**settings).clone()),
         _ => None,
     })
 }
@@ -281,7 +281,7 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     let before = settings(&updates);
     assert!(before.options.is_empty() && before.commands.is_empty() && before.asking, "{before:?}");
     let probed = until(&updates, |update| match update {
-        Update::Settings(settings) if !settings.options.is_empty() => Some(settings.clone()),
+        Update::Settings(settings) if !settings.options.is_empty() => Some((**settings).clone()),
         _ => None,
     });
     assert!(!probed.asking && probed.unheard.is_empty(), "{probed:?}");
@@ -434,7 +434,7 @@ fn agent_when(
     wanted: impl Fn(&tern_proto::AgentOffer) -> bool,
 ) -> HostSettings {
     until(updates, |update| match update {
-        Update::Settings(settings) if settings.agents.first().is_some_and(&wanted) => Some(settings.clone()),
+        Update::Settings(settings) if settings.agents.first().is_some_and(&wanted) => Some((**settings).clone()),
         _ => None,
     })
 }
@@ -505,7 +505,7 @@ fn the_host_installs_its_own_copy_of_an_agent_from_a_registry_and_updates_it() {
     assert!(own.does(Call::UpdateAgents {}));
     let updated = until(&updates, |update| match update {
         Update::Settings(settings) if !settings.updating && settings.agents[0].version == "1.3.0" => {
-            Some(settings.clone())
+            Some((**settings).clone())
         }
         _ => None,
     });

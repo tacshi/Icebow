@@ -440,6 +440,14 @@ impl Host {
                 _ => String::new(),
             },
             relays: self.relays().unwrap_or_else(|| tern_link::Relays::Public.name().to_owned()),
+            tailnet: self
+                .linked
+                .get()
+                .map(tern_link::Linked::tailnet)
+                .unwrap_or_default()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
             home: self.home.to_string_lossy().into_owned(),

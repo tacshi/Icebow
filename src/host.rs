@@ -600,7 +600,7 @@ impl Host {
             Update::Relays(_) => {}
             Update::Settings(settings) => {
                 self.heard_updating(&settings);
-                self.settings.set(Some(settings));
+                self.settings.set(Some(*settings));
             }
             // Asked again while a screen shows them, and mostly the same: only a change is shown.
             Update::Permissions(stand) => {

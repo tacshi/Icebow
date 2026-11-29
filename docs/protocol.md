@@ -47,7 +47,8 @@ Pairing (D1, D5):
    its camera from the QR code. It finds the hosts announcing and checks the
    digits with each by SPAKE2, over the link and bound to both link keys.
 4. The host that shows those digits adds the device's key to the list and
-   tells it where the host can be reached from anywhere, its relay included.
+   tells it where the host can be reached from anywhere, its addresses on a
+   tailnet and its relay included.
    Later the answer also gives the host's name and the public key that signs
    its surfaces ([growing.md](growing.md)).
 
@@ -68,7 +69,25 @@ add another device.
   halves, as iroh writes them.
 - **The carrier.** iroh 1.5 with address lookup off: a device reaches the
   host at the places the host gave it when it paired, which are this
-  machine, the host's address on its network, and the host's relay.
+  machine, the host's address on its network, its addresses on a tailnet,
+  and the host's relay.
+- **A tailnet** (built 2026-11-29). A host whose machine is on a tailnet
+  (Tailscale) gives its addresses there too: those of iroh's own that are
+  in 100.64.0.0/10 or fd7a:115c:a1e0::/48, with the port it listens on, after
+  its address on its network and before its relay. A device on the same
+  tailnet then reaches it directly from any network, with relays on or
+  `off`, and Tailscale carries the packets the link has already encrypted.
+  Nothing is asked of Tailscale itself and nothing of it is needed on a
+  device that is on no tailnet: the address is one more place to try. The
+  digits stay for the host's own network: Bonjour does not cross a tailnet,
+  and a tailnet's addresses are not local ones, so a device there pairs by
+  the long code. A device keeps the places it was given when it paired, so
+  one paired before its host was on a tailnet, or before this, is told the
+  tailnet's address only when it pairs again. `host.settings` says the
+  addresses (`tailnet`), and Settings says what they come to. Tried on one
+  Windows PC on a tailnet: a device given the host's tailnet address alone,
+  with no relay, was taken, by that path only; and a second host paired by
+  a long code that held only that address, with relays off on both.
 - **Relays** (decided 2026-11-28, D2 and D6): a choice of each host, with
   iroh's public relays as the default, so that a phone on mobile data
   reaches a host at home without anything being set up. `ternd relay`
@@ -153,7 +172,7 @@ kept only in the host's memory, and ends when a device pairs by either half of i
   `1234 5678`, and as a QR code that holds `tern1:` and the digits. They are for a device on
   the host's own network.
 - **The long code**, for a computer somewhere else: `tern1:` and then the host's key, where to
-  reach it (its addresses, then its relay), and a 128-bit secret, in base64. The host's own
+  reach it (its addresses, then those on a tailnet, then its relay), and a 128-bit secret, in base64. The host's own
   screen copies it; a person sends it to the other computer and pastes it there. A phone's
   keyboard may capitalise it and a message may break it across lines: it is read all the same.
 
@@ -200,7 +219,8 @@ wrong tries end the digits, and the host stops announcing itself; the long code 
 is used or the five minutes are up, since its 128 bits are not something to guess. The host
 takes the digits only from a device that reached it directly from an address on a local
 network (loopback, private, link-local, or IPv6 unique-local); a device that pairs by them
-dials with no relay. The long code is taken from anywhere.
+dials with no relay. The long code is taken from anywhere, a tailnet among it. The digits'
+announcement names only the host's addresses on its network, not those on a tailnet.
 
 **On the device**, `tern_link::pair` finds or names the host, runs the check, and keeps the
 host and where it can be reached (`host.json`); it then dials as a device the host trusts. A
@@ -349,7 +369,7 @@ session, which must have ended; its projects are the ones it started in.
 | `devices.remove` `{device}` | Stops trusting a device and ends its connections. The host's own screen only. Built | D3 |
 | `devices.name` `{device, name}` | Gives a device the name its owner knows it by, in place of the one it said when it paired; an empty name gives the device's own back. Kept by the host until the device is removed, 40 characters at most. The host's own screen only. Built | D3 |
 | `host.relays` `{relays}` | Chooses the relays the host is reached through: `public`, `off`, or a relay's address. Kept, and used from the host's next start. The host's own screen only. Built | D2, D6 |
-| `host.settings` | What the host says of itself and what its owner chose for it: answers `{settings}` with its `name`, the `agents` it knows (`{id, name, found, version, latest, installable, installing, trouble}`: whether one is installed, the person's own or the host's copy; the version of the host's copy; a newer one it can install, or with no copy the one it would; whether it can install one; whether it is now; and why the last install failed), whether it is `updating` them, which is chosen (`agent`: `auto`, an agent's id, or `custom`), the `command` written for `custom`, what that comes to now (`taking`, a name, or none when a stand-in would take the turn), its `relays`, `build`, `system` and `home`, `options`: what the agent that takes the turns lets its owner choose, as the host last heard from it (`{id, name, about, choices: [{value, name, about}], current, chosen}`; none until a session of that agent's has started), and `commands`: that agent's own commands, typed after a `/` at the start of what is said (`{name, about, hint}`, from ACP's `available_commands_update`; none until a session of its has started), whether the host is `asking` that agent now what it offers, and why it did not say when last asked (`unheard`). Each of the `agents` carries its own `options` and `commands` as the host last heard from it, for a session of that agent's to show. `unasked` is whether its agents start and message sessions on this computer with no word to the person first. Any device may ask, and a device asks each time it finds its host again. Built | N5 |
+| `host.settings` | What the host says of itself and what its owner chose for it: answers `{settings}` with its `name`, the `agents` it knows (`{id, name, found, version, latest, installable, installing, trouble}`: whether one is installed, the person's own or the host's copy; the version of the host's copy; a newer one it can install, or with no copy the one it would; whether it can install one; whether it is now; and why the last install failed), whether it is `updating` them, which is chosen (`agent`: `auto`, an agent's id, or `custom`), the `command` written for `custom`, what that comes to now (`taking`, a name, or none when a stand-in would take the turn), its `relays`, its addresses on a tailnet its machine is on (`tailnet`, none if it is on none), `build`, `system` and `home`, `options`: what the agent that takes the turns lets its owner choose, as the host last heard from it (`{id, name, about, choices: [{value, name, about}], current, chosen}`; none until a session of that agent's has started), and `commands`: that agent's own commands, typed after a `/` at the start of what is said (`{name, about, hint}`, from ACP's `available_commands_update`; none until a session of its has started), whether the host is `asking` that agent now what it offers, and why it did not say when last asked (`unheard`). Each of the `agents` carries its own `options` and `commands` as the host last heard from it, for a session of that agent's to show. `unasked` is whether its agents start and message sessions on this computer with no word to the person first. Any device may ask, and a device asks each time it finds its host again. Built | N5 |
 | `host.set` `{key, value}` | Changes one of them: `name` (empty gives the machine's own back; said to devices as they next connect), `agent`, `command` (used by sessions that start or go on after it), `relays` (as `host.relays`), or `option:<id>` for one of the agent's own options (a value it offers, or empty to leave it as the agent has it; set at the start of each turn). Answers with the settings as they now stand. The host's own screen only. Built | N5 |
 | `agents.install` `{agent}` | Installs the host's own copy of one of the agents it knows, by its id, or brings the copy up to the newest version: from the ACP Registry, into a folder of the host's ([agent-adapter.md](agent-adapter.md), "Finding agents"). Answers at once with the settings, that agent `installing`, and sends `settings` once it is done. Refused for an agent the person has installed themselves. The host's own screen only. Built | H3 |
 | `agents.update` | Finds out now which of the host's copies have newer versions, and updates those; answers at once with the settings, `updating`, and sends `settings` once it is done. The host also does this by itself, a minute after it starts and every six hours. The host's own screen only. Built | H3 |

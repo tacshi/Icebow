@@ -2,7 +2,14 @@
 //! and what it then does with them ([`Gate`]); it offers a new device a pairing when its own
 //! screen asks ([`Linked::invite`]); everything about the carrier stays in here.
 
-use std::{future::Future, net::Ipv4Addr, path::Path, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::Path,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use iroh::{
@@ -71,9 +78,9 @@ pub struct Invitation {
 
 impl Linked {
     /// Where a device can reach the host from anywhere: this machine, its address on its
-    /// network, and its relay. A host is connected to its relay a few seconds after it starts.
-    /// Asked before then it waits for that, since a device that is to reach it from another
-    /// network needs the relay.
+    /// network, its addresses on a tailnet it is on, and its relay. A host is connected to its
+    /// relay a few seconds after it starts. Asked before then it waits for that, since a device
+    /// that is to reach it from another network needs the relay.
     pub fn reach(&self) -> Reached {
         let (endpoint, relays) = (self.endpoint.clone(), self.relays.clone());
         Box::pin(async move {
@@ -89,9 +96,14 @@ impl Linked {
     /// host's runtime.
     pub async fn invite(&self) -> Invitation {
         let reach = self.reach().await;
-        let near = carrier::reach(&self.endpoint, &Relays::Off);
-        let (code, secret) = self.offers.make(&self.host, &near);
+        let (code, secret) = self.offers.make(&self.host, &carrier::near(&self.endpoint));
         Invitation { code, long: Ticket { host: self.host.clone(), reach, secret } }
+    }
+
+    /// The host's addresses on a tailnet its machine is on, where a device on the same tailnet
+    /// reaches it from any network with no relay: none if it is on none.
+    pub fn tailnet(&self) -> Vec<IpAddr> {
+        carrier::tailnet(&self.endpoint).iter().map(SocketAddr::ip).collect()
     }
 }
 
@@ -220,7 +232,7 @@ mod tests {
     //!     cargo test -p tern-link -- --ignored --nocapture
     use std::time::Instant;
 
-    use iroh::endpoint::presets;
+    use iroh::{SecretKey, endpoint::presets};
     use tokio::io::AsyncReadExt;
 
     use super::*;
@@ -342,6 +354,45 @@ mod tests {
                 assert!(!matches!(reached, Ok(Ok(_))), "a device without the token reached the host");
                 device.close().await;
             }
+            listening.close().await;
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// On a machine on a tailnet, a host is reached there with no relay: where it says it is
+    /// carries its address on the tailnet, and a device that is given that and nothing else,
+    /// and has no relay, is taken by way of it. On a machine on none, it says it is on none.
+    #[test]
+    fn a_host_on_a_tailnet_is_reached_there_with_no_relay() {
+        let folder = folder("tailnet");
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        runtime.block_on(async {
+            let listening = listen(&folder.join("host.key"), Arc::new(Echo), &Relays::Off).await.unwrap();
+            let linked = listening.linked();
+            let reach = linked.reach().await;
+            let tailnet: Vec<String> = carrier::tailnet(&linked.endpoint).iter().map(ToString::to_string).collect();
+            assert_eq!(linked.tailnet().len(), tailnet.len());
+            assert!(tailnet.iter().all(|at| reach.contains(at)), "{tailnet:?} is not all in {reach:?}");
+            let Some(at) = tailnet.first() else {
+                eprintln!("this machine is on no tailnet: nothing more to try");
+                listening.close().await;
+                return;
+            };
+            let device = carrier::endpoint(SecretKey::generate(), false, &Relays::Off, None).await.unwrap();
+            let host = carrier::address(&linked.host, std::slice::from_ref(at)).unwrap();
+            let connection =
+                tokio::time::timeout(Duration::from_secs(10), device.connect(host, ALPN)).await.unwrap().unwrap();
+            let (mut send, mut recv) = connection.open_bi().await.unwrap();
+            carrier::send_open(&mut send, &Open::Control {}).await.unwrap();
+            assert_eq!(recv.read_u8().await.unwrap(), 1);
+            let paths = connection.paths();
+            let by_tailnet: Vec<bool> = paths
+                .iter()
+                .map(|path| matches!(path.remote_addr(), iroh::TransportAddr::Ip(by) if by.to_string() == *at))
+                .collect();
+            assert!(!by_tailnet.is_empty() && !by_tailnet.contains(&false), "reached by a way other than {at}");
+            connection.close(0u32.into(), b"done");
+            device.close().await;
             listening.close().await;
         });
         let _ = std::fs::remove_dir_all(&folder);

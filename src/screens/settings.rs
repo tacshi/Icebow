@@ -389,8 +389,9 @@ fn permissions(host: Host) -> impl IntoElement {
     ))
 }
 
-/// How a host is reached from other networks, as ways to choose among.
-fn reach_ways(owning: bool) -> Vec<Way> {
+/// How a host is reached from other networks, as ways to choose among. A host on a tailnet is
+/// reached there too, whichever is chosen.
+fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
     let way = |key: &str, name: &str, about: &str| Way {
         key: key.to_owned().into(),
         glyph: None,
@@ -402,6 +403,12 @@ fn reach_ways(owning: bool) -> Vec<Way> {
     };
     let own =
         if owning { "Its address, as tern-relay prints it:" } else { "A relay you run yourself, with tern-relay." };
+    let only_here = if tailnet {
+        "Nothing leaves your network or your tailnet. Your phone sees this computer at home, and through Tailscale \
+         from anywhere else."
+    } else {
+        "Nothing leaves your network. Your phone sees this computer at home, and not from anywhere else."
+    };
     vec![
         way(
             "public",
@@ -409,13 +416,18 @@ fn reach_ways(owning: bool) -> Vec<Way> {
             "Your phone finds this computer from any network. The relays are run by the makers of iroh, and carry \
              only traffic they cannot read.",
         ),
-        way(
-            "off",
-            "Only on the same network",
-            "Nothing leaves your network. Your phone sees this computer at home, and not from anywhere else.",
-        ),
+        way("off", "Only on the same network", only_here),
         way("own", "Through a relay of your own", own),
     ]
+}
+
+/// What it comes to that this computer is on a tailnet, at `tailnet`: nothing if it is on none.
+fn tailnet_says(tailnet: &[String]) -> Option<String> {
+    let at = tailnet.first()?;
+    Some(format!(
+        "This computer is on a tailnet, at {at}. Tern gives that address to each phone or computer it pairs with, so \
+         one on the same tailnet reaches it from any network, with no relay."
+    ))
 }
 
 /// The other computers this device sees, each with a way to stop seeing it, and a way to add
@@ -569,6 +581,7 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
         on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
     };
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
+    let tailnet = move || own.settings().map(|settings| settings.tailnet).unwrap_or_default();
     // A relay of one's own is chosen by giving its address: until then the choice only shows.
     let owning = signal(false);
     let chosen = move || {
@@ -608,8 +621,18 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
             "Away from home",
             view()
                 .gap_2()
-                .child(ways("How this computer is reached", move || reach_ways(owning.get()), chosen, choose, |_| {}))
+                .child(ways(
+                    "How this computer is reached",
+                    move || reach_ways(owning.get(), !tailnet().is_empty()),
+                    chosen,
+                    choose,
+                    |_| {},
+                ))
                 .child(address)
+                .child(when(
+                    move || !tailnet().is_empty(),
+                    move || note(move || SharedString::from(tailnet_says(&tailnet()).unwrap_or_default())),
+                ))
                 .child(note("A change here is used the next time Tern\u{2019}s host starts on this computer.")),
         ))
 }
@@ -717,6 +740,16 @@ mod tests {
             ..HostSettings::default()
         };
         assert_eq!(agent_ways(&none, true)[0].says, "None found");
+    }
+
+    #[test]
+    fn a_computer_on_a_tailnet_says_it_is_reached_there_whichever_way_is_chosen() {
+        let only_here = |tailnet: bool| reach_ways(false, tailnet)[1].about.to_string();
+        assert!(only_here(false).ends_with("and not from anywhere else."));
+        assert!(only_here(true).contains("through Tailscale from anywhere else"));
+        assert_eq!(tailnet_says(&[]), None);
+        let says = tailnet_says(&["100.77.132.90".to_owned(), "fd7a:115c:a1e0::1".to_owned()]).unwrap();
+        assert!(says.starts_with("This computer is on a tailnet, at 100.77.132.90."), "{says}");
     }
 
     #[test]

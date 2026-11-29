@@ -27,7 +27,8 @@ computer somewhere else pairs by a long code instead, copied on one and pasted
 on the other. Then the device is a device like any other: it sees the sessions,
 starts them, and answers what an agent asks, from anywhere. Across networks it
 is reached through a relay: iroh's public ones unless `ternd relay` names your
-own or `off`. Built and run on macOS, in
+own or `off`. A host on a tailnet gives its Tailscale address too, so a device on the same
+tailnet reaches it directly from anywhere, with relays on or off. Built and run on macOS, in
 the iOS simulator and on an iPhone so far. A device that knew only the host's relay has
 paired through iroh's public relays, and through `tern-relay` on one machine;
 a real phone on mobile data has not yet.
