@@ -489,11 +489,11 @@ fn chips() -> impl IntoElement {
             .build(agent_chip(|| "Claude Code \u{00b7} Opus".into()))
             .into_element()
         })))
-        .child(
-            view()
-                .max_w(px(420.0))
-                .child(history(|| vec![sample_work(Stands::Done), sample_work(Stands::Live)], |_| {})),
-        )
+        .child(view().max_w(px(420.0)).child(history(
+            || vec![sample_work(Stands::Done), sample_work(Stands::Live)],
+            |_| {},
+            |_, _| {},
+        )))
         .child(
             view()
                 .max_w(px(420.0))
@@ -612,7 +612,7 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
         view()
             .gap_3()
             .child(view().flex_row().flex_wrap().gap_2().child(left))
-            .child(history(blocks, |_| {}))
+            .child(history(blocks, |_| {}, |_, _| {}))
             .child(request)
             .child(tools),
     )

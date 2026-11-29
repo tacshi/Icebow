@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use nsh_base::{ButtonElement, TextViewPart, TextViewParts, TextViewSelectionEvent, text_view, theme};
+use nsh_base::{ButtonElement, TextViewElement, TextViewPart, TextViewParts, TextViewSelectionEvent, text_view, theme};
 use nsh_core::{ResizeMode, color::Rgba, element::ImageSrc, prelude::*, time::unix_ms};
 
 use crate::{
-    timeline::{Block, Entry, Stands, Visual, Work, lasted},
+    timeline::{Block, Entry, Picture, Stands, Visual, Work, lasted},
     ui::{
         button::focus_ring,
         icons::{Icon, data_url, icon_of},
@@ -36,21 +36,22 @@ pub fn breathing_dot(ink: Ink) -> View {
     view().size(px(7.0)).flex_shrink_0().rounded_full().bg(move || tokens::ink(ink)).bind_motion(&breath)
 }
 
-fn note(words: impl Fn() -> SharedString + 'static) -> impl IntoElement {
-    text_view()
+fn note(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
+    let shown = text_view()
         .markdown(move || Some(words()))
         .gap_1p5()
         .text_size(px(13.0))
         .line_height(px(19.0))
-        .text_color(|| theme().foreground)
+        .text_color(|| theme().foreground);
+    quotable(shown, on_ask)
 }
 
-fn lines(all: impl Fn() -> Vec<Entry> + Copy + 'static) -> View {
+fn lines(all: impl Fn() -> Vec<Entry> + Copy + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
     let keyed = move || {
         let all = all();
         all.into_iter().enumerate().map(|(at, line)| ((at, matches!(line, Entry::Note(_))), line)).collect::<Vec<_>>()
     };
-    let line = |line: ReadSignal<((usize, bool), Entry)>, _| {
+    let line = move |line: ReadSignal<((usize, bool), Entry)>, _| {
         let arrives = motion().entering(motion::line_arrives());
         let words = move || {
             line.with(|(_, line)| match line {
@@ -58,7 +59,7 @@ fn lines(all: impl Fn() -> Vec<Entry> + Copy + 'static) -> View {
             })
         };
         if line.with_untracked(|((_, said), _)| *said) {
-            return view().bind_motion(&arrives).py_1().child(note(words)).into_element();
+            return view().bind_motion(&arrives).py_1().child(note(words, on_ask)).into_element();
         }
         let times = move || {
             line.with(|(_, line)| match line {
@@ -130,7 +131,11 @@ fn summed(stretch: &Work) -> SharedString {
     }
 }
 
-fn folded(stretch: impl Fn() -> Work + Copy + 'static, open: Signal<bool>) -> View {
+fn folded(
+    stretch: impl Fn() -> Work + Copy + 'static,
+    open: Signal<bool>,
+    on_ask: impl Fn(SharedString) + Copy + 'static,
+) -> View {
     let says = move || summed(&stretch());
     let head = toggle(open, says)
         .child(chevron(open))
@@ -138,11 +143,15 @@ fn folded(stretch: impl Fn() -> Work + Copy + 'static, open: Signal<bool>) -> Vi
     view()
         .gap_1()
         .child(head)
-        .child(when(move || open.get(), move || lines(move || stretch().entries).pl(px(DOT_SLOT))))
+        .child(when(move || open.get(), move || lines(move || stretch().entries, on_ask).pl(px(DOT_SLOT))))
         .child(view().mt_2().h(px(1.0)).bg(|| theme().border))
 }
 
-fn going(stretch: impl Fn() -> Work + Copy + 'static, open: Signal<bool>) -> View {
+fn going(
+    stretch: impl Fn() -> Work + Copy + 'static,
+    open: Signal<bool>,
+    on_ask: impl Fn(SharedString) + Copy + 'static,
+) -> View {
     let now = clock();
     let doing = move || stretch().doing().unwrap_or_else(|| "Thinking\u{2026}".into());
     let took = move || {
@@ -166,20 +175,19 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static, open: Signal<bool>) -> Vie
         )
         .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
         .child(when(has_lines, move || chevron(open)));
-    let words = when(
-        move || !open.get() && stretch().last_words().is_some(),
-        move || note(move || stretch().last_words().unwrap_or_default()),
-    );
-    let all = when(move || open.get(), move || lines(move || stretch().entries));
-    view().gap_1p5().test_id("live-work").child(all).child(words).child(tail)
+    let shown = move || if open.get() { stretch().behind() } else { stretch().said() };
+    view().gap_1p5().test_id("live-work").child(lines(shown, on_ask)).child(tail)
 }
 
-fn work(stretch: impl Fn() -> Work + Copy + 'static) -> impl IntoElement {
+fn work(
+    stretch: impl Fn() -> Work + Copy + 'static,
+    on_ask: impl Fn(SharedString) + Copy + 'static,
+) -> impl IntoElement {
     let open = signal(false);
     let live = computed(move || stretch().stands == Stands::Live);
     dynamic(move || {
         let live = live.get();
-        untracked(|| if live { going(stretch, open) } else { folded(stretch, open) })
+        untracked(|| if live { going(stretch, open, on_ask) } else { folded(stretch, open, on_ask) })
     })
 }
 
@@ -203,6 +211,7 @@ fn shape(block: &Block) -> Shape {
 pub fn history(
     blocks: impl Fn() -> Vec<Block> + Copy + 'static,
     on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> impl IntoElement {
     provide_context(TextViewParts::new().part(TextViewPart::ListMarker, |s| s.tabular_nums()));
     let keyed =
@@ -213,8 +222,10 @@ pub fn history(
         match block.with_untracked(|((_, shape), _)| *shape) {
             Shape::Said => {
                 let text = move || said_of().map(|said| said.text).unwrap_or_default();
-                said(text, move || said_of().and_then(|said| said.about), move || said_of().and_then(|said| said.from))
-                    .into_element()
+                let about = move || said_of().and_then(|said| said.about);
+                let from = move || said_of().and_then(|said| said.from);
+                let pictures = move || said_of().map(|said| said.pictures).unwrap_or_default();
+                said(text, about, from, on_ask, sent_pictures(pictures, on_look)).into_element()
             }
             Shape::Answer => {
                 let words =
@@ -241,7 +252,7 @@ pub fn history(
                         _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done },
                     })
                 };
-                work(shown).into_element()
+                work(shown, on_ask).into_element()
             }
         }
     };
@@ -289,6 +300,8 @@ fn said(
     text: impl IntoReactive<SharedString>,
     about: impl Fn() -> Option<SharedString> + Copy + 'static,
     from: impl Fn() -> Option<SharedString> + Copy + 'static,
+    on_ask: impl Fn(SharedString) + Copy + 'static,
+    pictures: impl IntoElement + 'static,
 ) -> impl IntoElement {
     let words = text.into_reactive();
     let bubble = view()
@@ -299,15 +312,15 @@ fn said(
         .rounded(|| tokens::corner(Corner::Largest))
         .bg(|| theme().muted)
         .child(when(move || about().is_some(), move || quoted(move || about().unwrap_or_default())))
-        .child(
+        .child(quotable(
             text_view()
                 .markdown(move || Some(words.get()))
-                .selectable(true)
                 .gap_1p5()
                 .text_size(px(15.0))
                 .line_height(px(22.0))
                 .text_color(|| theme().foreground),
-        );
+            on_ask,
+        ));
     view()
         .items_end()
         .gap_1p5()
@@ -322,10 +335,46 @@ fn said(
                     .text_color(|| theme().muted_foreground)
             },
         ))
+        .child(pictures)
         .child(bubble)
 }
 
 const BUBBLE: f32 = 0.8;
+const THUMBNAIL: f32 = 64.0;
+
+fn sent_pictures(
+    all: impl Fn() -> Vec<Picture> + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+) -> impl IntoElement {
+    let keyed = move || all().into_iter().enumerate().collect::<Vec<_>>();
+    let one = move |picture: ReadSignal<(usize, Picture)>, _| {
+        let (at, name) = picture.with_untracked(|(at, picture)| (*at, picture.name.clone()));
+        let address = move || picture.with(|(_, picture)| ImageSrc::from(picture.address.clone()));
+        let look = move || {
+            let pairs = all().into_iter().map(|picture| (picture.name, picture.address)).collect();
+            on_look(pairs, at);
+        };
+        nsh_base::button()
+            .size(px(THUMBNAIL))
+            .rounded(|| tokens::corner(Corner::Medium))
+            .overflow_hidden()
+            .bg(|| theme().muted)
+            .focus_visible(focus_ring)
+            .accessibility_label(move || Some(SharedString::from(format!("Look at {name}"))))
+            .on_press(look)
+            .child(image(address).size_full().object_fit(ResizeMode::Cover).fade_duration(180.0))
+    };
+    when(
+        move || !all().is_empty(),
+        move || {
+            view().flex_row().flex_wrap().justify_end().gap_1p5().max_w(relative(BUBBLE)).child(each(
+                keyed,
+                |(at, picture): &(usize, Picture)| (*at, picture.address.clone()),
+                one,
+            ))
+        },
+    )
+}
 
 pub fn in_background(
     says: impl Fn() -> Option<(SharedString, u64)> + Copy + 'static,
@@ -376,65 +425,113 @@ pub fn in_background(
 #[derive(Clone, PartialEq)]
 struct Marked {
     words: SharedString,
-    at: (f32, f32),
+    over: Span,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Span {
+    const REACH: f32 = 12.0;
+
+    fn holds(self, (x, y): (f32, f32)) -> bool {
+        (self.left - Self::REACH..=self.right + Self::REACH).contains(&x)
+            && (self.top - Self::REACH..=self.bottom + Self::REACH).contains(&y)
+    }
+
+    fn quote_at(self, let_go: Option<(f32, f32)>, room: f32) -> (f32, f32) {
+        let middle = (self.left + self.right) / 2.0;
+        let x = let_go.filter(|&at| self.holds(at)).map_or(middle, |(x, _)| x);
+        let left = (x - QUOTE_WIDTH / 2.0).min(room - QUOTE_WIDTH).max(0.0);
+        (left, self.top - QUOTE_HEIGHT - 8.0)
+    }
+}
+
+const QUOTE_WIDTH: f32 = 84.0;
+const QUOTE_HEIGHT: f32 = 30.0;
 const LINGER: Duration = Duration::from_millis(400);
 
 fn answer(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
-    let marked = signal(None::<Marked>);
     let shown = text_view()
         .markdown(move || Some(words()))
-        .selectable(true)
-        .on_selection_change(move |event: &TextViewSelectionEvent| {
-            let words = SharedString::from(event.text.split_whitespace().collect::<Vec<_>>().join(" "));
-            match event.bounds {
-                Some(bounds) if !words.is_empty() => {
-                    let at = (bounds.origin.x.0 + bounds.size.width.0 / 2.0, bounds.origin.y.0);
-                    marked.set(Some(Marked { words, at }));
-                }
-                _ => {
-                    let was = marked.get_untracked();
-                    spawn(async move {
-                        timer(LINGER).await;
-                        if marked.get_untracked() == was {
-                            marked.set(None);
-                        }
-                    });
-                }
-            }
-        })
         .gap_2p5()
         .text_size(px(14.0))
         .line_height(px(21.0))
         .text_color(|| theme().foreground);
+    quotable(shown, on_ask)
+}
+
+fn quotable(shown: TextViewElement, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
+    let marked = signal(None::<Marked>);
+    let let_go = signal(None::<(f32, f32)>);
+    let room = signal(f32::INFINITY);
+    let shown = shown.selectable(true).on_selection_change(move |event: &TextViewSelectionEvent| {
+        let words = SharedString::from(event.text.split_whitespace().collect::<Vec<_>>().join(" "));
+        match event.bounds {
+            Some(bounds) if !words.is_empty() => {
+                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
+                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+                marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
+            }
+            _ => {
+                let was = marked.get_untracked();
+                spawn(async move {
+                    timer(LINGER).await;
+                    if marked.get_untracked() == was {
+                        marked.set(None);
+                    }
+                });
+            }
+        }
+    });
     let ask = when(
         move || marked.with(Option::is_some),
         move || {
-            let at = move || marked.with(|marked| marked.as_ref().map_or((0.0, 0.0), |marked| marked.at));
-            view().absolute().left(move || px((at().0 - 62.0).max(0.0))).top(move || px(at().1 - 36.0)).child(
+            let at = move || {
+                let over = marked.with(|marked| marked.as_ref().map(|marked| marked.over));
+                over.map_or((0.0, 0.0), |over| over.quote_at(let_go.get(), room.get()))
+            };
+            view().absolute().left(move || px(at().0)).top(move || px(at().1)).child(
                 nsh_base::button()
-                    .h(px(30.0))
-                    .px_3()
+                    .w(px(QUOTE_WIDTH))
+                    .h(px(QUOTE_HEIGHT))
                     .flex_row()
                     .items_center()
+                    .justify_center()
+                    .gap_1p5()
                     .rounded(|| tokens::corner(Corner::Medium))
-                    .bg(|| theme().primary)
-                    .text_color(|| theme().primary_foreground)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .text_color(|| theme().foreground)
                     .shadow_lg()
-                    .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+                    .transition_all()
+                    .duration(motion::INSTANT)
+                    .hover(|s| s.bg(|| theme().muted))
                     .focus_visible(focus_ring)
+                    .accessibility_label(|| Some(SharedString::from("Quote this in what you say next")))
                     .on_press(move || {
                         if let Some(marked) = marked.get_untracked() {
                             on_ask(marked.words);
                         }
                         marked.set(None);
                     })
-                    .child(label("Ask about this", Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1)),
+                    .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Quote, 13.0)))
+                    .child(label("Quote", Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)),
             )
         },
     );
-    view().relative().child(shown).child(ask)
+    view()
+        .relative()
+        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0))
+        .on_mouse_up(move |event: &MouseEvent| let_go.set(Some((event.position.x.0, event.position.y.0))))
+        .child(shown)
+        .child(ask)
 }
 
 #[cfg(test)]
@@ -444,6 +541,19 @@ mod tests {
     fn work(stands: Stands, from_ms: u64, to_ms: u64, steps: u32) -> Work {
         let entries = (0..steps).map(|at| Entry::Step { text: format!("Step {at}").into(), times: 1 }).collect();
         Work { entries, from_ms, to_ms, stands }
+    }
+
+    #[test]
+    fn quote_goes_above_where_the_pointer_let_go_or_else_the_middle() {
+        let two_lines = Span { left: 0.0, top: 40.0, right: 600.0, bottom: 82.0 };
+        let at = |let_go| two_lines.quote_at(let_go, 600.0).0;
+        assert_eq!(two_lines.quote_at(None, 600.0).1, 40.0 - QUOTE_HEIGHT - 8.0);
+        assert_eq!(at(Some((180.0, 75.0))), 180.0 - QUOTE_WIDTH / 2.0);
+        assert_eq!(at(None), 300.0 - QUOTE_WIDTH / 2.0);
+        assert_eq!(at(Some((180.0, 400.0))), 300.0 - QUOTE_WIDTH / 2.0, "a press elsewhere");
+        assert_eq!(at(Some((10.0, 60.0))), 0.0, "kept inside on the left");
+        assert_eq!(at(Some((595.0, 60.0))), 600.0 - QUOTE_WIDTH, "kept inside on the right");
+        assert_eq!(two_lines.quote_at(Some((40.0, 60.0)), 50.0).0, 0.0, "narrower than it, from the left");
     }
 
     #[test]

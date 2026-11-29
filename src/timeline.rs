@@ -1,6 +1,6 @@
 use nsh_core::prelude::SharedString;
 use tern_client::{By, Step};
-use tern_proto::{SessionSummary, Task, TaskState};
+use tern_proto::{HandedFile, SessionSummary, Task, TaskState};
 
 pub(crate) fn live(task: &Task) -> bool {
     matches!(task.state, TaskState::Running | TaskState::Paused)
@@ -15,6 +15,42 @@ pub(crate) struct Said {
     pub text: SharedString,
     pub about: Option<SharedString>,
     pub from: Option<SharedString>,
+    pub pictures: Vec<Picture>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub name: SharedString,
+    pub address: SharedString,
+}
+
+pub(crate) fn is_picture(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_lowercase()).unwrap_or_default();
+    matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic")
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Attached {
+    pub from: String,
+    pub files: Vec<HandedFile>,
+}
+
+impl Attached {
+    fn pictures<'a>(&self, files: impl IntoIterator<Item = &'a HandedFile>) -> Vec<Picture> {
+        files
+            .into_iter()
+            .filter(|file| file.place.is_empty() && is_picture(&file.name))
+            .map(|file| Picture {
+                name: file.name.clone().into(),
+                address: tern_client::address(&self.from, file).into(),
+            })
+            .collect()
+    }
+
+    fn first_pictures(&self, steps: &[Step]) -> Vec<Picture> {
+        let later = |file: &&HandedFile| steps.iter().any(|step| step.files.contains(file));
+        self.pictures(self.files.iter().filter(|file| !later(file)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +110,7 @@ pub(crate) struct Now {
     pub begun_ms: u64,
     pub since_ms: u64,
     pub saying: Option<String>,
+    pub attached: Option<Attached>,
 }
 
 impl Work {
@@ -89,11 +126,13 @@ impl Work {
         }
     }
 
-    pub(crate) fn last_words(&self) -> Option<SharedString> {
-        self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::Note(words) => Some(words.clone()),
-            Entry::Step { .. } => None,
-        })
+    pub(crate) fn behind(&self) -> Vec<Entry> {
+        let going = usize::from(self.doing().is_some());
+        self.entries[..self.entries.len() - going].to_vec()
+    }
+
+    pub(crate) fn said(&self) -> Vec<Entry> {
+        self.entries.iter().filter(|entry| matches!(entry, Entry::Note(_))).cloned().collect()
     }
 }
 
@@ -189,6 +228,11 @@ fn answered(text: &str) -> Vec<Block> {
 }
 
 pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block> {
+    let attached = now.attached.as_ref();
+    let first = first.map(|first| Said {
+        pictures: attached.map(|attached| attached.first_pictures(steps)).unwrap_or_default(),
+        ..first
+    });
     let mut built =
         Building { blocks: first.map(Block::Said).into_iter().collect(), work: Vec::new(), from_ms: 0, last_ms: 0 };
     built.mark(now.begun_ms);
@@ -200,7 +244,8 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
             By::Person => {
                 built.close(step.at, Stands::Done);
                 let (about, from) = (step.about.clone().map(Into::into), step.from.clone().map(Into::into));
-                built.blocks.push(Block::Said(Said { text: step.text.clone().into(), about, from }));
+                let pictures = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
+                built.blocks.push(Block::Said(Said { text: step.text.clone().into(), about, from, pictures }));
                 built.mark(step.at);
             }
             By::Answer => {
@@ -238,7 +283,7 @@ mod tests {
     use super::*;
 
     fn step(by: By, text: &str, at: u64) -> Step {
-        Step { text: text.into(), by, about: None, from: None, drawn: None, at }
+        Step { text: text.into(), by, about: None, from: None, drawn: None, files: Vec::new(), at }
     }
 
     #[test]
@@ -294,7 +339,7 @@ mod tests {
     }
 
     fn first() -> Option<Said> {
-        Some(Said { text: "Fix the tides".into(), about: None, from: None })
+        Some(Said { text: "Fix the tides".into(), about: None, from: None, pictures: Vec::new() })
     }
 
     #[test]
@@ -321,7 +366,7 @@ mod tests {
         assert_eq!(kinds, ["said", "work", "answer", "said", "work", "answer"]);
         let Block::Work(work) = &blocks[1] else { panic!("work") };
         assert_eq!((work.steps(), work.stands, work.to_ms - work.from_ms), (2, Stands::Done, 64_000));
-        assert_eq!(work.last_words().as_deref(), Some("The Tuesday time is wrong."));
+        assert_eq!(work.said().last(), Some(&Entry::Note("The Tuesday time is wrong.".into())));
         let Block::Work(second) = &blocks[4] else { panic!("work") };
         assert_eq!(second.to_ms - second.from_ms, 10_000);
     }
@@ -348,7 +393,7 @@ mod tests {
         let blocks = build(&steps, saying, first());
         let Block::Work(live) = &blocks[1] else { panic!("live work") };
         assert_eq!(live.doing(), None, "the agent is writing");
-        assert_eq!(live.last_words().as_deref(), Some("Looking at Tuesday"));
+        assert_eq!(live.said(), [Entry::Note("Looking at Tuesday".into())]);
         let blocks = build(&steps, now(1_000), first());
         let Block::Work(live) = &blocks[1] else { panic!("live work") };
         assert_eq!(live.doing().as_deref(), Some("Read tides.csv \u{00d7}2"));
@@ -367,6 +412,37 @@ mod tests {
         let stopped = build(&steps, Now { stopped: true, begun_ms: 1_000, ..Now::default() }, None);
         let Block::Work(cut) = &stopped[2] else { panic!("work") };
         assert_eq!((cut.stands, cut.to_ms - cut.from_ms), (Stands::Stopped, 1_000));
+    }
+
+    #[test]
+    fn the_step_under_way_is_not_also_in_the_open_list() {
+        let step = |text: &str| Entry::Step { text: text.to_owned().into(), times: 1 };
+        let work = |entries: Vec<Entry>| Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Live };
+        let running = work(vec![step("Read"), Entry::Note("Now the tests.".into()), step("Run the tests")]);
+        assert_eq!(running.behind(), [step("Read"), Entry::Note("Now the tests.".into())]);
+        let thinking = work(vec![step("Read"), Entry::Note("Now the tests.".into())]);
+        assert_eq!(thinking.behind(), thinking.entries);
+        let notes =
+            work(vec![Entry::Note("Resolved.".into()), step("Read"), Entry::Note("Passes.".into()), step("Run")]);
+        assert_eq!(notes.said(), [Entry::Note("Resolved.".into()), Entry::Note("Passes.".into())]);
+    }
+
+    #[test]
+    fn each_message_shows_the_pictures_sent_with_it_and_the_first_the_rest() {
+        let file =
+            |name: &str, at: &str| HandedFile { name: name.into(), bytes: 1, at: at.into(), place: String::new() };
+        let (tide, notes, moon) = (file("tide.png", "a1"), file("notes.txt", "a1"), file("moon.jpg", "b2"));
+        let later = Step { files: vec![moon.clone()], ..step(By::Person, "And this", 20) };
+        let attached = Attached { from: "http://h/".into(), files: vec![tide, notes, moon] };
+        let blocks = build(&[later], Now { attached: Some(attached), ..Now::default() }, first());
+        let shown: Vec<Vec<String>> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Said(said) => Some(said.pictures.iter().map(|picture| picture.address.to_string()).collect()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [vec!["http://h/a1%2Ftide.png".to_owned()], vec!["http://h/b2%2Fmoon.jpg".to_owned()]]);
     }
 
     #[test]

@@ -287,11 +287,19 @@ impl Keeper {
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     if timeline.cursor.is_none_or(|heard| seq > heard) {
                         timeline.cursor = Some(seq);
-                        let step = |text: String, by: By| Step { text, by, about: None, from: None, drawn: None, at };
+                        let step = |text: String, by: By| Step {
+                            text,
+                            by,
+                            about: None,
+                            from: None,
+                            drawn: None,
+                            files: Vec::new(),
+                            at,
+                        };
                         match item {
                             Item::Step { text } => timeline.steps.push(step(text, By::Agent)),
-                            Item::Said { text, about, from } => {
-                                timeline.steps.push(Step { text, by: By::Person, about, from, drawn: None, at });
+                            Item::Said { text, about, from, files } => {
+                                timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
                             }
                             Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
                             Item::Visual { title, svg } => {

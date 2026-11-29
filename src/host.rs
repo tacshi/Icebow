@@ -247,6 +247,7 @@ pub(crate) struct Host {
     patched: Signal<Option<Patched>>,
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
     saying: Signal<HashMap<SessionId, String>>,
+    sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
     background: Signal<Option<Background>>,
     pictures: Signal<Option<Pictures>>,
     open: Signal<Option<SessionId>>,
@@ -305,6 +306,7 @@ impl Host {
             patched: signal(None),
             steps: signal(HashMap::new()),
             saying: signal(HashMap::new()),
+            sent_along: signal(HashMap::new()),
             background: signal(None),
             pictures: shared.pictures,
             open: signal(None),
@@ -520,6 +522,8 @@ impl Host {
                 self.heard_files(Files { session, from: Some(from), files, attached: false })
             }
             Update::Attached { session, from, files } => {
+                let along = timeline::Attached { from: from.clone(), files: files.clone() };
+                self.sent_along.update(|all| drop(all.insert(session.clone(), along)));
                 self.heard_files(Files { session, from: Some(from), files, attached: true });
             }
             Update::Refused(why) => {
@@ -612,8 +616,10 @@ impl Host {
             begun_ms: session.created_ms,
             since_ms: session.since_ms,
             saying: self.saying.with(|all| all.get(&session.id).cloned()),
+            attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
         };
-        let first = timeline::Said { text: session.title.clone().into(), about: None, from: None };
+        let first =
+            timeline::Said { text: session.title.clone().into(), about: None, from: None, pictures: Vec::new() };
         self.steps
             .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
     }
@@ -733,6 +739,10 @@ impl Host {
             self.files.set(None);
             self.say("The host did not hear that.");
         }
+    }
+
+    pub(crate) fn look_at_attached(&self, session: &SessionId) {
+        self.ask(Call::Attached { session: session.clone() });
     }
 
     pub(crate) fn files(&self) -> Option<Files> {

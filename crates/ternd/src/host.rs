@@ -960,11 +960,14 @@ impl Host {
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
         let files = attached::taken(&self.home, &said.files, screen == Screen::Own)?;
+        let kept: Vec<HandedFile> = files.iter().filter_map(|file| attached::listed_file(&self.home, file)).collect();
         let asker =
             said.from.as_ref().map(|asker| format!("\u{201c}{}\u{201d} on {}", asker.title.trim(), asker.on.trim()));
         let session = match (&said.session, &choice) {
             (Some(session), _) => {
-                let said = Item::Said { text: text.to_owned(), about: about.map(str::to_owned), from: asker.clone() };
+                let sent = kept.iter().filter(|file| file.place.is_empty()).cloned().collect();
+                let (about, from) = (about.map(str::to_owned), asker.clone());
+                let said = Item::Said { text: text.to_owned(), about, from, files: sent };
                 match steering {
                     Some(_) => self.steered(session, said, hops).map(|()| session.clone())?,
                     None => self.again(session, said, hops)?,
@@ -986,7 +989,6 @@ impl Host {
         for chosen in &said.chosen {
             self.prefer(&session, &chosen.id, &chosen.value)?;
         }
-        let kept: Vec<HandedFile> = files.iter().filter_map(|file| attached::listed_file(&self.home, file)).collect();
         if let Some(event) = self.store().attach(&session, &kept)? {
             self.tell(Change::Shell(event));
         }

@@ -15,7 +15,7 @@ use crate::{
     history::{Go, History},
     host::{Host, Saved},
     scanner::scans,
-    timeline::{self, Block},
+    timeline::{self, Block, is_picture},
     ui::{
         Act, Adding, AgentMenu, Along, Choosable, Choosing, Computer, ComputerPicker, Devices, Face, Folder,
         FolderBrowser, Given, Icon, Line, Listing, Offer, Paired, Pick, Place, ResultKind, SessionRow, Shot, Shown,
@@ -511,11 +511,6 @@ fn handed_says(handed: &Handed) -> SharedString {
     if handed.files == 1 { handed.name.clone().into() } else { format!("{} files to save", handed.files).into() }
 }
 
-fn is_picture(name: &str) -> bool {
-    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_lowercase()).unwrap_or_default();
-    matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic")
-}
-
 fn handed(host: Host) -> impl IntoElement {
     when(
         move || host.files().is_some(),
@@ -818,6 +813,12 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
     let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
     let waits = move || of().request.is_some();
     let blocks = computed(move || host.timeline(&of()));
+    let sent_along = computed(move || of().attached.map_or(0, |attached| attached.files));
+    effect(move || {
+        if sent_along.get() > 0 {
+            untracked(|| host.look_at_attached(&id()));
+        }
+    });
     let sent = move || blocks.with(|blocks| blocks.iter().filter(|block| matches!(block, Block::Said(_))).count());
     let request = move || {
         when(waits, move || {
@@ -837,7 +838,11 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
     );
     let detail = view()
         .gap_4()
-        .child(history(move || blocks.get(), move |words| host.ask_about(&id(), words)))
+        .child(history(
+            move || blocks.get(),
+            move |words| host.ask_about(&id(), words),
+            move |all, first| host.show_pictures(all, first),
+        ))
         .child(stopped)
         .child(request())
         .child(queued(host, id, live))

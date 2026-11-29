@@ -20,6 +20,7 @@ pub struct Step {
     pub about: Option<String>,
     pub from: Option<String>,
     pub drawn: Option<String>,
+    pub files: Vec<HandedFile>,
     pub at: u64,
 }
 
