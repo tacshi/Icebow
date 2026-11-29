@@ -20,8 +20,8 @@ mod ticket;
 pub use carrier::Relays;
 pub use code::Code;
 pub use dial::{
-    DialError, Line, device_of, dial, host_name, host_of, keep_host_name, keep_screen, own_host, pair_with, paired,
-    reach_of, screen_of, unpair,
+    DialError, Line, device_of, dial, host_name, host_of, keep_host_name, keep_reach, keep_screen, own_host, pair_with,
+    paired, reach_of, screen_of, unpair,
 };
 pub use listen::{Gate, Hears, Invitation, Linked, Listening, Reached, Says, listen};
 pub use local::{Local, LocalDoor, home, machine_name, open_locally, other, others, reach_locally};

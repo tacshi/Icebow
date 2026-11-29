@@ -134,7 +134,8 @@ relay.
 | Notifications carry a short line and no content that matters (R4) | [protocol.md](protocol.md) |
 
 Left: a relay sees who talks to whom and when. A relay's token is in every
-long code its host makes and in what a paired device is told, so whoever
+long code its host makes and in what a paired device is told, each time
+it connects, so whoever
 has either may use the relay, at its owner's cost in traffic and with no
 way into the host, until the token is changed. Someone on the host's
 network who reads the digits or photographs the QR code within the five

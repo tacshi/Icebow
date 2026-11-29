@@ -141,8 +141,28 @@ impl Connection {
             host.present(device, true);
             Present(&host, device)
         });
+        // A device on the link is told where the host can be reached now, once the host can say
+        // (it may wait a few seconds for its relay), without holding up what the device asks.
+        let (tell, mut told) = tokio::sync::oneshot::channel();
+        let mut telling = false;
+        if device.is_some()
+            && let Some(whereabouts) = host.whereabouts()
+        {
+            telling = true;
+            tokio::spawn(async move {
+                if let Some(reach) = whereabouts.await {
+                    let _ = tell.send(reach);
+                }
+            });
+        }
         loop {
             tokio::select! {
+                reach = &mut told, if telling => {
+                    telling = false;
+                    if let Ok(reach) = reach {
+                        self.send(&Frame::Reach { reach }).await?;
+                    }
+                }
                 incoming = Self::next(&mut self.read, &mut self.reader) => match incoming? {
                     Incoming::Closed => return Ok(()),
                     Incoming::Asked { id, call } => {

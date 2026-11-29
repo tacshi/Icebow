@@ -13,7 +13,7 @@ use std::{
 };
 
 use tern_link::{Code, DialError, Given, Invitation};
-use tern_proto::{Answer, Call, Frame, Hello, Item, Reader, Seq, SessionId, agree, encode};
+use tern_proto::{Answer, Call, Frame, Hello, HostId, Item, Reader, Seq, SessionId, agree, encode};
 
 use crate::{
     link::{By, Link, Step, Update},
@@ -133,6 +133,7 @@ impl Client {
             hear: Box::new(hear),
             sessions: Sessions::default(),
             timelines: HashMap::new(),
+            dialed: None,
         };
         std::thread::spawn(move || keeper.keep());
         Self { host, shared }
@@ -210,6 +211,9 @@ struct Keeper {
     hear: Box<dyn FnMut(Update) + Send>,
     sessions: Sessions,
     timelines: HashMap<SessionId, Timeline>,
+    /// The host this device last dialed over the link: what it says of where it is now is
+    /// kept for that host alone.
+    dialed: Option<HostId>,
 }
 
 impl Keeper {
@@ -233,6 +237,15 @@ impl Keeper {
             tern_link::keep_host_name(home, &name);
         }
         (self.hear)(Update::Host(name));
+    }
+
+    /// The host said where it can be reached now. A device whose host is elsewhere keeps it,
+    /// so that it finds the host there the next time it dials, should the host have moved,
+    /// gone onto a tailnet or chosen another relay since the device paired.
+    fn moved(&self, reach: &[String]) {
+        if let (Some(home), Some(host)) = (self.kept(), &self.dialed) {
+            tern_link::keep_reach(home, host, reach);
+        }
     }
 
     fn keep(mut self) {
@@ -274,6 +287,7 @@ impl Keeper {
                         (self.hear)(Update::Refused(why));
                     }
                 }
+                self.dialed = tern_link::host_of(home);
                 match tern_link::dial(home) {
                     Ok(line) => Ok((line.read, Out { write: line.write, hang_up: line.hang_up, tunnel: line.tunnel })),
                     Err(DialError::Unpaired) => {
@@ -362,6 +376,7 @@ impl Keeper {
                 Frame::Res { id, answer } => self.answered(id, answer),
                 // What changed in the host's settings without this device asking.
                 Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
+                Frame::Reach { reach } => self.moved(&reach),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }

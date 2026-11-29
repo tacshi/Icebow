@@ -41,6 +41,11 @@ pub enum Frame {
     /// installing, or the host heard of a newer version of one. What a device changes itself
     /// comes back in the answer instead.
     Settings(HostSettings),
+    /// Where the host can be reached from anywhere now, as it tells a device that pairs: said
+    /// once to a device on the link, a moment after its hello, for it to keep and dial there
+    /// next time. It may have paired before the host moved, went onto a tailnet or chose
+    /// another relay.
+    Reach { reach: Vec<String> },
     /// The host is ending the connection, and why, in words a person can act on.
     Bye { reason: String },
 }
@@ -444,6 +449,14 @@ mod tests {
             (&json["frame"], &json["name"], &json["agent"]),
             (&json!("settings"), &json!("The studio Mac"), &json!("auto"))
         );
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+
+    #[test]
+    fn where_a_host_is_now_is_a_frame_of_its_own() {
+        let frame = Frame::Reach { reach: vec!["192.168.1.20:4433".into(), "100.77.132.90:4433".into()] };
+        let json = json!({ "frame": "reach", "reach": ["192.168.1.20:4433", "100.77.132.90:4433"] });
+        assert_eq!(wire(&frame), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
     }
 }

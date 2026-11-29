@@ -607,6 +607,14 @@ impl Host {
         Ok(json!({ "host": linked.host, "reach": linked.reach().await, "name": self.name() }))
     }
 
+    /// Where this host can be reached from anywhere now, once it can say all of it, for a
+    /// device on the link to keep (`tern_link::Linked::whereabouts`). None if it takes no
+    /// devices.
+    pub(crate) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
+        let linked = self.linked.get()?.clone();
+        Some(async move { linked.whereabouts().await })
+    }
+
     /// The device asking is the screen of a host of its own. That host is kept among the
     /// other computers this one's own screen sees, and what comes back is who that screen
     /// will be when it dials there, for the other host to trust.

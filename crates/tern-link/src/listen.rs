@@ -91,6 +91,15 @@ impl Linked {
         })
     }
 
+    /// Where the host can be reached from anywhere, as [`Linked::reach`] says, for a device
+    /// that is connected to keep for the next time it dials: once that is all of it. None if
+    /// the host uses relays and reached none in time, since a device told that would no longer
+    /// look for it through one.
+    pub async fn whereabouts(&self) -> Option<Vec<String>> {
+        let reach = self.reach().await;
+        (self.relays == Relays::Off || carrier::relays_of(&reach) != Relays::Off).then_some(reach)
+    }
+
     /// Offers a new device a pairing, in place of any offered before, for five minutes: the
     /// digits are announced on this host's network while they are good. Call it inside the
     /// host's runtime.
@@ -357,6 +366,28 @@ mod tests {
             listening.close().await;
         });
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// What a connected device is told of where the host is: all of it, or nothing. A host
+    /// with no relays says where it is at once; one whose relay never answers says nothing,
+    /// rather than tell a device to stop looking for it through one.
+    #[test]
+    fn a_host_tells_a_device_where_it_is_only_once_that_is_all_of_it() {
+        let (unrelayed, unanswered) = (folder("whereabouts"), folder("whereabouts-unanswered"));
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        runtime.block_on(async {
+            let listening = listen(&unrelayed.join("host.key"), Arc::new(Echo), &Relays::Off).await.unwrap();
+            let told = listening.linked().whereabouts().await;
+            assert_eq!(told, Some(listening.linked().reach().await));
+            listening.close().await;
+            // A relay of its own at a port where nothing answers.
+            let silent = Relays::Own("http://127.0.0.1:9".to_owned());
+            let listening = listen(&unanswered.join("host.key"), Arc::new(Echo), &silent).await.unwrap();
+            assert_eq!(listening.linked().whereabouts().await, None);
+            listening.close().await;
+        });
+        let _ = std::fs::remove_dir_all(&unrelayed);
+        let _ = std::fs::remove_dir_all(&unanswered);
     }
 
     /// On a machine on a tailnet, a host is reached there with no relay: where it says it is

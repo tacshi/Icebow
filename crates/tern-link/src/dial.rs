@@ -95,6 +95,18 @@ pub(crate) fn keep(home: &Path, host: &HostId, reach: &[String]) -> anyhow::Resu
     Ok(())
 }
 
+/// Keeps where `host` says it can be reached now, for the next time the device whose folder is
+/// `home` dials it, as long as that is still the host it is paired with: a device that has
+/// forgotten it, or paired with another since, keeps nothing of it. A host that moved, went
+/// onto a tailnet or chose another relay since the device paired is found there from now on.
+pub fn keep_reach(home: &Path, host: &HostId, reach: &[String]) {
+    let Ok(kept_host) = std::fs::read(kept(home)) else { return };
+    let Ok(paired) = serde_json::from_slice::<Paired>(&kept_host) else { return };
+    if paired.host == *host && !reach.is_empty() && paired.reach != reach {
+        let _ = keep(home, host, reach);
+    }
+}
+
 /// Makes `host`, called `name`, the host of the device whose folder is `home`, reached at
 /// `reach`, as pairing does, and says who the device is to it. No host is asked: this is for a
 /// host that has agreed some other way to trust that device.
@@ -283,15 +295,42 @@ pub fn dial(home: &Path) -> Result<Line, DialError> {
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
+    fn folder(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("mf-dial-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn where_a_host_is_now_is_kept_for_that_host_alone() {
+        let home = folder("moved");
+        let (host, other) = (HostId("a".repeat(64)), HostId("b".repeat(64)));
+        let (then, now) = (vec!["192.168.1.20:4433".to_owned()], vec!["100.77.132.90:4433".to_owned()]);
+        // A device that has no host keeps nothing, and is not made to have one.
+        keep_reach(&home, &host, &now);
+        assert!(!paired(&home));
+        keep(&home, &host, &then).unwrap();
+        // Another host's word, or nothing at all, changes nothing.
+        keep_reach(&home, &other, &now);
+        keep_reach(&home, &host, &[]);
+        assert_eq!((host_of(&home), reach_of(&home)), (Some(host.clone()), then));
+        keep_reach(&home, &host, &now);
+        assert_eq!((host_of(&home), reach_of(&home)), (Some(host), now));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// A phone's own folder was once somewhere it could not write (`~/.tern` on a real
     /// iPhone), and what it said was that its host did not answer.
     #[test]
+    #[cfg(unix)]
     fn a_device_that_cannot_keep_its_key_says_so_and_not_that_its_host_is_silent() {
         let home = std::env::temp_dir().join(format!("mf-dial-nokey-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);

@@ -425,8 +425,8 @@ fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
 fn tailnet_says(tailnet: &[String]) -> Option<String> {
     let at = tailnet.first()?;
     Some(format!(
-        "This computer is on a tailnet, at {at}. Tern gives that address to each phone or computer it pairs with, so \
-         one on the same tailnet reaches it from any network, with no relay."
+        "This computer is on a tailnet, at {at}. Tern gives that address to each phone and computer it is paired \
+         with, so one on the same tailnet reaches it from any network, with no relay."
     ))
 }
 

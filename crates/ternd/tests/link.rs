@@ -364,6 +364,31 @@ fn a_host_that_restarts_is_where_a_paired_device_left_it() {
     drop(phone);
 }
 
+/// A device paired when the host was somewhere else as well (a stale address beside one that
+/// still leads there) is told where the host is now once it connects, and keeps that: the
+/// next time, it dials only where the host is.
+#[test]
+fn a_paired_device_keeps_where_its_host_is_now() {
+    let (host_home, phone_home) = (home("moved"), home("moved-phone"));
+    let _host = linked_host(&host_home);
+    let (own, own_updates) = device(&host_home);
+    connected(&own_updates);
+    assert!(own.does(Call::Invite {}));
+    let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(invited(&own_updates)));
+    link_when(&phone_updates, Link::Connected);
+    let now = tern_link::reach_of(&phone_home);
+    assert!(!now.is_empty());
+    drop(phone);
+    // As if it paired before: the host's loopback, which still leads there, and an address that
+    // leads nowhere.
+    let loopback = now.iter().find(|place| place.starts_with("127.0.0.1:")).unwrap().clone();
+    let host = tern_link::host_of(&phone_home).unwrap();
+    tern_link::pair_with(&phone_home, &host, &[loopback, "192.0.2.1:9".to_owned()], "The studio").unwrap();
+    let (_phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", None);
+    link_when(&phone_updates, Link::Connected);
+    common::eventually(|| (tern_link::reach_of(&phone_home) == now).then_some(()));
+}
+
 #[test]
 fn a_phone_far_away_pairs_through_a_relay_of_ones_own() {
     // The relay a person would run on a server of theirs, here on this machine: nothing else

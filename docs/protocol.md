@@ -81,9 +81,9 @@ add another device.
   device that is on no tailnet: the address is one more place to try. The
   digits stay for the host's own network: Bonjour does not cross a tailnet,
   and a tailnet's addresses are not local ones, so a device there pairs by
-  the long code. A device keeps the places it was given when it paired, so
-  one paired before its host was on a tailnet, or before this, is told the
-  tailnet's address only when it pairs again. `host.settings` says the
+  the long code. A device paired before its host was on a tailnet is told
+  the tailnet's address the next time it connects ("A device told where its
+  host is now", below). `host.settings` says the
   addresses (`tailnet`), and Settings says what they come to. Tried on one
   Windows PC on a tailnet: a device given the host's tailnet address alone,
   with no relay, was taken, by that path only; and a second host paired by
@@ -106,7 +106,9 @@ add another device.
   served too and nothing is set up on them. Whoever has a paired device or
   has read a long code can therefore use the relay, though not the host:
   deleting the relay's `token` file gives it another, and every host is
-  told again.
+  told again. A device is told the new one the next time it connects some
+  other way (at home, or on a tailnet), since the relay no longer serves
+  it.
 - **Tried 2026-11-28** through iroh's public relays (`usw1-1.relay.n0.iroh.link`
   from here): a device with no way to the host but the relay was taken in
   about two seconds and carried 256 KB there and back intact; a device
@@ -123,10 +125,27 @@ add another device.
 - **The host's port.** A device comes back to the places the host gave it
   when it paired, so the host keeps the port it listens on (`host.port`, beside
   its key) and takes it again when it starts. If something else has taken
-  it, the host takes another, and with no relay a paired device then has
-  to be paired again. A host that stops closes the link first, so its
+  it, the host takes another. A paired device that still reaches it
+  through its relay is told the new port and finds it there from then on;
+  one with no relay has to be paired again. A host that stops closes the link first, so its
   devices hear that it went rather than waiting for the silence to say so;
   one that is killed is noticed only after that wait.
+- **A device told where its host is now** (built 2026-11-29). A device
+  pairs with where the host was then, and the host may move since: another
+  address on its network, another port, a tailnet, another relay or token.
+  So a moment after a device on the link says hello, the host tells it
+  where it can be reached now (`reach`, a frame of its own), as it would
+  tell a device that pairs, and the device keeps that for its next dial
+  (`tern_link::keep_reach`, beside the host it paired with). The host waits
+  for its relay first, as for a pairing, and asks nothing of the device, so
+  nothing the device asks waits on it. A host that uses relays and reached
+  none in time says nothing: a device told only the rest would no longer
+  look for it through one. A device keeps it only for the host it dialed,
+  by that host's key and not by anything the host says, and only while it
+  is still paired with it. Computers paired with each other are told the
+  same, as each dials the other as a device. A host's own screen is not
+  told: it is on the same machine. An older device skips the frame and
+  keeps what it had; an older host never sends it.
 - **A stream's first words.** Every stream starts with a two-byte length and
   a small JSON header: `{"open":"control"}`, `{"open":"pair","name":…,"far":…}`
   or `{"open":"tcp","port":…}`. To a control stream the host answers one
@@ -327,6 +346,7 @@ object whose `frame` field names its kind. After `hello`:
 | `event` `{kind, seq, …}` | host → device | Something changed in `shell`: `snapshot` (every session and every project), `session` (one session as it is now), `gone` (a session's id), `projects` (all the host's projects) |
 | `item` `{session, seq, item, …}` | host → device | The next item of a watched session: `step` (something the agent did), `said` (what the person said to continue it; with `from`, which other session's agent said it, in a person's words, when an agent did), `note` (what the agent said on its way, before it went on working, in full), `message` (what the agent said when a turn ended, in full, and `turn`, which turn that was, from 1). A device skips an `item` kind it does not know |
 | `saying` `{session, text}` | host → device | What the agent of a watched session is saying now, so far, as it writes: all of it each time, at most ten times a second. Not kept, and no item: the `note` or `message` item with the whole of it follows and replaces it, and a session that stops running drops it. Built |
+| `reach` `{reach}` | host → device | Where the host can be reached from anywhere now, as it tells a device that pairs: sent once to a device on the link, a moment after its hello, once the host is connected to its relay (not at all if it uses relays and reached none). The device keeps it, beside the host it paired with, and dials there next time. Not sent to the host's own screen. A device that does not know the frame skips it. Built |
 | `settings` `{…}` | host → device | The host's settings as they now stand (as `host.settings` gives them, beside `frame`), when they changed by themselves: an agent it was installing or updating is done, or it heard of a newer version of one. Sent to every device. A device that does not know the frame skips it, and is not out of step for that |
 | `bye` `{reason}` | either | The connection is ending, and why, in words a person can act on |
 
