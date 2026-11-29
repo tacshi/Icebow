@@ -295,19 +295,21 @@ pub fn feed<M>(content: impl IntoChild<M>) -> impl IntoElement {
 }
 
 /// One column's body as the system's own pages: `under` stays, and a page put in `over`
-/// ([`stacked`]) is pushed over it. Going back from that page is then the system's as well as
-/// the bar's: on a phone, a swipe from the screen's left edge.
+/// ([`stacked`]) is pushed over it. On a phone going back from that page is then the system's
+/// as well as the bar's: a swipe from the screen's left edge.
 pub fn stack<U, O>(under: impl IntoChild<U>, over: impl IntoChild<O>) -> impl IntoElement {
     nav_stack().flex_1().child(stacked("under", || {}, under)).child(over)
 }
 
 /// A page of a [`stack`], named by `key`. It has no header of its own: the screen's bar
 /// stands above the stack. `on_back` hears that the person went back the system's way, for
-/// the screen to take the page out.
+/// the screen to take the page out. On a computer the system's way back (the mouse's back
+/// button, Escape) leaves the page where it is: going back there is the screen's own.
 pub fn stacked<M>(key: impl Into<SharedString>, on_back: impl Fn() + 'static, content: impl IntoChild<M>) -> Screen {
     nav_page()
         .key(key)
         .header_visible(false)
+        .pop_on_back(!is_desktop())
         .on_dismiss(on_back)
         .child(view().flex_1().bg(|| theme().background).child(content))
 }

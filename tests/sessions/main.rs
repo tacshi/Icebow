@@ -577,6 +577,45 @@ fn on_a_computer_the_bar_goes_back_and_forward_through_what_was_open() -> Result
     Ok(())
 }
 
+/// A mouse's own back or forward button pressed over the window, as the desktop platforms
+/// report it: the back button's press is the system's way back first (`Headless::back`, where
+/// anything takes it), and either is heard as it is let go of.
+fn mouse(app: &mut Headless, button: nsh_core::MouseButton) -> Result<(), String> {
+    if button == nsh_core::MouseButton::Back {
+        let _ = app.back();
+    }
+    let screen = app.screen().id("id:screen")?;
+    let up = nsh_core::MouseEvent::released(Default::default(), Default::default(), Default::default(), button);
+    let up = nsh_core::EventPayload::Mouse(up);
+    app.engine().control().dispatch_event(screen, nsh_core::EventKind::MouseUp, up);
+    app.settle();
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_the_mouses_own_buttons_go_back_and_forward() -> Result<(), String> {
+    let bench = Bench::new("mouse");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "The first thing")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    open_is(&mut app, "The first thing")?;
+    mouse(&mut app, nsh_core::MouseButton::Back)?;
+    app.wait_for("text:Say what you want…")?;
+    mouse(&mut app, nsh_core::MouseButton::Forward)?;
+    open_is(&mut app, "The first thing")?;
+    // Over Settings, back closes it first, and forward waits until it is closed.
+    app.press("label:Settings")?;
+    app.wait_for("label:Close Settings")?;
+    mouse(&mut app, nsh_core::MouseButton::Forward)?;
+    app.wait_for("label:Close Settings")?;
+    mouse(&mut app, nsh_core::MouseButton::Back)?;
+    app.wait_for_gone("label:Close Settings", GONE)?;
+    open_is(&mut app, "The first thing")?;
+    Ok(())
+}
+
 #[test]
 fn on_a_computer_in_one_column_back_is_the_way_back_to_the_list() -> Result<(), String> {
     let bench = Bench::new("ways-column");
@@ -592,6 +631,13 @@ fn on_a_computer_in_one_column_back_is_the_way_back_to_the_list() -> Result<(), 
     app.wait_for("label:Settled: 1, folded")?;
     app.press(FORWARD)?;
     app.wait_for("text:Say more…")?;
+    app.wait_for("Reading what you asked")?;
+    // The mouse's buttons go the same ways, once each: back to the list, and forward into the
+    // session again.
+    mouse(&mut app, nsh_core::MouseButton::Back)?;
+    app.wait_for("Nothing is running")?;
+    app.wait_until("forward to be there", GONE, |screen| screen.enabled(FORWARD).unwrap_or(false))?;
+    mouse(&mut app, nsh_core::MouseButton::Forward)?;
     app.wait_for("Reading what you asked")?;
     Ok(())
 }

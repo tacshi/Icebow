@@ -41,6 +41,10 @@ before it the rule was one column everywhere.
   sessions with a way back of its own (Settings, a result, its files), and
   forward waits until nothing does. Their keys are a browser's: Command and a
   bracket on a Mac, and elsewhere Control and a bracket or Alt and an arrow.
+  A mouse's own back and forward buttons do the same anywhere over the window.
+  On a computer the system's way back (Escape, the mouse's back button as it
+  goes down) leaves the one column's open session where it is, so the mouse
+  goes back once.
   In one column they are the way back to the list, and there is no other arrow.
   **One list for every computer.** A device that sees several computers has
   their sessions in one inbox, newest activity first, and each session says which

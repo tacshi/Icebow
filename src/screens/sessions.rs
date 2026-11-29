@@ -1057,7 +1057,8 @@ fn filling(desk: Desk) -> Showing {
 }
 
 /// One column's body: the inbox as a list, and over it the open session as a page of its own.
-/// The pages are the system's, so the way back is the system's too, as well as the bar's.
+/// The pages are the system's, so on a phone the way back is the system's too, as well as the
+/// bar's.
 fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
@@ -1402,7 +1403,19 @@ pub(crate) fn sessions() -> impl IntoElement {
             on_key(key, move |_| ways.go(go));
         }
     }
-    for_form(move || screen(desk, open, ways))
+    // The mouse's own back and forward buttons, anywhere over the window, heard as they are let
+    // go of. The system takes the back button's press as its way back, which on a computer pops
+    // no page of the one column: going back is this screen's own there.
+    let whole = view().flex_1().test_id("screen");
+    let whole = match is_desktop() {
+        true => whole.on_mouse_up(move |up: &MouseEvent| match up.button {
+            Some(MouseButton::Back) => ways.go(Go::Back),
+            Some(MouseButton::Forward) => ways.go(Go::Forward),
+            _ => {}
+        }),
+        false => whole,
+    };
+    whole.child(for_form(move || screen(desk, open, ways)))
 }
 
 #[cfg(test)]
