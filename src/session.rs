@@ -645,9 +645,9 @@ impl Session {
     /// Whether what is typed can be sent: there is a host, and the open Work, if any, has ended.
     /// A Work that is going takes nothing more until it ends or is stopped.
     pub(crate) fn can_send(&self) -> bool {
-        let going = |work: WorkSummary| matches!(work.state, WorkState::Running | WorkState::Waiting);
-        // What was said last is still on its way while its files cross.
-        self.connected() && !self.sending.get() && !self.open_work().is_some_and(going)
+        // What was said last is still on its way while its files cross. What is said to a Work
+        // that is going waits there for its turn to end.
+        self.connected() && !self.sending.get()
     }
 
     /// The host's Works, newest activity first.
@@ -1228,6 +1228,20 @@ impl Session {
 
     pub(crate) fn stop(&self, work: &WorkId) {
         if !self.ask(Call::Stop { work: work.clone() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Takes back something said to a Work that waits to be sent, by its id.
+    pub(crate) fn withdraw(&self, work: &WorkId, held: &str) {
+        if !self.ask(Call::Withdraw { work: work.clone(), held: held.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Sends the first thing that waits to be sent to a Work that was stopped.
+    pub(crate) fn release(&self, work: &WorkId) {
+        if !self.ask(Call::Release { work: work.clone() }) {
             self.say("The host did not hear that.");
         }
     }

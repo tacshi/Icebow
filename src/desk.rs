@@ -9,7 +9,7 @@ use std::{path::PathBuf, time::Duration};
 
 use nsh_core::prelude::*;
 use tern_client::Link;
-use tern_proto::{WorkId, WorkSummary};
+use tern_proto::{AgentCommand, WorkId, WorkSummary};
 
 use crate::{
     prefs::Prefs,
@@ -21,6 +21,12 @@ const OFFERED: usize = 6;
 
 /// What is typed after an "@" that what is typed ends with, if it ends with one being typed:
 /// an "@" that begins a word, and no space since. An address has its "@" inside a word.
+/// What follows a "/" that begins what is typed, while it is one word: what an agent's
+/// command is being asked for by.
+fn command_asked(draft: &str) -> Option<&str> {
+    draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
+}
+
 fn asked_for(draft: &str) -> Option<&str> {
     let at = draft.rfind('@')?;
     let (before, after) = (&draft[..at], &draft[at + 1..]);
@@ -367,6 +373,30 @@ impl Desk {
         });
     }
 
+    /// The commands of the agent that takes the turns where the Line speaks, that what is typed
+    /// after a "/" at its start may mean: those whose names begin with it.
+    pub(crate) fn commands(&self) -> Vec<AgentCommand> {
+        let draft = self.draft().get();
+        let Some(asked) = command_asked(&draft).map(str::to_lowercase) else { return Vec::new() };
+        let all = self.current().settings().map(|settings| settings.commands).unwrap_or_default();
+        all.into_iter().filter(|command| command.name.to_lowercase().starts_with(&asked)).take(OFFERED).collect()
+    }
+
+    /// Puts the agent's command `name` at the start of the Line, for what goes after it.
+    pub(crate) fn use_command(&self, name: &str) {
+        self.draft().set(format!("/{name} "));
+    }
+
+    /// Takes the first thing offered over the Line, if anything is: what Return does while a
+    /// "/" offers commands or an "@" offers Works.
+    pub(crate) fn take_first(&self) -> bool {
+        if let Some(command) = untracked(|| self.commands()).into_iter().next() {
+            self.use_command(&command.name);
+            return true;
+        }
+        self.point_at_first()
+    }
+
     /// Points at the first Work offered, if any is: what Return does while an "@" offers some.
     pub(crate) fn point_at_first(&self) -> bool {
         let first = untracked(|| self.offers()).into_iter().next();
@@ -391,6 +421,15 @@ impl Desk {
         let mut all = self.works();
         all.truncate(most);
         all
+    }
+
+    /// Opens `work` of the host whose folder on this device is `home`, as pressing its row
+    /// does, unless it is open already.
+    pub(crate) fn open(&self, home: &std::path::Path, work: &WorkId) {
+        let host = self.sessions.get_untracked().into_iter().find(|session| session.place().home() == home);
+        if let Some(host) = host.filter(|host| !host.open_work().is_some_and(|open| open.id == *work)) {
+            self.toggle(&host, work);
+        }
     }
 
     /// Opens `work` of `host`, or closes it if it is the open one. One Work is open at a time

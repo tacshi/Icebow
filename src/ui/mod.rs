@@ -37,7 +37,8 @@ pub(crate) use layout::{
     stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Along, Choosable, Line, Offer, Place, ProjectPicker, along_row, attach_button, offer_list, options_menu,
+    Along, COMMANDS_OFFERED, Choosable, Line, Offer, Place, ProjectPicker, WORKS_OFFERED, along_row, attach_button,
+    offer_list, options_menu,
 };
 pub(crate) use open::open_in;
 pub(crate) use settings::{
@@ -47,4 +48,4 @@ pub(crate) use settings::{
 pub(crate) use status::{Reach, Tone, host_mark};
 pub(crate) use text::path_line;
 pub(crate) use tokens::Brand;
-pub(crate) use work::{Step, WorkRow, answer, picture, request_card, said, step_list};
+pub(crate) use work::{Step, Waiting, WorkRow, answer, picture, request_card, said, step_list, waiting_list};

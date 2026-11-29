@@ -5,7 +5,7 @@ mod along;
 mod options;
 mod picker;
 
-pub use along::{Along, Offer, along_row, attach_button, offer_list};
+pub use along::{Along, COMMANDS_OFFERED, Offer, WORKS_OFFERED, along_row, attach_button, offer_list};
 pub use options::{Choosable, options_menu};
 pub use picker::{Place, ProjectPicker};
 

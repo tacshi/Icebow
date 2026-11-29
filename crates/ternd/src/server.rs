@@ -205,6 +205,13 @@ impl Connection {
             }
             Call::Describe { work } => self.host.describe(&work),
             Call::Prefer { work, option, value } => self.host.prefer(&work, &option, &value).map(|()| Value::Null),
+            Call::Withdraw { work, held } => self.host.withdraw(&work, &held).map(|()| Value::Null),
+            Call::Release { work } => {
+                if !self.host.release(&work)? {
+                    bail!("Nothing is waiting to be sent there, or it is still running.")
+                }
+                Ok(Value::Null)
+            }
             Call::Attached { work } => {
                 let base = self.host.open_attached(&work)?;
                 Ok(json!({ "attached": self.host.attached_files(&work), "from": base, "by": work }))

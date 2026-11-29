@@ -12,7 +12,7 @@ use super::{
     devices::{Computer, computer_chip, computer_mark},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
-    line::{Along, Choosable, Line, Offer, along_row, offer_list, options_menu},
+    line::{Along, Choosable, Line, Offer, WORKS_OFFERED, along_row, offer_list, options_menu},
     settings::{
         Pick, Way, group_of, kept_field, listed as named_row, note, pick, row_button, segmented, setting, swatches,
         ways,
@@ -426,6 +426,7 @@ fn chips() -> impl IntoElement {
             || false,
         )))
         .child(view().max_w(px(420.0)).child(offer_list(
+            WORKS_OFFERED,
             || {
                 let offer = |key: &'static str, title: &'static str, under: &'static str| Offer {
                     key: key.into(),

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use tern_proto::{AgentOption, Choice, ChoiceKind, OptionChoice, Request};
+use tern_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, Request};
 
 /// The longest a step is shown at.
 const STEP: usize = 140;
@@ -212,6 +212,22 @@ pub(super) fn request(params: &Value, nth: u32) -> Request {
         what: call["title"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned),
         choices: choices.collect(),
     }
+}
+
+/// The commands an agent says it takes, from an `available_commands_update`: each by its name,
+/// with what it does and what goes after it.
+pub(super) fn commands(said: &Value) -> Vec<AgentCommand> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    let command = |offered: &Value| {
+        let name = text(&offered["name"]);
+        let name = name.trim_start_matches('/').to_owned();
+        (!name.is_empty()).then(|| AgentCommand {
+            name,
+            about: text(&offered["description"]),
+            hint: text(&offered["input"]["hint"]),
+        })
+    };
+    said["availableCommands"].as_array().map(|all| all.iter().filter_map(command).collect()).unwrap_or_default()
 }
 
 /// What an agent lets its owner choose for it, from what it says of that (`configOptions`, in

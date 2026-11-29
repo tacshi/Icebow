@@ -18,9 +18,11 @@ pub use errand::{Computer, Errand, ErrandState};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, WorkId};
-pub use settings::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice};
+pub use settings::{
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,
+};
 pub use work::{
-    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Opener, Project, Request, WorkState, WorkSummary,
+    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Project, Request, WorkState, WorkSummary,
 };
 
 /// The link's protocol name. A change an old peer cannot survive raises the number.

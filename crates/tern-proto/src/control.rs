@@ -53,7 +53,8 @@ pub enum Call {
     #[serde(rename = "works.watch")]
     Watch { work: WorkId, cursor: Option<Seq> },
     /// Starts a Work with what the person said, in the projects named. With `work`, it continues
-    /// that Work in the projects it already has.
+    /// that Work in the projects it already has; while a turn of that Work runs, what was said
+    /// is held, and sent once the turn ends (`held` on its summary).
     #[serde(rename = "works.send")]
     Send {
         text: String,
@@ -84,6 +85,14 @@ pub enum Call {
     /// `value` is one the agent offers, or empty to go back to what the host's owner chose.
     #[serde(rename = "works.option")]
     Prefer { work: WorkId, option: String, value: String },
+    /// Takes back something said to a Work that is held, waiting to be sent, by its id.
+    #[serde(rename = "works.withdraw")]
+    Withdraw { work: WorkId, held: String },
+    /// Sends the first thing held for a Work now: for a Work that was stopped, or whose host
+    /// stopped, with something still held. A Work still running sends it itself when its turn
+    /// ends.
+    #[serde(rename = "works.release")]
+    Release { work: WorkId },
     /// The files that were attached to what was said in a Work, and where the host serves
     /// them.
     #[serde(rename = "results.attached")]

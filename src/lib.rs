@@ -5,6 +5,7 @@
 
 mod app_icon;
 mod desk;
+mod notices;
 mod prefs;
 mod scanner;
 mod screens;

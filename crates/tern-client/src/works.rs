@@ -106,6 +106,9 @@ mod tests {
             handed: None,
             attached: None,
             chosen: Vec::new(),
+            held: Vec::new(),
+            agent: String::new(),
+            since_ms: 0,
         }
     }
 

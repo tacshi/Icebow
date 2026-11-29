@@ -62,6 +62,20 @@ pub struct AgentOption {
     pub chosen: String,
 }
 
+/// A command of the agent's own, as it says it takes them (`available_commands_update`): typed
+/// at the start of what is said, after a `/`, as `/compact`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentCommand {
+    /// What follows the `/`.
+    pub name: String,
+    /// What the agent says it does.
+    #[serde(default)]
+    pub about: String,
+    /// What the agent says goes after it, where it takes something: "what to review".
+    #[serde(default)]
+    pub hint: String,
+}
+
 /// One thing an agent's option can be set to.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct OptionChoice {
@@ -99,6 +113,10 @@ pub struct HostSettings {
     /// heard from it.
     #[serde(default)]
     pub options: Vec<AgentOption>,
+    /// The commands of the agent that takes the turns, as the host last heard from it: none
+    /// until a Work of that agent's has started.
+    #[serde(default)]
+    pub commands: Vec<AgentCommand>,
     /// The relays it is reached through across networks: `public`, `off`, or an address.
     #[serde(default)]
     pub relays: String,

@@ -344,6 +344,12 @@ impl Agent {
                 self.place(params);
                 let options = config_options(&self.model, &self.mode);
                 answer(id, json!({ "sessionId": self.session, "configOptions": options }));
+                // Its own commands, as Claude Code's adapter says them once a session is open.
+                let commands = [
+                    json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
+                    json!({ "name": "review", "description": "Review the changes", "input": { "hint": "what to review" } }),
+                ];
+                self.update(json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }));
             }
             // One of its own options is set: only to a value it offers for it.
             Some("session/set_config_option") => {

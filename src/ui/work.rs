@@ -8,7 +8,8 @@ use nsh_base::{ButtonElement, TextViewSelectionEvent, text_view, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
-    button::focus_ring,
+    button::{focus_ring, small_icon_button},
+    icons::Icon,
     motion,
     status::status_glyph,
     text::{Type, code_tile, label, quoted},
@@ -141,6 +142,40 @@ pub fn said(
         .gap_1p5()
         .child(when(move || about().is_some(), move || quoted(move || about().unwrap_or_default())))
         .child(label(text, Type::Body).font_weight(FontWeight::SEMIBOLD).text_pretty())
+}
+
+/// Something said to a Work that waits to be sent, and what it is known by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub key: SharedString,
+    pub text: SharedString,
+}
+
+/// What was said to a Work while it ran, waiting to be sent: under a line that says when it
+/// goes, each in the person's words with a way to take it back, and `send` under them, for a
+/// Work that waits for the person to send it.
+pub fn waiting_list<S>(
+    heading: impl Fn() -> SharedString + 'static,
+    all: impl Fn() -> Vec<Waiting> + Copy + 'static,
+    on_take_back: impl Fn(&SharedString) + Copy + 'static,
+    send: impl IntoChild<S>,
+) -> impl IntoElement {
+    let row = move |waiting: ReadSignal<Waiting>, _| {
+        let key = waiting.with_untracked(|waiting| waiting.key.clone());
+        let text = move || waiting.with(|waiting| waiting.text.clone());
+        let name = move || SharedString::from(format!("Take back \u{201c}{}\u{201d}", text()));
+        view()
+            .flex_row()
+            .items_start()
+            .gap_2()
+            .child(label(text, Type::Body).flex_1().min_w(px(0.0)).text_pretty())
+            .child(small_icon_button(Icon::Close, name).on_press(move || on_take_back(&key)))
+    };
+    view()
+        .gap_1p5()
+        .child(label(heading, Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground))
+        .child(view().gap_1().child(each(all, |waiting: &Waiting| waiting.key.clone(), row)))
+        .child(send)
 }
 
 /// One line of what a Work's agent did in a turn.

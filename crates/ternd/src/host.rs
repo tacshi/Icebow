@@ -15,8 +15,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOption, Brought, Changes, ChoiceKind, Chosen, Computer, Device, DeviceId, Event,
-    Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq, WorkId, WorkState,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOption, Brought, Call, Changes, ChoiceKind, Chosen, Computer, Device,
+    DeviceId, Event, Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq, WorkId,
+    WorkState,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -104,6 +105,8 @@ const HOST_NAME: usize = 40;
 /// it lets its owner choose (`OFFERS`), and, with an option's id after that, what the owner
 /// chose for it (`OPTION`).
 const OFFERS: &str = "offers:";
+/// And with an agent's name after it, the commands it last said it takes.
+const COMMANDS: &str = "commands:";
 const OPTION: &str = "option:";
 
 /// What the host remembers under, with a computer's id after it, that its agents may ask
@@ -120,6 +123,8 @@ struct Raised {
 struct Live {
     /// Which start of an agent this is, so one that ends late does not take a later one's place.
     id: u64,
+    /// What a person calls it: empty for the stand-in.
+    name: String,
     asks: mpsc::UnboundedSender<Ask>,
     /// The turn in hand. What an agent reports about an earlier one is dropped.
     turn: u64,
@@ -276,6 +281,20 @@ impl Host {
         self.store().set(&format!("{OFFERS}{agent}"), &serde_json::to_string(said)?)
     }
 
+    /// The commands the agent that takes the turns last said it takes. None until a Work of
+    /// that agent's has started.
+    fn commands(&self) -> Vec<AgentCommand> {
+        let Some((agent, _)) = self.taking() else { return Vec::new() };
+        let said = self.store().setting(&format!("{COMMANDS}{agent}")).ok().flatten();
+        said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default()
+    }
+
+    /// Keeps the commands the agent that takes the turns says it takes.
+    fn keep_commands(&self, said: &[AgentCommand]) -> Result<()> {
+        let Some((agent, _)) = self.taking() else { return Ok(()) };
+        self.store().set(&format!("{COMMANDS}{agent}"), &serde_json::to_string(said)?)
+    }
+
     /// Keeps what the owner chose for one of them: a value the agent offers for it, or none
     /// to leave it as the agent has it.
     fn choose_option(&self, id: &str, value: &str) -> Result<()> {
@@ -311,6 +330,7 @@ impl Host {
             command: kept(COMMAND).unwrap_or_default(),
             taking: self.taking().map(|(name, _)| name),
             options: self.options(),
+            commands: self.commands(),
             relays: self.relays().unwrap_or_else(|| tern_link::Relays::Public.name().to_owned()),
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
@@ -709,8 +729,15 @@ impl Host {
         for chosen in said.chosen {
             self.offered(&chosen.id, &chosen.value)?;
         }
-        let files = attached::taken(&self.home, said.files, screen == Screen::Own)?;
         let pointed: Vec<Pointed> = said.mentions.iter().map(|work| self.pointed(work)).collect::<Result<_>>()?;
+        // Said to a Work while a turn of it runs, it waits for the turn to end, all of it as it
+        // came: its files are taken when it is sent.
+        if let Some(work) = said.work
+            && self.hold(work, said, screen)?
+        {
+            return Ok(work.clone());
+        }
+        let files = attached::taken(&self.home, said.files, screen == Screen::Own)?;
         let work = match said.work {
             Some(work) => self.again(work, text, about)?,
             None => self.begin(text, said.projects)?,
@@ -754,6 +781,56 @@ impl Host {
         Ok(work)
     }
 
+    /// Holds what was said to a Work, if a turn of it runs, to be sent when the turn ends.
+    /// False if none runs, and it is to be sent now.
+    fn hold(&self, work: &WorkId, said: &Said<'_>, screen: Screen) -> Result<bool> {
+        let sent = Call::Send {
+            text: said.text.to_owned(),
+            projects: Vec::new(),
+            work: Some(work.clone()),
+            about: said.about.map(str::to_owned),
+            files: said.files.to_vec(),
+            mentions: said.mentions.to_vec(),
+            brought: said.brought.to_vec(),
+            chosen: said.chosen.to_vec(),
+        };
+        let sent = json!({ "own": screen == Screen::Own, "call": sent });
+        let Some(event) = self.store().hold(work, said.text.trim(), sent)? else { return Ok(false) };
+        self.tell(Change::Shell(event));
+        Ok(true)
+    }
+
+    /// Takes back something said to a Work that waits to be sent.
+    pub(crate) fn withdraw(&self, work: &WorkId, held: &str) -> Result<()> {
+        let Some(event) = self.store().withdraw(work, held)? else { bail!("That is no longer waiting to be sent.") };
+        self.tell(Change::Shell(event));
+        Ok(())
+    }
+
+    /// Sends the first thing held for a Work whose turn has ended, as it would have been sent
+    /// when it was said. False if there was nothing to send, or the Work still runs.
+    pub(crate) fn release(self: &Arc<Self>, work: &WorkId) -> Result<bool> {
+        let Some((sent, event)) = self.store().unhold(work)? else { return Ok(false) };
+        self.tell(Change::Shell(event));
+        let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
+        let Ok(Call::Send { text, work: Some(continued), about, files, mentions, brought, chosen, .. }) =
+            serde_json::from_value(sent["call"].clone())
+        else {
+            bail!("What was held for that Work could not be read.")
+        };
+        let said = Said {
+            text: &text,
+            projects: &[],
+            work: Some(&continued),
+            about: about.as_deref(),
+            files: &files,
+            mentions: &mentions,
+            brought: &brought,
+            chosen: &chosen,
+        };
+        self.send(&said, screen).map(|_| true)
+    }
+
     /// A person has looked at an ended Work and left it. Saying so twice is not a mistake.
     pub(crate) fn settle_seen(&self, work: &WorkId) -> Result<()> {
         if let Some(event) = self.store().settled(work)? {
@@ -763,6 +840,7 @@ impl Host {
     }
 
     fn begin(&self, text: &str, projects: &[ProjectId]) -> Result<WorkId> {
+        let agent = self.taking().map(|(name, _)| name).unwrap_or_default();
         let mut store = self.store();
         let known = store.projects()?;
         let chosen: Vec<Project> = projects
@@ -775,7 +853,7 @@ impl Host {
                     .context("That project is no longer on this host.")
             })
             .collect::<Result<_>>()?;
-        let started = store.start(text, "Starting", &chosen)?;
+        let started = store.start(text, "Starting", &chosen, &agent)?;
         drop(store);
         let Event::Work { work, .. } = &started else { bail!("a new Work is a Work") };
         let id = work.id.clone();
@@ -784,7 +862,10 @@ impl Host {
     }
 
     fn again(&self, work: &WorkId, said: &str, about: Option<&str>) -> Result<WorkId> {
-        let Some((seq, item, event)) = self.store().again(work, said, about, "Starting")? else {
+        // An agent that is there keeps the Work's turns; else whichever would start now.
+        let live = self.live().get(work).map(|agent| agent.name.clone());
+        let agent = live.or_else(|| self.taking().map(|(name, _)| name)).unwrap_or_default();
+        let Some((seq, item, event)) = self.store().again(work, said, about, "Starting", &agent)? else {
             bail!("That Work is still going. Stop it first, or wait for it to finish.")
         };
         self.tell(Change::Item { work: work.clone(), seq, item });
@@ -846,11 +927,12 @@ impl Host {
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(Ask::Turn { turn, text: text.to_owned(), files, chosen });
-        live.insert(work.clone(), Live { id, asks, turn });
+        let (name, command) = self.taking().unzip();
+        live.insert(work.clone(), Live { id, name: name.unwrap_or_default(), asks, turn });
         drop(live);
         let (host, work) = (self.clone(), work.clone());
         tokio::spawn(async move {
-            host.attend(&work, id, start, asked).await;
+            host.attend(&work, id, command, start, asked).await;
             // The agent's process has gone. The Work continues with a new one when asked.
             let mut live = host.live();
             if live.get(&work).is_some_and(|agent| agent.id == id) {
@@ -865,11 +947,17 @@ impl Host {
     /// and when the agent says a turn is over they are kept again and compared. So what a turn
     /// changed is known without the agent telling, and one thing at a time: a turn does not
     /// begin while the one before is still being looked at.
-    async fn attend(&self, work: &WorkId, id: u64, start: Start, mut asked: mpsc::UnboundedReceiver<Ask>) {
+    async fn attend(
+        self: &Arc<Self>,
+        work: &WorkId,
+        id: u64,
+        command: Option<Vec<String>>,
+        start: Start,
+        mut asked: mpsc::UnboundedReceiver<Ask>,
+    ) {
         let (to_agent, asks) = mpsc::unbounded_channel();
         let (reports, mut reported) = mpsc::unbounded_channel();
         let report = move |turn: u64, did: Did| drop(reports.send((turn, did)));
-        let command = self.taking().map(|(_, command)| command);
         let agent = agent::work(command, self.pace, start, asks, report);
         tokio::pin!(agent);
         // Whether the agent is still there to be asked, and whether anyone can still ask.
@@ -1104,7 +1192,7 @@ impl Host {
     }
 
     /// What an agent reported about a turn becomes the Work's record.
-    fn did(&self, work: &WorkId, agent: u64, turn: u64, did: Did) {
+    fn did(self: &Arc<Self>, work: &WorkId, agent: u64, turn: u64, did: Did) {
         if !self.live().get(work).is_some_and(|live| live.id == agent && live.turn == turn) {
             return;
         }
@@ -1118,11 +1206,14 @@ impl Host {
             }
             Did::Session(session) => self.store().keep_session(work, &session),
             Did::Offers(options) => self.keep_options(&options),
+            Did::Commands(commands) => self.keep_commands(&commands),
+            // What was said while it ran is sent now, a turn at a time.
             Did::Finished(message) => {
                 let says = agent::opening(&message);
                 let says = if says.is_empty() { "Done." } else { &says };
                 self.record(work, Item::Message { text: message.clone() }, None)
                     .and_then(|()| self.settle(work, WorkState::Done, says).map(drop))
+                    .and_then(|()| self.release(work).map(drop))
             }
             // The Work waits, and every device shows what is asked.
             Did::Asked(request) => {

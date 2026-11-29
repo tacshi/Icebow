@@ -103,9 +103,26 @@ pub struct Offer {
     pub under: SharedString,
 }
 
-/// The Works that what is typed after an "@" may mean, over what is typed: rows to press, the
-/// first of them marked as the one Return takes. It takes no room while there are none.
+/// What an [`offer_list`] offers: what it says over its rows, the glyph each row has, and what
+/// pressing a row does, as a screen reader says it before the row's title ("Point at").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offering {
+    pub heading: &'static str,
+    pub glyph: Icon,
+    pub does: &'static str,
+}
+
+/// Other Works, pointed at after an "@".
+pub const WORKS_OFFERED: Offering = Offering { heading: "Point at another Work", glyph: Icon::At, does: "Point at" };
+
+/// The agent's own commands, typed after a "/" at the start.
+pub const COMMANDS_OFFERED: Offering =
+    Offering { heading: "The agent\u{2019}s commands", glyph: Icon::Terminal, does: "Use" };
+
+/// What what is typed may mean, over what is typed: rows to press, the first of them marked as
+/// the one Return takes. It takes no room while there are none.
 pub fn offer_list(
+    offering: Offering,
     offers: impl Fn() -> Vec<Offer> + Copy + 'static,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
 ) -> impl IntoElement {
@@ -125,10 +142,10 @@ pub fn offer_list(
             .style_when(move || at.get() == 0, |s| s.bg(|| theme().muted.opacity(0.6)))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
-                Some(SharedString::from(format!("Point at {}", offer.with(|offer| offer.title.clone()))))
+                Some(SharedString::from(format!("{} {}", offering.does, offer.with(|offer| offer.title.clone()))))
             })
             .on_press(move || on_pick(&key))
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::At, 14.0)))
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(offering.glyph, 14.0)))
             .child(
                 label(move || offer.with(|offer| offer.title.clone()), Type::Step)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -154,7 +171,7 @@ pub fn offer_list(
                 .border_color(|| theme().border)
                 .bg(|| theme().card)
                 .child(
-                    label("Point at another Work", Type::Meta)
+                    label(offering.heading, Type::Meta)
                         .px_2()
                         .py_1()
                         .font_weight(FontWeight::SEMIBOLD)

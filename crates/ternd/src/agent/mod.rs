@@ -16,7 +16,7 @@ mod tool;
 
 use std::{path::PathBuf, time::Duration};
 
-use tern_proto::{AgentOption, Request};
+use tern_proto::{AgentCommand, AgentOption, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use known::Agents;
@@ -89,6 +89,9 @@ pub(crate) enum Did {
     /// What it lets its owner choose for it, as it stands: said when its session opens, and
     /// again whenever one of them changes.
     Offers(Vec<AgentOption>),
+    /// The commands it takes, typed after a `/`: said when its session opens, and again when
+    /// they change.
+    Commands(Vec<AgentCommand>),
     /// It asks to be allowed something, and waits. An `Ask::Answer` lets it go on.
     Asked(Request),
     /// After a turn ended: what the agent predicts the person will say next, in their words,

@@ -395,14 +395,12 @@ fn saying_more_continues_the_open_work() -> Result<(), String> {
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Draft the notes")?;
-    // While it is going it takes nothing more: what is typed waits.
+    // While it is going, what is said waits under it for the turn to end.
     app.wait_for("Working")?;
-    app.type_text(LINE, "Shorter, please")?;
-    assert!(!app.screen().enabled("label:Send")?);
-    app.wait_for("text:/Tern heard: “Draft the notes”/")?;
-    assert!(app.screen().enabled("label:Send")?);
-    app.press("label:Send")?;
-    // What was said heads the steps that follow, and the same Work answers.
+    say(&mut app, "Shorter, please")?;
+    app.wait_for("text:/^Next, once this turn ends$/")?;
+    // Once the turn ends it is sent: it heads the steps that follow, and the same Work answers.
+    app.wait_for_gone("text:/^Next, once this turn ends$/", Duration::from_secs(10))?;
     app.wait_for("text:/Tern heard: “Shorter, please”/")?;
     assert_eq!(app.screen().count("Shorter, please")?, 1);
     assert_eq!(app.screen().count("Draft the notes")?, 2);
@@ -557,9 +555,6 @@ fn what_the_agent_asks_is_answered_from_its_pane() -> Result<(), String> {
     // A choice for more than this once is short on its button, and whole under the choices.
     app.wait_for("text:/^Yes, always$/")?;
     app.wait_for("Yes, always: allow npm install commands in this folder")?;
-    // Nothing more can be said to it until it has its answer.
-    app.type_text(LINE, "And another thing")?;
-    assert!(!app.screen().enabled("label:Send")?);
     app.press("text:/^Yes$/")?;
     app.wait_for("I was told yes.")?;
     app.wait_for_gone("npm install lru-cache", GONE)?;
@@ -1097,7 +1092,7 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     app.press("label:New Work")?;
     app.wait_for("label:Settled: 2, folded")?;
     app.press("label:Settled: 2, folded")?;
-    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder$/")?;
+    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
     app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
     // A Work of the other computer is pointed at from this one: the device asks that computer
     // about it and carries what it says, and the Work here says where the other one is.
@@ -1179,8 +1174,8 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     // computer's own Work is in the list with it.
     app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;
     app.wait_for("text:/^Brought a file back from The studio PC$/")?;
-    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder$/")?;
-    app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder$/")?;
+    app.wait_for("id:inbox >> text:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
+    app.wait_for("id:inbox >> text:/^This computer \u{00b7} No folder \u{00b7} scripted_agent$/")?;
     // Settings says that computer is now asked unasked, and is where that is taken back.
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
@@ -1323,5 +1318,40 @@ fn a_work_chooses_among_its_agents_settings_from_the_line() -> Result<(), String
     app.wait_for("label:The agent\u{2019}s settings, some chosen for this Work")?;
     app.press("label:New Work")?;
     app.wait_for("label:/^The agent\u{2019}s settings$/")?;
+    Ok(())
+}
+
+#[test]
+fn the_agents_commands_follow_a_slash_and_what_is_said_while_it_works_waits_its_turn() -> Result<(), String> {
+    let bench = Bench::new("waits");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    // Its session open, the agent has said its own commands: a "/" at the start offers those
+    // its name begins with, and pressing one puts it in the Line for what goes after it.
+    app.type_text(LINE, "/re")?;
+    app.wait_for("label:Use /review")?;
+    assert_eq!(app.screen().count("label:Use /compact")?, 0);
+    app.press("label:Use /review")?;
+    app.wait_for_gone("label:Use /review", GONE)?;
+    // What goes after it is typed after it, and the agent is sent both (here, a slow turn).
+    say(&mut app, "slow")?;
+    app.wait_for("text:/^\\/review slow$/")?;
+    // What is said while the Work runs waits under it, and can be taken back.
+    app.wait_for("text:/^Stop$/")?;
+    say(&mut app, "Then tidy up")?;
+    app.wait_for("text:/^Next, once this turn ends$/")?;
+    app.press("label:Take back \u{201c}Then tidy up\u{201d}")?;
+    app.wait_for_gone("text:/^Next, once this turn ends$/", GONE)?;
+    // Stopped, the Work keeps what waits until it is sent.
+    say(&mut app, "Afterwards")?;
+    app.wait_for("text:/^Next, once this turn ends$/")?;
+    app.press("text:/^Stop$/")?;
+    app.wait_for("text:/^Waiting to be sent$/")?;
+    app.press("text:/^Send now$/")?;
+    app.wait_for_gone("text:/^Waiting to be sent$/", GONE)?;
+    app.wait_for("text:/^Looked\\./")?;
     Ok(())
 }

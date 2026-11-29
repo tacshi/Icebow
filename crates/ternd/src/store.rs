@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
 use tern_proto::{
-    Changes, Choice, Chosen, Device, DeviceId, Event, Handed, HandedFile, Item, Project, ProjectId, Request, Seq,
+    Changes, Choice, Chosen, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq,
     WorkId, WorkState, WorkSummary,
 };
 
@@ -30,7 +31,10 @@ CREATE TABLE IF NOT EXISTS works (
     changes TEXT,
     handed TEXT,
     attached TEXT,
-    chosen TEXT
+    chosen TEXT,
+    held TEXT,
+    agent TEXT,
+    since_ms INTEGER NOT NULL DEFAULT 0
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL);
@@ -129,7 +133,7 @@ const BETWEEN: char = '\u{1f}';
 
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM work_projects WHERE work_id = works.id ORDER BY position)),
-    settled, next, request, changes, handed, attached, chosen
+    settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms
     FROM works";
 
 /// What a Work's list says of the files attached in it: how many, how much, and the first by
@@ -163,7 +167,33 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkSummary> {
             .and_then(|kept| serde_json::from_str::<Vec<HandedFile>>(&kept).ok())
             .and_then(|files| attached_summary(&files)),
         chosen: row.get::<_, Option<String>>(12)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        held: held_from(row.get(13)?)
+            .iter()
+            .filter_map(|held| {
+                Some(Held { id: held["id"].as_str()?.to_owned(), text: held["text"].as_str()?.to_owned() })
+            })
+            .collect(),
+        agent: row.get(14)?,
+        since_ms: row.get::<_, i64>(15)? as u64,
     })
+}
+
+/// What is held for a Work, as its column keeps it: each with its id, its words, and all of
+/// what was sent, as it came.
+fn held_from(kept: Option<String>) -> Vec<Value> {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
+}
+
+/// What is held for the Work `id`, inside a change.
+fn held_in(tx: &Transaction<'_>, id: i64) -> Result<Vec<Value>> {
+    Ok(held_from(tx.query_row("SELECT held FROM works WHERE id = ?1", [id], |row| row.get(0))?))
+}
+
+/// Keeps what is held for the Work `id` as `held`, and gives the Work as it now stands.
+fn keep_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<Event> {
+    let kept = (!held.is_empty()).then(|| serde_json::to_string(held)).transpose()?;
+    tx.execute("UPDATE works SET held = ?2 WHERE id = ?1", params![id, kept])?;
+    changed(tx, id)
 }
 
 fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
@@ -216,6 +246,9 @@ impl Store {
             ("handed", "TEXT"),
             ("attached", "TEXT"),
             ("chosen", "TEXT"),
+            ("held", "TEXT"),
+            ("agent", "TEXT"),
+            ("since_ms", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let kept: i64 =
                 db.query_row("SELECT count(*) FROM pragma_table_info('works') WHERE name = ?1", [column], |row| {
@@ -275,11 +308,13 @@ impl Store {
     }
 
     /// A new Work, running, with its first sentence, in `projects` in the order given.
-    pub(crate) fn start(&mut self, title: &str, says: &str, projects: &[Project]) -> Result<Event> {
+    pub(crate) fn start(&mut self, title: &str, says: &str, projects: &[Project], agent: &str) -> Result<Event> {
         let tx = self.db.transaction()?;
+        let now = now_ms();
         tx.execute(
-            "INSERT INTO works (title, state, says, updated_ms, turns) VALUES (?1, 'running', ?2, ?3, 1)",
-            params![title, says, now_ms()],
+            "INSERT INTO works (title, state, says, updated_ms, turns, agent, since_ms)
+             VALUES (?1, 'running', ?2, ?3, 1, ?4, ?3)",
+            params![title, says, now, agent],
         )?;
         let id = tx.last_insert_rowid();
         for (position, project) in projects.iter().enumerate() {
@@ -293,23 +328,24 @@ impl Store {
         Ok(event)
     }
 
-    /// A Work that had ended runs again, with what the person said to continue it. `None` if it
-    /// has not ended.
+    /// A Work that had ended runs again, with what the person said to continue it, its turn
+    /// taken by `agent`. `None` if it has not ended.
     pub(crate) fn again(
         &mut self,
         work: &WorkId,
         said: &str,
         about: Option<&str>,
         says: &str,
+        agent: &str,
     ) -> Result<Option<(Seq, Item, Event)>> {
         let id = row(work)?;
         let tx = self.db.transaction()?;
         let place = tx
             .query_row(
                 "UPDATE works SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
-                 says = ?2, updated_ms = ?3
+                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4
                  WHERE id = ?1 AND state IN ('done', 'stopped') RETURNING items",
-                params![id, says, now_ms()],
+                params![id, says, now_ms(), agent],
                 seq,
             )
             .optional()?;
@@ -322,6 +358,63 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((place, item, event)))
+    }
+
+    /// Holds what a person said to a Work while a turn of it runs, to be sent once the turn
+    /// ends: `text` is their words, and `sent` all of what was sent, as it came. `None` if no
+    /// turn of it runs.
+    pub(crate) fn hold(&mut self, work: &WorkId, text: &str, sent: Value) -> Result<Option<Event>> {
+        let id = row(work)?;
+        let tx = self.db.transaction()?;
+        let going: Option<String> = tx
+            .query_row("SELECT state FROM works WHERE id = ?1 AND state IN ('running', 'waiting')", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if going.is_none() {
+            return Ok(None);
+        }
+        let mut held = held_in(&tx, id)?;
+        // Ids are never used twice in a Work: one taken back is not mistaken for a later one.
+        let last = held.iter().filter_map(|held| held["id"].as_str()?.strip_prefix('h')?.parse::<u64>().ok()).max();
+        let held_id = format!("h{}", last.map_or(0, |last| last + 1).max(now_ms() as u64));
+        held.push(json!({ "id": held_id, "text": text, "sent": sent }));
+        let event = keep_held(&tx, id, &held)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Takes back what is held for a Work as `held`. `None` if nothing is held by that id.
+    pub(crate) fn withdraw(&mut self, work: &WorkId, held: &str) -> Result<Option<Event>> {
+        let id = row(work)?;
+        let tx = self.db.transaction()?;
+        let mut all = held_in(&tx, id)?;
+        let before = all.len();
+        all.retain(|kept| kept["id"].as_str() != Some(held));
+        if all.len() == before {
+            return Ok(None);
+        }
+        let event = keep_held(&tx, id, &all)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Takes the first thing held for a Work whose turn has ended, to send now: all of what was
+    /// sent, as it came. `None` if a turn of it runs, or nothing is held.
+    pub(crate) fn unhold(&mut self, work: &WorkId) -> Result<Option<(Value, Event)>> {
+        let id = row(work)?;
+        let tx = self.db.transaction()?;
+        let ended: Option<String> = tx
+            .query_row("SELECT state FROM works WHERE id = ?1 AND state IN ('done', 'stopped')", [id], |row| row.get(0))
+            .optional()?;
+        let mut held = held_in(&tx, id)?;
+        if ended.is_none() || held.is_empty() {
+            return Ok(None);
+        }
+        let first = held.remove(0);
+        let event = keep_held(&tx, id, &held)?;
+        tx.commit()?;
+        Ok(Some((first["sent"].clone(), event)))
     }
 
     /// The folders a Work runs in, the first being where its agent starts.

@@ -7,8 +7,8 @@ use std::time::Duration;
 use nsh_core::prelude::*;
 use tern_client::Link;
 use tern_proto::{
-    Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, ProjectId, Request, WorkId, WorkState,
-    WorkSummary,
+    AgentCommand, Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, ProjectId, Request, WorkId,
+    WorkState, WorkSummary,
 };
 
 use super::settings::{self, Open};
@@ -17,12 +17,13 @@ use crate::{
     scanner::scans,
     session::{Saved, Session},
     ui::{
-        Along, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, ProjectPicker, Reach, ResultKind,
-        Size, Step, Tone, Updates, Variant, WorkRow, along_row, answer, attach_button, bar, button, computer_chip,
-        computer_mark, feed, fold, foot_icon_button, for_form, frame, group, home, host_mark, icon_text_button,
-        listed as named_row, listing, note, notice, offer_list, open_in, options_menu, pairing, panes, path_line,
-        picture, project_chip, project_mark, request_card, result_chip, result_frame, row, row_button, said, side_list,
-        small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
+        Along, COMMANDS_OFFERED, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, ProjectPicker,
+        Reach, ResultKind, Size, Step, Tone, Updates, Variant, WORKS_OFFERED, Waiting, WorkRow, along_row, answer,
+        attach_button, bar, button, computer_chip, computer_mark, feed, fold, foot_icon_button, for_form, frame, group,
+        home, host_mark, icon_text_button, listed as named_row, listing, note, notice, offer_list, open_in,
+        options_menu, pairing, panes, path_line, picture, project_chip, project_mark, request_card, result_chip,
+        result_frame, row, row_button, said, side_list, small_icon_button, stack, stacked, step_list, suggestion,
+        tile_row, toast, update_button, waiting, waiting_list,
     },
 };
 
@@ -73,10 +74,26 @@ fn ago(now_ms: f64, then_ms: u64) -> String {
     }
 }
 
-/// A Work's corner: that it is working or needs someone, or else when it last moved.
+/// How long a turn that began at `since_ms` has run, in a Work row's words: nothing for the
+/// first minute, or a turn whose start the host did not say.
+fn for_how_long(now_ms: f64, since_ms: u64) -> String {
+    if since_ms == 0 {
+        return String::new();
+    }
+    let minutes = ((now_ms - since_ms as f64) / 60_000.0).max(0.0) as u64;
+    match minutes {
+        0 => String::new(),
+        1..=59 => format!(" {minutes} min"),
+        _ if minutes.is_multiple_of(60) => format!(" {} h", minutes / 60),
+        _ => format!(" {} h {} min", minutes / 60, minutes % 60),
+    }
+}
+
+/// A Work's corner: that it is working, and for how long, or needs someone, or else when it
+/// last moved.
 fn when_line(work: &WorkSummary, now_ms: f64) -> SharedString {
     match work.state {
-        WorkState::Running => "Working".into(),
+        WorkState::Running => format!("Working{}", for_how_long(now_ms, work.since_ms)).into(),
         WorkState::Waiting => "Needs you".into(),
         WorkState::Done | WorkState::Stopped => ago(now_ms, work.updated_ms).into(),
     }
@@ -110,11 +127,12 @@ fn host_name(session: Session) -> SharedString {
     }
 }
 
-/// Where a Work runs, as it says under its title: its folders, and before them its computer on
-/// a device that sees several.
-fn place_line(desk: Desk, host: Session, projects: &[String]) -> SharedString {
+/// Where a Work runs, as it says under its title: its folders and the agent that took its
+/// latest turn, and before them its computer on a device that sees several.
+fn place_line(desk: Desk, host: Session, projects: &[String], agent: &str) -> SharedString {
     let folders = projects_line(projects);
-    if desk.several() { format!("{} \u{00b7} {folders}", host_name(host)).into() } else { folders }
+    let with = if agent.is_empty() { folders.to_string() } else { format!("{folders} \u{00b7} {agent}") };
+    if desk.several() { format!("{} \u{00b7} {with}", host_name(host)).into() } else { with.into() }
 }
 
 /// Where a request's Work runs, as its card says.
@@ -268,6 +286,9 @@ fn gone(id: &WorkId) -> WorkSummary {
         handed: None,
         attached: None,
         chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        since_ms: 0,
     }
 }
 
@@ -618,7 +639,10 @@ fn face(
     WorkRow {
         state: move || of().state,
         title: move || SharedString::from(of().title),
-        projects: move || place_line(desk, host, &of().projects),
+        projects: move || {
+            let work = of();
+            place_line(desk, host, &work.projects, &work.agent)
+        },
         says: move || SharedString::from(of().says),
         when: move || when_line(&of(), host.now_ms()),
     }
@@ -725,9 +749,35 @@ fn opened(desk: Desk, session: Session, id: WorkId) -> impl IntoElement {
         }))
         // Until the first step is heard, the list takes no room.
         .child(when(move || !steps().is_empty(), move || step_list(steps, move || state() == WorkState::Running)))
+        .child(queued(session, id, live))
         .child(tools);
     // Its answer in full and a request's card say what the sentence says.
     face(desk, session, of).opened(move || full() || waits(), results, detail)
+}
+
+/// What was said to a Work while it ran: it waits under the steps, to be sent when the turn
+/// ends. A Work that was stopped keeps it until the person sends it.
+fn queued(
+    session: Session,
+    id: impl Fn() -> WorkId + Copy + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let held = move || {
+        let work = session.work(&id()).map(|work| work.held).unwrap_or_default();
+        work.into_iter().map(|held| Waiting { key: held.id.into(), text: held.text.into() }).collect::<Vec<_>>()
+    };
+    when(
+        move || !held().is_empty(),
+        move || {
+            let heading =
+                move || SharedString::from(if live() { "Next, once this turn ends" } else { "Waiting to be sent" });
+            let send = when(
+                move || !live(),
+                move || row(button(Variant::Default, Size::Sm, "Send now").on_press(move || session.release(&id()))),
+            );
+            waiting_list(heading, held, move |key: &SharedString| session.withdraw(&id(), key), send)
+        },
+    )
 }
 
 /// Which Works a group of the inbox holds.
@@ -1056,7 +1106,24 @@ fn goes_along(desk: Desk) -> impl IntoElement {
             desk.point_at(&offered);
         }
     };
-    view().gap_1p5().child(offer_list(offers, pick)).child(along_row(all, move |key: &SharedString| desk.take_off(key)))
+    // The agent's own commands, while what is typed is a "/" and a word at its start.
+    let commands = move || {
+        let command = |command: AgentCommand| {
+            let under = match (command.about.is_empty(), command.hint.is_empty()) {
+                (_, true) => command.about,
+                (true, false) => command.hint,
+                (false, false) => format!("{} \u{00b7} {}", command.about, command.hint),
+            };
+            Offer { key: command.name.clone().into(), title: format!("/{}", command.name).into(), under: under.into() }
+        };
+        desk.commands().into_iter().map(command).collect::<Vec<_>>()
+    };
+    let using = move |name: &SharedString| desk.use_command(name);
+    view()
+        .gap_1p5()
+        .child(offer_list(COMMANDS_OFFERED, commands, using))
+        .child(offer_list(WORKS_OFFERED, offers, pick))
+        .child(along_row(all, move |key: &SharedString| desk.take_off(key)))
 }
 
 /// What stands at the end of the Line before Send: the agent's own options for this Work,
@@ -1121,6 +1188,9 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
     // The host the Line speaks to: the open Work's, or the one the next Work will run on.
     let session = move || desk.current();
     let trouble = when(move || desk.trouble().is_some(), move || toast(move || desk.trouble().unwrap_or_default()));
+    // What is said to an open Work that is going waits for its turn to end.
+    let going =
+        move || session().open_work().is_some_and(|work| matches!(work.state, WorkState::Running | WorkState::Waiting));
     // The Line is there whenever there is a host to say something to, heard just now or not.
     // A device that has not paired has none: its screen is the pairing, and nothing else.
     let line = when(
@@ -1132,6 +1202,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
                 predicts: move || session().prediction(),
                 asks: move || match (desk.quote().with(Option::is_some), session().open_work().is_some()) {
                     (true, _) => "Ask about this…",
+                    (false, true) if going() => "Say what to do next…",
                     (false, true) => "Say more…",
                     (false, false) => "Say what you want…",
                 },
@@ -1141,7 +1212,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
                 on_talk: None,
                 over: Some(goes_along(desk).into_element()),
                 on_drop: Some(Box::new(move |files| desk.attach(files))),
-                takes_return: Some(Box::new(move || desk.point_at_first())),
+                takes_return: Some(Box::new(move || desk.take_first())),
             }
             .build(Some(scope(desk, open)), Some(line_tools(desk)))
         },
@@ -1181,6 +1252,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
 /// every host the device sees: built again only for another form.
 pub(crate) fn works() -> impl IntoElement {
     let desk = Desk::start();
+    crate::notices::watch(desk);
     let open: Open = signal(None);
     // Command and comma opens Settings, as it does in any app on a Mac.
     if is_desktop() {
@@ -1204,6 +1276,19 @@ mod tests {
         assert_eq!(ago(now, before(23.0 * 60.0 + 59.0)), "23 h ago");
         assert_eq!(ago(now, before(24.0 * 60.0)), "1 d ago");
         assert_eq!(ago(now, before(9.0 * 24.0 * 60.0)), "9 d ago");
+    }
+
+    #[test]
+    fn a_running_work_says_how_long_its_turn_has_run() {
+        let now = 1_000_000_000.0;
+        let since = |minutes: f64| (now - minutes * 60_000.0) as u64;
+        let running = |since_ms: u64| WorkSummary { state: WorkState::Running, since_ms, ..gone(&WorkId("w1".into())) };
+        assert_eq!(when_line(&running(since(0.5)), now), "Working");
+        assert_eq!(when_line(&running(since(12.0)), now), "Working 12 min");
+        assert_eq!(when_line(&running(since(60.0)), now), "Working 1 h");
+        assert_eq!(when_line(&running(since(95.0)), now), "Working 1 h 35 min");
+        // A host that did not say when the turn began.
+        assert_eq!(when_line(&running(0), now), "Working");
     }
 
     #[test]

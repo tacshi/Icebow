@@ -133,12 +133,16 @@ fn the_agent_chosen_takes_the_next_works_turns() {
     assert!(own.send("Look around", &[], None, None));
     let done = works_when(&updates, ended);
     assert!(done[0].says.starts_with("Nothing was done"), "{}", done[0].says);
+    // The stand-in is no agent: the Work says none took its turn, and when the turn began.
+    assert!(done[0].agent.is_empty() && done[0].since_ms > 0, "{:?}", done[0]);
     // Chosen by name, the installed one takes the next Work's.
     assert!(own.does(set("agent", "quill-acp")));
     assert_eq!(settings(&updates).taking.as_deref(), Some("Quill"));
     assert!(own.send("Look again", &[], None, None));
     let done = works_when(&updates, |works| ended(works) && works[0].title == "Look again");
     assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
+    // Each Work says which agent took its latest turn.
+    assert_eq!(done[0].agent, "Quill");
 }
 
 #[test]
@@ -194,7 +198,8 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     connected(&updates);
     // Until a Work of the agent's has started, the host has not heard what it offers.
     assert!(own.does(Call::Settings {}));
-    assert!(settings(&updates).options.is_empty());
+    let before = settings(&updates);
+    assert!(before.options.is_empty() && before.commands.is_empty());
     assert!(own.send("What is in here?", &[], None, None));
     let first = works_when(&updates, ended).remove(0);
     assert!(own.does(Call::Settings {}));
@@ -204,6 +209,15 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     assert_eq!(names, [("Model", "default", ""), ("Mode", "ask", "")]);
     let models: Vec<&str> = offered[0].choices.iter().map(|choice| choice.name.as_str()).collect();
     assert_eq!(models, ["Default", "Large"]);
+    // So are its own commands, each with what it does and what goes after it.
+    assert!(own.does(Call::Settings {}));
+    let commands = settings(&updates).commands;
+    let said: Vec<(&str, &str, &str)> =
+        commands.iter().map(|command| (command.name.as_str(), command.about.as_str(), command.hint.as_str())).collect();
+    assert_eq!(
+        said,
+        [("compact", "Sum up the session so far", ""), ("review", "Review the changes", "what to review")]
+    );
     // The owner chooses, by the agent's own values: only one it offers, of an option it has.
     assert!(own.does(set("option:model", "large")));
     assert_eq!(settings(&updates).options[0].chosen, "large");

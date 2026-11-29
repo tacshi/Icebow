@@ -394,6 +394,29 @@ back arrives.
 A person sees what was attached, on any of their devices, from the Work it
 was attached in ([results.md](results.md), "Attached").
 
+## What is said while it works
+
+Built 2026-11-29, as T3 Code queues a follow-up. What a person says to a
+Work while a turn of it runs is held by the host, in the store, all of it
+as it came (`works.send`), and sent once the turn ends well, one turn
+each, in order. Every device shows it under the Work's steps ("Next, once
+this turn ends"), where any of them can take it back (`works.withdraw`).
+A Work that is stopped, or whose host stops, keeps it ("Waiting to be
+sent") until the person sends the Work something or presses Send now
+(`works.release`). Steering a running turn (L5) is for agents that take it,
+later.
+
+## The agent's own commands
+
+Built 2026-11-29. An agent says which commands it takes
+(`available_commands_update`, as Claude Code's adapter does once a session
+is open): `/compact`, `/review` and the like. The host keeps the last list
+per agent, as it keeps the agent's options, and gives it in its settings
+(`commands`). Typing a `/` at the start of the Line offers those whose names
+begin with what follows it; pressing one, or Return, puts it in the Line for
+what goes after it. A command reaches the agent as the text it is: Tern
+adds none of its own.
+
 ## The agent's own options
 
 Built 2026-11-29. An agent says what it lets its owner choose when a

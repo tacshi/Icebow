@@ -158,12 +158,16 @@ fn saying_more_continues_the_work_in_the_same_session() {
     assert_eq!(done.title, "First");
     assert_eq!(done.projects, ["storefront"]);
     assert_eq!(offered(&updates, &work), "Show me the largest file");
-    // A Work that is going takes nothing more until it ends or is stopped.
     device.send("slow", &[], Some(&work), None);
     // Going on, it guesses nothing: the last guess was about a turn that is over.
     assert_eq!(ended(&updates, &work, WorkState::Running).next, None);
+    // What is said to a Work that is going waits for its turn to end.
     device.send("Too soon", &[], Some(&work), None);
-    assert_eq!(refused(&updates), "That Work is still going. Stop it first, or wait for it to finish.");
+    let waiting = until(&updates, |update| match update {
+        Update::Works(works) => works.iter().find(|known| known.id == work)?.held.first().map(|held| held.text.clone()),
+        _ => None,
+    });
+    assert_eq!(waiting, "Too soon");
 }
 
 #[test]

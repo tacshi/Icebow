@@ -6,8 +6,8 @@ mod common;
 use std::time::Duration;
 
 use common::{Person, connected, device, home, host, until, works_when};
-use tern_client::{Link, Update};
-use tern_proto::WorkState;
+use tern_client::{By, Link, Update};
+use tern_proto::{Call, WorkState};
 use ternd::Config;
 
 #[test]
@@ -54,6 +54,54 @@ fn a_person_can_stop_a_work_and_a_stopped_work_stays_stopped() {
             assert_eq!(works[0].state, WorkState::Stopped);
         }
     }
+}
+
+#[test]
+fn what_is_said_while_a_work_runs_waits_and_is_sent_when_its_turn_ends() {
+    let home = home("held");
+    let _host = host(&home, 300);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Look around", &[], None, None);
+    let work = works_when(&updates, |works| !works.is_empty())[0].id.clone();
+    // Said while it runs, it waits on the Work, and every device sees it there.
+    assert!(device.send("Then tidy up", &[], Some(&work), None));
+    assert!(device.send("And sweep", &[], Some(&work), None));
+    let held = works_when(&updates, |works| works[0].held.len() == 2)[0].held.clone();
+    assert_eq!(held.iter().map(|held| held.text.as_str()).collect::<Vec<_>>(), ["Then tidy up", "And sweep"]);
+    assert_eq!(works_when(&updates, |works| works[0].state == WorkState::Running)[0].state, WorkState::Running);
+    // What is taken back is not sent.
+    assert!(device.does(Call::Withdraw { work: work.clone(), held: held[1].id.clone() }));
+    works_when(&updates, |works| works[0].held.len() == 1);
+    // The turn ends, and what waited starts the next, said in the Work as the person's own.
+    let said = until(&updates, |update| match update {
+        Update::Steps { work: of, steps } if *of == work => {
+            steps.iter().find(|step| step.text == "Then tidy up").map(|step| step.by)
+        }
+        _ => None,
+    });
+    assert_eq!(said, By::Person);
+    let done = works_when(&updates, |works| works[0].state == WorkState::Done && works[0].held.is_empty());
+    assert!(done[0].says.contains("Then tidy up"), "{}", done[0].says);
+    // Stopped, a Work keeps what waits until it is sent.
+    device.send("Something long", &[], Some(&work), None);
+    works_when(&updates, |works| works[0].state == WorkState::Running);
+    assert!(device.send("Afterwards", &[], Some(&work), None));
+    works_when(&updates, |works| works[0].held.len() == 1);
+    assert!(device.stop(&work));
+    std::thread::sleep(Duration::from_millis(700));
+    let stopped = works_when(&updates, |works| works[0].state == WorkState::Stopped);
+    assert_eq!(stopped[0].held.len(), 1);
+    assert!(device.does(Call::Release { work: work.clone() }));
+    let done = works_when(&updates, |works| works[0].state == WorkState::Done && works[0].held.is_empty());
+    assert!(done[0].says.contains("Afterwards"), "{}", done[0].says);
+    // With nothing waiting, there is nothing to send.
+    assert!(device.does(Call::Release { work }));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.starts_with("Nothing is waiting to be sent there"), "{why}");
 }
 
 #[test]

@@ -102,6 +102,26 @@ pub struct WorkSummary {
     /// What was chosen for this Work alone among its agent's own options.
     #[serde(default)]
     pub chosen: Vec<Chosen>,
+    /// What a person said to it while a turn ran, waiting to be sent, in order: each starts a
+    /// turn of its own once the one before has ended well. A Work that was stopped, or whose
+    /// host stopped, keeps them until it is sent something, or one is sent now
+    /// (`works.release`).
+    #[serde(default)]
+    pub held: Vec<Held>,
+    /// What a person calls the agent that took its latest turn: empty for the stand-in.
+    #[serde(default)]
+    pub agent: String,
+    /// When its latest turn began, in milliseconds since 1970.
+    #[serde(default)]
+    pub since_ms: u64,
+}
+
+/// Something said to a Work while a turn ran, waiting to be sent: what the person wrote, and
+/// what the Work knows it by, to take it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub id: String,
+    pub text: String,
 }
 
 /// The files a Work handed over, as its list shows them: how many, how much, and the first by

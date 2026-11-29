@@ -367,6 +367,10 @@ async fn turn(
                         options.clone_from(&now);
                         did(said.turn, Did::Offers(now));
                     }
+                    // The commands it takes, typed after a `/`.
+                    if params["update"]["sessionUpdate"] == "available_commands_update" {
+                        did(said.turn, Did::Commands(shape::commands(&params["update"])));
+                    }
                     for shown in seen.shown(&params["update"]) {
                         did(said.turn, match shown {
                             shape::Shown::Step(step) => Did::Step(step),
