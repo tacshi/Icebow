@@ -4,8 +4,9 @@
 
 writes, from the one drawing below:
 
-    src/app_icon/<name>.png        1024 px on macOS's grid, for the Dock (src/app_icon/macos.rs)
-                                   and scripts/build-macos.sh
+    src/app_icon/<name>.png        1024 px, the tile rounded out to its edges, for a computer: the
+                                   Dock (src/app_icon/macos.rs), scripts/build-macos.sh and
+                                   scripts/build-windows.ps1
     src/app_icon/ink-square.png    1024 px, full bleed, for nsh.json's "icon": a phone's system
                                    rounds it itself
     packaging/ios/icons/<name><size>.png
@@ -54,15 +55,14 @@ def full_bleed(tile, line, dot):
     )
 
 
-def macos(tile, line, dot):
-    """macOS's icon grid: an 824 px body on a 1024 px canvas, corners of 185, a soft shadow."""
-    body, inset, radius = 824, 100, 185.4
+def desktop(tile, line, dot):
+    """A computer's icon: the tile out to the canvas's edges, with the corners of the icon shape
+    Settings shows (`ICON_CORNER` in src/ui/settings.rs) and no shadow, which has no room."""
+    side = 1024
     return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
-        '<defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%">'
-        '<feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.3"/></filter></defs>'
-        f'<rect x="{inset}" y="{inset}" width="{body}" height="{body}" rx="{radius}" fill="{tile}" filter="url(#s)"/>'
-        f'<g transform="translate({inset} {inset}) scale({body / 64})">{mark(line, dot)}</g></svg>'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">'
+        f'<rect width="{side}" height="{side}" rx="{side * 0.2237:.1f}" fill="{tile}"/>'
+        f'<g transform="scale({side / 64})">{mark(line, dot)}</g></svg>'
     )
 
 
@@ -72,7 +72,7 @@ def render(svg, out, px=1024):
 
 
 for name, colours in ICONS.items():
-    render(macos(*colours), os.path.join(OUT, f"{name}.png"))
+    render(desktop(*colours), os.path.join(OUT, f"{name}.png"))
     if name != "ink":
         for size, px in IOS_SIZES.items():
             render(full_bleed(*colours), os.path.join(IOS, f"{name}{size}.png"), px)

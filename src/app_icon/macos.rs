@@ -8,7 +8,7 @@ use objc2_foundation::NSData;
 
 use super::AppIcon;
 
-/// Each icon drawn on macOS's grid, with the margin and shadow the Dock expects.
+/// Each icon as a computer shows it: its tile rounded out to the picture's edges.
 fn picture(icon: AppIcon) -> &'static [u8] {
     match icon {
         AppIcon::Ink => include_bytes!("ink.png"),

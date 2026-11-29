@@ -1,5 +1,5 @@
-# Builds Tern for this PC, with the Mac's icon (src/app_icon/ink.png: nsh.json's is full bleed,
-# for a phone's system to round).
+# Builds Tern for this PC, with a computer's icon (src/app_icon/ink.png, rounded out to its
+# edges: nsh.json's is square, for a phone's system to round).
 #
 #   scripts\build-windows.ps1 debug     build\Tern-<arch>-debug\Tern.exe, to run on this PC
 #   scripts\build-windows.ps1 release   build\Tern-<version>-windows-<arch>-setup.exe, and the
