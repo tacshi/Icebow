@@ -643,6 +643,60 @@ fn on_a_computer_in_one_column_back_is_the_way_back_to_the_list() -> Result<(), 
 }
 
 #[test]
+fn on_a_computer_escape_leaves_the_session_for_the_list_in_one_column_only() -> Result<(), String> {
+    let bench = Bench::new("escape");
+    let _host = bench.host(5);
+    let asked = "Asked before this window opened";
+    {
+        let mut first = bench.mac(COLUMN);
+        first.wait_for("Nothing here yet")?;
+        say(&mut first, asked)?;
+        first.wait_for("text:/^Nothing was done/")?;
+    }
+    let mut app = bench.mac(COLUMN);
+    app.wait_for(asked)?;
+    // Its row, once its host has had it settled for being left, unfolded first.
+    let reopen = |app: &mut Headless| -> Result<(), String> {
+        app.wait_for("label:/^Settled: 1, (folded|shown)$/")?;
+        if app.screen().count("label:Settled: 1, folded")? > 0 {
+            app.press("label:Settled: 1, folded")?;
+        }
+        app.press("text:/^Nothing was done/")?;
+        app.wait_for("Reading what you asked")
+    };
+    app.press("text:/^Nothing was done/")?;
+    app.wait_for("Reading what you asked")?;
+    // Out of what lies over the session first, then out of the session.
+    app.press("label:Settings")?;
+    app.wait_for("label:Close Settings")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("label:Close Settings", GONE)?;
+    app.wait_for("Reading what you asked")?;
+    app.press_key("escape")?;
+    app.wait_for("Nothing is running")?;
+    app.wait_for_gone("Reading what you asked", GONE)?;
+    // Where the list stands beside the session, Escape leaves the session open; narrow again,
+    // it leaves it for the list.
+    reopen(&mut app)?;
+    app.set_viewport(Size::new(Points(PANES), Points(800.0)))?;
+    open_is(&mut app, asked)?;
+    app.press_key("escape")?;
+    app.settle();
+    open_is(&mut app, asked)?;
+    app.set_viewport(Size::new(Points(COLUMN), Points(800.0)))?;
+    app.wait_for("Reading what you asked")?;
+    app.press_key("escape")?;
+    app.wait_for("Nothing is running")?;
+    // While something is being typed, Escape is the Line's.
+    reopen(&mut app)?;
+    app.type_text(LINE, "Not yet sent")?;
+    app.press_key("escape")?;
+    app.settle();
+    app.wait_for("Reading what you asked")?;
+    Ok(())
+}
+
+#[test]
 fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), String> {
     let bench = Bench::new("home");
     let _host = bench.host(5);

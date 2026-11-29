@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use nsh_core::prelude::*;
+use nsh_core::{keymap::When, prelude::*};
 use tern_client::Link;
 use tern_proto::{
     AgentCommand, Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, ProjectId, Request, SessionId,
@@ -252,6 +252,15 @@ impl Ways {
             host.close_result();
             host.close_files();
         });
+    }
+
+    /// Leaves the open session for the list, as Escape does in one column: out of what lies
+    /// over the sessions first, as back is.
+    fn leave(&self) {
+        if untracked(|| self.covered()) {
+            return self.go(Go::Back);
+        }
+        self.desk.current().close_session();
     }
 }
 
@@ -1375,6 +1384,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let side = side_list(groups, folds, side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
     } else {
+        // On a computer Escape leaves the open session for the list, as it did while the system's
+        // way back popped its page, which the mouse's back button no longer does (`stacked`). A
+        // field being typed in and an open popover keep Escape for themselves.
+        if is_desktop() {
+            let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
+            on_key_with("escape", escape, move |_| ways.leave());
+        }
         // On a phone what lies over the sessions takes the whole screen, the app's bar with it:
         // its own bar is the only one. A computer's bar is its window's own, and stays.
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
