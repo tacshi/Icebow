@@ -320,9 +320,13 @@ fn choices() -> impl IntoElement {
                     key: key.into(),
                     name: name.into(),
                     about: about.into(),
+                    says: SharedString::default(),
                 };
                 vec![
-                    one("", "As it is: Sonnet", "Tern sets nothing, and the agent keeps what it has."),
+                    Pick {
+                        says: "Sonnet".into(),
+                        ..one("", "As it is: Sonnet", "Tern sets nothing, and the agent keeps what it has.")
+                    },
                     one("opus", "Opus", "Most capable, for hard work"),
                     one("sonnet", "Sonnet", "Fast, for everyday work"),
                 ]
@@ -386,6 +390,7 @@ fn chips() -> impl IntoElement {
                     key: key.into(),
                     name: name.into(),
                     about: about.into(),
+                    says: SharedString::default(),
                 };
                 vec![Choosable {
                     key: "mode".into(),

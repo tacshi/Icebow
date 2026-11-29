@@ -275,15 +275,18 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
             return setting(name, about, note(move || SharedString::from(now()))).into_element();
         }
         let all = move || {
+            // In the list it says that it sets nothing; on the button, only what the agent has.
             let unset = Pick {
                 key: AS_IT_IS.into(),
                 name: format!("As it is: {}", now()).into(),
                 about: "Tern sets nothing, and the agent keeps what it has.".into(),
+                says: now().into(),
             };
             let offered = option.with(|option| option.choices.clone()).into_iter().map(|choice| Pick {
                 key: choice.value.into(),
                 name: choice.name.into(),
                 about: choice.about.into(),
+                says: SharedString::default(),
             });
             std::iter::once(unset).chain(offered).collect::<Vec<_>>()
         };

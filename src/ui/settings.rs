@@ -483,6 +483,9 @@ pub struct Pick {
     pub key: SharedString,
     pub name: SharedString,
     pub about: SharedString,
+    /// What the button says while this one is chosen, when that is not its name: the list's
+    /// "As it is: Default" is, on the button, only "Default".
+    pub says: SharedString,
 }
 
 /// One thing among a list too long to lay out: a button that says what is chosen, and behind
@@ -494,7 +497,10 @@ pub fn pick(
     chosen: impl Fn() -> SharedString + Copy + 'static,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
 ) -> impl IntoElement {
-    let says = move || all().into_iter().find(|one| one.key == chosen()).map(|one| one.name).unwrap_or_default();
+    let says = move || {
+        let one = all().into_iter().find(|one| one.key == chosen());
+        one.map(|one| if one.says.is_empty() { one.name } else { one.says }).unwrap_or_default()
+    };
     let listed = signal(false);
     let trigger = nsh_base::button()
         .h(px(Size::Sm.height()))

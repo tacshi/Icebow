@@ -63,7 +63,8 @@ before it the rule was one column everywhere.
   lets its owner choose, by its own names (Model, Effort, Mode), a row each
   with the agent's sentence about it and a chooser at its end. The chooser
   says what is chosen and lists the rest behind it with a tick; its first
-  entry, "As it is: …", sets nothing. Before the agent has taken a turn the
+  entry, "As it is: …", sets nothing, and while it is chosen the chooser says
+  only what the agent has. Before the agent has taken a turn the
   group says they will show once it has. On a device elsewhere they are
   read, not chosen.
   **A session's own settings.** Where the agent offers anything to choose, a

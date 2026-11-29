@@ -44,7 +44,7 @@ for (const size of sizes) {
           await app.waitFor("text:/^Slower, for hard work$/");
           await app.wait(250);
           await app.screenshot(`out/settings-${name}-pick.png`);
-          await app.press("label:/^Model: As it is/ >> nth=0");
+          await app.press("label:/^Model: / >> nth=0");
           await app.wait(250);
         }
       }

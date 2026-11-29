@@ -1204,11 +1204,13 @@ fn line_tools(desk: Desk) -> impl IntoElement {
                 key: SharedString::default(),
                 name: "As in Settings".into(),
                 about: usual.clone().unwrap_or_else(|| "Left to the agent".to_owned()).into(),
+                says: SharedString::default(),
             };
             let offered = option.choices.iter().map(|c| Pick {
                 key: c.value.clone().into(),
                 name: c.name.clone().into(),
                 about: c.about.clone().into(),
+                says: SharedString::default(),
             });
             let says = own.as_deref().and_then(named).or(usual).unwrap_or_else(|| "As it is".to_owned());
             Choosable {

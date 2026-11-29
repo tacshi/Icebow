@@ -1324,16 +1324,18 @@ fn the_agents_own_settings_are_listed_before_its_first_session_and_are_chosen_in
     // its owner choose: they are there, by the agent's own names, each as the agent has it.
     app.press("label:Settings")?;
     app.press("text:/^Agent$/")?;
-    app.wait_for("label:Model: As it is: Default")?;
-    app.wait_for("label:Mode: As it is: Ask first")?;
+    app.wait_for("label:Model: Default")?;
+    app.wait_for("label:Mode: Ask first")?;
     assert_eq!(app.screen().count("text:/shows here once Tern has heard from it/")?, 0);
-    // One is chosen from the list behind it, and the row then says what was chosen.
-    app.press("label:Model: As it is: Default")?;
+    // One is chosen from the list behind it, which begins with leaving it as it is, and the row
+    // then says what was chosen.
+    app.press("label:Model: Default")?;
     app.wait_for("text:/^Slower, for hard work$/")?;
+    app.wait_for("label:Model: As it is: Default")?;
     app.press("label:Model: Large")?;
     app.wait_for_gone("text:/^Slower, for hard work$/", GONE)?;
     app.wait_for("label:Model: Large")?;
-    assert_eq!(app.screen().count("label:Model: As it is: Default")?, 0);
+    assert_eq!(app.screen().count("label:Model: Default")?, 0);
     Ok(())
 }
 
