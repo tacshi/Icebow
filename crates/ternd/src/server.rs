@@ -13,6 +13,7 @@ use crate::{
     errand::{self, Asked, Errands},
     host::{Change, Host, Screen},
     machine::{permissions, screen},
+    permit,
 };
 
 pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>) -> Result<()> {
@@ -177,9 +178,9 @@ impl Connection {
             }
             Call::Watch { session, cursor } => {
                 let mut last = cursor.unwrap_or(Seq(0));
-                for (seq, item) in self.host.items_after(&session, cursor)? {
-                    last = seq;
-                    self.send(&Frame::Item { session: session.clone(), seq, item }).await?;
+                for timed in self.host.items_after(&session, cursor)? {
+                    last = timed.seq;
+                    self.send(&timed.frame(session.clone())).await?;
                 }
                 self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
@@ -218,6 +219,18 @@ impl Connection {
                 Ok(Value::Null)
             }
             Call::Stop { session } => self.host.stop(&session).map(|()| Value::Null),
+            Call::TaskOutput { session, task } => self.host.task_output(&session, &task),
+            Call::Find { session, projects, query } => self.host.find(session.as_ref(), &projects, query).await,
+            Call::Patch { session, turn } => self.host.patched(&session, turn).await,
+            Call::Draw { session, title, svg } => {
+                self.errands()?;
+                self.host.draw(&session, &title, &svg)
+            }
+            Call::StopTask { session, task } => self.host.stop_task(&session, &task).map(|()| Value::Null),
+            Call::Need { session, permission, why, wait } => {
+                self.errands()?;
+                Ok(json!({ "told": permit::need(&self.host, &session, &permission, &why, wait).await? }))
+            }
             Call::Invite {} => {
                 self.own_screen("Devices are added and removed")?;
                 let mut answer = self.host.invite().await?;
@@ -390,10 +403,10 @@ impl Connection {
                     self.send(&Frame::Event(event)).await?;
                 }
             }
-            Change::Item { session, seq, item } => {
-                if self.watching.get(&session).is_some_and(|heard| seq > *heard) {
-                    self.watching.insert(session.clone(), seq);
-                    self.send(&Frame::Item { session, seq, item }).await?;
+            Change::Item { session, timed } => {
+                if self.watching.get(&session).is_some_and(|heard| timed.seq > *heard) {
+                    self.watching.insert(session.clone(), timed.seq);
+                    self.send(&timed.frame(session)).await?;
                 }
             }
             Change::Saying { session, text } => {
@@ -417,9 +430,9 @@ impl Connection {
             self.send(&Frame::Event(snapshot)).await?;
         }
         for (session, heard) in self.watching.clone() {
-            for (seq, item) in self.host.items_after(&session, Some(heard))? {
-                self.watching.insert(session.clone(), seq);
-                self.send(&Frame::Item { session: session.clone(), seq, item }).await?;
+            for timed in self.host.items_after(&session, Some(heard))? {
+                self.watching.insert(session.clone(), timed.seq);
+                self.send(&timed.frame(session.clone())).await?;
             }
         }
         Ok(())

@@ -12,11 +12,13 @@ const LIST: &str = "list_computers";
 const START: &str = "start_session";
 const MESSAGE: &str = "message_session";
 const WAIT: &str = "wait_for_session";
+const ALLOW: &str = "ask_to_allow";
+const DRAW: &str = "draw";
 
 const MCP: &str = "2025-06-18";
 
 pub(super) fn is_named(title: &str) -> bool {
-    [LIST, START, MESSAGE, WAIT].iter().any(|tool| title.trim() == format!("mcp__{SERVER}__{tool}"))
+    [LIST, START, MESSAGE, WAIT, ALLOW, DRAW].iter().any(|tool| title.trim() == format!("mcp__{SERVER}__{tool}"))
 }
 
 fn tools() -> Value {
@@ -74,12 +76,12 @@ fn tools() -> Value {
         {
             "name": MESSAGE,
             "description": "Says something to a session that is there already, on this computer or another, as \
-                            the person would: its agent takes it as its next turn, once any turn it is in has \
-                            ended. Use it to ask another piece of work a question, tell it something it needs, \
-                            or answer it. Its agent is told that the message is yours, and from which session. \
-                            The person may be asked to allow this first. Returns when that turn has ended, with \
-                            what its agent said, or after `seconds` with where it stands and an errand id for \
-                            wait_for_session.",
+                            the person would. If its agent is working, the message reaches it at once and it \
+                            carries on with its work; otherwise it takes it as its next turn. Use it to ask another \
+                            piece of work a question, tell it something it needs, or answer it. Its agent is told \
+                            that the message is yours, and from which session. The person may be asked to allow \
+                            this first. Returns when that turn has ended, with what its agent said, or after \
+                            `seconds` with where it stands and an errand id for wait_for_session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -89,6 +91,42 @@ fn tools() -> Value {
                     "seconds": seconds
                 },
                 "required": ["session", "message"]
+            }
+        },
+        {
+            "name": ALLOW,
+            "description": "Asks the person to let this computer's agents do something its system asks a person \
+                            about first: see the screen (\"screen\"), use the mouse and keyboard and read other \
+                            apps (\"accessibility\"), or open protected folders (\"files\"). Call it as soon as \
+                            the system refuses you one of those. The person is asked in Tern, on whichever device \
+                            they hold; if they allow it, the system's own question opens on this computer. Returns \
+                            once it is allowed, once the person says not now, or after `seconds` while the \
+                            system's question waits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "permission": { "type": "string", "enum": ["screen", "accessibility", "files"] },
+                    "why": { "type": "string", "description": "What it is needed for, in one plain sentence." },
+                    "seconds": seconds
+                },
+                "required": ["permission"]
+            }
+        },
+        {
+            "name": DRAW,
+            "description": "Shows a picture you draw, as SVG, in this session where the person reads your answer: \
+                            how parts connect, a before and after, a flow, a timeline, a small chart. Use it when \
+                            a picture explains better than words, and say in words what it shows too. Give one \
+                            whole <svg> with a viewBox and no width or height, sized for a column about 640 wide. \
+                            Draw with currentColor for lines and text, so it reads on light and dark backgrounds, \
+                            and use at most a few soft colors for fills. No scripts, links or outside images.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "A few words saying what it shows." },
+                    "svg": { "type": "string", "description": "The whole <svg> document." }
+                },
+                "required": ["title", "svg"]
             }
         },
         {
@@ -234,6 +272,21 @@ fn call(home: &Path, session: &SessionId, name: &str, given: &Value) -> Result<(
             errand(tern_client::ask_once(home, asked(text("message")?, Some(to), Vec::new(), None))?)
         }
         WAIT => errand(tern_client::ask_once(home, Call::AwaitErrand { errand: text("errand")?, wait })?),
+        ALLOW => {
+            let need = Call::Need {
+                session: session.clone(),
+                permission: text("permission")?,
+                why: maybe("why").unwrap_or_default(),
+                wait,
+            };
+            let told = tern_client::ask_once(home, need)?;
+            Ok((told["told"].as_str().unwrap_or_default().to_owned(), None))
+        }
+        DRAW => {
+            let draw = Call::Draw { session: session.clone(), title: text("title")?, svg: text("svg")? };
+            let told = tern_client::ask_once(home, draw)?;
+            Ok((told["told"].as_str().unwrap_or_default().to_owned(), None))
+        }
         other => Err(format!("Tern has no tool called {other}.")),
     }
 }
@@ -313,7 +366,7 @@ mod tests {
         let listed = answer(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), none).unwrap();
         let names: Vec<&str> =
             listed["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
-        assert_eq!(names, [LIST, START, MESSAGE, WAIT]);
+        assert_eq!(names, [LIST, START, MESSAGE, ALLOW, DRAW, WAIT]);
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
@@ -388,6 +441,8 @@ mod tests {
             since_ms: 0,
             turns: 1,
             archived: false,
+            created_ms: 0,
+            tasks: Vec::new(),
         };
         let mac = Described {
             name: "The Mac".into(),

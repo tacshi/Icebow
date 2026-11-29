@@ -1,14 +1,19 @@
 use nsh_core::prelude::*;
 use tern_proto::SessionState;
 
+use crate::timeline::{Block, Entry, Stands, Work};
+
 use super::{
-    button::{Size, Variant, button, icon_button, icon_text_button, tile_row, waiting_icon_button, way_button},
+    button::{
+        Size, Variant, button, glyph_tile, icon_button, icon_text_button, tile_row, waiting_icon_button, way_button,
+    },
     chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip},
     devices::{Computer, ComputerPicker, screen_picture, secret_field},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
-    line::{Along, Choosable, Line, Offer, SESSIONS_OFFERED, Shown, along_row, offer_list, options_menu},
-    session::{SessionRow, Step, request_card, step_list},
+    line::{AgentMenu, Along, Choosable, Choosing, Line, Offer, Shown, along_row, offer_list},
+    session::turn::{history, in_background},
+    session::{Face, SessionRow, request_card, unfolded},
     settings::{
         Allowance, Pick, Way, allowances, group_of, kept_field, listed as named_row, note, pick, row_button, segmented,
         setting, swatches, ways,
@@ -264,7 +269,7 @@ fn marks() -> impl IntoElement {
         }
         .build(
             signal(false),
-            || tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view()),
+            || tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view()),
             None::<fn() -> View>,
         )
         .into_element()]))
@@ -452,6 +457,7 @@ fn chips() -> impl IntoElement {
                 ]
             },
             |_| {},
+            |_| {},
         ))
         .child(row([false, true].map(|own| {
             let all = move || {
@@ -466,34 +472,39 @@ fn chips() -> impl IntoElement {
                     says: if own { "Plan only" } else { "Ask first" }.into(),
                     own,
                     choices: vec![
-                        one("", "As in Settings", "Left to the agent"),
                         one("ask", "Ask first", "Asks before it changes anything"),
                         one("plan", "Plan only", "Changes nothing"),
                     ],
-                    chosen: if own { "plan" } else { "" }.into(),
+                    chosen: if own { "plan" } else { "ask" }.into(),
                 }]
             };
-            options_menu(|| "For this session".into(), all, || {}, |_, _| {}).into_element()
+            AgentMenu {
+                takers: Vec::new,
+                on_take: |_: &SharedString| {},
+                title: || "For this session".into(),
+                options: all,
+                on_open: || {},
+                on_choose: |_: &SharedString, _: &SharedString| {},
+            }
+            .build(agent_chip(|| "Claude Code \u{00b7} Opus".into()))
+            .into_element()
         })))
-        .child(view().max_w(px(420.0)).child(step_list(
-            || {
-                let line = |text: &'static str, said: bool| Step { text: text.into(), said };
-                vec![
-                    line(
-                        "The suite passes alone and fails in a batch, so I\u{2019}ll look for **shared state** first.",
-                        true,
-                    ),
-                    line("Read cart.spec.ts", false),
-                    line("Run the cart suite 50 times", false),
-                ]
-            },
-            || false,
-        )))
+        .child(
+            view()
+                .max_w(px(420.0))
+                .child(history(|| vec![sample_work(Stands::Done), sample_work(Stands::Live)], |_| {})),
+        )
+        .child(
+            view()
+                .max_w(px(420.0))
+                .child(in_background(|| Some(("Running in the background \u{00b7} Build the app".into(), 1)), || {})),
+        )
         .child(view().max_w(px(420.0)).child(offer_list(
-            SESSIONS_OFFERED,
+            "Point at",
             || {
                 let offer = |key: &'static str, title: &'static str, under: &'static str| Offer {
                     key: key.into(),
+                    glyph: Icon::At,
                     title: title.into(),
                     under: under.into(),
                 };
@@ -502,6 +513,7 @@ fn chips() -> impl IntoElement {
                     offer("w1", "Draft the release notes for 3.8", "2 h ago"),
                 ]
             },
+            Choosing { at: || 0, by: |_| {} },
             |_| {},
         )))
         .child(row([
@@ -515,35 +527,41 @@ fn chips() -> impl IntoElement {
         .child(mono("~/Code/storefront", Type::Meta))
 }
 
-fn face(
-    session: ReadSignal<SampleWork>,
-) -> SessionRow<
-    impl Fn() -> SessionState + Copy + 'static,
-    impl IntoReactive<SharedString>,
-    impl Fn() -> SharedString + Copy + 'static,
-    impl Fn() -> SharedString + Copy + 'static,
-    impl IntoReactive<SharedString>,
-    impl IntoReactive<SharedString>,
-> {
-    SessionRow {
-        state: move || session.with(|session| session.state),
-        title: move || session.with(|session| session.title.clone()),
-        projects: move || session.with(|session| session.projects.clone()),
-        agent: move || session.with(|session| session.agent.clone()),
-        says: move || session.with(|session| session.says.clone()),
-        when: move || session.with(|session| session.when.clone()),
+fn sample_work(stands: Stands) -> Block {
+    let step = |text: &'static str, times| Entry::Step { text: text.into(), times };
+    let entries = vec![
+        Entry::Note(
+            "The suite passes alone and fails in a batch, so I\u{2019}ll look for **shared state** first.".into(),
+        ),
+        step("Read cart.spec.ts", 3),
+        step("Run the cart suite 50 times", 1),
+    ];
+    Block::Work(Work { entries, from_ms: 1_000, to_ms: 193_000, stands })
+}
+
+fn face(session: ReadSignal<SampleWork>) -> impl Fn() -> Face + Copy {
+    move || {
+        session.with(|session| Face {
+            state: session.state,
+            folders: session.projects.split(" \u{00b7} ").map(|name| SharedString::from(name.to_owned())).collect(),
+            title: session.title.clone(),
+            place: session.projects.clone(),
+            agent: session.agent.clone(),
+            says: session.says.clone(),
+            when: session.when.clone(),
+            settles: false,
+        })
     }
 }
 
 fn listed(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
     let id = session.get_untracked().id;
-    face(session).listed(move || session.with(|session| session.open), move || sample.toggle(id))
+    SessionRow(face(session)).listed(move || session.with(|session| session.open), move || sample.toggle(id), || {})
 }
 
 fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
     let id = session.get_untracked().id;
     let state = move || session.with(|session| session.state);
-    let running = move || state() == SessionState::Running;
     let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
     let request = when(
         move || session.with(|session| session.asked.is_some()),
@@ -580,19 +598,22 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
             })
         },
     );
-    face(session).opened(
-        || false,
-        left,
+    let blocks = move || {
+        let steps = session.with(|session| session.steps.clone());
+        let entries = steps.iter().map(|text| Entry::Step { text: text.clone(), times: 1 }).collect();
+        let stands = match state() {
+            SessionState::Running => Stands::Live,
+            SessionState::Stopped => Stands::Stopped,
+            _ => Stands::Done,
+        };
+        vec![Block::Work(Work { entries, from_ms: 0, to_ms: 0, stands })]
+    };
+    unfolded(
         view()
             .gap_3()
+            .child(view().flex_row().flex_wrap().gap_2().child(left))
+            .child(history(blocks, |_| {}))
             .child(request)
-            .child(step_list(
-                move || {
-                    session
-                        .with(|session| session.steps.iter().cloned().map(|text| Step { text, said: false }).collect())
-                },
-                running,
-            ))
             .child(tools),
     )
 }
@@ -649,6 +670,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         takes_return: None,
                     }
                     .build(
+                        None::<View>,
                         Some(
                             where_chip(|| vec![SharedString::from("storefront")])
                                 .on_press(move || said.set("You asked where to work.".into())),
@@ -675,7 +697,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         on_files: None,
                         takes_return: None,
                     }
-                    .build(None::<View>, None::<View>),
+                    .build(None::<View>, None::<View>, None::<View>),
                 )
                 .child(
                     Line {
@@ -692,7 +714,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         on_files: None,
                         takes_return: None,
                     }
-                    .build(None::<View>, None::<View>),
+                    .build(None::<View>, None::<View>, None::<View>),
                 ),
         ))
 }

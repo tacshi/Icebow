@@ -132,8 +132,22 @@ fn square(element: ButtonElement) -> ButtonElement {
         .active(move |s| s.scale(scale))
 }
 
+pub fn glyph_tile(glyph: Icon) -> View {
+    view()
+        .size(px(TILE))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .text_color(|| theme().muted_foreground)
+        .child(icon(glyph, 16.0))
+}
+
+pub const TILE: f32 = 30.0;
+
 pub fn tile_row<M>(
-    glyph: Icon,
+    lead: impl IntoElement,
     name: impl IntoReactive<SharedString>,
     under: impl IntoChild<M>,
     end: impl IntoElement,
@@ -151,17 +165,7 @@ pub fn tile_row<M>(
         .ease_out()
         .hover(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
-        .child(
-            view()
-                .size(px(30.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .rounded(|| tokens::corner(Corner::Small))
-                .bg(|| theme().muted)
-                .text_color(|| theme().muted_foreground)
-                .child(icon(glyph, 16.0)),
-        )
+        .child(lead)
         .child(
             view()
                 .flex_1()
@@ -233,7 +237,7 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
 pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     let scale = motion::press_scale(true);
     let side = if tokens::compact() { 24.0 } else { 20.0 };
-    let reach = if tokens::compact() { (44.0 - side) / 2.0 } else { 0.0 };
+    let reach = if tokens::compact() { 44.0 - side } else { 0.0 };
     nsh_base::button()
         .size(px(side))
         .flex_shrink_0()
@@ -244,7 +248,7 @@ pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .text_color(|| theme().muted_foreground)
-        .hit_slop(EdgeInsets::all(px(reach)))
+        .hit_slop(EdgeInsets { top: px(reach), right: px(reach), bottom: px(0.0), left: px(0.0) })
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -317,11 +321,15 @@ pub fn commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> &'static str + 'static,
 ) -> ButtonElement {
+    let side = if tokens::compact() { tokens::control() } else { LINE_BUTTON };
     square(nsh_base::button())
+        .size(px(side))
         .accessibility_label(move || Some(SharedString::from(name())))
         .bg(|| theme().primary)
         .text_color(|| theme().primary_foreground)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
-        .child(icon_of(glyph, 18.0))
+        .child(icon_of(glyph, 16.0))
 }
+
+pub const LINE_BUTTON: f32 = 28.0;

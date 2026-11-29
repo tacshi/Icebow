@@ -13,7 +13,7 @@ use tern_link::{Code, DialError, Given, Invitation};
 use tern_proto::{Answer, Call, Frame, Hello, HostId, Item, Reader, Seq, SessionId, agree, encode};
 
 use crate::{
-    link::{By, Link, Step, Update},
+    link::{By, Link, Printed, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -283,23 +283,23 @@ impl Keeper {
                         self.shared.ask(Call::Subscribe { cursor: None });
                     }
                 },
-                Frame::Item { session, seq, item } => {
+                Frame::Item { session, seq, at, item } => {
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     if timeline.cursor.is_none_or(|heard| seq > heard) {
                         timeline.cursor = Some(seq);
+                        let step = |text: String, by: By| Step { text, by, about: None, from: None, drawn: None, at };
                         match item {
-                            Item::Step { text } => {
-                                timeline.steps.push(Step { text, by: By::Agent, about: None, from: None });
-                            }
+                            Item::Step { text } => timeline.steps.push(step(text, By::Agent)),
                             Item::Said { text, about, from } => {
-                                timeline.steps.push(Step { text, by: By::Person, about, from });
+                                timeline.steps.push(Step { text, by: By::Person, about, from, drawn: None, at });
                             }
-                            Item::Note { text } => {
-                                timeline.steps.push(Step { text, by: By::AgentSaid, about: None, from: None });
+                            Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
+                            Item::Visual { title, svg } => {
+                                timeline.steps.push(Step { drawn: Some(svg), ..step(title, By::Visual) });
                             }
                             Item::Message { text, turn } => {
-                                (self.hear)(Update::Message { session, text, turn });
-                                continue;
+                                timeline.steps.push(step(text.clone(), By::Answer));
+                                (self.hear)(Update::Message { session: session.clone(), text, turn });
                             }
                             Item::Unknown => continue,
                         }
@@ -375,6 +375,16 @@ impl Keeper {
                     self.shared.reach_result(from);
                     (self.hear)(Update::Attached { session: SessionId(by.to_owned()), from: from.to_owned(), files });
                 }
+                if let Some(patched) = value.get("patched")
+                    && let Ok(patched) = serde_json::from_value(patched.clone())
+                {
+                    (self.hear)(Update::Patched(Box::new(patched)));
+                }
+                if let Some(found) = value.get("found")
+                    && let Ok(found) = serde_json::from_value(found.clone())
+                {
+                    (self.hear)(Update::Found(found));
+                }
                 if let Some(listing) = value.get("listing")
                     && let Ok(listing) = serde_json::from_value(listing.clone())
                 {
@@ -385,6 +395,13 @@ impl Keeper {
                 }
                 if let Ok(picture) = serde_json::from_value(value["picture"].clone()) {
                     (self.hear)(Update::Picture(Box::new(picture)));
+                }
+                let printed = &value["printed"];
+                if let (Some(session), Some(task), Some(text)) =
+                    (printed["session"].as_str(), printed["task"].as_str(), printed["text"].as_str())
+                {
+                    let (session, task, text) = (SessionId(session.to_owned()), task.to_owned(), text.to_owned());
+                    (self.hear)(Update::Printed(Printed { session, task, text, cut: printed["cut"] == true }));
                 }
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))

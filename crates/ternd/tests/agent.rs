@@ -7,7 +7,7 @@ use std::{
 
 use common::{Person, connected, device, home, host, host_with_agent, json, send, sessions_when, until};
 use tern_client::{By, Client, Step, Update};
-use tern_proto::{ChoiceKind, Project, Request, SessionId, SessionState, SessionSummary};
+use tern_proto::{Call, ChoiceKind, Project, Request, SessionId, SessionState, SessionSummary, TaskState};
 
 fn real(path: &Path) -> PathBuf {
     let path = path.canonicalize().unwrap();
@@ -162,13 +162,16 @@ fn saying_more_continues_the_session_in_the_same_agent_session() {
     device.send("slow", &[], Some(&session), None);
     assert_eq!(ended(&updates, &session, SessionState::Running).next, None);
     device.send("Too soon", &[], Some(&session), None);
-    let waiting = until(&updates, |update| match update {
-        Update::Sessions(sessions) => {
-            sessions.iter().find(|known| known.id == session)?.held.first().map(|held| held.text.clone())
+    let heard = until(&updates, |update| match update {
+        Update::Message { session: of, text, .. } if *of == session && text.contains("Heard while working") => {
+            Some(text.clone())
         }
         _ => None,
     });
-    assert_eq!(waiting, "Too soon");
+    assert!(heard.ends_with("Heard while working: Too soon"), "{heard}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty(), "what is said while it works goes into the turn at once");
+    assert_eq!(done.turns, 3);
 }
 
 #[test]
@@ -358,6 +361,63 @@ fn a_session_looked_at_and_left_is_settled_until_it_goes_on() {
     assert!(!again[0].settled);
 }
 
+fn in_background(known: &SessionSummary) -> usize {
+    known.tasks.iter().filter(|task| matches!(task.state, TaskState::Running | TaskState::Paused)).count()
+}
+
+#[test]
+fn a_build_left_running_in_the_background_keeps_its_session_busy_and_the_agent_goes_on_by_itself() {
+    let (home, _host, device, updates, storefront) = bench("background");
+    device.send("Build it in the background", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let of = |sessions: Vec<SessionSummary>| sessions.into_iter().find(|known| known.id == session).unwrap();
+    let left = of(sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.state == SessionState::Done && in_background(known) == 1)
+    }));
+    assert_eq!((left.tasks[0].name.as_str(), left.tasks[0].kind.as_str()), ("Build the app", "shell"));
+    assert!(left.says.starts_with("Started."), "{}", left.says);
+    assert!(device.does(Call::TaskOutput { session: session.clone(), task: "bg-1".into() }));
+    let printed = until(&updates, |update| match update {
+        Update::Printed(printed) => Some(printed.clone()),
+        _ => None,
+    });
+    assert!(printed.text.contains("Linking") && printed.task == "bg-1", "{printed:?}");
+    let woke = of(sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Running && known.turns == 1)
+    }));
+    assert_eq!(woke.says, "The build finished");
+    let done = of(sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.state == SessionState::Done && known.says.starts_with("Built."))
+    }));
+    assert_eq!((done.turns, in_background(&done), done.tasks[0].state), (1, 0, TaskState::Completed));
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    reader.watch(&session);
+    let answers = steps_when(&heard, |steps| steps.iter().filter(|step| step.by == By::Answer).count() == 2);
+    let kinds: Vec<By> = answers.iter().map(|step| step.by).collect();
+    let last_answer = kinds.iter().rposition(|by| *by == By::Answer).unwrap();
+    assert!(answers[..last_answer].iter().any(|step| step.text == "Read build.log"), "{answers:?}");
+}
+
+#[test]
+fn a_background_task_is_stopped_on_its_own_or_with_its_session() {
+    let (_home, _host, device, updates, storefront) = bench("background-stop");
+    device.send("Build it in the background and keep it", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && in_background(known) == 1));
+    assert!(device.does(Call::StopTask { session: session.clone(), task: "bg-1".into() }));
+    let stopped = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.id == session && known.tasks.first().is_some_and(|task| task.state == TaskState::Stopped)
+        })
+    });
+    assert_eq!(stopped.iter().find(|known| known.id == session).map(in_background).unwrap(), 0);
+}
+
 #[test]
 fn a_question_about_selected_words_carries_them_to_the_agent() {
     let (_home, _host, device, updates, storefront) = bench("about");
@@ -456,6 +516,18 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     assert_eq!(git(&repo, &["log", "--oneline"]).lines().count(), 1);
     assert_eq!(git(&repo, &["status", "--porcelain"]), "M tides.csv\n?? mine.txt\n?? notes.txt");
     assert_eq!(git(&repo, &["for-each-ref", "--format=%(refname)", "refs/tern"]).lines().count(), 4);
+
+    assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+    let patched = until(&updates, |update| match update {
+        Update::Patched(patched) if patched.session == session => Some(patched.clone()),
+        _ => None,
+    });
+    assert_eq!((patched.turn, patched.turns.iter().map(|turn| turn.turn).collect::<Vec<_>>()), (2, vec![2]));
+    let place = &patched.projects[0];
+    assert_eq!((place.name.as_str(), place.cut), ("tide-tables", false));
+    assert!(place.text.contains("diff --git a/tides.csv b/tides.csv"), "{}", place.text);
+    assert!(place.text.contains("+++ b/notes.txt"), "{}", place.text);
+    assert!(!place.text.contains("mine.txt"), "what was there before the turn is not its change");
 
     device.open_changes(&session);
     let (address, openers, opener) = until(&updates, |update| match update {

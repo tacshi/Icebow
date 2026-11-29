@@ -1,15 +1,18 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use nsh_core::{file_dialog::OpenDialog, platform::Idiom, prelude::*, time::unix_ms};
-use tern_client::{By, Client, Link, Step, Update};
+use tern_client::{Client, Link, Printed, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
-    AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing,
-    HandedFile, HostId, HostSettings, Key, Opener, Permissions, Project, ProjectId, Saying, SessionId, SessionState,
-    SessionSummary,
+    AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing, Found,
+    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, Saying,
+    SessionId, SessionState, SessionSummary,
 };
 
-use crate::looking::Looking;
+use crate::{
+    looking::Looking,
+    timeline::{self, Block, Now},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -65,13 +68,6 @@ const TICK: Duration = Duration::from_secs(20);
 const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(400);
 const LOOK_AFTER: Duration = Duration::from_millis(150);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Said {
-    pub text: SharedString,
-    pub about: Option<SharedString>,
-    pub from: Option<SharedString>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shown {
@@ -150,8 +146,15 @@ fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pictures {
+    pub all: Vec<(SharedString, SharedString)>,
+    pub first: usize,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Shared {
+    pictures: Signal<Option<Pictures>>,
     draft: Signal<String>,
     quote: Signal<Option<String>>,
     trouble: Signal<Option<SharedString>>,
@@ -159,11 +162,13 @@ pub(crate) struct Shared {
     pointed: Signal<Vec<Pointed>>,
     sending: Signal<bool>,
     preferred: Signal<Vec<Chosen>>,
+    side_by_side: Signal<Option<bool>>,
 }
 
 impl Shared {
     pub(crate) fn new() -> Self {
         Self {
+            pictures: signal(None),
             draft: signal(String::new()),
             quote: signal(None),
             trouble: signal(None),
@@ -171,6 +176,7 @@ impl Shared {
             pointed: signal(Vec::new()),
             sending: signal(false),
             preferred: signal(Vec::new()),
+            side_by_side: signal(None),
         }
     }
 
@@ -222,15 +228,10 @@ impl Shared {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Did {
-    pub text: SharedString,
-    pub said: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Turn {
-    pub said: Option<Said>,
-    pub steps: Vec<Did>,
+pub(crate) struct Background {
+    pub session: SessionId,
+    pub task: Option<String>,
+    pub printed: Option<Printed>,
 }
 
 #[derive(Clone, Copy)]
@@ -242,15 +243,19 @@ pub(crate) struct Host {
     agent: Signal<Option<String>>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
+    found: Signal<Option<Found>>,
+    patched: Signal<Option<Patched>>,
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
-    answers: Signal<HashMap<SessionId, SharedString>>,
     saying: Signal<HashMap<SessionId, String>>,
+    background: Signal<Option<Background>>,
+    pictures: Signal<Option<Pictures>>,
     open: Signal<Option<SessionId>>,
     quote: Signal<Option<String>>,
     trouble: Signal<Option<SharedString>>,
     attached: Signal<Vec<PathBuf>>,
     pointed: Signal<Vec<Pointed>>,
     sending: Signal<bool>,
+    side_by_side: Signal<Option<bool>>,
     preferred: Signal<Vec<Chosen>>,
     shown: Signal<Option<Shown>>,
     files: Signal<Option<Files>>,
@@ -296,9 +301,12 @@ impl Host {
             agent: signal(None),
             adding: signal(false),
             listing: signal(None),
+            found: signal(None),
+            patched: signal(None),
             steps: signal(HashMap::new()),
-            answers: signal(HashMap::new()),
             saying: signal(HashMap::new()),
+            background: signal(None),
+            pictures: shared.pictures,
             open: signal(None),
             quote: shared.quote,
             trouble: shared.trouble,
@@ -306,6 +314,7 @@ impl Host {
             pointed: shared.pointed,
             sending: shared.sending,
             preferred: shared.preferred,
+            side_by_side: shared.side_by_side,
             shown: signal(None),
             files: signal(None),
             saved: signal(HashMap::new()),
@@ -376,7 +385,7 @@ impl Host {
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
         self.steps.set(HashMap::new());
-        self.answers.set(HashMap::new());
+        self.background.set(None);
         if self.open.get_untracked().is_some() {
             self.quote.set(None);
         }
@@ -444,14 +453,27 @@ impl Host {
                 self.saying.update(|all| drop(all.remove(&session)));
                 self.steps.update(|all| drop(all.insert(session, steps)));
             }),
-            Update::Message { session, text, .. } => batch(|| {
-                self.saying.update(|all| drop(all.remove(&session)));
-                self.answers.update(|all| drop(all.insert(session, text.into())));
-            }),
+            Update::Message { session, .. } => self.saying.update(|all| drop(all.remove(&session))),
+            Update::Printed(printed) => {
+                let shown = |open: &Option<Background>| {
+                    open.as_ref().is_some_and(|open| {
+                        open.session == printed.session && open.task.as_deref() == Some(printed.task.as_str())
+                    })
+                };
+                if self.background.with_untracked(shown) {
+                    self.background.update(|open| {
+                        if let Some(open) = open {
+                            open.printed = Some(printed);
+                        }
+                    });
+                }
+            }
             Update::Saying { session, text } => self.saying.update(|all| drop(all.insert(session, text))),
             Update::Started(session) => self.open.set(Some(session)),
             Update::Sent { .. } => {}
             Update::Folders(listing) => self.listing.set(Some(listing)),
+            Update::Found(found) => self.found.set(Some(found)),
+            Update::Patched(patched) => self.patched.set(Some(*patched)),
             Update::Opened { session, url, openers, opener } => {
                 let heard = Shown { session, address: Some(url), openers, opener };
                 let news = |shown: &Option<Shown>| {
@@ -583,26 +605,58 @@ impl Host {
         self.sessions.with(|sessions| !sessions.is_empty())
     }
 
-    pub(crate) fn turn(&self, session: &SessionId) -> Turn {
-        self.steps.with(|all| {
-            let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
-            let from = steps.iter().rposition(|step| step.by == By::Person);
-            let said = from.map(|at| Said {
-                text: steps[at].text.clone().into(),
-                about: steps[at].about.clone().map(Into::into),
-                from: steps[at].from.clone().map(Into::into),
-            });
-            let did = |step: &Step| Did { text: step.text.clone().into(), said: step.by == By::AgentSaid };
-            let mut steps: Vec<Did> = steps[from.map_or(0, |at| at + 1)..].iter().map(did).collect();
-            if let Some(writing) = self.saying.with(|all| all.get(session).cloned()) {
-                steps.push(Did { text: writing.into(), said: true });
-            }
-            Turn { said, steps }
-        })
+    pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
+        let now = Now {
+            live: session.state == SessionState::Running,
+            stopped: session.state == SessionState::Stopped,
+            begun_ms: session.created_ms,
+            since_ms: session.since_ms,
+            saying: self.saying.with(|all| all.get(&session.id).cloned()),
+        };
+        let first = timeline::Said { text: session.title.clone().into(), about: None, from: None };
+        self.steps
+            .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
     }
 
-    pub(crate) fn answer(&self, session: &SessionId) -> Option<SharedString> {
-        self.answers.with(|all| all.get(session).cloned())
+    pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize) {
+        if !all.is_empty() {
+            self.pictures.set(Some(Pictures { first: first.min(all.len() - 1), all }));
+        }
+    }
+
+    pub(crate) fn pictures(&self) -> Option<Pictures> {
+        self.pictures.get()
+    }
+
+    pub(crate) fn close_pictures(&self) {
+        self.pictures.set(None);
+    }
+
+    pub(crate) fn background(&self) -> Option<Background> {
+        self.background.get()
+    }
+
+    pub(crate) fn open_background(&self, session: &SessionId) {
+        self.background.set(Some(Background { session: session.clone(), task: None, printed: None }));
+    }
+
+    pub(crate) fn close_background(&self) {
+        self.background.set(None);
+    }
+
+    pub(crate) fn look_at_task(&self, task: Option<String>) {
+        let Some(open) = self.background.get_untracked() else { return };
+        if let Some(task) = &task {
+            self.ask(Call::TaskOutput { session: open.session.clone(), task: task.clone() });
+        }
+        let printed = open.printed.filter(|printed| Some(&printed.task) == task.as_ref());
+        self.background.set(Some(Background { task, printed, ..open }));
+    }
+
+    pub(crate) fn stop_task(&self, session: &SessionId, task: &str) {
+        if !self.ask(Call::StopTask { session: session.clone(), task: task.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
     }
 
     pub(crate) fn open_session(&self) -> Option<SessionSummary> {
@@ -613,6 +667,7 @@ impl Host {
     pub(crate) fn close_session(&self) {
         self.shown.set(None);
         self.files.set(None);
+        self.background.set(None);
         self.leave();
     }
 
@@ -729,10 +784,32 @@ impl Host {
 
     pub(crate) fn open_changes(&self, session: &SessionId) {
         self.shown.set(Some(Shown { session: session.clone(), address: None, openers: Vec::new(), opener: None }));
-        if !self.ask(Call::Open { session: session.clone() }) {
+        self.patched.set(None);
+        let asked = self.ask(Call::Patch { session: session.clone(), turn: None });
+        if !asked || !self.ask(Call::Open { session: session.clone() }) {
             self.shown.set(None);
             self.say("The host did not hear that.");
         }
+    }
+
+    pub(crate) fn patched(&self) -> Option<Patched> {
+        let shown = self.shown.get()?;
+        self.patched.get().filter(|patched| patched.session == shown.session)
+    }
+
+    pub(crate) fn show_turn(&self, turn: u64) {
+        let Some(shown) = self.shown.get_untracked() else { return };
+        if !self.ask(Call::Patch { session: shown.session, turn: Some(turn) }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn side_by_side(&self) -> Option<bool> {
+        self.side_by_side.get()
+    }
+
+    pub(crate) fn lay_side_by_side(&self, beside: bool) {
+        self.side_by_side.set(Some(beside));
     }
 
     pub(crate) fn shown(&self) -> Option<Shown> {
@@ -990,6 +1067,22 @@ impl Host {
         });
     }
 
+    pub(crate) fn find(&self, query: &str) {
+        let (session, projects) = match self.open_session() {
+            Some(open) => (Some(open.id), Vec::new()),
+            None => (None, self.chosen.get_untracked()),
+        };
+        if session.is_some() || !projects.is_empty() {
+            self.ask(Call::Find { session, projects, query: query.to_owned() });
+        }
+    }
+
+    pub(crate) fn found(&self, query: &str) -> Vec<FoundFile> {
+        self.found
+            .with(|found| found.as_ref().filter(|found| found.query == query).map(|found| found.files.clone()))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn listing(&self) -> Option<FolderListing> {
         self.listing.get()
     }
@@ -1023,16 +1116,8 @@ impl Host {
     }
 
     fn leave(&self) {
-        let Some(open) = self.open.get_untracked() else { return };
-        let ended = self.sessions.with_untracked(|sessions| {
-            sessions.iter().any(|session| {
-                session.id == open
-                    && !session.settled
-                    && matches!(session.state, SessionState::Done | SessionState::Stopped)
-            })
-        });
-        if ended {
-            self.ask(Call::Settle { session: open });
+        if self.open.get_untracked().is_none() {
+            return;
         }
         self.quote.set(None);
         self.open.set(None);

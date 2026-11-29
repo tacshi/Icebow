@@ -12,8 +12,8 @@ use crate::{
     host::Host,
     scanner::scans,
     ui::{
-        Allowance, Devices, Icon, Paired, Part, Pick, Way, allowances, group_of, kept_field, listed, note, pairing,
-        part_head, pick, row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
+        Allowance, Devices, Icon, Paired, Part, Pick, Way, allowances, glyph_tile, group_of, kept_field, listed, note,
+        pairing, part_head, pick, row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
     },
 };
 
@@ -460,7 +460,7 @@ pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl
     let code = signal(String::new());
     dynamic(move || {
         if !adding.get() {
-            let add = tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view());
+            let add = tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view());
             let start = move || {
                 tern_link::ask_leave_to_look();
                 adding.set(true);

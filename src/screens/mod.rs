@@ -1,3 +1,4 @@
+mod background;
 mod looking;
 mod sessions;
 mod settings;

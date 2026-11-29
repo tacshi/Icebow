@@ -1,5 +1,5 @@
 use nsh_base::{nav_page, nav_stack, theme, title_bar};
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::IntoChild, prelude::*};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::IntoChild, prelude::*, time::unix_ms};
 
 use super::{
     button::{focus_ring, icon_button},
@@ -25,6 +25,18 @@ pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoEle
 
 pub fn panes() -> bool {
     tokens::panes()
+}
+
+#[derive(Clone, Copy)]
+struct Underneath(Signal<f32>);
+
+pub fn leave_room_underneath() {
+    provide_context(Underneath(signal(0.0)));
+}
+
+fn room_below() -> impl Fn() -> f32 + Copy {
+    let room = use_context::<Underneath>();
+    move || room.map_or(0.0, |room| room.0.get())
 }
 
 fn scrolling() -> Scroll {
@@ -92,6 +104,7 @@ pub fn fold<M>(
 pub const BAR: f32 = 44.0;
 
 const BESIDE: f32 = 272.0;
+const CLEAR: f32 = 12.0;
 
 pub fn bar<L, T>(
     lead: impl IntoChild<L>,
@@ -99,29 +112,39 @@ pub fn bar<L, T>(
     quiet: impl Fn() -> bool + 'static,
     trail: impl IntoChild<T>,
 ) -> impl IntoElement {
+    let (lead_ends, trail_starts, room) = (signal(0.0_f32), signal(0.0_f32), signal(0.0_f32));
     let middle = (!tokens::compact()).then(|| {
-        view()
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::None)
-            .items_center()
-            .justify_center()
-            .px(px(BESIDE))
-            .child(label(title, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).style_with(move |s| {
+        let clear = move || BESIDE.max(lead_ends.get() + CLEAR).max(room.get() - trail_starts.get() + CLEAR);
+        let fits = move || (room.get() - 2.0 * clear()).max(0.0);
+        view().absolute().inset_0().pointer_events(PointerEvents::None).items_center().justify_center().child(
+            label(title, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).style_with(move |s| {
+                let s = s.max_w(px(fits()));
                 if quiet() { s.text_color(|| theme().muted_foreground) } else { s.text_color(|| theme().foreground) }
-            }))
+            }),
+        )
     });
-    title_bar().h(px(BAR)).child(middle).child(
-        view()
-            .flex_1()
-            .h_full()
-            .flex_row()
-            .items_center()
-            .px_3()
-            .child(view().flex_row().items_center().child(lead))
-            .child(view().flex_1())
-            .child(view().flex_row().items_center().gap_1().child(trail)),
-    )
+    let leading = view()
+        .flex_row()
+        .items_center()
+        .child(lead)
+        .on_layout(move |bounds: &Bounds<Points>| lead_ends.set(bounds.origin.x.0 + bounds.size.width.0));
+    let trailing = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(trail)
+        .on_layout(move |bounds: &Bounds<Points>| trail_starts.set(bounds.origin.x.0));
+    let row = view()
+        .flex_1()
+        .h_full()
+        .flex_row()
+        .items_center()
+        .px_3()
+        .child(leading)
+        .child(view().flex_1())
+        .child(trailing)
+        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0));
+    title_bar().h(px(BAR)).child(middle).child(row)
 }
 
 fn column<M>(content: impl IntoChild<M>) -> View {
@@ -140,9 +163,18 @@ pub fn frame<T, I, P, O, F, C>(
     whole: bool,
 ) -> View {
     let inset = tokens::inset();
+    let room = use_context::<Underneath>();
     let over =
         column(view().relative().child(view().absolute().left_0().right_0().bottom(px(0.0)).child(over))).h(px(0.0));
-    let foot = column(foot).pt_2().pb(px(inset));
+    let foot = column(foot).pt_2().pb(px(inset)).pointer_events(PointerEvents::BoxNone).on_layout(
+        move |bounds: &Bounds<Points>| {
+            if let Some(room) = room {
+                room.0.set(bounds.size.height.0);
+            }
+        },
+    );
+    let below =
+        view().absolute().left_0().right_0().bottom_0().pointer_events(PointerEvents::BoxNone).child(over).child(foot);
     let body = if tokens::panes() {
         let list = view()
             .w(px(INBOX))
@@ -152,10 +184,10 @@ pub fn frame<T, I, P, O, F, C>(
             .style_when(move || !side(), |s| s.hidden())
             .child(inbox);
         let beside =
-            view().flex_1().min_w(px(0.0)).child(view().flex_1().min_h(px(0.0)).child(pane)).child(over).child(foot);
+            view().flex_1().min_w(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(pane)).child(below);
         view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside)
     } else {
-        view().flex_1().min_h(px(0.0)).child(view().flex_1().min_h(px(0.0)).child(inbox)).child(over).child(foot)
+        view().flex_1().min_h(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(inbox)).child(below)
     };
     let all = if whole {
         let body = view().flex_1().min_h(px(0.0)).child(body);
@@ -218,7 +250,7 @@ pub fn result_frame<T, B>(
 const INBOX: f32 = 300.0;
 
 fn ends() -> View {
-    view().min_h(relative(1.0)).pt_1().pb_5().justify_between().gap_3()
+    view().min_h(relative(1.0)).pt_1().justify_between().gap_3()
 }
 
 pub fn side_list<G, D, F>(
@@ -226,18 +258,213 @@ pub fn side_list<G, D, F>(
     folds: impl IntoChild<D>,
     foot: impl IntoChild<F>,
 ) -> impl IntoElement {
-    let list = scrolling().flex_1().min_h(px(0.0)).test_id("inbox").child(ends().px_2().child(groups).child(folds));
+    let list =
+        scrolling().flex_1().min_h(px(0.0)).test_id("inbox").child(ends().px_2().pb_1().child(groups).child(folds));
     view().flex_1().min_h(px(0.0)).child(list).child(view().flex_row().items_center().px_2().py_2().child(foot))
 }
 
 pub fn column_list<G, D>(groups: impl IntoChild<G>, folds: impl IntoChild<D>) -> impl IntoElement {
     let measure = || view().w_full().max_w(px(tokens::COLUMN));
-    let list = ends().items_center().px(px(tokens::inset()));
+    let room = room_below();
+    let list = ends().items_center().px(px(tokens::inset())).style_with(move |s| s.pb(px(20.0 + room())));
     scrolling().test_id("feed").child(list.child(measure().child(groups)).child(measure().child(folds)))
 }
 
 pub fn feed<M>(content: impl IntoChild<M>) -> impl IntoElement {
-    scrolling().test_id("feed").child(column(view().gap_3().child(content)).pt_1().pb_5())
+    let room = room_below();
+    scrolling()
+        .test_id("feed")
+        .child(column(view().gap_3().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + room()))))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shot {
+    pub name: SharedString,
+    pub src: SharedString,
+}
+
+pub fn pictures(all: impl Fn() -> Vec<Shot> + Copy + 'static, first: usize, on_back: impl Fn() + 'static) -> View {
+    let pager = element_ref();
+    let width = signal(0.0_f32);
+    let at = signal(first);
+    let count = move || all().len();
+    let go = move |to: usize| {
+        let to = to.min(count().saturating_sub(1));
+        at.set(to);
+        let x = Points(to as f32 * width.get_untracked());
+        pager.scroll_to(Point::new(x, Points(0.0)), !reduce_motion());
+    };
+    let page = move |shot: ReadSignal<(usize, Shot)>, _| {
+        let name = move || shot.with(|(_, shot)| shot.name.clone());
+        view()
+            .w(move || px(width.get()))
+            .h_full()
+            .p_3()
+            .accessible(true)
+            .label(move || SharedString::from(format!("Picture: {}", name())))
+            .child(
+                image(move || nsh_core::element::ImageSrc::from(shot.with(|(_, shot)| shot.src.clone())))
+                    .flex_1()
+                    .object_fit(nsh_core::ResizeMode::Contain)
+                    .fade_duration(motion::INSTANT),
+            )
+    };
+    let strip = scroll()
+        .horizontal()
+        .paging(true)
+        .flex_1()
+        .element_ref(&pager)
+        .test_id("pictures")
+        .on_layout(move |bounds: &Bounds<Points>| {
+            width.set(bounds.size.width.0);
+            let x = Points(at.get_untracked() as f32 * bounds.size.width.0);
+            pager.scroll_to(Point::new(x, Points(0.0)), false);
+        })
+        .on_scroll(move |moved: &ScrollEvent| {
+            let width = width.get_untracked();
+            if width > 0.0 {
+                let shown = (moved.offset.x.0 / width).round().max(0.0) as usize;
+                if shown != at.get_untracked() {
+                    at.set(shown);
+                }
+            }
+        })
+        .child(view().flex_row().h_full().child(each(
+            move || all().into_iter().enumerate().collect::<Vec<_>>(),
+            |(index, _): &(usize, Shot)| *index,
+            page,
+        )));
+    let step = move |glyph: Icon, name: &'static str, to: fn(usize) -> Option<usize>| {
+        let edge = view().absolute().top_0().bottom_0().justify_center().px_2().pointer_events(PointerEvents::BoxNone);
+        let edge = if glyph == Icon::ChevronLeft { edge.left_0() } else { edge.right_0() };
+        edge.child(
+            icon_button(glyph, name)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .disabled(move || to(at.get()).is_none_or(|to| to >= count()))
+                .on_press(move || {
+                    if let Some(to) = to(at.get_untracked()) {
+                        go(to);
+                    }
+                }),
+        )
+    };
+    let chevrons = (!tokens::compact()).then(|| {
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(step(Icon::ChevronLeft, "Previous picture", |at| at.checked_sub(1)))
+            .child(step(Icon::ChevronRight, "Next picture", |at| Some(at + 1)))
+    });
+    let options = || KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() };
+    on_key_with("left", options(), move |_| go(at.get_untracked().saturating_sub(1)));
+    on_key_with("right", options(), move |_| go(at.get_untracked() + 1));
+    let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
+    let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
+    let body = view().flex_1().relative().child(strip).child(chevrons);
+    result_frame(Icon::File, name, of, on_back, None::<View>, body)
+}
+
+const FOLLOWS: f32 = 40.0;
+const MOVED_BY_PERSON: f64 = 600.0;
+
+pub fn following<M>(
+    content: impl IntoChild<M>,
+    sent: impl Fn() -> usize + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let list = element_ref();
+    let pinned = signal(true);
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let counted = std::rc::Rc::new(std::cell::Cell::new(None::<usize>));
+    effect(move || {
+        let now = sent();
+        if counted.replace(Some(now)).is_some_and(|was| was < now) {
+            pinned.set(true);
+            list.scroll_to_end(true);
+        }
+    });
+    let room = room_below();
+    let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + room()))).on_layout(
+        move |_: &Bounds<Points>| {
+            if pinned.get_untracked() {
+                list.scroll_to_end(false);
+            }
+        },
+    );
+    let touched = std::rc::Rc::new(std::cell::Cell::new(f64::MIN));
+    let (wheeled, dragged) = (touched.clone(), touched.clone());
+    let scroll = scrolling()
+        .test_id("feed")
+        .element_ref(&list)
+        .event_throttle(50.0)
+        .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
+        .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
+        .on_scroll(move |moved: &ScrollEvent| {
+            let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
+            let at = moved.offset.y.0;
+            let went_up = at < seen.get() - 1.0;
+            seen.set(at);
+            let by_person = unix_ms() - touched.get() < MOVED_BY_PERSON;
+            if end - at <= FOLLOWS {
+                if !pinned.get_untracked() {
+                    pinned.set(true);
+                }
+            } else if went_up && by_person && pinned.get_untracked() {
+                pinned.set(false);
+            }
+        })
+        .child(body);
+    let latest = when(
+        move || !pinned.get(),
+        move || {
+            let arrives = motion().entering(motion::line_arrives());
+            nsh_base::button()
+                .bind_motion(&arrives)
+                .h(px(30.0))
+                .pl_2()
+                .pr_3()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(|| Some(SharedString::from("Scroll to the latest")))
+                .on_press(move || {
+                    pinned.set(true);
+                    list.scroll_to_end(!reduce_motion());
+                })
+                .child(when(live, || to_the_end(true)))
+                .child(when(move || !live(), || to_the_end(false)))
+                .child(label("Latest", Type::Meta).font_weight(FontWeight::SEMIBOLD))
+        },
+    );
+    let over = view()
+        .absolute()
+        .left_0()
+        .right_0()
+        .style_with(move |s| s.bottom(px(10.0 + room())))
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone);
+    view().flex_1().min_h(px(0.0)).relative().child(scroll).child(over.child(latest))
+}
+
+fn to_the_end(flowing: bool) -> View {
+    let arrow = motion();
+    if flowing && !reduce_motion() {
+        let _ = arrow.play(motion::arrives_below());
+    }
+    view()
+        .relative()
+        .size(px(14.0))
+        .child(view().absolute().inset_0().bind_motion(&arrow).child(icon(Icon::ArrowDown, 14.0)))
+        .child(view().absolute().inset_0().child(icon(Icon::Baseline, 14.0)))
 }
 
 pub fn stack<U, O>(under: impl IntoChild<U>, over: impl IntoChild<O>) -> impl IntoElement {
@@ -274,12 +501,14 @@ fn said(title: impl IntoReactive<SharedString>, words: impl IntoReactive<SharedS
 
 fn middle(content: View) -> View {
     let arrives = motion().entering(motion::line_arrives());
+    let room = room_below();
     let middle = view()
         .min_h(relative(1.0))
         .items_center()
         .justify_center()
         .px(px(tokens::inset()))
-        .py_8()
+        .pt_8()
+        .style_with(move |s| s.pb(px(32.0 + room())))
         .child(content.bind_motion(&arrives));
     view().flex_1().child(scrolling().child(middle))
 }

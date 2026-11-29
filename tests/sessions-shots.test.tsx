@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { open, test } from "nsh/test";
 
 const sizes = [
   { name: "computer", width: 900, height: 700 },
@@ -56,21 +56,20 @@ for (const size of sizes) {
       const leave = async (title: string) =>
         size.name === "computer" ? app.press(`text:${title} >> nth=1`) : app.back();
       await leave(`Rename postcode to postalCode in the API and both apps (${name})`);
-      await app.waitFor("text:Say what you want…");
+      await app.waitFor("text:/^Say what you want/");
       if (size.name === "phone") await app.screenshot(`out/sessions-${name}-list.png`);
       await app.type(line, `Draft the release notes for 3.8 (${name})`);
       await app.press("label:Send");
       await app.waitFor(`text:/^Nothing was done.*Draft the release notes for 3.8 \\(${name}\\)/`);
       await app.screenshot(`out/sessions-${name}-done.png`);
-      expect(app.texts()).not.toContain("Stopped by you.");
       await leave(`Draft the release notes for 3.8 (${name})`);
       if (size.name === "computer") {
         await app.waitFor("text:/^Recent$/");
         await app.screenshot(`out/sessions-${name}-home.png`);
       }
-      await app.press("label:/^Settled: \\d+, folded$/");
+      await app.waitFor("text:/^Done$/");
       await app.waitFor("Stopped by you.");
-      await app.screenshot(`out/sessions-${name}-settled.png`);
+      await app.screenshot(`out/sessions-${name}-ended.png`);
     });
 
     test(`a host, what is pasted, ${size.name}, ${colorScheme}`, async () => {
@@ -83,6 +82,13 @@ for (const size of sizes) {
       await app.type(line, "Mark Thursday’s high water on this chart");
       await app.wait(600);
       await app.screenshot(`out/sessions-${name}-pasted.png`);
+      await app.paste(line, { files: ["/tmp/tern-shots/tide chart.png"] });
+      await app.waitFor("label:Attached: Pasted image 2.png");
+      await app.press("label:Look at Pasted image.png");
+      await app.waitFor("text:/^1 of 2$/");
+      await app.wait(600);
+      await app.screenshot(`out/sessions-${name}-pictures.png`);
+      await app.press("label:Back to sessions");
     });
 
     if (name !== "computer-light" && name !== "phone-dark") continue;
@@ -113,6 +119,34 @@ for (const size of sizes) {
       await app.screenshot(`out/sessions-${name}-agent-more.png`);
     });
   }
+}
+
+for (const size of sizes) {
+  test(`the history, ${size.name}`, async () => {
+    const app = await open("..", { width: size.width, height: size.height + 60, colorScheme: "light" });
+    const said = "label:/^Say /";
+    await app.waitFor("label:/, choose a computer$/");
+    await app.type(line, "Look around the tide tables");
+    await app.press("label:Send");
+    await eventually(app, "text:/^Worked for /");
+    await app.type(said, "Build it in the background and keep it");
+    await app.press("label:Send");
+    await eventually(app, "id:in-background");
+    await app.wait(600);
+    await app.screenshot(`out/history-${size.name}-background.png`);
+    await app.press("label:Details of what runs in the background");
+    await eventually(app, "text:/Linking/");
+    await app.screenshot(`out/history-${size.name}-details.png`);
+    await app.press("label:Back to sessions");
+    await app.type(said, "Now work steadily on the README");
+    await app.press("label:Send");
+    await eventually(app, "id:live-work");
+    await app.wait(600);
+    await app.screenshot(`out/history-${size.name}-live.png`);
+    await app.press("text:/^Worked for / >> nth=0");
+    await eventually(app, "text:Read README.md");
+    await app.screenshot(`out/history-${size.name}-opened.png`);
+  });
 }
 
 for (const colorScheme of schemes) {

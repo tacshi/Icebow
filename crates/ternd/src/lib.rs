@@ -5,6 +5,7 @@ mod files;
 mod host;
 mod link;
 mod machine;
+mod permit;
 mod projects;
 mod router;
 mod server;
@@ -76,6 +77,7 @@ pub async fn serve(config: Config) -> Result<()> {
     host.keep_agents_up_to_date();
     host.disown_later();
     host.watch_prompts();
+    host.watch_landings();
     let link =
         if config.link { Some(link::listen(host.clone(), &relays_of(config.relays, &host)).await?) } else { None };
     let served = tokio::select! {
@@ -113,6 +115,7 @@ pub fn start(config: Config) -> Result<Running> {
             host.keep_agents_up_to_date();
             host.disown_later();
             host.watch_prompts();
+            host.watch_landings();
             let link = if config.link {
                 link::listen(host.clone(), &relays_of(config.relays, &host)).await.ok()
             } else {

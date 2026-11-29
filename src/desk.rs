@@ -6,7 +6,7 @@ use std::{
 
 use nsh_core::prelude::*;
 use tern_client::Link;
-use tern_proto::{AgentCommand, Computer, HostId, SessionId, SessionSummary};
+use tern_proto::{AgentCommand, Computer, FoundFile, HostId, SessionId, SessionSummary};
 
 use crate::{
     host::{Host, Place, Pointed, Shared, device_name, off_thread},
@@ -84,11 +84,28 @@ fn command_asked(draft: &str) -> Option<&str> {
     draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
 }
 
+fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
+    let name = command.name.to_lowercase();
+    if name.starts_with(asked) {
+        Some(0)
+    } else if name.contains(asked) {
+        Some(1)
+    } else {
+        command.about.to_lowercase().contains(asked).then_some(2)
+    }
+}
+
 fn asked_for(draft: &str) -> Option<&str> {
     let at = draft.rfind('@')?;
     let (before, after) = (&draft[..at], &draft[at + 1..]);
     let begins = before.chars().next_back().is_none_or(char::is_whitespace);
     (begins && !after.contains(char::is_whitespace)).then_some(after)
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum Offered {
+    Session(Box<Listed>),
+    File(FoundFile),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +219,7 @@ pub(crate) struct Desk {
     met: Stored<HashMap<HostId, Instant>>,
     starting: Signal<Starting>,
     prefs: Prefs,
+    offered: Signal<usize>,
     owner: Owner,
 }
 
@@ -224,8 +242,16 @@ impl Desk {
             met: stored(HashMap::new()),
             starting: signal(Starting::Idle),
             prefs: Prefs::start(home.clone()),
+            offered: signal(0),
             owner: Owner::current(),
         };
+        effect(move || {
+            let asked = desk.draft().with(|draft| asked_for(draft).map(str::to_owned));
+            desk.offered.set(0);
+            if let Some(asked) = asked {
+                untracked(|| desk.current().find(&asked));
+            }
+        });
         let pasted = home.join(PASTED);
         drop(spawn(async move { off_thread(move || clear_pasted(&pasted)).await }));
         if own {
@@ -380,17 +406,46 @@ impl Desk {
         self.owner.run(|| drop(spawn(chooses)));
     }
 
-    pub(crate) fn offers(&self) -> Vec<Listed> {
+    pub(crate) fn offers(&self) -> Vec<Offered> {
         let draft = self.draft().get();
-        let Some(asked) = asked_for(&draft).map(str::to_lowercase) else { return Vec::new() };
+        let Some(typed) = asked_for(&draft) else { return Vec::new() };
+        let asked = typed.to_lowercase();
         let pointed = self.shared.pointed();
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
             let shown = !listed.session.archived && !listed.host.is_open(&listed.session.id);
-            !taken && shown && listed.session.title.to_lowercase().contains(&asked)
+            let title = listed.session.title.to_lowercase();
+            let rank = if title.starts_with(&asked) { 0 } else { 1 };
+            (!taken && shown && title.contains(&asked)).then_some(rank)
         };
-        self.sessions().into_iter().filter(offered).take(OFFERED).collect()
+        let sessions = self.sessions().into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
+        let files = self.current().found(typed).into_iter();
+        if asked.is_empty() {
+            let files: Vec<Offered> = files.take(OFFERED / 2).map(Offered::File).collect();
+            let sessions = sessions.take(OFFERED - files.len()).map(|(_, listed)| Offered::Session(Box::new(listed)));
+            return sessions.chain(files).collect();
+        }
+        let mut all: Vec<(u8, Offered)> = sessions
+            .map(|(rank, listed)| (rank, Offered::Session(Box::new(listed))))
+            .chain(files.map(|file| (file.rank, Offered::File(file))))
+            .collect();
+        all.sort_by_key(|(rank, _)| *rank);
+        all.into_iter().map(|(_, offered)| offered).take(OFFERED).collect()
+    }
+
+    pub(crate) fn take(&self, offered: &Offered) {
+        match offered {
+            Offered::Session(listed) => self.point_at(listed),
+            Offered::File(file) => self.mention(&file.path),
+        }
+    }
+
+    fn mention(&self, path: &str) {
+        let draft = self.draft().get_untracked();
+        let kept = draft.rfind('@').map_or(draft.as_str(), |at| &draft[..at]);
+        let named = if path.contains(char::is_whitespace) { format!("\"{path}\"") } else { path.to_owned() };
+        self.draft().set(format!("{kept}@{named} "));
     }
 
     fn called(&self, host: &Host) -> SharedString {
@@ -420,25 +475,41 @@ impl Desk {
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
         let draft = self.draft().get();
         let Some(asked) = command_asked(&draft).map(str::to_lowercase) else { return Vec::new() };
-        let all = self.current().agent_commands();
-        all.into_iter().filter(|command| command.name.to_lowercase().starts_with(&asked)).take(OFFERED).collect()
+        let mut found: Vec<(u8, AgentCommand)> = self
+            .current()
+            .agent_commands()
+            .into_iter()
+            .filter_map(|command| Some((found_by(&command, &asked)?, command)))
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        found.into_iter().map(|(_, command)| command).take(OFFERED).collect()
     }
 
     pub(crate) fn use_command(&self, name: &str) {
         self.draft().set(format!("/{name} "));
     }
 
-    pub(crate) fn take_first(&self) -> bool {
-        if let Some(command) = untracked(|| self.commands()).into_iter().next() {
+    pub(crate) fn offered(&self) -> usize {
+        self.offered.get()
+    }
+
+    pub(crate) fn step_offered(&self, by: isize) {
+        let shown = untracked(|| self.commands().len().max(self.offers().len()));
+        if shown > 0 {
+            let at = self.offered.get_untracked() as isize + by;
+            self.offered.set(at.rem_euclid(shown as isize) as usize);
+        }
+    }
+
+    pub(crate) fn take_offered(&self) -> bool {
+        let at = self.offered.get_untracked();
+        let commands = untracked(|| self.commands());
+        if let Some(command) = commands.get(at).or(commands.first()) {
             self.use_command(&command.name);
             return true;
         }
-        self.point_at_first()
-    }
-
-    pub(crate) fn point_at_first(&self) -> bool {
-        let first = untracked(|| self.offers()).into_iter().next();
-        first.map(|offered| self.point_at(&offered)).is_some()
+        let offers = untracked(|| self.offers());
+        offers.get(at).or(offers.first()).map(|offered| self.take(offered)).is_some()
     }
 
     pub(crate) fn sessions(&self) -> Vec<Listed> {
@@ -637,7 +708,20 @@ impl Desk {
 mod tests {
     use nsh_core::prelude::PastedFile;
 
-    use super::{asked_for, pasted_name};
+    use tern_proto::AgentCommand;
+
+    use super::{asked_for, found_by, pasted_name};
+
+    #[test]
+    fn a_command_is_found_by_how_its_name_begins_then_by_its_name_then_by_what_it_does() {
+        let command =
+            |name: &str, about: &str| AgentCommand { name: name.into(), about: about.into(), hint: String::new() };
+        let review = command("code-review", "Review the changes since a fixed point");
+        assert_eq!(found_by(&review, "code"), Some(0));
+        assert_eq!(found_by(&review, "review"), Some(1));
+        assert_eq!(found_by(&review, "fixed point"), Some(2));
+        assert_eq!(found_by(&review, "deploy"), None);
+    }
 
     #[test]
     fn a_pasted_picture_with_no_name_of_its_own_is_a_pasted_image_numbered_beside_the_others() {

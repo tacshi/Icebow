@@ -21,3 +21,20 @@ pub struct FolderListing {
     #[serde(default)]
     pub unreadable: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Found {
+    pub query: String,
+    #[serde(default)]
+    pub files: Vec<FoundFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FoundFile {
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub under: String,
+    #[serde(default)]
+    pub rank: u8,
+}

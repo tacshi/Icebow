@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-parts="${*:-gallery works devices choices changes settings agent ask}"
+parts="${*:-gallery works history devices choices changes settings agent ask}"
 adapter="$(command -v claude-agent-acp || true)"
 
 daemon=""
@@ -63,6 +63,13 @@ fi
 if [[ " $parts " == *" devices "* ]]; then
   TERN_AGENT="" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the devices"
+  gone
+fi
+
+if [[ " $parts " == *" history "* ]]; then
+  cargo build -p ternd --examples
+  TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "the history"
   gone
 fi
 

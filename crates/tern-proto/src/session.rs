@@ -78,6 +78,39 @@ pub struct SessionSummary {
     pub turns: u64,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub created_ms: u64,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    pub state: TaskState,
+    #[serde(default)]
+    pub says: String,
+    #[serde(default)]
+    pub since_ms: u64,
+    #[serde(default)]
+    pub ended_ms: u64,
+    #[serde(default)]
+    pub can_stop: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    Stopped,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,4 +219,30 @@ mod tests {
         assert_eq!(wire, r#"{"kind":"gone","seq":7,"id":"w1"}"#);
         assert_eq!(serde_json::from_str::<Event>(&wire).unwrap().seq(), Seq(7));
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Patched {
+    pub session: SessionId,
+    pub turn: u64,
+    #[serde(default)]
+    pub turns: Vec<PatchedTurn>,
+    #[serde(default)]
+    pub projects: Vec<PatchedProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PatchedTurn {
+    pub turn: u64,
+    #[serde(default)]
+    pub said: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PatchedProject {
+    pub at: u32,
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub cut: bool,
 }

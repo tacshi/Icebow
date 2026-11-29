@@ -13,15 +13,15 @@ mod settings;
 pub use base64::Bytes;
 pub use control::{Answer, Asker, Brought, Call, Frame, Item, Saying};
 pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
-pub use folder::{FolderEntry, FolderListing};
+pub use folder::{FolderEntry, FolderListing, Found, FoundFile};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use permission::{Permission, Permissions};
 pub use screen::{Area, Display, Key, Picture, Prompt};
 pub use session::{
-    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Project, Request, SessionState,
-    SessionSummary,
+    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Patched, PatchedProject, PatchedTurn,
+    Project, Request, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,

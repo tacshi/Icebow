@@ -1,11 +1,9 @@
-mod agents;
+mod agent;
 mod along;
-mod options;
 mod picker;
 
-pub use agents::{AgentPicker, Taker};
-pub use along::{Along, COMMANDS_OFFERED, Offer, SESSIONS_OFFERED, Shown, along_row, attach_button, offer_list};
-pub use options::{Choosable, options_menu};
+pub use agent::{AgentMenu, Choosable, Taker};
+pub use along::{Along, Choosing, Offer, Shown, along_row, attach_button, offer_list};
 pub use picker::{Adding, Folder, FolderBrowser, Listing, Place, WherePicker};
 
 use std::{path::PathBuf, rc::Rc};
@@ -17,7 +15,7 @@ use super::{
     button::{commit_icon_button, small_icon_button},
     icons::Icon,
     motion,
-    text::{Type, keycap, label, quoted},
+    text::{Type, label, quoted},
     tokens::{self, Corner},
 };
 
@@ -112,7 +110,12 @@ where
     Ready: Fn() -> bool + Copy + 'static,
     Send: Fn(String) + Copy + 'static,
 {
-    pub fn build<S: IntoElement, T: IntoElement>(self, scope: Option<S>, tools: Option<T>) -> View {
+    pub fn build<A: IntoElement, S: IntoElement, T: IntoElement>(
+        self,
+        adds: Option<A>,
+        scope: Option<S>,
+        tools: Option<T>,
+    ) -> View {
         let Self {
             draft,
             quote,
@@ -212,7 +215,14 @@ where
                     .overflow_hidden()
                     .pointer_events(PointerEvents::None)
                     .child(part(false).flex_shrink_0().opacity(0.0))
-                    .child(part(true).text_color(|| theme().muted_foreground))
+                    .child(part(true).flex_shrink(1.0).min_w(px(0.0)).text_color(|| theme().muted_foreground))
+                    .child((!phone).then(|| {
+                        label("\u{21e5} Tab", Type::Micro)
+                            .ml_2()
+                            .flex_shrink_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(|| theme().muted_foreground.opacity(0.7))
+                    }))
             },
         );
         let field = view().relative().flex_1().min_w(px(0.0)).child(behind).child(field);
@@ -231,7 +241,7 @@ where
                         .into_element()
                 } else {
                     on_key_with("tab", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| take());
-                    keycap("Tab").into_element()
+                    view().into_element()
                 }
             },
         );
@@ -272,9 +282,7 @@ where
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .focus_within(|s| {
-                s.border_color(|| theme().ring).outline(px(3.0)).outline_color(|| theme().ring.opacity(0.22))
-            });
+            .focus_within(|s| s.border_color(|| theme().ring));
         let held = signal(false);
         let line = match on_files {
             Some(on_files) => line
@@ -285,10 +293,7 @@ where
                     let found = files.uris.iter().filter_map(|uri| dropped(uri)).collect();
                     on_files(Given { found, ..Given::default() });
                 })
-                .style_when(
-                    move || held.get(),
-                    |s| s.border_color(|| theme().ring).outline(px(3.0)).outline_color(|| theme().ring.opacity(0.22)),
-                ),
+                .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| theme().muted)),
             None => line,
         };
         let about = when(
@@ -305,13 +310,15 @@ where
                     )
             },
         );
-        if scope.is_none() && tools.is_none() {
-            let row = view().flex_row().items_end().gap_1().child(field.flex_1().min_w(px(0.0))).child(commit);
-            return line.gap_1p5().child(about).child(over).child(row);
-        }
         let controls =
-            view().flex_row().items_center().gap_1().child(scope).child(view().flex_1()).child(tools).child(commit);
-        line.gap_1p5().child(about).child(over).child(field).child(controls)
+            view().flex_row().items_center().gap_1().child(adds).child(view().flex_1()).child(tools).child(commit);
+        let line = line.gap_1().child(about).child(over).child(field).child(controls);
+        match scope {
+            Some(scope) => {
+                view().gap_1().child(line).child(view().flex_row().items_center().min_w(px(0.0)).px_1p5().child(scope))
+            }
+            None => line,
+        }
     }
 }
 

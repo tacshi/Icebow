@@ -4,6 +4,8 @@ pub const INSTANT: f32 = 120.0;
 pub const BASE: f32 = 260.0;
 pub const ARRIVE: f32 = 520.0;
 const WAIT: f32 = 400.0;
+const BREATH: f32 = 1100.0;
+const FLOW: f32 = 1400.0;
 
 const OUT: Easing = Easing::Bezier(0.2, 0.8, 0.2, 1.0);
 const SPRING: Easing = Easing::Bezier(0.3, 1.45, 0.5, 1.0);
@@ -50,6 +52,20 @@ pub fn line_arrives() -> MotionSpec {
 
 pub fn wait_shows() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(2.0 * WAIT).easing(OUT)).values(MotionChannel::Opacity, [0.0, 0.0, 1.0])
+}
+
+pub fn breathes() -> MotionSpec {
+    let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
+    MotionSpec::new(timing.direction(PlaybackDirection::Alternate))
+        .values(MotionChannel::Opacity, [0.35, 1.0])
+        .values(MotionChannel::Scale, [0.7, 1.0])
+}
+
+pub fn arrives_below() -> MotionSpec {
+    let timing = KeyframeTiming::new(FLOW).easing(Easing::Bezier(0.45, 0.0, 0.55, 1.0)).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::Opacity, [0.0, 1.0, 1.0, 0.0])
+        .values(MotionChannel::TranslateY, [-4.0, -1.0, 1.0, 3.0])
 }
 
 pub fn glyph_swaps() -> MotionSpec {

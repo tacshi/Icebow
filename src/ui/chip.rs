@@ -24,59 +24,40 @@ pub(crate) fn dot(here: impl Fn() -> bool + 'static) -> View {
 }
 
 pub fn where_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> ButtonElement {
-    line_chip(None, move || chosen(&names()), "Where")
+    line_chip(Some(icon(Icon::Folder, 14.0)), move || chosen(&names()), "Where")
 }
 
 pub fn agent_chip(name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
-    let logo = move || icon_of(move || Icon::of_agent(&name()), 16.0);
-    if !tokens::compact() {
-        return line_chip(Some(logo()), name, "Agent");
-    }
-    nsh_base::button()
-        .h(px(tokens::control()))
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap_1()
-        .pl_2p5()
-        .pr_2()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().muted)
-        .text_color(|| theme().foreground)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(|| theme().border))
-        .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Agent: {}", name()))))
-        .child(logo())
-        .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)))
+    line_chip(Some(icon_of(move || Icon::of_agent(&name()), 14.0)), name, "Agent")
 }
 
+const QUIET: f32 = 28.0;
+const BACKED: f32 = 0.88;
+
 fn line_chip(lead: Option<Svg>, says: impl Fn() -> SharedString + Copy + 'static, what: &'static str) -> ButtonElement {
-    let inset = if lead.is_some() { 10.0 } else { 12.0 };
     nsh_base::button()
-        .h(px(tokens::control()))
+        .h(px(QUIET))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .max_w(px(280.0))
         .items_center()
         .gap_1p5()
-        .pl(px(inset))
-        .pr_2()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().muted)
-        .text_color(|| theme().foreground)
+        .pl_2()
+        .pr_1p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().background.opacity(BACKED))
+        .backdrop_blur(px(8.0))
+        .text_color(|| theme().muted_foreground)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("{what}: {}", says()))))
         .child(lead)
         .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-        .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)))
+        .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 12.0)))
 }
 
 pub fn place_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> View {
@@ -85,14 +66,17 @@ pub fn place_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> Vie
         several => format!("Runs in {}", chosen(several)).into(),
     };
     view()
-        .h(px(tokens::control()))
+        .h(px(QUIET))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
         .gap_1p5()
-        .pl_3()
-        .pr_2()
+        .pl_2()
+        .pr_1p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().background.opacity(BACKED))
+        .backdrop_blur(px(8.0))
         .text_color(|| theme().muted_foreground)
         .accessible(true)
         .label(says)

@@ -19,6 +19,8 @@ pub struct Step {
     pub by: By,
     pub about: Option<String>,
     pub from: Option<String>,
+    pub drawn: Option<String>,
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +28,8 @@ pub enum By {
     Agent,
     AgentSaid,
     Person,
+    Answer,
+    Visual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,9 +53,20 @@ pub enum Update {
     Reach { host: HostId, reach: Vec<String>, name: Option<String> },
     Joined { screen: DeviceId, name: Option<String> },
     Folders(tern_proto::FolderListing),
+    Found(tern_proto::Found),
+    Patched(Box<tern_proto::Patched>),
     Computers(Vec<Computer>),
     Attached { session: SessionId, from: String, files: Vec<HandedFile> },
     Files { session: SessionId, from: String, files: Vec<HandedFile> },
     Picture(Box<tern_proto::Picture>),
     Asking(bool),
+    Printed(Printed),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Printed {
+    pub session: SessionId,
+    pub task: String,
+    pub text: String,
+    pub cut: bool,
 }

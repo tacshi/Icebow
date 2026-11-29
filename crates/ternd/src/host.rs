@@ -13,8 +13,9 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Call, Changes, ChoiceKind, Computer, Device,
-    DeviceId, Event, FolderListing, Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId,
-    Request, Saying, Seq, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
+    DeviceId, Event, FolderListing, Found, Handed, HandedFile, HostId, HostSettings, Item, Opener, Patched,
+    PatchedProject, PatchedTurn, Project, ProjectId, Request, Saying, Seq, SessionId, SessionState, SessionSummary,
+    THIS_COMPUTER, Task,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -25,10 +26,12 @@ use crate::{
     machine::{editors::Editor, screen},
     projects,
     router::{self, Told},
-    store::{Store, Taken},
+    store::{Landing, Left, Store, Taken, Timed},
     vouch,
 };
 
+const FOUND: usize = 6;
+const MOST_DRAWN: usize = 256 * 1024;
 const MOST_OPENED: usize = 12;
 const OPEN_IN: &str = "open_in";
 const BROWSER: &str = "browser";
@@ -64,7 +67,7 @@ impl Sent {
 #[derive(Debug, Clone)]
 pub(crate) enum Change {
     Shell(Event),
-    Item { session: SessionId, seq: Seq, item: Item },
+    Item { session: SessionId, timed: Timed },
     Untrusted(DeviceId),
     Settings,
     Saying { session: SessionId, text: String },
@@ -72,6 +75,39 @@ pub(crate) enum Change {
 }
 
 const PROMPTS: Duration = Duration::from_secs(2);
+
+const OUTPUT_TAIL: u64 = 64 * 1024;
+
+const LANDINGS: Duration = Duration::from_secs(60);
+const GITHUB_EVERY: Duration = Duration::from_secs(10 * 60);
+
+async fn landed(landings: &[Landing], github: bool) -> bool {
+    for landing in landings {
+        let branch = files::Branch { name: landing.branch.clone(), head: landing.head.clone() };
+        if !branch.landed(&landing.path, github).await {
+            return false;
+        }
+    }
+    !landings.is_empty()
+}
+
+fn tail(file: &Path, most: u64) -> Result<(String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut opened = std::fs::File::open(file).with_context(|| format!("could not open {}", file.display()))?;
+    let length = opened.metadata()?.len();
+    let cut = length > most;
+    if cut {
+        opened.seek(SeekFrom::Start(length - most))?;
+    }
+    let mut kept = Vec::new();
+    opened.take(most).read_to_end(&mut kept)?;
+    let text = String::from_utf8_lossy(&kept).into_owned();
+    let text = match text.split_once('\n') {
+        Some((_, whole)) if cut => whole.to_owned(),
+        _ => text,
+    };
+    Ok((text, cut))
+}
 
 const LOOKING: Duration = Duration::from_secs(3);
 
@@ -114,6 +150,8 @@ struct Live {
     name: String,
     asks: mpsc::UnboundedSender<Ask>,
     turn: u64,
+    steers: bool,
+    outputs: HashMap<String, PathBuf>,
 }
 
 pub(crate) struct Host {
@@ -815,7 +853,7 @@ impl Host {
         self.store().hops(session)
     }
 
-    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<(Seq, Item)>> {
+    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<Timed>> {
         self.store().items_after(session, cursor)
     }
 
@@ -864,11 +902,11 @@ impl Host {
         let known = sessions.into_iter().find(|known| known.id == *session);
         let known = known.context("A session that was pointed at is not on this host.")?;
         let (mut more, mut last) = (Vec::new(), None);
-        for (_, item) in store.items_after(session, None)? {
-            match item {
+        for timed in store.items_after(session, None)? {
+            match timed.item {
                 Item::Said { text, .. } => more.push(text),
                 Item::Message { text, .. } => last = Some(text),
-                Item::Step { .. } | Item::Note { .. } | Item::Unknown => {}
+                Item::Step { .. } | Item::Note { .. } | Item::Visual { .. } | Item::Unknown => {}
             }
         }
         let unfinished = (known.state != SessionState::Done).then_some(known.says);
@@ -914,7 +952,9 @@ impl Host {
             self.offered(&agent, &chosen.id, &chosen.value)?;
         }
         let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
-        if let Some(session) = &said.session
+        let steering = said.session.as_ref().and_then(|session| self.steering(session));
+        if steering.is_none()
+            && let Some(session) = &said.session
             && let Some(held) = self.hold(session, said, screen)?
         {
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
@@ -925,7 +965,10 @@ impl Host {
         let session = match (&said.session, &choice) {
             (Some(session), _) => {
                 let said = Item::Said { text: text.to_owned(), about: about.map(str::to_owned), from: asker.clone() };
-                self.again(session, said, hops)?
+                match steering {
+                    Some(_) => self.steered(session, said, hops).map(|()| session.clone())?,
+                    None => self.again(session, said, hops)?,
+                }
             }
             (None, choice) => {
                 let mut projects = said.projects.clone();
@@ -975,6 +1018,14 @@ impl Host {
         if let Some(asker) = &said.from {
             asked = format!("{}\n\n{asked}", attached::asked_by(asker));
         }
+        if let Some(turn) = steering {
+            let steered = self.live().get(&session).is_some_and(|live| {
+                live.asks.send(Ask::Steer { turn, text: asked.clone(), files: files.clone() }).is_ok()
+            });
+            if steered {
+                return Ok(Sent { session, turn: Some(turn), held: None });
+            }
+        }
         let turn = self.store().turn(&session)?;
         self.ask(&session, &asked, files)?;
         Ok(Sent { session, turn: Some(turn), held: None })
@@ -1005,6 +1056,39 @@ impl Host {
             bail!("What was held for that session could not be read.")
         }
         self.send(&said, screen).map(|_| true)
+    }
+
+    pub(crate) fn watch_landings(self: &Arc<Self>) {
+        let host = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut asked: HashMap<SessionId, std::time::Instant> = HashMap::new();
+            loop {
+                let Some(host) = host.upgrade() else { return };
+                let waiting = host.awaiting_landing();
+                asked.retain(|session, _| waiting.iter().any(|(known, _)| known == session));
+                for (session, landings) in waiting {
+                    let github = asked.get(&session).is_none_or(|at| at.elapsed() >= GITHUB_EVERY);
+                    if github {
+                        asked.insert(session.clone(), std::time::Instant::now());
+                    }
+                    if landed(&landings, github).await {
+                        let _ = host.settle_seen(&session);
+                    }
+                }
+                drop(host);
+                tokio::time::sleep(LANDINGS).await;
+            }
+        });
+    }
+
+    fn awaiting_landing(&self) -> Vec<(SessionId, Vec<Landing>)> {
+        let store = self.store();
+        let waiting = store.unsettled().unwrap_or_default().into_iter().filter(|session| {
+            let summary = store.summary(session).ok().flatten();
+            summary.is_some_and(|known| !known.tasks.iter().any(|task| agent::live(task.state)))
+        });
+        let landings = |session: SessionId| Some((session.clone(), store.landings(&session).ok()?));
+        waiting.filter_map(landings).filter(|(_, landings)| !landings.is_empty()).collect()
     }
 
     pub(crate) fn settle_seen(&self, session: &SessionId) -> Result<()> {
@@ -1060,10 +1144,10 @@ impl Host {
         let live = self.live().get(session).map(|agent| agent.name.clone());
         let agent = live.or_else(|| self.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
-        let Some((seq, item, event)) = self.store().again(session, said, "Starting", taken)? else {
+        let Some((timed, event)) = self.store().again(session, said, "Starting", taken)? else {
             bail!("That session is still going. Stop it first, or wait for it to finish.")
         };
-        self.tell(Change::Item { session: session.clone(), seq, item });
+        self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
         Ok(session.clone())
     }
@@ -1118,7 +1202,7 @@ impl Host {
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(Ask::Turn { turn, text: text.to_owned(), files, chosen });
         let command = taking.map(|(_, command)| command);
-        live.insert(session.clone(), Live { id, name: agent, asks, turn });
+        live.insert(session.clone(), Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new() });
         drop(live);
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
@@ -1126,6 +1210,8 @@ impl Host {
             let mut live = host.live();
             if live.get(&session).is_some_and(|agent| agent.id == id) {
                 live.remove(&session);
+                drop(live);
+                let _ = host.keep_tasks(&session, &[]);
             }
         });
         Ok(())
@@ -1194,12 +1280,15 @@ impl Host {
             let name = format!("refs/tern/turns/{}/{turn}/after", session.0);
             let compared = tokio::task::spawn_blocking(move || {
                 let after = files::record(&scratch, &folder, &name)?;
-                let differ = files::changed(&folder, &before, &after)?.len() as u32;
-                anyhow::Ok((after, differ))
+                let files = files::changed(&folder, &before, &after)?.len() as u32;
+                let own = files::Branch::of_its_own(&folder);
+                let (branch, head) = own.map(|own| (own.name, own.head)).unzip();
+                anyhow::Ok(Left { after, files, branch, head })
             });
             match compared.await {
-                Ok(Ok((after, differ))) => {
-                    let _ = self.store().keep_after(session, turn, repository.position, &after, differ);
+                Ok(Ok(left)) => {
+                    let differ = left.files;
+                    let _ = self.store().keep_after(session, turn, repository.position, &left);
                     if differ > 0 {
                         files += differ;
                         projects.push(repository.name);
@@ -1392,9 +1481,128 @@ impl Host {
                     self.tell(Change::Shell(event));
                 }
             }),
+            Did::Steers(steers) => {
+                if let Some(live) = self.live().get_mut(session) {
+                    live.steers = steers;
+                }
+                Ok(())
+            }
+            Did::Tasks(listed) => {
+                let outputs = listed.iter().filter_map(|known| Some((known.task.id.clone(), known.output.clone()?)));
+                if let Some(live) = self.live().get_mut(session) {
+                    live.outputs = outputs.collect();
+                }
+                let tasks: Vec<Task> = listed.into_iter().map(|known| known.task).collect();
+                self.keep_tasks(session, &tasks)
+            }
+            Did::Woke(why) => {
+                let says = if why.trim().is_empty() { "Going on" } else { why.trim() };
+                let woke = self.store().woke(session, &agent::opening(says));
+                woke.map(|woke| woke.into_iter().for_each(|event| self.tell(Change::Shell(event))))
+            }
             Did::Stopped => Ok(()),
             Did::Failed(why) => self.settle(session, SessionState::Stopped, &why).map(drop),
         };
+    }
+
+    fn keep_tasks(&self, session: &SessionId, tasks: &[Task]) -> Result<()> {
+        if let Some(event) = self.store().keep_tasks(session, tasks)? {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    fn steering(&self, session: &SessionId) -> Option<u64> {
+        let turn = self.live().get(session).filter(|live| live.steers).map(|live| live.turn)?;
+        let going = self.store().summary(session).ok()??.state;
+        matches!(going, SessionState::Running | SessionState::Waiting).then_some(turn)
+    }
+
+    fn steered(&self, session: &SessionId, said: Item, hops: u32) -> Result<()> {
+        let Some((timed, event)) = self.store().steer(session, &said, hops)? else {
+            bail!("That session's turn ended as this was said: say it again.")
+        };
+        self.tell(Change::Item { session: session.clone(), timed });
+        self.tell(Change::Shell(event));
+        Ok(())
+    }
+
+    pub(crate) async fn find(
+        &self,
+        session: Option<&SessionId>,
+        projects: &[ProjectId],
+        query: String,
+    ) -> Result<Value> {
+        let folders = match session {
+            Some(session) => self.store().folders(session)?,
+            None => {
+                let known = self.store().projects()?;
+                projects
+                    .iter()
+                    .filter_map(|id| known.iter().find(|project| project.id == *id).map(|project| project.path.clone()))
+                    .map(PathBuf::from)
+                    .collect()
+            }
+        };
+        let asked = query.clone();
+        let files = tokio::task::spawn_blocking(move || files::find(&folders, &asked, FOUND)).await?;
+        Ok(json!({ "found": Found { query, files } }))
+    }
+
+    pub(crate) async fn patched(&self, session: &SessionId, turn: Option<u64>) -> Result<Value> {
+        let kept = self.store().kept(session, None)?;
+        let mut turns: Vec<PatchedTurn> = Vec::new();
+        for (number, _) in &kept {
+            if turns.last().is_none_or(|known| known.turn != *number) {
+                let said = self.store().said(session, *number).unwrap_or_default();
+                turns.push(PatchedTurn { turn: *number, said });
+            }
+        }
+        let latest = turns.first().map(|known| known.turn).context("That session has changed no files.")?;
+        let chosen = turn.filter(|asked| turns.iter().any(|known| known.turn == *asked)).unwrap_or(latest);
+        let places: Vec<_> = kept.into_iter().filter(|(number, _)| *number == chosen).map(|(_, place)| place).collect();
+        let projects = tokio::task::spawn_blocking(move || {
+            let patched = |place: crate::store::Kept| {
+                let after = place.after.as_deref()?;
+                let (text, cut) = files::patch(&place.path, &place.before, after).ok()?;
+                Some(PatchedProject { at: place.position, name: place.name, text, cut })
+            };
+            places.into_iter().filter_map(patched).collect::<Vec<_>>()
+        })
+        .await?;
+        Ok(json!({ "patched": Patched { session: session.clone(), turn: chosen, turns, projects } }))
+    }
+
+    pub(crate) fn draw(&self, session: &SessionId, title: &str, svg: &str) -> Result<Value> {
+        let svg = svg.trim();
+        if svg.len() > MOST_DRAWN {
+            bail!("That picture is too big to show: keep the SVG under {} KB.", MOST_DRAWN / 1024)
+        }
+        let whole = svg.contains("<svg") && svg.ends_with("</svg>");
+        if !whole {
+            bail!("Give one whole SVG document, from <svg to </svg>.")
+        }
+        if svg.to_lowercase().contains("<script") {
+            bail!("A picture here does not run scripts: draw it without them.")
+        }
+        let title = Some(title.trim()).filter(|title| !title.is_empty()).unwrap_or("A picture").to_owned();
+        self.record(session, Item::Visual { title, svg: svg.to_owned() }, None)?;
+        Ok(json!({ "told": "It shows in the session now, where the person reads your answer." }))
+    }
+
+    pub(crate) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {
+        let kept = self.live().get(session).and_then(|live| live.outputs.get(task).cloned());
+        let kept = kept.context("What that task printed is no longer kept: its agent has stopped.")?;
+        let (text, cut) = tail(&kept, OUTPUT_TAIL)?;
+        Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }))
+    }
+
+    pub(crate) fn stop_task(&self, session: &SessionId, task: &str) -> Result<()> {
+        let asked = self.live().get(session).map(|live| live.asks.send(Ask::StopTask(task.to_owned())).is_ok());
+        if asked != Some(true) {
+            bail!("That task's agent is no longer running.")
+        }
+        Ok(())
     }
 
     fn speaking(&self, session: &SessionId) -> Option<String> {
@@ -1436,8 +1644,8 @@ impl Host {
     }
 
     fn record(&self, session: &SessionId, item: Item, says: Option<&str>) -> Result<()> {
-        if let Some((seq, event)) = self.store().append(session, &item, says)? {
-            self.tell(Change::Item { session: session.clone(), seq, item });
+        if let Some((timed, event)) = self.store().append(session, &item, says)? {
+            self.tell(Change::Item { session: session.clone(), timed });
             self.tell(Change::Shell(event));
         }
         Ok(())

@@ -1,8 +1,8 @@
 use nsh_base::{ButtonElement, theme};
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, prelude::*};
 
 use crate::ui::{
-    button::{corner_icon_button, focus_ring, icon_button},
+    button::{LINE_BUTTON, corner_icon_button, focus_ring, icon_button},
     icons::{Icon, icon},
     motion,
     text::{Type, label},
@@ -89,6 +89,7 @@ fn thumbnail(src: SharedString, failed: Signal<bool>) -> View {
 pub fn along_row(
     all: impl Fn() -> Vec<Along> + Copy + 'static,
     on_remove: impl Fn(&SharedString) + Copy + 'static,
+    on_look: impl Fn(&SharedString) + Copy + 'static,
 ) -> impl IntoElement {
     let take_off = move |key: &SharedString| {
         if !reduce_motion() {
@@ -101,11 +102,21 @@ pub fn along_row(
         let key = thing.with_untracked(|thing| thing.key.clone());
         let name = move || thing.with(|thing| thing.name.clone());
         let failed = signal(false);
+        let looked = key.clone();
         let face = dynamic(move || match thing.with(|thing| thing.shown.clone()) {
-            Shown::Picture(src) if !failed.get() => thumbnail(src, failed),
-            Shown::Picture(_) | Shown::File => card(thing, Icon::File),
-            Shown::Folder => card(thing, Icon::Folder),
-            Shown::Session => card(thing, Icon::At),
+            Shown::Picture(src) if !failed.get() => {
+                let looked = looked.clone();
+                nsh_base::button()
+                    .rounded(|| tokens::corner(Corner::Medium))
+                    .focus_visible(focus_ring)
+                    .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
+                    .on_press(move || on_look(&looked))
+                    .child(thumbnail(src, failed))
+                    .into_element()
+            }
+            Shown::Picture(_) | Shown::File => card(thing, Icon::File).into_element(),
+            Shown::Folder => card(thing, Icon::Folder).into_element(),
+            Shown::Session => card(thing, Icon::At).into_element(),
         });
         let off = corner_icon_button(Icon::Close, move || format!("Take off {}", name()).into())
             .absolute()
@@ -128,34 +139,36 @@ pub fn along_row(
 }
 
 pub fn attach_button() -> ButtonElement {
-    icon_button(Icon::Attach, "Attach files")
+    let attach = icon_button(Icon::Attach, "Attach files");
+    if tokens::compact() { attach } else { attach.size(px(LINE_BUTTON)) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub key: SharedString,
+    pub glyph: Icon,
     pub title: SharedString,
     pub under: SharedString,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Offering {
-    pub heading: &'static str,
-    pub glyph: Icon,
-    pub does: &'static str,
+const NAMED: f32 = 220.0;
+
+pub struct Choosing<At, By> {
+    pub at: At,
+    pub by: By,
 }
 
-pub const SESSIONS_OFFERED: Offering =
-    Offering { heading: "Point at another session", glyph: Icon::At, does: "Point at" };
-
-pub const COMMANDS_OFFERED: Offering =
-    Offering { heading: "The agent\u{2019}s commands", glyph: Icon::Terminal, does: "Use" };
-
-pub fn offer_list(
-    offering: Offering,
+pub fn offer_list<At, By>(
+    does: &'static str,
     offers: impl Fn() -> Vec<Offer> + Copy + 'static,
+    choosing: Choosing<At, By>,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
-) -> impl IntoElement {
+) -> impl IntoElement
+where
+    At: Fn() -> usize + Copy + 'static,
+    By: Fn(isize) + Copy + 'static,
+{
+    let Choosing { at: chosen, by } = choosing;
     let row = move |offer: ReadSignal<Offer>, at: ReadSignal<usize>| {
         let key = offer.with_untracked(|offer| offer.key.clone());
         nsh_base::button()
@@ -169,45 +182,49 @@ pub fn offer_list(
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted))
-            .style_when(move || at.get() == 0, |s| s.bg(|| theme().muted.opacity(0.6)))
+            .style_when(move || at.get() == chosen(), |s| s.bg(|| theme().muted))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
-                Some(SharedString::from(format!("{} {}", offering.does, offer.with(|offer| offer.title.clone()))))
+                Some(SharedString::from(format!("{does} {}", offer.with(|offer| offer.title.clone()))))
             })
             .on_press(move || on_pick(&key))
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(offering.glyph, 14.0)))
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon(offer.with_untracked(|offer| offer.glyph), 14.0)),
+            )
             .child(
                 label(move || offer.with(|offer| offer.title.clone()), Type::Step)
                     .font_weight(FontWeight::SEMIBOLD)
                     .number_of_lines(1)
-                    .flex_1()
-                    .min_w(px(0.0)),
+                    .flex_shrink_0()
+                    .max_w(px(NAMED)),
             )
             .child(
                 label(move || offer.with(|offer| offer.under.clone()), Type::Micro)
                     .number_of_lines(1)
+                    .flex_1()
+                    .min_w(px(0.0))
                     .text_color(|| theme().muted_foreground),
             )
     };
     when(
         move || !offers().is_empty(),
         move || {
-            view()
-                .mx_1()
-                .p_1()
-                .gap_0p5()
-                .rounded(|| tokens::corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .child(
-                    label(offering.heading, Type::Meta)
-                        .px_2()
-                        .py_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(each(offers, |offer: &Offer| offer.key.clone(), row))
+            let steps = KeyOptions { when: When::Always, repeat: true, ..KeyOptions::default() };
+            on_key_with("up", steps, move |_| by(-1));
+            on_key_with("down", steps, move |_| by(1));
+            on_key_with("tab", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| {
+                if let Some(offer) = offers().get(chosen()).or(offers().first()) {
+                    on_pick(&offer.key);
+                }
+            });
+            view().pb_1p5().gap_0p5().border_b_1().border_color(|| theme().border).child(each(
+                offers,
+                |offer: &Offer| offer.key.clone(),
+                row,
+            ))
         },
     )
 }

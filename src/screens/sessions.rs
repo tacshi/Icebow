@@ -1,35 +1,33 @@
-use std::time::Duration;
-
+use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
 use tern_client::Link;
 use tern_proto::{
-    AgentCommand, Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, ProjectId, Request, SessionId,
-    SessionState, SessionSummary,
+    AgentCommand, Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, PatchedTurn, ProjectId, Request,
+    SessionId, SessionState, SessionSummary,
 };
 
 use super::{
-    looking,
+    background, looking,
     settings::{self, Open},
 };
 use crate::{
-    desk::{self, Desk, Folds, Listed},
+    desk::{self, Desk, Folds, Listed, Offered},
     history::{Go, History},
     host::{Host, Saved},
     scanner::scans,
+    timeline::{self, Block},
     ui::{
-        Act, Adding, AgentPicker, Along, COMMANDS_OFFERED, Choosable, Computer, ComputerPicker, Devices, Folder,
-        FolderBrowser, Given, Icon, Line, Listing, Offer, Paired, Pick, Place, ResultKind, SESSIONS_OFFERED,
-        SessionRow, Shown, Size, Step, Stop, Taker, Tone, Updates, Variant, Waiting, WherePicker, agent_chip,
-        along_row, answer, attach_button, bar, button, column_list, feed, fold, foot_icon_button, for_form, frame,
-        group, home, listed as named_row, listing, note, notice, offer_list, offering, open_in, options_menu, pairing,
-        panes, path_line, picture, place_mark, request_card, result_chip, result_frame, row, row_button, said,
-        side_list, small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
-        waiting_icon_button, waiting_list, way_button, where_chip,
+        Act, Adding, AgentMenu, Along, Choosable, Choosing, Computer, ComputerPicker, Devices, Face, Folder,
+        FolderBrowser, Given, Icon, Line, Listing, Offer, Paired, Pick, Place, ResultKind, SessionRow, Shot, Shown,
+        Size, Stop, TILE, Taker, Tone, Updates, Variant, Waiting, WherePicker, agent_chip, along_row, attach_button,
+        bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history,
+        home, in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
+        open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, project_mark, request_card,
+        result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack, stacked,
+        suggestion, tile_row, toast, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
+        where_chip,
     },
 };
-
-const DRAWN: &str = "drawn";
-const PAGE_DRAWS: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Showing {
@@ -83,7 +81,37 @@ fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
     match session.state {
         SessionState::Running => format!("Working{}", for_how_long(now_ms, session.since_ms)).into(),
         SessionState::Waiting => "Needs you".into(),
+        SessionState::Done | SessionState::Stopped if timeline::in_background(session) > 0 => {
+            "In the background".into()
+        }
         SessionState::Done | SessionState::Stopped => ago(now_ms, session.updated_ms).into(),
+    }
+}
+
+fn shown_state(session: &SessionSummary) -> SessionState {
+    match session.state {
+        SessionState::Done | SessionState::Stopped if timeline::in_background(session) > 0 => SessionState::Running,
+        state => state,
+    }
+}
+
+fn background_says(session: &SessionSummary) -> Option<(SharedString, u64)> {
+    let live: Vec<&tern_proto::Task> = session.tasks.iter().filter(|task| timeline::live(task)).collect();
+    match live.as_slice() {
+        [one] => Some((format!("Running in the background \u{00b7} {}", one.name).into(), one.since_ms.max(1))),
+        [] => {
+            let last = session.tasks.first()?;
+            let how = match last.state {
+                tern_proto::TaskState::Failed => "Failed",
+                tern_proto::TaskState::Stopped => "Stopped",
+                _ => "Finished",
+            };
+            Some((format!("{how} in the background \u{00b7} {}", last.name).into(), 0))
+        }
+        many => {
+            let since = many.iter().map(|task| task.since_ms).min().unwrap_or_default().max(1);
+            Some((format!("{} running in the background", many.len()).into(), since))
+        }
     }
 }
 
@@ -194,7 +222,8 @@ struct Ways {
 impl Ways {
     fn covered(&self) -> bool {
         let host = self.desk.current();
-        self.open.with(Option::is_some) || host.shown().is_some() || host.files().is_some() || host.looking().is_some()
+        let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
+        self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
 
     fn can(&self, go: Go) -> bool {
@@ -216,9 +245,13 @@ impl Ways {
             return self.open.set(None);
         }
         let host = self.desk.current();
+        if untracked(|| host.pictures().is_some()) {
+            return host.close_pictures();
+        }
         batch(|| {
             host.close_result();
             host.close_files();
+            host.close_background();
             host.stop_looking();
         });
     }
@@ -244,7 +277,7 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
         };
         small_icon_button(Icon::Sidebar, name).mr_1().on_press(move || desk.toggle_side())
     });
-    let arrows = is_desktop().then(|| {
+    let arrows = (is_desktop() || panes()).then(|| {
         let way = move |go: Go, glyph: Icon, name: &'static str| {
             way_button(glyph, name, move || ways.can(go)).on_press(move || ways.go(go))
         };
@@ -256,7 +289,8 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
         when(
             move || {
                 let host = host();
-                host.open_session().is_some() && host.shown().is_none() && host.files().is_none()
+                let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
+                host.open_session().is_some() && !over
             },
             move || {
                 small_icon_button(Icon::Back, || "Back to sessions".into())
@@ -359,6 +393,8 @@ fn gone(id: &SessionId) -> SessionSummary {
         since_ms: 0,
         turns: 0,
         archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
     }
 }
 
@@ -547,7 +583,23 @@ fn handed(host: Host) -> impl IntoElement {
                             let from = open().and_then(|open| open.from).unwrap_or_default();
                             SharedString::from(file.with(|file| tern_client::address(&from, file)))
                         };
-                        view().pb_2().child(picture(address, move || SharedString::from(name.get())))
+                        let look = move || {
+                            let from = open().and_then(|open| open.from).unwrap_or_default();
+                            let pictures: Vec<(SharedString, SharedString)> = files()
+                                .iter()
+                                .filter(|file| file.place.is_empty() && is_picture(&file.name))
+                                .map(|file| (file.name.clone().into(), tern_client::address(&from, file).into()))
+                                .collect();
+                            let first =
+                                pictures.iter().position(|(known, _)| known.as_ref() == name.get()).unwrap_or(0);
+                            host.show_pictures(pictures, first);
+                        };
+                        let shown = picture(address, move || SharedString::from(name.get()));
+                        let pressed = nsh_base::button()
+                            .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name.get()))))
+                            .on_press(look)
+                            .child(shown);
+                        view().pb_2().child(pressed)
                     },
                 );
                 view().child(named).child(shown).into_element()
@@ -587,51 +639,27 @@ fn handed(host: Host) -> impl IntoElement {
     )
 }
 
+fn looked_at(host: Host) -> impl IntoElement {
+    when(
+        move || host.pictures().is_some(),
+        move || {
+            let first = host.pictures().map_or(0, |shown| shown.first);
+            let all = move || {
+                let shown = host.pictures().map(|shown| shown.all).unwrap_or_default();
+                shown.into_iter().map(|(name, src)| Shot { name, src }).collect::<Vec<_>>()
+            };
+            pictures(all, first, move || host.close_pictures())
+        },
+    )
+}
+
 fn result(host: Host) -> impl IntoElement {
     when(
         move || host.shown().is_some(),
         move || {
             let of = move || host.shown().and_then(|shown| host.session(&shown.session));
-            let address = move || host.shown().and_then(|shown| shown.address);
             let files =
                 move || of().and_then(|session| session.changes).map(|changes| files_in(&changes)).unwrap_or_default();
-            let failed = signal(None::<SharedString>);
-            let loaded = signal(false);
-            let finished = signal(false);
-            effect(move || {
-                if finished.get() && !loaded.get_untracked() {
-                    spawn(async move {
-                        timer(PAGE_DRAWS).await;
-                        loaded.set(true);
-                    });
-                }
-            });
-            let waits = when(move || !loaded.get() && failed.with(Option::is_none), || waiting("Opening…"));
-            let trouble = when(
-                move || failed.with(Option::is_some),
-                move || notice("This could not be shown here", move || failed.get().unwrap_or_default(), None::<View>),
-            );
-            let page = when(
-                move || address().is_some(),
-                move || {
-                    web_view(move || address().unwrap_or_default())
-                        .flex_1()
-                        .on_load(move |_: &WebNavigation| {
-                            failed.set(None);
-                            finished.set(true);
-                        })
-                        .on_message(move |said: &str| {
-                            if said == DRAWN {
-                                loaded.set(true);
-                            }
-                        })
-                        .on_error(move |why: &str| failed.set(Some(SharedString::from(why.to_owned()))))
-                        .on_unavailable(move |why: &str| failed.set(Some(SharedString::from(why.to_owned()))))
-                        .style_when(move || !loaded.get(), |s| s.opacity(0.0))
-                        .style_when(move || failed.with(Option::is_some), |s| s.hidden())
-                },
-            );
-            let page = view().flex_1().child(trouble).child(page).child(waits);
             let shown = move || host.shown();
             let places = move || {
                 let openers = shown().map(|shown| shown.openers).unwrap_or_default();
@@ -642,30 +670,108 @@ fn result(host: Host) -> impl IntoElement {
                 move || !places().is_empty(),
                 move || open_in(places, chosen, move |opener: &SharedString| host.open_in(opener)),
             );
+            let page = view()
+                .flex_1()
+                .child(when(move || host.patched().is_none(), || waiting("Opening\u{2026}")))
+                .child(when(move || host.patched().is_some(), move || changed(host)));
             result_frame(Icon::Changes, "Changes", files, move || host.close_result(), elsewhere, page)
         },
     )
 }
 
-fn face(
-    desk: Desk,
-    host: Host,
-    of: impl Fn() -> SessionSummary + Copy + 'static,
-) -> SessionRow<
-    impl Fn() -> SessionState + Copy + 'static,
-    impl IntoReactive<SharedString>,
-    impl Fn() -> SharedString + Copy + 'static,
-    impl Fn() -> SharedString + Copy + 'static,
-    impl IntoReactive<SharedString>,
-    impl IntoReactive<SharedString>,
-> {
-    SessionRow {
-        state: move || of().state,
-        title: move || SharedString::from(of().title),
-        projects: move || place_line(desk, host, &of().projects),
-        agent: move || SharedString::from(of().agent),
-        says: move || SharedString::from(of().says),
-        when: move || when_line(&of(), host.now_ms()),
+const BESIDE: &str = "beside";
+const INLINE: &str = "inline";
+
+fn changed(host: Host) -> impl IntoElement {
+    let patched = computed(move || host.patched());
+    let beside = move || host.side_by_side().unwrap_or(!compact());
+    let turns = move || {
+        let turns = patched.with(|patched| patched.as_ref().map(|patched| patched.turns.clone()).unwrap_or_default());
+        let named = |(at, turn): (usize, PatchedTurn)| {
+            let said = turn.said.lines().next().unwrap_or_default().to_owned();
+            let name = if at == 0 { format!("Latest: {said}") } else { format!("Turn {}: {said}", turn.turn) };
+            Pick { key: turn.turn.to_string().into(), name: name.into(), about: SharedString::default() }
+        };
+        turns.into_iter().enumerate().map(named).collect::<Vec<_>>()
+    };
+    let turn =
+        move || patched.with(|patched| patched.as_ref().map(|patched| patched.turn.to_string()).unwrap_or_default());
+    let picked = move |key: &SharedString| host.show_turn(key.parse().unwrap_or_default());
+    let turn_pick =
+        when(move || turns().len() > 1, move || pick(|| "Turn".into(), turns, move || turn().into(), picked));
+    let ways = vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")];
+    let laid = segmented(
+        "How the changes are laid out",
+        ways,
+        move || if beside() { BESIDE } else { INLINE },
+        move |way| host.lay_side_by_side(way == BESIDE),
+    );
+    let projects =
+        move || patched.with(|patched| patched.as_ref().map(|patched| patched.projects.clone()).unwrap_or_default());
+    let at = signal(0_usize);
+    let place = move || {
+        let all = projects();
+        all.get(at.get()).or(all.first()).cloned()
+    };
+    let named = move || {
+        projects().into_iter().enumerate().map(|(index, place)| Pick {
+            key: index.to_string().into(),
+            name: place.name.into(),
+            about: SharedString::default(),
+        })
+    };
+    let project_pick = when(
+        move || projects().len() > 1,
+        move || {
+            pick(
+                || "Project".into(),
+                move || named().collect(),
+                move || at.get().to_string().into(),
+                move |key: &SharedString| at.set(key.parse().unwrap_or_default()),
+            )
+        },
+    );
+    let controls = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(turn_pick)
+        .child(project_pick)
+        .child(view().flex_1())
+        .child(laid);
+    let cut = when(
+        move || place().is_some_and(|place| place.cut),
+        || note("Only the start of these changes shows here: the rest is too long to show at once."),
+    );
+    let layout = move || if beside() { DiffLayout::Split } else { DiffLayout::Unified };
+    let shown = diff_view()
+        .patch(move || place().map(|place| SharedString::from(place.text)))
+        .layout(layout)
+        .soft_wrap(true)
+        .flex_1()
+        .min_h(px(0.0));
+    view().flex_1().min_h(px(0.0)).gap_3().pt_3().px_4().child(controls).child(cut).child(shown)
+}
+
+fn face(desk: Desk, host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn() -> Face + Copy {
+    move || {
+        let session = of();
+        let says =
+            match background_says(&session).filter(|(_, since)| *since > 0 && session.state != SessionState::Running) {
+                Some((says, _)) => says,
+                None => SharedString::from(session.says.clone()),
+            };
+        Face {
+            state: shown_state(&session),
+            folders: session.projects.iter().cloned().map(SharedString::from).collect(),
+            title: session.title.clone().into(),
+            place: place_line(desk, host, &session.projects),
+            agent: session.agent.clone().into(),
+            says,
+            when: when_line(&session, host.now_ms()),
+            settles: acts(&session).iter().any(|act| act.key == SETTLE),
+        }
     }
 }
 
@@ -673,7 +779,11 @@ fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
-    let row = face(desk, host, of).listed(move || host.is_open(&id()), move || desk.toggle(&host, &id()));
+    let row = SessionRow(face(desk, host, of)).listed(
+        move || host.is_open(&id()),
+        move || desk.toggle(&host, &id()),
+        move || host.settle(&id()),
+    );
     let act = move |key: &'static str| match key {
         SETTLE => host.settle(&id()),
         ARCHIVE => host.archive(&id(), true),
@@ -707,11 +817,8 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
     let state = move || of().state;
     let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
     let waits = move || of().request.is_some();
-    let turn = move || host.turn(&id());
-    let more = move || turn().said;
-    let steps = move || turn().steps.into_iter().map(|did| Step { text: did.text, said: did.said }).collect::<Vec<_>>();
-    let answered = move || host.answer(&id()).filter(|_| !live());
-    let full = move || answered().is_some_and(|said| said.len() > of().says.len());
+    let blocks = computed(move || host.timeline(&of()));
+    let sent = move || blocks.with(|blocks| blocks.iter().filter(|block| matches!(block, Block::Said(_))).count());
     let request = move || {
         when(waits, move || {
             let session = of();
@@ -719,6 +826,29 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
             session.request.map(|request| asks(host, session.id, request, place))
         })
     };
+    let background = when(
+        move || !of().tasks.is_empty(),
+        move || in_background(move || background_says(&of()), move || host.open_background(&id())),
+    );
+    let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
+    let stopped = when(
+        move || why().is_some_and(|why| !why.is_empty()),
+        move || note(move || SharedString::from(why().unwrap_or_default())).test_id("stopped"),
+    );
+    let detail = view()
+        .gap_4()
+        .child(history(move || blocks.get(), move |words| host.ask_about(&id(), words)))
+        .child(stopped)
+        .child(request())
+        .child(queued(host, id, live))
+        .child(background);
+    following(unfolded(detail), sent, live)
+}
+
+fn results(host: Host, id: SessionId) -> View {
+    let id = stored(id);
+    let id = move || id.get();
+    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
     let changed = move || of().changes;
     let changes = when(
         move || changed().is_some(),
@@ -750,27 +880,7 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
             result_chip(ResultKind::Attached, "Attached", says).on_press(move || host.open_files(&id(), true))
         },
     );
-    let results =
-        view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(changes).child(files).child(attached);
-    let detail = view()
-        .gap_3()
-        .child(request())
-        .child(when(
-            move || more().is_some(),
-            move || {
-                said(
-                    move || more().map(|said| said.text).unwrap_or_default(),
-                    move || more().and_then(|said| said.about),
-                    move || more().and_then(|said| said.from),
-                )
-            },
-        ))
-        .child(when(full, move || {
-            answer(move || answered().unwrap_or_default(), move |words| host.ask_about(&id(), words))
-        }))
-        .child(when(move || !steps().is_empty(), move || step_list(steps, move || state() == SessionState::Running)))
-        .child(queued(host, id, live));
-    face(desk, host, of).opened(move || full() || waits(), results, detail)
+    view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(changes).child(files).child(attached)
 }
 
 fn queued(
@@ -802,20 +912,35 @@ fn ended(session: &SessionSummary) -> bool {
     matches!(session.state, SessionState::Done | SessionState::Stopped)
 }
 
+fn begun(session: &SessionSummary) -> u64 {
+    if session.created_ms > 0 { session.created_ms } else { session.since_ms }
+}
+
+fn resting(session: &SessionSummary) -> bool {
+    ended(session) && timeline::in_background(session) == 0
+}
+
 fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let held = move |holds: Holds| {
         move || desk.sessions().into_iter().filter(|listed| holds(desk, listed)).collect::<Vec<_>>()
     };
     let rows = move |holds: Holds| each(held(holds), Listed::key, listed_row(desk));
+    let begun = move |holds: Holds| {
+        move || {
+            let mut all = held(holds)();
+            all.sort_by_key(|listed| std::cmp::Reverse(begun(&listed.session)));
+            all
+        }
+    };
     let count = move |holds: Holds| move || held(holds)().len();
     let needs: Holds = |_, listed| listed.session.state == SessionState::Waiting;
-    let working: Holds = |_, listed| listed.session.state == SessionState::Running;
-    let done: Holds = |_, listed| ended(&listed.session) && !listed.session.settled && !listed.session.archived;
-    let settled: Holds = |_, listed| ended(&listed.session) && listed.session.settled && !listed.session.archived;
+    let working: Holds = |_, listed| shown_state(&listed.session) == SessionState::Running && !listed.session.archived;
+    let done: Holds = |_, listed| resting(&listed.session) && !listed.session.settled && !listed.session.archived;
+    let settled: Holds = |_, listed| resting(&listed.session) && listed.session.settled && !listed.session.archived;
     let archived: Holds = |_, listed| listed.session.archived;
     let settled_shown: Holds = |desk, listed| {
         let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
-        ended(&listed.session) && listed.session.settled && !listed.session.archived && open
+        resting(&listed.session) && listed.session.settled && !listed.session.archived && open
     };
     let archived_shown: Holds = |desk, listed| {
         listed.session.archived && (desk.unfolded(Folds::Archived) || listed.host.is_open(&listed.session.id))
@@ -826,7 +951,13 @@ fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
             move || count(needs)() > 0,
             move || group("Needs you", Tone::Attention, count(needs), None, rows(needs)),
         ))
-        .child(group("Working", Tone::Live, count(working), Some("Nothing is running"), rows(working)))
+        .child(group(
+            "Working",
+            Tone::Live,
+            count(working),
+            Some("Nothing is running"),
+            each(begun(working), Listed::key, listed_row(desk)),
+        ))
         .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
     let folds = view()
         .gap_3()
@@ -951,7 +1082,7 @@ fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
         untracked(|| {
             open.map(|id| {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
-                stacked(key, move || host.close_session(), feed(opened(desk, host, id)))
+                stacked(key, move || host.close_session(), opened(desk, host, id))
             })
         })
     });
@@ -965,9 +1096,8 @@ fn start(desk: Desk, host: Host, field: ElementRef) -> impl IntoElement {
     let projects = move || host.recent_projects(RECENT_PROJECTS);
     let project = move |project: ReadSignal<tern_proto::Project>, _| {
         let known = project.get_untracked();
-        let glyph = if known.repository { Icon::Branch } else { Icon::Folder };
         let name = SharedString::from(known.name.clone());
-        let row = tile_row(glyph, name.clone(), path_line(SharedString::from(known.path)), view())
+        let row = tile_row(project_mark(&name, TILE), name.clone(), path_line(SharedString::from(known.path)), view())
             .accessibility_label(SharedString::from(format!("Work in {name}")))
             .on_press(move || {
                 host.close_session();
@@ -1009,7 +1139,7 @@ fn pane(desk: Desk, field: ElementRef) -> impl IntoElement {
     dynamic(move || {
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
         untracked(|| match (open, showing) {
-            (Some(id), _) => feed(opened(desk, host, id)).into_element(),
+            (Some(id), _) => opened(desk, host, id).into_element(),
             (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field).into_element(),
             (None, other) => nothing(desk, host, field, other),
         })
@@ -1071,34 +1201,6 @@ fn place(desk: Desk, host: Host) -> impl IntoElement {
         .items_center()
         .gap_1()
         .child(picker.build(where_chip(move || host.chosen_names())))
-        .child(agent(host))
-}
-
-fn agent(host: Host) -> impl IntoElement {
-    let takers = move || {
-        let usual = host.settings().and_then(|settings| settings.taking);
-        let next = host.next_agent();
-        let taker = |agent: tern_proto::AgentOffer| {
-            let is_usual = usual.as_deref() == Some(agent.name.as_str());
-            let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
-            let under = match (is_usual, agent.version.is_empty()) {
-                (true, _) => "As in Settings".to_owned(),
-                (false, true) => "Installed".to_owned(),
-                (false, false) => format!("Version {}", agent.version),
-            };
-            Taker { key: agent.id.into(), name: agent.name.into(), under: under.into(), chosen }
-        };
-        host.agents().into_iter().map(taker).collect::<Vec<_>>()
-    };
-    let named = move || {
-        takers().into_iter().find(|taker| taker.chosen).map_or_else(|| SharedString::from("Agent"), |taker| taker.name)
-    };
-    let choose = move |key: &SharedString| {
-        let usual = host.settings().and_then(|settings| settings.taking);
-        let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
-        host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
-    };
-    when(move || takers().len() > 1, move || AgentPicker { takers, on_choose: choose }.build(agent_chip(named)))
 }
 
 fn scope(desk: Desk) -> impl IntoElement {
@@ -1108,7 +1210,22 @@ fn scope(desk: Desk) -> impl IntoElement {
         let (continuing, host) = (continuing.get(), speaks_to.get());
         untracked(|| if continuing { runs(desk).into_element() } else { place(desk, host).into_element() })
     });
-    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().child(shown)
+    let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
+    let made = dynamic(move || match open.get() {
+        Some((host, id)) => untracked(|| results(host, id)).into_element(),
+        None => view().into_element(),
+    });
+    view()
+        .flex_1()
+        .flex_row()
+        .flex_wrap()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .child(shown)
+        .child(agent(desk))
+        .child(view().flex_1())
+        .child(made)
 }
 
 fn along(thing: desk::Along, several: bool) -> Along {
@@ -1140,19 +1257,43 @@ fn goes_along(desk: Desk) -> impl IntoElement {
         let several = desk.several();
         desk.along().into_iter().map(|thing| along(thing, several)).collect::<Vec<_>>()
     };
-    let known = |offered: &Listed| format!("{} {}", offered.host.place().home().display(), offered.session.id.0);
+    let look = move |key: &SharedString| {
+        let pictures: Vec<(SharedString, SharedString, SharedString)> = all()
+            .into_iter()
+            .filter_map(|thing| match thing.shown {
+                Shown::Picture(src) => Some((thing.key, thing.name, src)),
+                _ => None,
+            })
+            .collect();
+        let first = pictures.iter().position(|(known, ..)| known == key).unwrap_or(0);
+        let all = pictures.into_iter().map(|(_, name, src)| (name, src)).collect();
+        desk.current().show_pictures(all, first);
+    };
+    let known = |offered: &Offered| match offered {
+        Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
+        Offered::File(file) => format!("file {}", file.path),
+    };
     let offers = move || {
         let several = desk.several();
-        let offer = |offered: Listed| {
-            let when = when_line(&offered.session, offered.host.now_ms());
-            let under = if several { format!("{} \u{00b7} {when}", host_name(offered.host)).into() } else { when };
-            Offer { key: known(&offered).into(), title: offered.session.title.clone().into(), under }
+        let offer = |offered: Offered| {
+            let key = known(&offered).into();
+            match offered {
+                Offered::Session(listed) => {
+                    let when = when_line(&listed.session, listed.host.now_ms());
+                    let under =
+                        if several { format!("{} \u{00b7} {when}", host_name(listed.host)).into() } else { when };
+                    Offer { key, glyph: Icon::At, title: listed.session.title.into(), under }
+                }
+                Offered::File(file) => {
+                    Offer { key, glyph: Icon::File, title: file.name.into(), under: file.under.into() }
+                }
+            }
         };
         desk.offers().into_iter().map(offer).collect::<Vec<_>>()
     };
     let pick = move |key: &SharedString| {
         if let Some(offered) = desk.offers().into_iter().find(|offered| known(offered) == key.as_str()) {
-            desk.point_at(&offered);
+            desk.take(&offered);
         }
     };
     let commands = move || {
@@ -1162,20 +1303,46 @@ fn goes_along(desk: Desk) -> impl IntoElement {
                 (true, false) => command.hint,
                 (false, false) => format!("{} \u{00b7} {}", command.about, command.hint),
             };
-            Offer { key: command.name.clone().into(), title: format!("/{}", command.name).into(), under: under.into() }
+            Offer {
+                key: command.name.clone().into(),
+                glyph: Icon::Terminal,
+                title: format!("/{}", command.name).into(),
+                under: under.into(),
+            }
         };
         desk.commands().into_iter().map(command).collect::<Vec<_>>()
     };
     let using = move |name: &SharedString| desk.use_command(name);
+    let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
     view()
         .gap_1p5()
-        .child(offer_list(COMMANDS_OFFERED, commands, using))
-        .child(offer_list(SESSIONS_OFFERED, offers, pick))
-        .child(along_row(all, move |key: &SharedString| desk.take_off(key)))
+        .child(offer_list("Use", commands, Choosing { at, by }, using))
+        .child(offer_list("Point at", offers, Choosing { at, by }, pick))
+        .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
 }
 
-fn line_tools(desk: Desk) -> impl IntoElement {
+fn agent(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
+    let takers = move || {
+        let host = host();
+        if host.open_session().is_some() {
+            return Vec::new();
+        }
+        let usual = host.settings().and_then(|settings| settings.taking);
+        let next = host.next_agent();
+        let taker = |agent: tern_proto::AgentOffer| {
+            let is_usual = usual.as_deref() == Some(agent.name.as_str());
+            let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
+            Taker { key: agent.id.into(), name: agent.name.into(), chosen }
+        };
+        host.agents().into_iter().map(taker).collect::<Vec<_>>()
+    };
+    let take = move |key: &SharedString| {
+        let host = host();
+        let usual = host.settings().and_then(|settings| settings.taking);
+        let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
+        host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
+    };
     let all = move || {
         let host = host();
         let preferred = host.preferred();
@@ -1183,29 +1350,24 @@ fn line_tools(desk: Desk) -> impl IntoElement {
             let named =
                 |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
             let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
-            let usual = named(&option.chosen);
-            let unset = Pick {
-                key: SharedString::default(),
-                name: "As in Settings".into(),
-                about: usual.clone().unwrap_or_else(|| "Left to the agent".to_owned()).into(),
-            };
-            let offered = option.choices.iter().map(|c| Pick {
-                key: c.value.clone().into(),
-                name: c.name.clone().into(),
-                about: c.about.clone().into(),
-            });
-            let says = own
-                .as_deref()
-                .and_then(named)
-                .or(usual)
-                .unwrap_or_else(|| named(&option.current).unwrap_or_else(|| option.current.clone()));
+            let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty());
+            let chosen = own.clone().or(usual).unwrap_or_else(|| option.current.clone());
+            let choices = option
+                .choices
+                .iter()
+                .map(|c| Pick {
+                    key: c.value.clone().into(),
+                    name: c.name.clone().into(),
+                    about: c.about.clone().into(),
+                })
+                .collect();
             Choosable {
                 key: option.id.clone().into(),
                 name: option.name.clone().into(),
-                says: says.into(),
+                says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
                 own: own.is_some(),
-                choices: std::iter::once(unset).chain(offered).collect(),
-                chosen: own.unwrap_or_default().into(),
+                choices,
+                chosen: chosen.into(),
             }
         };
         host.agent_options().into_iter().map(option).collect::<Vec<_>>()
@@ -1213,21 +1375,52 @@ fn line_tools(desk: Desk) -> impl IntoElement {
     let title = move || {
         SharedString::from(if host().open_session().is_some() { "For this session" } else { "For the next session" })
     };
-    let options = options_menu(
-        title,
-        all,
-        move || host().look_settings(),
-        move |option: &SharedString, value: &SharedString| host().prefer(option, value),
-    );
-    view()
-        .flex_row()
-        .items_center()
-        .gap_0p5()
-        .child(options)
-        .child(attach_button().on_press(move || desk.choose_files()))
+    let named = move || match host().open_session() {
+        Some(session) => SharedString::from(session.agent),
+        None => {
+            let takers = takers();
+            let only = (takers.len() == 1).then(|| takers[0].name.clone());
+            takers.into_iter().find(|taker| taker.chosen).map(|taker| taker.name).or(only).unwrap_or_default()
+        }
+    };
+    let says = move || {
+        let model =
+            all().into_iter().find(|option| option.name.eq_ignore_ascii_case("model")).map(|option| option.says);
+        match (named(), model) {
+            (name, _) if name.is_empty() => SharedString::from("Agent"),
+            (name, Some(model)) if !model.is_empty() => format!("{name} \u{00b7} {model}").into(),
+            (name, _) => name,
+        }
+    };
+    let shows = move || !named().is_empty() || takers().len() > 1 || !all().is_empty();
+    when(shows, move || {
+        AgentMenu {
+            takers,
+            on_take: take,
+            title,
+            options: all,
+            on_open: move || host().look_settings(),
+            on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
+        }
+        .build(agent_chip(says))
+    })
+}
+
+fn placeholder(quoting: bool, open: bool, going: bool) -> &'static str {
+    let short = compact();
+    match (quoting, open, going) {
+        (true, ..) => "Ask about this\u{2026}",
+        (false, true, true) if short => "Say what to do next\u{2026}",
+        (false, true, true) => "Say what to do next. It hears you while it works",
+        (false, true, false) if short => "Say more\u{2026}",
+        (false, true, false) => "Say more. @ another session, / the agent\u{2019}s commands, or drop in files",
+        (false, false, _) if short => "Say what you want\u{2026}",
+        (false, false, _) => "Say what you want. @ another session, / the agent\u{2019}s commands, or drop in files",
+    }
 }
 
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
+    leave_room_underneath();
     let field = element_ref();
     let host = move || desk.current();
     let trouble = when(move || desk.trouble().is_some(), move || toast(move || desk.trouble().unwrap_or_default()));
@@ -1243,12 +1436,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 draft: desk.draft(),
                 quote: desk.quote(),
                 predicts: move || host().prediction(),
-                asks: move || match (desk.quote().with(Option::is_some), host().open_session().is_some()) {
-                    (true, _) => "Ask about this…",
-                    (false, true) if going() => "Say what to do next…",
-                    (false, true) => "Say more…",
-                    (false, false) => "Say what you want…",
-                },
+                asks: move || placeholder(desk.quote().with(Option::is_some), host().open_session().is_some(), going()),
                 field,
                 ready: move || host().can_send(),
                 on_send: move |text: String| host().send(text),
@@ -1267,9 +1455,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                     desk.attach(given.found);
                     desk.paste(given.made, given.too_large);
                 })),
-                takes_return: Some(Box::new(move || desk.take_first())),
+                takes_return: Some(Box::new(move || desk.take_offered())),
             }
-            .build(Some(scope(desk)), Some(line_tools(desk)))
+            .build(
+                Some(attach_button().on_press(move || desk.choose_files())),
+                Some(scope(desk)),
+                None::<View>,
+            )
         },
     );
     let speaks_to = computed(move || desk.current());
@@ -1286,6 +1478,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(when(move || panes() && !beside(desk), move || corner_foot(desk, open)))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| handed(host).into_element()))
+        .child(over(|host| background::background(host).into_element()))
+        .child(over(|host| looked_at(host).into_element()))
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     if panes() {

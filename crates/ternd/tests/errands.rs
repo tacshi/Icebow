@@ -7,7 +7,7 @@ use std::{
 };
 
 use common::{Person, connected, device, elsewhere, home, invited, scripted_agent, sessions_when, until};
-use tern_client::{Client, Update};
+use tern_client::{By, Client, Update};
 use tern_proto::{Asker, Call, Computer, Request, Saying, SessionId, SessionState, SessionSummary};
 use ternd::{Config, KnownAgent, Running};
 
@@ -324,6 +324,39 @@ fn an_agent_messages_a_session_that_is_there_and_hears_its_answer() {
     assert!(refused.starts_with("Agents have passed this work along 3 times"), "{refused}");
 }
 
+#[test]
+fn an_agent_draws_a_picture_and_it_shows_in_its_session() {
+    let (home, _host, own, updates) = on_its_own("errand-draw");
+    let svg = "<svg viewBox='0 0 40 20'><path d='M0 10 Q10 0 20 10 T40 10' stroke='currentColor' fill='none'/></svg>";
+    let given = serde_json::json!({ "title": "How the tides flow", "svg": svg });
+    assert!(own.send(&format!("use tern.draw {given}"), &[], None, None));
+    let session = sessions_when(&updates, first_is(SessionState::Done)).remove(0).id;
+    let said = last_message(&home, &session);
+    assert!(said.contains("It shows in the session now"), "{said}");
+    let (reader, heard) = device(&home);
+    connected(&heard);
+    assert!(reader.watch(&session));
+    let drawn = until(&heard, |update| match update {
+        Update::Steps { session: of, steps } if *of == session => {
+            steps.iter().find(|step| step.by == By::Visual).cloned()
+        }
+        _ => None,
+    });
+    assert_eq!(drawn.text, "How the tides flow");
+    assert_eq!(drawn.drawn.as_deref(), Some(svg));
+}
+
+#[test]
+fn a_picture_that_would_run_a_script_is_refused() {
+    let (home, _host, own, updates) = on_its_own("errand-script");
+    let svg = "<svg viewBox='0 0 10 10'><script>alert(1)</script></svg>";
+    let given = serde_json::json!({ "title": "Sneaky", "svg": svg });
+    assert!(own.send(&format!("use tern.draw {given}"), &[], None, None));
+    let session = sessions_when(&updates, first_is(SessionState::Done)).remove(0).id;
+    let said = last_message(&home, &session);
+    assert!(said.contains("does not run scripts"), "{said}");
+}
+
 fn last_message(home: &Path, session: &SessionId) -> String {
     let (reader, updates) = device(home);
     connected(&updates);
@@ -368,13 +401,51 @@ fn a_session_on_one_computer_messages_one_on_another_and_each_is_described_to_th
 }
 
 #[test]
-fn a_message_to_a_session_that_is_busy_waits_for_its_turn_and_brings_back_its_own_answer() {
+fn a_message_to_a_working_session_reaches_it_at_once_and_it_carries_on_with_its_work() {
+    let (home, _host, own, updates) = on_its_own("errand-steer");
+    assert!(own.does(Call::Unasked { host: tern_proto::HostId("here".into()), unasked: true }));
+    until(&updates, |update| matches!(update, Update::Computers(_)).then_some(()));
+    assert!(own.send("Work steadily", &[], None, None));
+    let first = sessions_when(&updates, first_is(SessionState::Running)).remove(0);
+    let given = serde_json::json!({ "session": first.id.0, "message": "Heads-up: I am changing along.rs" });
+    assert!(own.send(&format!("use tern.message_session {given}"), &[], None, None));
+    let asking = until(&updates, |update| match update {
+        Update::Sessions(sessions) => {
+            sessions.iter().find(|session| session.id != first.id).map(|session| session.id.clone())
+        }
+        _ => None,
+    });
+    let over = |sessions: &[SessionSummary]| {
+        sessions.iter().any(|session| session.id == asking && session.state == SessionState::Done)
+    };
+    let all = sessions_when(&updates, over);
+    let went_on = all.iter().find(|session| session.id == first.id).unwrap();
+    assert_eq!((went_on.turns, went_on.state), (1, SessionState::Done));
+    let said = last_message(&home, &asking);
+    assert!(said.contains("**Carried on.** Heard while working: Heads-up: I am changing along.rs"), "{said}");
+    let (reader, heard) = device(&home);
+    connected(&heard);
+    assert!(reader.watch(&first.id));
+    let timeline = until(&heard, |update| match update {
+        Update::Steps { session, steps } if *session == first.id && steps.iter().any(|step| step.by == By::Answer) => {
+            Some(steps.clone())
+        }
+        _ => None,
+    });
+    let order: Vec<(By, bool)> = timeline.iter().map(|step| (step.by, step.from.is_some())).collect();
+    let heard_at = order.iter().position(|step| *step == (By::Person, true)).expect("the message is in the turn");
+    assert!(heard_at < order.iter().position(|step| step.0 == By::Answer).unwrap(), "{order:?}");
+    assert!(timeline.iter().all(|step| step.at > 0), "each step says when it happened");
+}
+
+#[test]
+fn a_message_to_a_session_finishing_its_turn_is_taken_in_that_turn_and_brings_back_its_own_answer() {
     let (home, _host, own, updates) = on_its_own("errand-busy");
     assert!(own.does(Call::Unasked { host: tern_proto::HostId("here".into()), unasked: true }));
     until(&updates, |update| matches!(update, Update::Computers(_)).then_some(()));
     assert!(own.send("Look around", &[], None, None));
     let first = sessions_when(&updates, first_is(SessionState::Done)).remove(0);
-    assert!(own.send("Now ponder it", &[], Some(&first.id), None));
+    assert!(own.send("Now wind down", &[], Some(&first.id), None));
     sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == first.id && s.state == SessionState::Running));
     let given = serde_json::json!({ "session": first.id.0, "message": "What came of it?" });
     assert!(own.send(&format!("use tern.message_session {given}"), &[], None, None));
@@ -388,7 +459,7 @@ fn a_message_to_a_session_that_is_busy_waits_for_its_turn_and_brings_back_its_ow
         sessions.iter().any(|session| session.id == asking && session.state == SessionState::Done)
     };
     let all = sessions_when(&updates, over);
-    assert_eq!(all.iter().find(|session| session.id == first.id).unwrap().turns, 3);
+    assert_eq!(all.iter().find(|session| session.id == first.id).unwrap().turns, 2);
     let said = last_message(&home, &asking);
     assert!(said.contains("Its agent said:\n\n**Looked.** This is turn 3"), "{said}");
 }

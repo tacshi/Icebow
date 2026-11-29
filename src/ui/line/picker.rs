@@ -2,8 +2,9 @@ use nsh_base::{ButtonElement, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::{Size, Variant, button, small_icon_button, tile_row},
+    button::{Size, TILE, Variant, button, glyph_tile, small_icon_button, tile_row},
     icons::{Icon, icon},
+    status::project_mark,
     text::{Type, label, path_line},
     tokens::{self, Corner, Ink},
 };
@@ -72,7 +73,7 @@ where
                 || label("A project already", Type::Meta).text_color(|| theme().muted_foreground),
             );
             let opens = view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0));
-            tile_row(glyph, move || folder.with(|folder| folder.name.clone()), under, opens)
+            tile_row(glyph_tile(glyph), move || folder.with(|folder| folder.name.clone()), under, opens)
                 .on_press(move || on_open(Some(path.clone())))
         };
         let quiet = |says: SharedString| {
@@ -168,7 +169,7 @@ where
             let project = move |place: ReadSignal<Place>, _| {
                 let key = place.with_untracked(|place| place.key.clone());
                 let (pressed, removed) = (key.clone(), key);
-                let glyph = if place.with_untracked(|place| place.repository) { Icon::Branch } else { Icon::Folder };
+                let mark = project_mark(&place.with_untracked(|place| place.name.clone()), TILE);
                 let ticked = move || place.with(|place| place.chosen);
                 let tick = view()
                     .size(px(18.0))
@@ -181,7 +182,7 @@ where
                     .items_center()
                     .gap_0p5()
                     .child(
-                        tile_row(glyph, move || place.with(|place| place.name.clone()), path, tick)
+                        tile_row(mark, move || place.with(|place| place.name.clone()), path, tick)
                             .accessibility_label(move || {
                                 let name = place.with(|place| place.name.clone());
                                 Some(SharedString::from(if ticked() {
@@ -214,7 +215,7 @@ where
             );
             let add = view()
                 .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
-                .child(tile_row(Icon::Plus, "Add a folder\u{2026}", None::<View>, view()).on_press(on_add));
+                .child(tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", None::<View>, view()).on_press(on_add));
             view()
                 .gap_0p5()
                 .child(

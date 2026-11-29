@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use tern_proto::{
     Changes, Choice, Chosen, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq,
-    SessionId, SessionState, SessionSummary,
+    SessionId, SessionState, SessionSummary, Task,
 };
 
 const SCHEMA: &str = "
@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     since_ms INTEGER NOT NULL DEFAULT 0,
     archived INTEGER NOT NULL DEFAULT 0,
     agent_choice TEXT,
-    hops INTEGER NOT NULL DEFAULT 0
+    hops INTEGER NOT NULL DEFAULT 0,
+    created_ms INTEGER NOT NULL DEFAULT 0,
+    tasks TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL);
@@ -48,6 +50,8 @@ CREATE TABLE IF NOT EXISTS turns (
     before TEXT NOT NULL,
     after TEXT,
     files INTEGER NOT NULL DEFAULT 0,
+    branch TEXT,
+    head TEXT,
     PRIMARY KEY (session_id, turn, position)
 );
 CREATE TABLE IF NOT EXISTS projects (
@@ -81,6 +85,17 @@ DROP TABLE IF EXISTS session_projects;
 DROP TABLE IF EXISTS works;
 DROP TABLE IF EXISTS work_projects;";
 
+fn add_column(db: &Connection, table: &str, column: &str, kind: &str) -> Result<()> {
+    let kept: i64 =
+        db.query_row(&format!("SELECT count(*) FROM pragma_table_info('{table}') WHERE name = ?1"), [column], |row| {
+            row.get(0)
+        })?;
+    if kept == 0 {
+        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+    }
+    Ok(())
+}
+
 fn kept_before_sessions(db: &Connection) -> Result<bool> {
     let found: i64 = db.query_row(
         "SELECT (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('works', 'work_projects'))
@@ -104,6 +119,34 @@ pub(crate) struct Taken<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Timed {
+    pub seq: Seq,
+    pub at: u64,
+    pub item: Item,
+}
+
+impl Timed {
+    pub(crate) fn frame(self, session: SessionId) -> tern_proto::Frame {
+        tern_proto::Frame::Item { session, seq: self.seq, at: self.at, item: self.item }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Left {
+    pub after: String,
+    pub files: u32,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Landing {
+    pub path: PathBuf,
+    pub branch: String,
+    pub head: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub position: u32,
     pub name: String,
@@ -119,6 +162,15 @@ fn now_ms() -> i64 {
 
 fn seq(row: &rusqlite::Row<'_>) -> rusqlite::Result<Seq> {
     row.get::<_, i64>(0).map(|place| Seq(place as u64))
+}
+
+fn put(tx: &Transaction<'_>, id: i64, place: Seq, item: &Item) -> Result<Timed> {
+    let at = now_ms();
+    tx.execute(
+        "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
+        params![id, place.0 as i64, serde_json::to_string(item)?, at],
+    )?;
+    Ok(Timed { seq: place, at: at as u64, item: item.clone() })
 }
 
 fn row(session: &SessionId) -> Result<i64> {
@@ -147,7 +199,8 @@ const BETWEEN: char = '\u{1f}';
 
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
-    settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns
+    settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
+    created_ms, tasks
     FROM sessions";
 
 fn attached_summary(files: &[HandedFile]) -> Option<Handed> {
@@ -188,6 +241,8 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         since_ms: row.get::<_, i64>(15)? as u64,
         archived: row.get(16)?,
         turns: row.get::<_, i64>(17)? as u64,
+        created_ms: row.get::<_, i64>(18)? as u64,
+        tasks: row.get::<_, Option<String>>(19)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
     })
 }
 
@@ -260,22 +315,20 @@ impl Store {
             ("archived", "INTEGER NOT NULL DEFAULT 0"),
             ("agent_choice", "TEXT"),
             ("hops", "INTEGER NOT NULL DEFAULT 0"),
+            ("created_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("tasks", "TEXT"),
         ] {
-            let kept: i64 =
-                db.query_row("SELECT count(*) FROM pragma_table_info('sessions') WHERE name = ?1", [column], |row| {
-                    row.get(0)
-                })?;
-            if kept == 0 {
-                db.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} {kind}"))?;
-            }
+            add_column(&db, "sessions", column, kind)?;
         }
-        let given: i64 =
-            db.query_row("SELECT count(*) FROM pragma_table_info('devices') WHERE name = 'given'", [], |row| {
-                row.get(0)
-            })?;
-        if given == 0 {
-            db.execute_batch("ALTER TABLE devices ADD COLUMN given TEXT")?;
+        for (column, kind) in [("branch", "TEXT"), ("head", "TEXT")] {
+            add_column(&db, "turns", column, kind)?;
         }
+        db.execute_batch(
+            "UPDATE sessions SET created_ms = coalesce(
+                 (SELECT min(at_ms) FROM items WHERE items.session_id = sessions.id), since_ms, updated_ms)
+             WHERE created_ms = 0",
+        )?;
+        add_column(&db, "devices", "given", "TEXT")?;
         Ok(Self { db })
     }
 
@@ -318,8 +371,8 @@ impl Store {
         let tx = self.db.transaction()?;
         let now = now_ms();
         tx.execute(
-            "INSERT INTO sessions (title, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops)
-             VALUES (?1, 'running', ?2, ?3, 1, ?4, ?3, ?5, ?6)",
+            "INSERT INTO sessions (title, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops, created_ms)
+             VALUES (?1, 'running', ?2, ?3, 1, ?4, ?3, ?5, ?6, ?3)",
             params![title, says, now, taken.agent, taken.choice, taken.hops],
         )?;
         let id = tx.last_insert_rowid();
@@ -340,7 +393,7 @@ impl Store {
         said: Item,
         says: &str,
         taken: Taken<'_>,
-    ) -> Result<Option<(Seq, Item, Event)>> {
+    ) -> Result<Option<(Timed, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let place = tx
@@ -353,14 +406,10 @@ impl Store {
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
-        let item = said;
-        tx.execute(
-            "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![id, place.0 as i64, serde_json::to_string(&item)?, now_ms()],
-        )?;
+        let timed = put(&tx, id, place, &said)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(Some((place, item, event)))
+        Ok(Some((timed, event)))
     }
 
     pub(crate) fn hold(&mut self, session: &SessionId, text: &str, sent: Value) -> Result<Option<(String, Event)>> {
@@ -529,19 +578,36 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn keep_after(
-        &mut self,
-        session: &SessionId,
-        turn: u64,
-        position: u32,
-        after: &str,
-        files: u32,
-    ) -> Result<()> {
+    pub(crate) fn keep_after(&mut self, session: &SessionId, turn: u64, position: u32, left: &Left) -> Result<()> {
         self.db.execute(
-            "UPDATE turns SET after = ?4, files = ?5 WHERE session_id = ?1 AND turn = ?2 AND position = ?3",
-            params![row(session)?, turn as i64, position, after, files],
+            "UPDATE turns SET after = ?4, files = ?5, branch = ?6, head = ?7
+             WHERE session_id = ?1 AND turn = ?2 AND position = ?3",
+            params![row(session)?, turn as i64, position, left.after, left.files, left.branch, left.head],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn landings(&self, session: &SessionId) -> Result<Vec<Landing>> {
+        let mut of = self.db.prepare(
+            "SELECT path, branch, head FROM turns AS t
+             WHERE session_id = ?1 AND branch IS NOT NULL AND head IS NOT NULL
+               AND turn = (SELECT max(turn) FROM turns WHERE session_id = t.session_id AND position = t.position
+                           AND branch IS NOT NULL)
+               AND EXISTS (SELECT 1 FROM turns WHERE session_id = t.session_id AND position = t.position AND files > 0)
+             ORDER BY position",
+        )?;
+        let landed = of.query_map([row(session)?], |row| {
+            Ok(Landing { path: PathBuf::from(row.get::<_, String>(0)?), branch: row.get(1)?, head: row.get(2)? })
+        })?;
+        Ok(landed.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn unsettled(&self) -> Result<Vec<SessionId>> {
+        let mut of = self.db.prepare(
+            "SELECT id FROM sessions WHERE state IN ('done', 'stopped') AND settled = 0 AND archived = 0 ORDER BY id",
+        )?;
+        let ids = of.query_map([], |row| Ok(SessionId(format!("w{}", row.get::<_, i64>(0)?))))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn kept(&self, session: &SessionId, turn: Option<u64>) -> Result<Vec<(u64, Kept)>> {
@@ -677,7 +743,7 @@ impl Store {
         session: &SessionId,
         item: &Item,
         says: Option<&str>,
-    ) -> Result<Option<(Seq, Event)>> {
+    ) -> Result<Option<(Timed, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let place = tx
@@ -689,13 +755,28 @@ impl Store {
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
-        tx.execute(
-            "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![id, place.0 as i64, serde_json::to_string(item)?, now_ms()],
-        )?;
+        let timed = put(&tx, id, place, item)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(Some((place, event)))
+        Ok(Some((timed, event)))
+    }
+
+    pub(crate) fn steer(&mut self, session: &SessionId, said: &Item, hops: u32) -> Result<Option<(Timed, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let place = tx
+            .query_row(
+                "UPDATE sessions SET items = items + 1, updated_ms = ?2, hops = ?3
+                 WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items",
+                params![id, now_ms(), hops],
+                seq,
+            )
+            .optional()?;
+        let Some(place) = place else { return Ok(None) };
+        let timed = put(&tx, id, place, said)?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some((timed, event)))
     }
 
     pub(crate) fn ask(&mut self, session: &SessionId, request: &Request, says: &str) -> Result<Option<Event>> {
@@ -809,18 +890,46 @@ impl Store {
         Ok(Some(event))
     }
 
-    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<(Seq, Item)>> {
+    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<Timed>> {
         let mut after =
-            self.db.prepare("SELECT seq, body FROM items WHERE session_id = ?1 AND seq > ?2 ORDER BY seq")?;
+            self.db.prepare("SELECT seq, at_ms, body FROM items WHERE session_id = ?1 AND seq > ?2 ORDER BY seq")?;
         let rows = after.query_map(params![row(session)?, cursor.map_or(0, |seq| seq.0 as i64)], |row| {
-            Ok((seq(row)?, row.get::<_, String>(1)?))
+            Ok((seq(row)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
         })?;
         let mut items = Vec::new();
         for found in rows {
-            let (place, body) = found?;
-            items.push((place, serde_json::from_str(&body).unwrap_or(Item::Unknown)));
+            let (seq, at, body) = found?;
+            items.push(Timed { seq, at: at as u64, item: serde_json::from_str(&body).unwrap_or(Item::Unknown) });
         }
         Ok(items)
+    }
+
+    pub(crate) fn woke(&mut self, session: &SessionId, says: &str) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let now = tx.execute(
+            "UPDATE sessions SET state = 'running', settled = 0, next = NULL, says = ?2, updated_ms = ?3, since_ms = ?3
+             WHERE id = ?1 AND state = 'done'",
+            params![id, says, now_ms()],
+        )?;
+        if now == 0 {
+            return Ok(None);
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    pub(crate) fn keep_tasks(&mut self, session: &SessionId, tasks: &[Task]) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let kept = (!tasks.is_empty()).then(|| serde_json::to_string(tasks)).transpose()?;
+        let tx = self.db.transaction()?;
+        if tx.execute("UPDATE sessions SET tasks = ?2 WHERE id = ?1 AND tasks IS NOT ?2", params![id, kept])? == 0 {
+            return Ok(None);
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
     }
 
     pub(crate) fn interrupt(&mut self, says: &str) -> Result<()> {
@@ -830,7 +939,8 @@ impl Store {
              WHERE state IN ('running', 'waiting')",
             params![says, now_ms()],
         )?;
-        if changed > 0 {
+        let forgotten = tx.execute("UPDATE sessions SET tasks = NULL WHERE tasks IS NOT NULL", [])?;
+        if changed + forgotten > 0 {
             bump(&tx)?;
         }
         tx.commit()?;
@@ -875,13 +985,94 @@ mod tests {
         let step = Item::Step { text: "Reading what you asked".to_owned() };
         assert!(store.append(&session.id, &step, Some("Reading")).unwrap().is_some());
         let steps: Vec<Item> =
-            store.items_after(&session.id, None).unwrap().into_iter().map(|(_, item)| item).collect();
+            store.items_after(&session.id, None).unwrap().into_iter().map(|timed| timed.item).collect();
         assert_eq!(steps, vec![step]);
         assert!(store.trusts(&DeviceId("phone".to_owned())).unwrap());
         assert_eq!(store.setting("agent").unwrap().as_deref(), Some("codex"));
         drop(store);
         let store = Store::open(&path).unwrap();
         assert_eq!(store.items_after(&session.id, None).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    fn fresh(name: &str) -> (PathBuf, Store) {
+        let folder = std::env::temp_dir().join(format!("tern-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let store = Store::open(&folder.join("state.sqlite")).unwrap();
+        (folder, store)
+    }
+
+    fn begun(store: &mut Store, title: &str) -> SessionSummary {
+        let taken = Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 };
+        let Event::Session { session, .. } = store.start(title, "Starting", &[], taken).unwrap() else {
+            panic!("a session that starts says so")
+        };
+        *session
+    }
+
+    #[test]
+    fn a_session_waits_to_settle_on_the_branch_it_last_left_in_each_repository_it_changed() {
+        let (folder, mut store) = fresh("landing");
+        let session = begun(&mut store, "Fix the tides").id;
+        let kept = |position: u32, path: &str| Kept {
+            position,
+            name: path.to_owned(),
+            path: PathBuf::from(path),
+            before: "b".to_owned(),
+            after: None,
+            files: 0,
+        };
+        let left = |files: u32, branch: Option<&str>, head: &str| Left {
+            after: "a".to_owned(),
+            files,
+            branch: branch.map(str::to_owned),
+            head: branch.map(|_| head.to_owned()),
+        };
+        store.keep_before(&session, 1, &kept(0, "/code/web")).unwrap();
+        store.keep_before(&session, 1, &kept(1, "/code/docs")).unwrap();
+        store.keep_after(&session, 1, 0, &left(2, Some("tide-fix"), "c1")).unwrap();
+        store.keep_after(&session, 1, 1, &left(0, Some("notes"), "d1")).unwrap();
+        assert!(store.unsettled().unwrap().is_empty(), "a running session is not waiting to settle");
+        store.settle(&session, SessionState::Done, "Done.").unwrap();
+        assert_eq!(store.unsettled().unwrap(), std::slice::from_ref(&session));
+        let landings = store.landings(&session).unwrap();
+        assert_eq!(landings, [Landing { path: "/code/web".into(), branch: "tide-fix".into(), head: "c1".into() }]);
+        store.keep_before(&session, 2, &kept(0, "/code/web")).unwrap();
+        store.keep_after(&session, 2, 0, &left(0, Some("tide-fix"), "c2")).unwrap();
+        assert_eq!(store.landings(&session).unwrap()[0].head, "c2");
+        store.settled(&session).unwrap();
+        assert!(store.unsettled().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_session_says_when_it_began_and_what_runs_in_its_background_until_the_host_restarts() {
+        let (folder, mut store) = fresh("tasks");
+        let session = begun(&mut store, "Build it");
+        assert!(session.created_ms > 0);
+        let task = Task {
+            id: "bg-1".to_owned(),
+            name: "Build the app".to_owned(),
+            kind: "shell".to_owned(),
+            state: tern_proto::TaskState::Running,
+            says: String::new(),
+            since_ms: 1,
+            ended_ms: 0,
+            can_stop: true,
+        };
+        let Some(Event::Session { session: kept, .. }) =
+            store.keep_tasks(&session.id, std::slice::from_ref(&task)).unwrap()
+        else {
+            panic!("tasks kept change the session")
+        };
+        assert_eq!((kept.tasks.len(), kept.created_ms), (1, session.created_ms));
+        assert!(store.keep_tasks(&session.id, &[task]).unwrap().is_none(), "the same tasks change nothing");
+        store.settle(&session.id, SessionState::Done, "Started.").unwrap();
+        assert!(store.woke(&session.id, "The build finished").unwrap().is_some());
+        assert_eq!(store.summary(&session.id).unwrap().unwrap().state, SessionState::Running);
+        store.interrupt("Interrupted").unwrap();
+        assert!(store.summary(&session.id).unwrap().unwrap().tasks.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

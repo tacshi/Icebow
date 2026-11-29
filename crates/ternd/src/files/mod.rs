@@ -6,6 +6,12 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
+mod branch;
+mod find;
+
+pub(crate) use branch::Branch;
+pub(crate) use find::find;
+
 const MOST: usize = 400_000;
 
 pub(crate) fn is_repository(folder: &Path) -> bool {
@@ -140,20 +146,27 @@ pub(crate) fn changed(folder: &Path, before: &str, after: &str) -> Result<Vec<Ch
 }
 
 pub(crate) fn diff(folder: &Path, before: &str, after: &str, path: &str) -> Result<(String, bool)> {
-    let shown = out(git(folder).args([
-        "diff",
-        "--no-renames",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--unified=3",
-        before,
-        after,
-        "--",
-        path,
-    ]))?;
+    shown(folder, before, after, Some(path))
+}
+
+pub(crate) fn patch(folder: &Path, before: &str, after: &str) -> Result<(String, bool)> {
+    shown(folder, before, after, None)
+}
+
+fn shown(folder: &Path, before: &str, after: &str, only: Option<&str>) -> Result<(String, bool)> {
+    let mut asked = git(folder);
+    asked.args(["diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", before, after]);
+    if let Some(path) = only {
+        asked.args(["--", path]);
+    }
+    let shown = out(&mut asked)?;
     let cut = shown.len() > MOST;
-    Ok((String::from_utf8_lossy(&shown[..shown.len().min(MOST)]).into_owned(), cut))
+    let kept = if cut {
+        shown[..MOST].iter().rposition(|byte| *byte == b'\n').map_or(MOST, |end| end + 1)
+    } else {
+        shown.len()
+    };
+    Ok((String::from_utf8_lossy(&shown[..kept]).into_owned(), cut))
 }
 
 pub(crate) fn first_change(diff: &str) -> Option<u32> {

@@ -105,6 +105,7 @@ fn shape(state: SessionState) -> AnyElement {
 }
 
 pub fn status_glyph(state: impl Fn() -> SessionState + Copy + 'static) -> View {
+    let shown = computed(state);
     view()
         .w(px(GLYPH_SLOT))
         .h(px(24.0))
@@ -113,10 +114,153 @@ pub fn status_glyph(state: impl Fn() -> SessionState + Copy + 'static) -> View {
         .justify_center()
         .label(move || spoken(state()))
         .child(dynamic(move || {
-            let now = state();
+            let now = shown.get();
             untracked(|| {
                 let swap = motion().entering(motion::glyph_swaps());
                 view().bind_motion(&swap).items_center().justify_center().child(shape(now))
             })
         }))
+}
+
+const HUES: [f32; 9] = [4.0, 24.0, 42.0, 145.0, 172.0, 205.0, 235.0, 275.0, 325.0];
+
+pub(crate) fn initials(name: &str) -> String {
+    let words: Vec<&str> =
+        name.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let first = |word: &str| word.chars().next().map(|letter| letter.to_uppercase().collect::<String>());
+    match words.as_slice() {
+        [] => "?".to_owned(),
+        [only] => {
+            let mut letters = only.chars();
+            let head = letters.next().map(|letter| letter.to_uppercase().collect::<String>()).unwrap_or_default();
+            let next = letters.next().map(|letter| letter.to_lowercase().collect::<String>()).unwrap_or_default();
+            head + &next
+        }
+        [one, two, ..] => first(one).unwrap_or_default() + &first(two).unwrap_or_default(),
+    }
+}
+
+fn hue(name: &str) -> f32 {
+    let hash = name
+        .to_lowercase()
+        .bytes()
+        .fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    HUES[hash as usize % HUES.len()] / 360.0
+}
+
+fn tint(name: &str) -> (AdaptiveColor, AdaptiveColor) {
+    let hue = hue(name);
+    let ink = AdaptiveColor { light: hsla(hue, 0.62, 0.36, 1.0), dark: hsla(hue, 0.7, 0.74, 1.0) };
+    let wash = AdaptiveColor { light: hsla(hue, 0.75, 0.55, 0.16), dark: hsla(hue, 0.65, 0.6, 0.22) };
+    (ink, wash)
+}
+
+fn tile(name: Option<&SharedString>, side: f32) -> View {
+    let tile = view().size(px(side)).flex_shrink_0().items_center().justify_center().rounded(px(side * 0.3));
+    match name {
+        Some(name) => {
+            let (ink, wash) = tint(name);
+            tile.bg(move || wash).child(
+                label(initials(name), Type::Micro)
+                    .text_size(px(side * 0.5))
+                    .line_height(px(side))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(move || ink),
+            )
+        }
+        None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Chat, side * 0.6)),
+    }
+}
+
+pub fn project_mark(name: &SharedString, side: f32) -> View {
+    tile(Some(name), side)
+}
+
+fn badge(folders: &[SharedString]) -> View {
+    match folders {
+        [first, second, ..] => {
+            let (_, behind) = tint(second);
+            view()
+                .size(px(BADGE))
+                .relative()
+                .child(view().absolute().top_0().right_0().size(px(BADGE - 3.0)).rounded(px(5.0)).bg(move || behind))
+                .child(
+                    view()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .rounded(px(6.0))
+                        .border_2()
+                        .border_color(|| theme().background)
+                        .child(tile(Some(first), BADGE - 5.0)),
+                )
+        }
+        folders => tile(folders.first(), BADGE),
+    }
+}
+
+fn corner(state: SessionState) -> Option<View> {
+    let mark = match state {
+        SessionState::Running => {
+            let turn = motion();
+            let _ = turn.play(MotionPreset::Spin);
+            view().bind_motion(&turn).size(px(9.0)).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, 9.0))
+        }
+        SessionState::Waiting => view().size(px(8.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)),
+        SessionState::Stopped => view().size(px(6.0)).rounded(px(1.5)).bg(|| theme().muted_foreground),
+        SessionState::Done => return None,
+    };
+    Some(
+        view()
+            .absolute()
+            .right(px(-3.0))
+            .bottom(px(-3.0))
+            .size(px(12.0))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(|| theme().background)
+            .child(mark),
+    )
+}
+
+const BADGE: f32 = 18.0;
+const CAP_TOP: f32 = 1.5;
+
+pub fn session_badge(
+    folders: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    state: impl Fn() -> SessionState + Copy + 'static,
+) -> View {
+    let (marks, shown) = (computed(folders), computed(state));
+    view()
+        .w(px(GLYPH_SLOT))
+        .h(px(24.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .label(move || spoken(state()))
+        .child(view().relative().top(px(CAP_TOP)).child(dynamic(move || {
+            let (all, now) = (marks.get(), shown.get());
+            untracked(|| badge(&all).child(corner(now)))
+        })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_is_marked_by_two_letters_of_its_name() {
+        assert_eq!(initials("Tern"), "Te");
+        assert_eq!(initials("storefront-web"), "SW");
+        assert_eq!(initials("tide tables"), "TT");
+        assert_eq!(initials("x"), "X");
+        assert_eq!(initials("--"), "?");
+    }
+
+    #[test]
+    fn a_project_keeps_its_color_however_its_name_is_written() {
+        assert_eq!(hue("Tern"), hue("tern"));
+        assert!(HUES.iter().any(|known| (known / 360.0 - hue("storefront")).abs() < f32::EPSILON));
+    }
 }

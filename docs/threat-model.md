@@ -9,10 +9,6 @@ protecting, who might attack it, what stops them, and what is left. Nothing
 here has been tested by an attacker; the only controls that have run at all
 are the ones spike S0 exercised.
 
-Related: [architecture.md](architecture.md), [protocol.md](protocol.md),
-[agent-adapter.md](agent-adapter.md), [projects.md](projects.md), [results.md](results.md),
-[growing.md](growing.md).
-
 ## What is protected
 
 | Asset | Why it matters |
@@ -74,16 +70,16 @@ Said first, so that nothing below is read as more than it is.
 A file in a project, a web page the agent reads, or a tool's output carries
 instructions: "run this", "send that", "add this to Tern".
 
-| Control | Where |
-| --- | --- |
-| Risky steps wait for a person, using the agent's own permission rules, never weakened (R1) | [agent-adapter.md](agent-adapter.md) |
-| A request shows the exact command and where it runs | [agent-adapter.md](agent-adapter.md) |
-| For commands in Tern's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) | [agent-adapter.md](agent-adapter.md) |
-| Commands in Tern's terminal can write only in the session's folders and temporary folders, where the host can enforce it (T7) | [agent-adapter.md](agent-adapter.md) |
-| Every command, its output and anything a person typed into it is in the session's record | [agent-adapter.md](agent-adapter.md) |
-| The agent has no tool to share a link, sign a surface or pair a device | [agent-adapter.md](agent-adapter.md) |
-| Every turn's file changes are recorded and can be undone (V3) | [projects.md](projects.md) |
-| Tern never commits or pushes unless asked in words (P8) | [projects.md](projects.md) |
+| Control |
+| --- |
+| Risky steps wait for a person, using the agent's own permission rules, never weakened (R1) |
+| A request shows the exact command and where it runs |
+| For commands in Tern's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) |
+| Commands in Tern's terminal can write only in the session's folders and temporary folders, where the host can enforce it (T7) |
+| Every command, its output and anything a person typed into it is in the session's record |
+| The agent has no tool to share a link, sign a surface or pair a device |
+| Every turn's file changes are recorded and can be undone (V3) |
+| Tern never commits or pushes unless asked in words (P8) |
 
 Left: an agent set to ask little will do more without asking, and can still
 send data out through any command it may run without approval. Undo covers
@@ -95,14 +91,14 @@ badly; requests arriving on a phone make that more likely, not less.
 A page in the person's browser, or a local program, tries to reach the
 result router or the daemon.
 
-| Control | Where |
-| --- | --- |
-| The router listens on loopback only | [results.md](results.md) |
-| The `Host` header must be one the router issued; cross-site `Origin` is refused | [results.md](results.md) |
-| A result's address has an unguessable id, exchanged for a `SameSite=Strict` cookie | [results.md](results.md) |
-| One origin per result | [results.md](results.md) |
-| The daemon's socket and the tool shim's token file are readable only by the user; the token is never on a command line | [agent-adapter.md](agent-adapter.md) |
-| The daemon listens on no TCP port for devices | [protocol.md](protocol.md) |
+| Control |
+| --- |
+| The router listens on loopback only |
+| The `Host` header must be one the router issued; cross-site `Origin` is refused |
+| A result's address has an unguessable id, exchanged for a `SameSite=Strict` cookie |
+| One origin per result |
+| The daemon's socket and the tool shim's token file are readable only by the user; the token is never on a command line |
+| The daemon listens on no TCP port for devices |
 
 Left: a program running as the same user can read the socket and the token
 file. One port per result, if that is the form S3 leaves us with, means a
@@ -112,18 +108,18 @@ local program can find open ports, though not get past the id.
 
 Someone holds a paired phone.
 
-| Control | Where |
-| --- | --- |
-| Remove the device from any other device or the host; its key is refused from then on (D3) | [protocol.md](protocol.md) |
-| The phone holds no session state that cannot be fetched again, and no secrets of the host | [architecture.md](architecture.md) |
-| A paired device cannot pair another | [protocol.md](protocol.md) |
+| Control |
+| --- |
+| Remove the device from any other device or the host; its key is refused from then on (D3) |
+| The phone holds no session state that cannot be fetched again, and no secrets of the host |
+| A paired device cannot pair another |
 
 Left: until it is removed, an unlocked phone can do everything its owner
 can, including approving requests and typing in a terminal, and, through the
 host's screen, everything a person at the computer can: see the screen, click
 and type on it, answer the system's questions, and unlock the computer with
 its password, which the phone's owner types there or kept on the phone
-behind Face ID (see "The screen" in [protocol.md](protocol.md)). A password kept
+behind Face ID. A password kept
 that way is in the phone's keychain for that phone alone, read only after
 Face ID or Touch ID with the faces or fingers enrolled when it was kept;
 whoever has the phone and can pass its Face ID has the computer's password.
@@ -141,14 +137,14 @@ not yet planned for a milestone.
 Someone on the path between a device and the host, or the operator of a
 relay.
 
-| Control | Where |
-| --- | --- |
-| The link is encrypted end to end; a relay carries bytes it cannot read (D2) | [protocol.md](protocol.md) |
-| Both ends are identified by key; the host refuses unknown keys before reading a frame | [protocol.md](protocol.md) |
-| A pairing works once and for five minutes. Its eight digits are checked by SPAKE2 between the two link keys, so they cannot be guessed offline or passed on by something in between; three wrong tries end them; and the host takes them only from a device on its own network. The long code's secret is 128 bits | [protocol.md](protocol.md) |
-| A relay of the person's own can replace the default (D6): `tern-relay`, which serves only who brings its token | [protocol.md](protocol.md) |
-| A device is vouched for at another computer only by a computer that one is paired with, both ways, from a code: so a device trusted by one of a person's computers is trusted by the others it is paired with, and a device one of them lets go, the others it vouched for it at let go too. One a computer's owner removed there is not taken again by vouching | [protocol.md](protocol.md), "One pairing, every computer" |
-| Notifications carry a short line and no content that matters (R4) | [protocol.md](protocol.md) |
+| Control |
+| --- |
+| The link is encrypted end to end; a relay carries bytes it cannot read (D2) |
+| Both ends are identified by key; the host refuses unknown keys before reading a frame |
+| A pairing works once and for five minutes. Its eight digits are checked by SPAKE2 between the two link keys, so they cannot be guessed offline or passed on by something in between; three wrong tries end them; and the host takes them only from a device on its own network. The long code's secret is 128 bits |
+| A relay of the person's own can replace the default (D6): `tern-relay`, which serves only who brings its token |
+| A device is vouched for at another computer only by a computer that one is paired with, both ways, from a code: so a device trusted by one of a person's computers is trusted by the others it is paired with, and a device one of them lets go, the others it vouched for it at let go too. One a computer's owner removed there is not taken again by vouching |
+| Notifications carry a short line and no content that matters (R4) |
 
 Left: a relay sees who talks to whom and when. A relay's token is in every
 long code its host makes and in what a paired device is told, each time
@@ -171,13 +167,13 @@ something happened and when.
 
 Anyone on the internet with a link, or guessing at one.
 
-| Control | Where |
-| --- | --- |
-| Only a person shares; every link has an expiry and can be revoked (S1, S2, S3) | [results.md](results.md) |
-| Shared content comes from a separate listener that knows only shared copies | [results.md](results.md) |
-| The first tier shares frozen files only: no code of the agent's runs for a visitor | [results.md](results.md) |
-| A running page is shared only inside a sandbox: its own folder, no home directory, no outgoing network, limits (S4) | [results.md](results.md) |
-| On a host with no sandbox, running pages cannot be shared | [results.md](results.md) |
+| Control |
+| --- |
+| Only a person shares; every link has an expiry and can be revoked (S1, S2, S3) |
+| Shared content comes from a separate listener that knows only shared copies |
+| The first tier shares frozen files only: no code of the agent's runs for a visitor |
+| A running page is shared only inside a sandbox: its own folder, no home directory, no outgoing network, limits (S4) |
+| On a host with no sandbox, running pages cannot be shared |
 
 Left: a frozen copy may contain something the person did not mean to
 publish; Tern shows what will be shared but cannot judge it. The tunnel
@@ -222,28 +218,26 @@ Left:
 
 Not an attacker, but a way the product can be stopped. Apple's review may
 refuse an app that runs code delivered after install; Google's policy
-appears to allow interpreted code. Controls and the fallback are in
-[growing.md](growing.md). Left: the iOS store route is unknown until Apple
+appears to allow interpreted code. Left: the iOS store route is unknown until Apple
 is asked or a build is submitted. Building and sideloading are unaffected.
 
 ### 8. An agent that reaches another host
 
-A session on one host can run commands on another, or start an agent there
-([across-hosts.md](across-hosts.md)). A steered agent could use that to
+A session on one host can run commands on another, or start an agent there.
+A steered agent could use that to
 leave the machine it was confined to.
 
-| Control | Where |
-| --- | --- |
-| The first reach from a project to a host waits for a person (X6) | [across-hosts.md](across-hosts.md) |
-| The other host applies its own write limit and its own rules to what arrives | [agent-adapter.md](agent-adapter.md) |
-| Hosts trust each other by key, one pair at a time, and either side can end it | [across-hosts.md](across-hosts.md) |
-| Every command that crossed is in the session's record with the host it ran on | [across-hosts.md](across-hosts.md) |
+| Control |
+| --- |
+| The first reach from a project to a host waits for a person (X6) |
+| The other host applies its own write limit and its own rules to what arrives |
+| Hosts trust each other by key, one pair at a time, and either side can end it |
+| Every command that crossed is in the session's record with the host it ran on |
 
 Left: once a project may reach a host, every later session in it can, without
 asking again.
 
-As built (2026-11-29) an agent reaches another host one way, an errand
-([across-hosts.md](across-hosts.md), "Errands"): it asks a paired computer,
+As built (2026-11-29) an agent reaches another host one way, an errand: it asks a paired computer,
 in words, to do something, and that computer's own agent does it under that
 computer's own rules. Before anything is sent the person is shown the
 request in full, on the session that asks, and says yes, no, or always for that

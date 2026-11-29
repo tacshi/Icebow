@@ -16,10 +16,12 @@ struct Agent {
     resumed: bool,
     turns: u32,
     waiting: Option<Value>,
+    finishing: bool,
     model: String,
     mode: String,
     predicts: bool,
     compacts: bool,
+    tasks: bool,
 }
 
 fn send(message: &Value) {
@@ -99,7 +101,7 @@ fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value) -
     let mut said = call("tools/call", json!({ "name": tool, "arguments": given }))?;
     loop {
         let errand = &said["_meta"]["tern"];
-        let over = matches!(errand["state"].as_str(), Some("done" | "refused" | "failed"));
+        let over = errand.is_null() || matches!(errand["state"].as_str(), Some("done" | "refused" | "failed"));
         if over || said["isError"] == true {
             return Ok(said["content"][0]["text"].as_str().unwrap_or_default().to_owned());
         }
@@ -203,9 +205,19 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
-        if asked.contains("slow") {
+        if asked.contains("wind down") {
+            self.tool("t-wind", "read", "Read", "Read notes.md");
+            self.waiting = Some(id.clone());
+            self.finishing = true;
+            return;
+        }
+        if asked.contains("slow") || asked.contains("steadily") {
             self.tool("t-slow", "execute", "Terminal", "sleep 600");
             self.waiting = Some(id.clone());
+            return;
+        }
+        if asked.contains("background") && self.tasks {
+            self.background(id, asked.contains("keep"));
             return;
         }
         if asked.contains("allow") {
@@ -292,9 +304,67 @@ impl Agent {
                     "promptCapabilities": { "image": true },
                     "sessionCapabilities": { "additionalDirectories": {}, "resume": {} }
                 },
-                "agentInfo": { "name": "scripted", "version": "0" }
+                "agentInfo": { "name": "scripted", "version": "0" },
+                "_meta": { "steering": { "supported": true } }
             }),
         );
+    }
+
+    fn background(&mut self, id: &Value, keep: bool) {
+        let log = std::path::Path::new(&self.place).join("build.log");
+        let _ = std::fs::write(&log, "Compiling tide-tables\nLinking\n");
+        self.update(json!({
+            "sessionUpdate": "async_task_spawned", "asyncTaskId": "bg-1", "name": "Build the app", "taskType": "shell",
+            "canStop": true, "outputFilePath": log
+        }));
+        self.says("**Started.** The build runs in the background; I will carry on when it finishes.");
+        answer(id, json!({ "stopReason": "end_turn" }));
+        if keep {
+            return;
+        }
+        let session = self.session.clone();
+        std::thread::spawn(move || {
+            let update = |update: Value| {
+                send(
+                    &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }),
+                );
+            };
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let _ = std::fs::write(&log, "Compiling tide-tables\nLinking\nBuilt in 0.4s\n");
+            update(
+                json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "bg-1", "state": "completed", "summary": "Built" }),
+            );
+            update(
+                json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": "turn-1", "name": "Claude is working", "taskType": "turn", "description": "The build finished" }),
+            );
+            update(
+                json!({ "sessionUpdate": "tool_call", "toolCallId": "t-log", "title": "Read build.log", "kind": "read", "rawInput": { "path": "build.log" }, "status": "in_progress" }),
+            );
+            update(
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "**Built.** The build finished, so I went on and checked it." } }),
+            );
+            update(
+                json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "turn-1", "state": "completed" }),
+            );
+        });
+    }
+
+    fn steer(&mut self, id: &Value, params: &Value) {
+        if std::mem::take(&mut self.finishing)
+            && let Some(prompt) = self.waiting.take()
+        {
+            self.says("**Wound down.**");
+            answer(&prompt, json!({ "stopReason": "end_turn" }));
+        }
+        let Some(prompt) = self.waiting.take() else {
+            return answer(id, json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }));
+        };
+        answer(id, json!({ "outcome": "injected" }));
+        let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
+        let said = asked.rsplit("\n\n").next().unwrap_or_default();
+        self.tool("t-heard", "read", "Read", "Read the message");
+        self.says(&format!("**Carried on.** Heard while working: {said}"));
+        answer(&prompt, json!({ "stopReason": "end_turn" }));
     }
 
     fn hear(&mut self, message: &Value) {
@@ -303,6 +373,8 @@ impl Agent {
             Some("initialize") => {
                 self.predicts = !params["clientCapabilities"]["session"]["promptSuggestions"].is_null();
                 self.compacts = params["clientCapabilities"]["session"]["compaction"].is_object();
+                let air = &params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"];
+                self.tasks = air.as_array().is_some_and(|all| all.iter().any(|said| said == "asyncTasks"));
                 self.hello(id);
             }
             Some("session/new") => {
@@ -336,6 +408,11 @@ impl Agent {
                 answer(id, json!({}));
             }
             Some("session/prompt") => self.prompt(id, params),
+            Some("_session/steering") => self.steer(id, params),
+            Some("_session/async_task/stop") => {
+                answer(id, json!({ "stopped": true }));
+                self.update(json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": params["asyncTaskId"], "state": "stopped" }));
+            }
             Some("session/cancel") => {
                 if let Some(prompt) = self.waiting.take() {
                     answer(&prompt, json!({ "stopReason": "cancelled" }));
@@ -383,10 +460,12 @@ fn main() {
         resumed: false,
         turns: 0,
         waiting: None,
+        finishing: false,
         model: "default".to_owned(),
         mode: "ask".to_owned(),
         predicts: false,
         compacts: false,
+        tasks: false,
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };

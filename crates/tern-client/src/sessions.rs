@@ -95,6 +95,8 @@ mod tests {
             since_ms: 0,
             turns: 1,
             archived: false,
+            created_ms: 0,
+            tasks: Vec::new(),
         }
     }
 

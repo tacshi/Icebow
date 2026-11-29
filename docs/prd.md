@@ -453,7 +453,7 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 ### Across hosts
 
 One session is what the person sees. Underneath, each agent stays on one host,
-with its own files. See [across-hosts.md](across-hosts.md).
+with its own files.
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
@@ -571,7 +571,7 @@ users report.
     are; which are drawn natively and which are a small page in the session
     itself; how each agent hands one over (ACP content, the tool server, the
     protocols for agent-made interfaces); what such a thing may do and
-    read; and how it travels to a phone. See [results.md](results.md). The
+    read; and how it travels to a phone. The
     design pass of 2026-11-28 proposes four kinds (table, chart, choice,
     page card) and draws them in the prototype; spike S8 in the plan decides
     how each agent hands them over.

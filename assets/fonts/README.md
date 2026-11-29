@@ -1,6 +1,6 @@
 # Typefaces
 
-The three typefaces Tern ships (DESIGN.md, "Type"). Each is a variable
+The three typefaces Tern ships. Each is a variable
 font under the SIL Open Font License 1.1, and its `OFL.txt` sits beside it
 and ships with the app.
 

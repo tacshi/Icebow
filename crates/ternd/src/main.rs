@@ -71,10 +71,13 @@ fn ask(call: Call, answered: impl Fn(&tern_client::Update) -> Option<String>) ->
 
 fn add(folder: &str) -> Result<String, String> {
     let folder = std::path::absolute(folder).map_err(|why| format!("{folder}: {why}"))?;
+    let real = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+    let added = |path: &str| [&folder, &real].contains(&&std::path::PathBuf::from(path));
     ask(Call::AddProject { path: folder.to_string_lossy().into_owned() }, |update| match update {
-        tern_client::Update::Projects(projects) => {
-            projects.last().map(|added| format!("Added {} ({})", added.name, added.path))
-        }
+        tern_client::Update::Projects(projects) => projects
+            .iter()
+            .find(|project| added(&project.path))
+            .map(|project| format!("Added {} ({})", project.name, project.path)),
         _ => None,
     })
 }

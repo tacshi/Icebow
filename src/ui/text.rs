@@ -59,19 +59,6 @@ pub fn quoted(content: impl IntoReactive<SharedString>) -> View {
         .child(label(content, Type::Step).number_of_lines(2_u32).text_color(|| theme().muted_foreground))
 }
 
-pub fn keycap(name: &'static str) -> View {
-    view()
-        .h(px(22.0))
-        .px_1p5()
-        .flex_shrink_0()
-        .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
-        .child(mono(name, Type::Micro).text_color(|| theme().muted_foreground))
-}
-
 pub fn heading(content: impl IntoReactive<SharedString>) -> Text {
     text(content).text_size(px(22.0)).font_weight(FontWeight::BOLD).font_family(DISPLAY.family)
 }

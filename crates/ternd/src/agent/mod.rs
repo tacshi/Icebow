@@ -3,6 +3,7 @@ mod install;
 mod known;
 mod shape;
 mod stand_in;
+mod tasks;
 mod tool;
 
 use std::{path::PathBuf, time::Duration};
@@ -14,6 +15,7 @@ pub(crate) use known::Agents;
 pub(crate) use known::command_line;
 pub use known::{KnownAgent, Listing};
 pub(crate) use shape::opening;
+pub(crate) use tasks::{Listed, live};
 pub use tool::serve_tools;
 
 pub(crate) async fn run(
@@ -49,8 +51,10 @@ pub(crate) struct Start {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
     Turn { turn: u64, text: String, files: Vec<PathBuf>, chosen: Vec<(String, String)> },
+    Steer { turn: u64, text: String, files: Vec<PathBuf> },
     Stop,
     Answer { request: String, choice: String },
+    StopTask(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +68,9 @@ pub(crate) enum Did {
     Asked(Request),
     Next(Option<String>),
     Saying(String),
+    Steers(bool),
+    Tasks(Vec<Listed>),
+    Woke(String),
     Stopped,
     Failed(String),
 }

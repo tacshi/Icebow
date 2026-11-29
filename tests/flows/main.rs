@@ -67,10 +67,11 @@ fn denying_a_request_stops_the_session() -> Result<(), String> {
 #[test]
 fn stop_stops_the_session_it_belongs_to() -> Result<(), String> {
     let mut app = computer();
-    assert_eq!(app.screen().count("text:Working")?, 2);
+    let working = "label:/^storefront-web: updating the API types and the address form\\. (Show|Hide) the steps$/";
+    app.wait_for(working)?;
     app.press("text:Stop >> nth=2")?;
-    app.wait_for("Stopped by you.")?;
-    app.wait_for_gone("text:Working", GONE)?;
+    app.wait_for("text:/^Stopped \u{00b7} 3 steps$/")?;
+    app.wait_for_gone(working, GONE)?;
     app.wait_for("Needs you")?;
     Ok(())
 }
@@ -78,12 +79,14 @@ fn stop_stops_the_session_it_belongs_to() -> Result<(), String> {
 #[test]
 fn a_row_pressed_anywhere_opens_its_session_and_takes_it_away() -> Result<(), String> {
     let mut app = computer();
-    let step = "Finding every use of postcode in the three projects";
-    app.wait_for(step)?;
+    let working = "label:/^storefront-web: updating the API types and the address form\\. (Show|Hide) the steps$/";
+    app.wait_for(working)?;
     app.press("Rename postcode to postalCode in the API and both apps")?;
-    app.wait_for_gone(step, GONE)?;
+    app.wait_for_gone(working, GONE)?;
     app.press("text:storefront-web: updating the API types and the address form")?;
-    app.wait_for(step)?;
+    app.wait_for(working)?;
+    app.press(working)?;
+    app.wait_for("Finding every use of postcode in the three projects")?;
     Ok(())
 }
 
@@ -143,15 +146,15 @@ fn it_starts_in_the_dark_and_without_motion() -> Result<(), String> {
 #[test]
 fn a_prediction_shows_in_the_line_while_what_is_typed_begins_it() -> Result<(), String> {
     let mut app = computer();
-    app.wait_for("text:Tab")?;
+    app.wait_for("text:\u{21e5} Tab")?;
     app.wait_for("text:Add Thursday's times to the README")?;
     app.type_text("label:Say what you want >> nth=2", "Add Th")?;
     app.wait_for("text:ursday's times to the README")?;
-    app.wait_for("text:Tab")?;
+    app.wait_for("text:\u{21e5} Tab")?;
     let mut other = computer();
-    other.wait_for("text:Tab")?;
+    other.wait_for("text:\u{21e5} Tab")?;
     other.type_text("label:Say what you want >> nth=2", "Something else")?;
-    other.wait_for_gone("text:Tab", GONE)?;
+    other.wait_for_gone("text:\u{21e5} Tab", GONE)?;
     Ok(())
 }
 
@@ -159,7 +162,7 @@ fn a_prediction_shows_in_the_line_while_what_is_typed_begins_it() -> Result<(), 
 fn on_a_phone_a_button_takes_the_prediction() -> Result<(), String> {
     let mut phone = start(390.0);
     phone.wait_for("text:Use")?;
-    assert_eq!(phone.screen().count("text:Tab")?, 0);
+    assert_eq!(phone.screen().count("text:\u{21e5} Tab")?, 0);
     phone.press("text:Use")?;
     phone.wait_for_gone("text:Use", GONE)?;
     Ok(())

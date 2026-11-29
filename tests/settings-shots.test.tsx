@@ -62,13 +62,13 @@ for (const size of sizes) {
       await app.waitFor("label:/^Files, /");
       await app.wait(600);
       await app.screenshot(`out/settings-${name}-handed.png`);
-      if (await shows(app, "label:/^The agent\u2019s settings/")) {
-        await app.press("label:/^The agent\u2019s settings/");
+      if (await shows(app, "label:/^Agent: /")) {
+        await app.press("label:/^Agent: /");
         await app.waitFor("text:/^For this session$/");
         await app.wait(250);
         await app.screenshot(`out/settings-${name}-work-settings.png`);
         await app.press("label:/^Mode: /");
-        await app.waitFor("label:As in Settings");
+        await app.waitFor("label:Plan only");
         await app.wait(250);
         await app.screenshot(`out/settings-${name}-work-setting.png`);
         await app.press("label:Plan only");

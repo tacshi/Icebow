@@ -223,3 +223,67 @@ fn a_real_agent_told_to_sum_up_says_so_in_the_session() {
         "no step said it summed up: {shown:?}"
     );
 }
+
+#[test]
+#[ignore = "runs a real agent: set TERN_AGENT and pass --ignored"]
+fn a_real_agent_that_leaves_a_command_running_is_seen_to_and_goes_on_when_it_ends() {
+    let agent = std::env::var("TERN_AGENT").expect("TERN_AGENT names the agent's ACP command");
+    let agent = Some(agent.split_whitespace().map(str::to_owned).collect());
+    let home = home("real-background");
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let _host = ternd::start(ternd::Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(tern_link::Relays::Off),
+    })
+    .unwrap();
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.add_project(repo.to_str().unwrap());
+    let project = loop {
+        if let Update::Projects(projects) = updates.recv_timeout(PATIENCE).unwrap()
+            && let Some(project) = projects.into_iter().next()
+        {
+            break project;
+        }
+    };
+    let asked = "Start `sleep 20 && echo tides-built` with your Bash tool in the background (run_in_background), \
+                 then end your turn at once without waiting for it, saying only that it runs. When it finishes, \
+                 say in one sentence what it printed.";
+    device.send(asked, std::slice::from_ref(&project.id), None, None);
+    let (mut listed, mut rested, mut woke) = (false, false, false);
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(240) {
+        let Ok(update) = updates.recv_timeout(PATIENCE) else { break };
+        match update {
+            Update::Message { text, .. } => println!("  message: {text}"),
+            Update::Sessions(sessions) => {
+                let session = &sessions[0];
+                let live = session.tasks.iter().filter(|task| task.state == tern_proto::TaskState::Running).count();
+                println!("  {:?}, {live} in the background: {}", session.state, session.says);
+                if let Some(asked) = &session.request {
+                    let yes = asked.choices.iter().find(|choice| choice.kind == tern_proto::ChoiceKind::AllowOnce);
+                    if let Some(yes) = yes {
+                        println!("  allowed: {}", asked.what.as_deref().unwrap_or(&asked.title));
+                        device.choose(&session.id, &asked.id, &yes.id);
+                    }
+                }
+                listed |= live > 0;
+                rested |= listed && session.state == SessionState::Done;
+                woke |= rested && session.state == SessionState::Running;
+                if woke && session.state == SessionState::Done {
+                    assert!(session.says.contains("tides-built"), "{}", session.says);
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("listed {listed}, rested {rested}, woke {woke}: the agent was not seen going on by itself");
+}

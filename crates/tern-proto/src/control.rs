@@ -21,6 +21,8 @@ pub enum Frame {
     Item {
         session: SessionId,
         seq: Seq,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
         #[serde(flatten)]
         item: Item,
     },
@@ -112,6 +114,35 @@ pub enum Call {
     Permissions {},
     #[serde(rename = "permissions.ask")]
     Allow { permission: String },
+    #[serde(rename = "permissions.need")]
+    Need {
+        session: SessionId,
+        permission: String,
+        #[serde(default)]
+        why: String,
+        #[serde(default)]
+        wait: u64,
+    },
+    #[serde(rename = "tasks.output")]
+    TaskOutput { session: SessionId, task: String },
+    #[serde(rename = "tasks.stop")]
+    StopTask { session: SessionId, task: String },
+    #[serde(rename = "changes.patch")]
+    Patch {
+        session: SessionId,
+        #[serde(default)]
+        turn: Option<u64>,
+    },
+    #[serde(rename = "visuals.draw")]
+    Draw { session: SessionId, title: String, svg: String },
+    #[serde(rename = "files.find")]
+    Find {
+        #[serde(default)]
+        session: Option<SessionId>,
+        #[serde(default)]
+        projects: Vec<ProjectId>,
+        query: String,
+    },
     #[serde(rename = "host.reach")]
     Reach {},
     #[serde(rename = "hosts.join")]
@@ -208,6 +239,10 @@ pub struct Brought {
     pub text: String,
 }
 
+fn is_zero(at: &u64) -> bool {
+    *at == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
@@ -235,6 +270,10 @@ pub enum Item {
     },
     Note {
         text: String,
+    },
+    Visual {
+        title: String,
+        svg: String,
     },
     #[serde(other)]
     Unknown,
@@ -277,11 +316,18 @@ mod tests {
     fn events_and_items_carry_their_place() {
         let gone = Frame::Event(Event::Gone { seq: Seq(4), id: SessionId("w1".into()) });
         assert_eq!(wire(&gone), json!({ "frame": "event", "kind": "gone", "seq": 4, "id": "w1" }));
-        let step =
-            Frame::Item { session: SessionId("w1".into()), seq: Seq(2), item: Item::Step { text: "Reading".into() } };
+        let step = Frame::Item {
+            session: SessionId("w1".into()),
+            seq: Seq(2),
+            at: 0,
+            item: Item::Step { text: "Reading".into() },
+        };
         let json = json!({ "frame": "item", "session": "w1", "seq": 2, "item": "step", "text": "Reading" });
         assert_eq!(wire(&step), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), step);
+        let timed = json!({ "frame": "item", "session": "w1", "seq": 3, "at": 1700, "item": "step", "text": "Run" });
+        let Frame::Item { at, .. } = serde_json::from_value::<Frame>(timed).unwrap() else { panic!("an item") };
+        assert_eq!(at, 1700);
     }
 
     #[test]

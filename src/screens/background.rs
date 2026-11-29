@@ -1,0 +1,140 @@
+use std::time::Duration;
+
+use nsh_core::{prelude::*, time::unix_ms};
+use tern_proto::{Task, TaskState};
+
+use crate::{
+    host::Host,
+    timeline,
+    ui::{Icon, listed as named_row, note, printout, result_frame, row_button},
+};
+
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+const TICKS: Duration = Duration::from_secs(1);
+
+fn lasted(task: &Task, now_ms: f64) -> String {
+    let to = if timeline::live(task) { now_ms as u64 } else { task.ended_ms };
+    let lasted = (task.since_ms > 0 && to >= task.since_ms).then(|| timeline::lasted(to - task.since_ms));
+    lasted.map(|lasted| format!(" \u{00b7} {lasted}")).unwrap_or_default()
+}
+
+fn under(task: &Task, now_ms: f64) -> SharedString {
+    let how = match task.state {
+        TaskState::Running => "Running",
+        TaskState::Paused => "Paused",
+        TaskState::Completed => "Finished",
+        TaskState::Failed => "Failed",
+        TaskState::Stopped => "Stopped",
+        TaskState::Unknown => "Not known",
+    };
+    let says = if task.says.is_empty() { String::new() } else { format!(" \u{00b7} {}", task.says) };
+    format!("{how}{}{says}", lasted(task, now_ms)).into()
+}
+
+fn printed(host: Host, task: ReadSignal<Task>) -> impl IntoElement {
+    let id = task.with_untracked(|task| task.id.clone());
+    let watched = id.clone();
+    spawn(async move {
+        loop {
+            timer(LOOK_AGAIN).await;
+            let chosen = host.background().is_some_and(|open| open.task.as_deref() == Some(watched.as_str()));
+            if !chosen || !task.with_untracked(timeline::live) {
+                return;
+            }
+            host.look_at_task(Some(watched.clone()));
+        }
+    });
+    let id = stored(id);
+    let shown = move || host.background().and_then(|open| open.printed).filter(|printed| printed.task == id.get());
+    let text = move || shown().map(|printed| printed.text).unwrap_or_default();
+    let words = move || {
+        SharedString::from(match shown() {
+            None => "Looking\u{2026}",
+            Some(printed) if printed.text.trim().is_empty() => "Nothing printed yet.",
+            Some(printed) if printed.cut => "The last of what it printed:",
+            Some(_) => "What it printed:",
+        })
+    };
+    view()
+        .gap_1p5()
+        .pb_3()
+        .child(note(words))
+        .child(when(move || !text().trim().is_empty(), move || printout(move || SharedString::from(text()))))
+}
+
+pub(super) fn background(host: Host) -> impl IntoElement {
+    when(
+        move || host.background().is_some(),
+        move || {
+            let open = move || host.background();
+            let id = move || open().map(|open| open.session);
+            let session = move || id().and_then(|id| host.session(&id));
+            let tasks = move || session().map(|session| session.tasks).unwrap_or_default();
+            let title = move || SharedString::from(session().map(|session| session.title).unwrap_or_default());
+            if open().is_some_and(|open| open.task.is_none())
+                && let Some(first) = tasks().into_iter().next()
+            {
+                host.look_at_task(Some(first.id));
+            }
+            let now = signal(unix_ms());
+            spawn(async move {
+                loop {
+                    timer(TICKS).await;
+                    now.set(unix_ms());
+                }
+            });
+            let task_row = move |task: ReadSignal<Task>, _| {
+                let key = task.with_untracked(|task| task.id.clone());
+                let chosen = {
+                    let key = key.clone();
+                    move || open().and_then(|open| open.task).as_deref() == Some(key.as_str())
+                };
+                let name = move || task.with(|task| SharedString::from(task.name.clone()));
+                let says = move || task.with(|task| under(task, now.get()));
+                let stop = {
+                    let key = key.clone();
+                    when(
+                        move || task.with(|task| timeline::live(task) && task.can_stop),
+                        move || {
+                            let key = key.clone();
+                            row_button("Stop").on_press(move || {
+                                if let Some(session) = id() {
+                                    host.stop_task(&session, &key);
+                                }
+                            })
+                        },
+                    )
+                };
+                let row = named_row(Icon::Terminal, name, says, move || task.with(timeline::live), stop);
+                let pick = {
+                    let key = key.clone();
+                    nsh_base::button()
+                        .accessibility_label(move || Some(SharedString::from(format!("Show what {} printed", name()))))
+                        .on_press(move || host.look_at_task(Some(key.clone())))
+                        .child(row)
+                };
+                let shown = when(chosen, move || printed(host, task));
+                view().child(pick).child(shown).into_element()
+            };
+            let body = scroll().flex_1().child(
+                view()
+                    .px(px(16.0))
+                    .pt_3()
+                    .gap_1()
+                    .child(note(
+                        "What the agent left running while it went on. When something it waits for finishes, it \
+                         carries on by itself.",
+                    ))
+                    .child(each(tasks, |task: &Task| task.id.clone(), task_row)),
+            );
+            result_frame(
+                Icon::Terminal,
+                "In the background",
+                title,
+                move || host.close_background(),
+                None::<View>,
+                body,
+            )
+        },
+    )
+}
