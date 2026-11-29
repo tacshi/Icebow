@@ -1,8 +1,8 @@
-# Mayfly architecture
+# Tern architecture
 
 Draft 1, 2026-11-28.
 
-Mayfly is two programs. A daemon on the host owns everything that must keep
+Tern is two programs. A daemon on the host owns everything that must keep
 running: agents, terminals, results and state. An app on each device shows
 that state and sends what the person says. This file says what runs where,
 what each crate owns, how one Work flows through, what is stored, and how the
@@ -16,25 +16,25 @@ Related: [protocol.md](protocol.md), [agent-adapter.md](agent-adapter.md),
 
 ```
  Host (Mac first; later Linux, Windows, a server)
- ┌──────────────────────────────────────────────────────────────┐
- │ mayflyd ── agent process ── mayfly mcp (shim, talks back)     │
+ ┌───────────────────────────────────────────────────────────────┐
+ │ ternd ── agent process ── tern mcp (shim, talks back)         │
  │    │   └── PTYs, one headless terminal emulator each          │
  │    │   └── result router (loopback HTTP)   └── page processes │
  │    │   └── store (SQLite)                   └── signer        │
  │    │ local socket                                             │
- │ Mayfly app (the host's own screen is a device like any other) │
- └────┬─────────────────────────────────────────────────────────┘
+ │ Tern app (the host's own screen is a device like any other)   │
+ └────┬──────────────────────────────────────────────────────────┘
       │ iroh (QUIC, end to end encrypted, direct or by relay)
- Phone, tablet, another computer: the same Mayfly app
+ Phone, tablet, another computer: the same Tern app
 ```
 
 | Process | Where | Owns |
 | --- | --- | --- |
-| `mayflyd` | The host, one per user | Works, agents, terminals, projects, results, the store, the link, pairing, signing surfaces, notifications |
-| Agent | Child of `mayflyd`, one per Work that is running | The agent's own session. It is someone else's program ([agent-adapter.md](agent-adapter.md)) |
-| `mayfly mcp` | Child of the agent | A stdio shim that carries the agent's `present`, `ask` and `app_logs` calls to the daemon |
-| Page process | Child of `mayflyd` (M4) | One running page ([results.md](results.md)) |
-| Mayfly app | Every device, the host included | What is on screen. No Work state of its own beyond a cache |
+| `ternd` | The host, one per user | Works, agents, terminals, projects, results, the store, the link, pairing, signing surfaces, notifications |
+| Agent | Child of `ternd`, one per Work that is running | The agent's own session. It is someone else's program ([agent-adapter.md](agent-adapter.md)) |
+| `tern mcp` | Child of the agent | A stdio shim that carries the agent's `present`, `ask` and `app_logs` calls to the daemon |
+| Page process | Child of `ternd` (M4) | One running page ([results.md](results.md)) |
+| Tern app | Every device, the host included | What is on screen. No Work state of its own beyond a cache |
 
 Decisions:
 
@@ -65,31 +65,33 @@ Linux, iOS and Android.
 ## Workspace
 
 ```
-Mayfly/
+Tern/
   src/                 the NSH app: ui/ (styled controls), screens/, session (what the host
                        last said, as signals a screen shows), slots/
   crates/
-    mayfly-proto/      wire types and ids, shared by daemon and app
-    mayfly-link/       the two carriers, pairing, the trusted-device list
-    mayfly-client/     connection keeper and client state, no UI
-    mayflyd/           the daemon
-    mayfly-relay/      a relay of one's own for the link: iroh's relay server, with a token
+    tern-proto/        wire types and ids, shared by daemon and app
+    tern-link/         the two carriers, pairing, the trusted-device list
+    tern-client/       connection keeper and client state, no UI
+    ternd/             the daemon
+    tern-relay/        a relay of one's own for the link: iroh's relay server, with a token
   apps-builtin/        first-party pages the router serves (Changes, file preview)
   tests/flows/         the design system's flows, headless
   tests/works/         the home screen's flows, headless, against a daemon in the same process
+  scripts/             the builds of each platform: a Mac app, iPhones and iPads, the simulator
+  packaging/           what a build adds to what NSH packages: an iPhone's alternate icons
 ```
 
 | Crate | Owns | Does not |
 | --- | --- | --- |
-| `mayfly-proto` | Message types, ids (`HostId`, `DeviceId`, `WorkId`, `Seq`), the version handshake, encoding | Any I/O |
-| `mayfly-link` | The link between machines, with iroh kept inside it. Two doors: `dial`, a device's line to its host (the control stream as two blocking halves, and a tunnel to a result's port), which also keeps the device's key and the host it is paired with; and `listen`, a host answering devices, which asks the host through `Gate` whom it takes. Beside them the pairing code and where the host's local socket is | What the streams mean; which devices a host trusts (the daemon decides and remembers) |
-| `mayfly-client` | One connection per host, reconnect and resume, the device's cache of Works, verifying and caching surface packages. It shows two things: `connect`, and `ask`, which takes any of the protocol's calls | Drawing anything; a function of its own per call |
-| `mayflyd` | Modules: `store`, `works`, `agents`, `projects`, `terminals`, `results`, `grow`, `notify`, `share` | Anything the app draws |
-| root `src/` | The interface, and per platform the slot component that hosts a surface | Talking to the link directly; it goes through `mayfly-client` |
+| `tern-proto` | Message types, ids (`HostId`, `DeviceId`, `WorkId`, `Seq`), the version handshake, encoding | Any I/O |
+| `tern-link` | The link between machines, with iroh kept inside it. Two doors: `dial`, a device's line to its host (the control stream as two blocking halves, and a tunnel to a result's port), which also keeps the device's key and the host it is paired with; and `listen`, a host answering devices, which asks the host through `Gate` whom it takes. Beside them the pairing code and where the host's local socket is | What the streams mean; which devices a host trusts (the daemon decides and remembers) |
+| `tern-client` | One connection per host, reconnect and resume, the device's cache of Works, verifying and caching surface packages. It shows two things: `connect`, and `ask`, which takes any of the protocol's calls | Drawing anything; a function of its own per call |
+| `ternd` | Modules: `store`, `works`, `agents`, `projects`, `terminals`, `results`, `grow`, `notify`, `share` | Anything the app draws |
+| root `src/` | The interface, and per platform the slot component that hosts a surface | Talking to the link directly; it goes through `tern-client` |
 
 No crate for a pure domain core. The architecture review found full event
 sourcing too much for a first version; state changes are plain functions in
-`mayflyd::works` over the store.
+`ternd::works` over the store.
 
 ## One Work, end to end
 
@@ -98,7 +100,7 @@ sourcing too much for a first version; state changes are plain functions in
 2. `works` creates the Work, appends its first item, and asks `projects` to
    prepare each project: a snapshot ref for the turn, and a separate checkout
    if another Work is running there ([projects.md](projects.md)).
-3. `agents` opens a session through the adapter, with the `mayfly` MCP shim
+3. `agents` opens a session through the adapter, with the `tern` MCP shim
    attached, and starts a turn ([agent-adapter.md](agent-adapter.md)).
 4. Adapter events become items: a step (W2, W4), a request (R1, R2), terminal
    output. Each is one transaction: append the item, update the Work's row.
@@ -121,7 +123,7 @@ sourcing too much for a first version; state changes are plain functions in
 
 ## The store
 
-One SQLite file per host, `~/.mayfly/state.sqlite`, in WAL mode, opened only
+One SQLite file per host, `~/.tern/state.sqlite`, in WAL mode, opened only
 by the daemon.
 
 | Table | Holds |
@@ -133,7 +135,7 @@ by the daemon.
 | `results` | Changes, files and pages: kind, where it lives, lifespan, kept, share |
 | `projects` | Registered folders: path, whether it is a repository, settings (P10) |
 | `devices` | Paired devices: id, name, kind, paired and last seen, revoked |
-| `surfaces`, `growth_log` | What Mayfly has grown and the record of each change ([growing.md](growing.md)) |
+| `surfaces`, `growth_log` | What Tern has grown and the record of each change ([growing.md](growing.md)) |
 | `settings` | Host-level settings |
 
 Rules:
@@ -157,7 +159,7 @@ Rules:
 | Staying awake | While any Work is running the daemon holds a system sleep assertion and releases it when none is (H2) |
 | Versions | App and daemon exchange the protocol versions they speak before anything else ([protocol.md](protocol.md)). An app that is too old or too new says so and offers the fix |
 | Updating | The desktop app carries its daemon. After an app update, the app asks the older daemon to stop once no Work is running, or at once if the person says so |
-| Headless hosts | The same daemon with a small `mayfly` command for pairing and status (H6, M6) |
+| Headless hosts | The same daemon with a small `tern` command for pairing and status (H6, M6) |
 
 ### Restart
 
@@ -173,7 +175,7 @@ What survives a daemon restart:
 | Device connections | Devices reconnect and resume from their last `seq` |
 
 Spike S4 checks the macOS side: the service, the sleep assertion, and that
-system permission prompts name Mayfly.
+system permission prompts name Tern.
 
 ## Several hosts
 
@@ -207,7 +209,7 @@ change later, it is in the types now:
 | --- | --- |
 | Whether iroh behaves on real phones, through sleep and wake | Spike S1 |
 | How each agent takes several folders, and whether its commands run in a terminal the daemon owns | Spike S2 |
-| The write limit on commands in Mayfly's terminal, on Linux (settled on macOS by spike S7) | Before M2 |
+| The write limit on commands in Tern's terminal, on Linux (settled on macOS by spike S7) | Before M2 |
 | One origin per result on every web engine | Spike S3 |
 | The service, sleep assertion and prompts on macOS | Spike S4 |
 | libghostty-vt as the daemon's terminal state, and how full-screen programs look | Spike S5 |

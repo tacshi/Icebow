@@ -9,7 +9,7 @@ mod ios;
 pub(crate) use ios::register;
 
 /// The scanner's name among the app's native views.
-const NAME: &str = "mayfly.scanner";
+const NAME: &str = "tern.scanner";
 
 /// What a scanner tells the screen it is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +17,7 @@ pub(crate) enum Seen {
     /// It read a code: the text the code holds. The same code comes many times a second for
     /// as long as it stays in view.
     Code(String),
-    /// The person has not let Mayfly use the camera.
+    /// The person has not let Tern use the camera.
     Refused,
     /// There is no camera to look through.
     NoCamera,
@@ -55,8 +55,8 @@ mod tests {
 
     #[test]
     fn a_view_says_what_it_read_or_why_it_shows_nothing() {
-        let code = JsonValue::String("mayfly1:abc".into());
-        assert_eq!(seen("code", &code), Some(Seen::Code("mayfly1:abc".into())));
+        let code = JsonValue::String("tern1:abc".into());
+        assert_eq!(seen("code", &code), Some(Seen::Code("tern1:abc".into())));
         assert_eq!(seen("refused", &JsonValue::Null), Some(Seen::Refused));
         assert_eq!(seen("unavailable", &JsonValue::Null), Some(Seen::NoCamera));
         // A code with no text, and an event from a later build, say nothing.

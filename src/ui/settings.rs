@@ -10,7 +10,7 @@ use super::{
     icons::{Icon, icon},
     motion,
     text::{Type, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Brand, Corner, Ink, brand},
 };
 
 /// One section of Settings: what the app knows it by, its name, and its glyph.
@@ -184,6 +184,106 @@ pub fn segmented(
         .rounded(|| tokens::corner(Corner::Medium))
         .bg(|| theme().muted)
         .child(ways.into_iter().map(way).collect::<Vec<_>>())
+}
+
+/// How wide an icon is among [`swatches`].
+const SWATCH: f32 = 52.0;
+/// How round an icon's corners are, as a part of its side: the system's own icon shape.
+const ICON_CORNER: f32 = 0.2237;
+/// The ring around the icon chosen: how far it stands from the icon, and how thick it is.
+const RING_GAP: f32 = 3.0;
+const RING: f32 = 2.0;
+
+/// One icon among a few, each shown as it looks: the mark in its colors, its name under it,
+/// and a teal ring around the one chosen. `icons` are each what its owner knows it by, its
+/// name, and its tile's, Line's and dot's colors.
+pub fn swatches(
+    name: &'static str,
+    icons: Vec<(&'static str, &'static str, (Brand, Brand, Brand))>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> impl IntoElement {
+    let swatch = move |(key, says, colors): (&'static str, &'static str, (Brand, Brand, Brand))| {
+        let on = computed(move || chosen() == key);
+        // The ring's corners follow the icon's: its radius, and the gap and ring outside it.
+        let ring = view()
+            .p(px(RING_GAP))
+            .border(px(RING))
+            .rounded(px(SWATCH * ICON_CORNER + RING_GAP + RING))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .style_with(move |s| {
+                if on.get() {
+                    s.border_color(|| tokens::ink(Ink::Live))
+                } else {
+                    s.border_color(|| theme().border.opacity(0.0))
+                }
+            })
+            .child(
+                // A hairline at the icon's edge, over it: an ink icon on a dark page keeps its shape.
+                view().relative().child(mark(colors, SWATCH)).child(
+                    view()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size(px(SWATCH))
+                        .rounded(px(SWATCH * ICON_CORNER))
+                        .border(px(1.0))
+                        .border_color(|| theme().border),
+                ),
+            );
+        let spoken = move || Some(SharedString::from(if on.get() { format!("{says}, chosen") } else { says.into() }));
+        nsh_base::button()
+            .items_center()
+            .gap_1()
+            .rounded(|| tokens::corner(Corner::Large))
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(move || on_choose(key))
+            .child(ring)
+            .child(
+                label(says, Type::Step)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(|| theme().muted_foreground)
+                    .style_when(move || on.get(), |s| s.text_color(|| theme().foreground)),
+            )
+    };
+    view()
+        .accessible(true)
+        .label(name)
+        .flex_row()
+        .flex_wrap()
+        .gap_3()
+        .child(icons.into_iter().map(swatch).collect::<Vec<_>>())
+}
+
+/// Tern's mark (DESIGN.md, "The mark") on its tile, `side` points square: a live dot held over
+/// the Line, in the tile's, Line's and dot's colors. It is laid out on the 64-unit square the
+/// app's icons are drawn on (`docs/brand/icons.py`), so a choice of icon looks as the icon will.
+fn mark((tile, line, dot): (Brand, Brand, Brand), side: f32) -> View {
+    // The mark takes 90% of the tile, about its centre.
+    let unit = side / 64.0 * 0.9;
+    let at = move |units: f32| px(side * 0.05 + units * unit);
+    view()
+        .relative()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px(side * ICON_CORNER))
+        .bg(move || brand(tile))
+        .child(
+            view()
+                .absolute()
+                .left(at(9.0))
+                .top(at(39.0))
+                .w(px(46.0 * unit))
+                .h(px(9.0 * unit))
+                .rounded_full()
+                .bg(move || brand(line)),
+        )
+        .child(
+            view().absolute().left(at(34.0)).top(at(15.5)).size(px(16.0 * unit)).rounded_full().bg(move || brand(dot)),
+        )
 }
 
 /// One way among several, where each needs a sentence: a mark that is filled for the one

@@ -86,7 +86,7 @@ where
                 move || places().is_empty(),
                 || {
                     label(
-                        "No projects yet. A project is a folder you already have. Mayfly works in it where it is.",
+                        "No projects yet. A project is a folder you already have. Tern works in it where it is.",
                         Type::Step,
                     )
                     .px_1p5()

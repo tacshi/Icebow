@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn a_pairing_code_fits_a_code_and_carries_its_corner_marks() {
         // As long as a pairing code with a relay in it.
-        let text = format!("mayfly1:{}", "eyJob3N0IjoiNjYwNTFm".repeat(14));
+        let text = format!("tern1:{}", "eyJob3N0IjoiNjYwNTFm".repeat(14));
         let drawn = markup(&text).unwrap();
         // 61 modules and the margin: small enough to show large.
         assert!(drawn.contains(r#"viewBox="0 0 69 69""#), "{}", &drawn[..120]);
@@ -75,6 +75,6 @@ mod tests {
     #[test]
     fn what_no_code_holds_is_not_drawn() {
         assert!(markup(&"x".repeat(4000)).is_none());
-        assert!(markup("mayfly1:e30").is_some());
+        assert!(markup("tern1:e30").is_some());
     }
 }

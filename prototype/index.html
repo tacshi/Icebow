@@ -10,9 +10,9 @@
 </head>
 <body>
 <!-- page:start -->
-<title>Mayfly Prototype</title>
+<title>Tern Prototype</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500..800&family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
 /* Layout: a quiet stage holding two live devices. Inside each device: one column of Works,
    one Line, and two overlays (the App frame and the Terminal drawer). */
@@ -60,7 +60,7 @@
   --radius-lg: 14px;             /* containers: the open Work, a result, a request, sheets */
   --radius-xl: 20px;             /* the Line */
 
-  --font-display: "Bricolage Grotesque", "Geist", system-ui, sans-serif;
+  --font-display: "Archivo", "Geist", system-ui, sans-serif;
   --font-ui: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
@@ -123,7 +123,7 @@ fieldset { border: 0; min-width: 0; }
 }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: 8px; }
-.brand__mark { color: var(--foreground); }
+.brand__mark { color: var(--foreground); flex-shrink: 0; }
 .brand__name { font: 700 21px/1 var(--font-display); letter-spacing: -.01em; }
 .brand__tag { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; }
 .bar__right { display: flex; align-items: center; gap: 8px; }
@@ -315,7 +315,7 @@ fieldset { border: 0; min-width: 0; }
 .card th:nth-child(2), .card td:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
 .card--chart figcaption { font-size: 12px; font-weight: 600; color: var(--muted-foreground); margin-bottom: 8px; }
 .bars { display: grid; gap: 7px; }
-.bar { display: grid; grid-template-columns: 52px minmax(0, 1fr) 24px; gap: 10px; align-items: center; font-size: 13px; }
+.bars .bar { display: grid; grid-template-columns: 52px minmax(0, 1fr) 24px; gap: 10px; align-items: center; font-size: 13px; }
 .bar__track { height: 10px; border-radius: 5px; background: var(--card); overflow: hidden; }
 .bar__track i { display: block; height: 100%; min-width: 3px; border-radius: 5px; background: var(--live); }
 .bar__track i.is-bad { background: var(--destructive); }
@@ -647,7 +647,7 @@ fieldset { border: 0; min-width: 0; }
 
 </style>
 
-<div id="root"><p style="padding:24px 16px">Loading the Mayfly prototype…</p></div>
+<div id="root"><p style="padding:24px 16px">Loading the Tern prototype…</p></div>
 
 <script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/preact/standalone.umd.js"></script>
 <script>
@@ -695,7 +695,7 @@ fieldset { border: 0; min-width: 0; }
         { id: 'storefront-ios', path: '~/code/storefront-ios', git: true },
         { id: 'pricing-rules', path: '~/code/pricing-rules', git: true },
         { id: 'receipts', path: '~/Documents/receipts', git: false },
-        { id: 'mayfly', path: '~/.mayfly/self', git: true, self: true },
+        { id: 'tern', path: '~/.tern/self', git: true, self: true },
       ],
       found: [
         { id: 'storefront-admin', path: '~/code/storefront-admin', git: true },
@@ -775,7 +775,7 @@ fieldset { border: 0; min-width: 0; }
     await c.wait(ms == null ? 260 : ms);
   }
   // A command that stops to ask something. The agent cannot answer it; a person can, because the
-  // command runs in a terminal Mayfly owns. Mayfly cannot tell waiting from hanging, so the Work
+  // command runs in a terminal Tern owns. Tern cannot tell waiting from hanging, so the Work
   // only says the command has gone quiet. Returns what was typed, or null if it was stopped.
   async function held(c, w, name, text) {
     const was = w.says;
@@ -789,7 +789,7 @@ fieldset { border: 0; min-width: 0; }
     return answer;
   }
   function complete(w, says) { w.state = 'done'; w.says = says; w.ago = 'Just now'; }
-  const changes = (w, set, sub) => give(w, { type: 'changes', kind: 'changes', name: 'Changes', set, sub, addr: 'changes.mayfly.localhost' });
+  const changes = (w, set, sub) => give(w, { type: 'changes', kind: 'changes', name: 'Changes', set, sub, addr: 'changes.tern.localhost' });
 
   /* ----- Canned answers ----- */
   const SAYS_ROUND = 'Half cents were rounding down. Fixed in src/tax/round.ts and covered by a new test. The tax tests pass.';
@@ -918,15 +918,15 @@ fieldset { border: 0; min-width: 0; }
     await agent(c, w, 'out', ' src/tax/lookup.ts | 14 ++++++++++----');
     await say(c, w, 'Drawing a chart so you can see it', 1400);
     c.do(() => {
-      give(w, { type: 'page', kind: 'latency', name: 'Checkout latency', addr: 'latency.mayfly.localhost' }); complete(w, SAYS_LAT);
+      give(w, { type: 'page', kind: 'latency', name: 'Checkout latency', addr: 'latency.tern.localhost' }); complete(w, SAYS_LAT);
       // The page it made is also shown in the Work itself, as a card.
       w.answer = [{ t: 'p', text: SAYS_LAT }, { t: 'page', result: w.results[w.results.length - 1] }];
     });
   }
-  // Mayfly changing itself: a Work in its own project, approved by a person, undoable like any change.
+  // Tern changing itself: a Work in its own project, approved by a person, undoable like any change.
   async function flowGrow(c, w) {
     await say(c, w, 'Reading how the Works list is put together', 900);
-    await agent(c, w, 'cmd', 'ls ~/.mayfly/self/surfaces | wc -l', 500);
+    await agent(c, w, 'cmd', 'ls ~/.tern/self/surfaces | wc -l', 500);
     await agent(c, w, 'out', '0');
     await say(c, w, 'Finding open pull requests in your projects', 1200);
     await agent(c, w, 'cmd', 'for p in ~/code/storefront* ~/code/pricing-rules; do (cd $p && gh pr list); done | wc -l', 700);
@@ -934,10 +934,10 @@ fieldset { border: 0; min-width: 0; }
     await say(c, w, 'Writing a small surface for the top of your Works', 1300);
     c.do(() => {
       w.state = 'waiting'; w.says = 'Waiting for you. It wants to add a part to this app.';
-      w.request = { title: 'Add this to Mayfly?', cmd: 'surface   open-pull-requests\nreads     your projects, github.com\nwrites    nothing', where: 'It becomes part of this app on every device. You can remove it at any time.', answer: null, by: null,
+      w.request = { title: 'Add this to Tern?', cmd: 'surface   open-pull-requests\nreads     your projects, github.com\nwrites    nothing', where: 'It becomes part of this app on every device. You can remove it at any time.', answer: null, by: null,
         options: [{ id: 'add', label: 'Add it', primary: true }, { id: 'no', label: 'Not now' }] };
       const bk = ++toastSeq;
-      S.ui.phone.banner = { k: bk, work: w.id, title: 'Mayfly wants to change itself', body: 'Add a surface: open pull requests' };
+      S.ui.phone.banner = { k: bk, work: w.id, title: 'Tern wants to change itself', body: 'Add a surface: open pull requests' };
       setTimeout(() => { const v = S.ui.phone; if (v && v.banner && v.banner.k === bk) { v.banner = null; bump(); } }, 4500);
     });
     await c.until(() => w.state === 'stopped' || w.request.answer);
@@ -948,7 +948,7 @@ fieldset { border: 0; min-width: 0; }
     await say(c, w, 'Added, from the ' + DEV[r.by], 700);
     c.do(() => {
       S.host.surfaces.push({ id: 'prs', title: 'Open pull requests', rows: [['storefront', 'Cache tax rates for five minutes', 'Checks pass'], ['storefront-web', 'Address form uses postalCode', 'Review requested'], ['storefront-ios', 'Fix the cart badge on iPad', '2 comments'], ['pricing-rules', 'Run on Node 24', 'Checks running']] });
-      changes(w, 'grow', '1 file · mayfly');
+      changes(w, 'grow', '1 file · tern');
       complete(w, 'Open pull requests now sit above your Works on every device. Say “remove the pull requests list” to take it away.');
     });
   }
@@ -1008,7 +1008,7 @@ fieldset { border: 0; min-width: 0; }
         await c.until(() => fresh((w) => w.state === 'done'));
         c.coach('Done, in your own repository. The result is the change itself. Open Changes.');
         await c.until(anyOpen);
-        c.coach('Review is a page the host serves. Mayfly has no diff panel of its own.');
+        c.coach('Review is a page the host serves. Tern has no diff panel of its own.');
         await c.until(() => !anyOpen());
         finish(c, 'That is the loop: say it, and it is done where your code already lives. Next, several repositories at once.');
       } },
@@ -1045,7 +1045,7 @@ fieldset { border: 0; min-width: 0; }
         launch((cc) => flowTests(cc, w, { asks: true }));
         c.coach(narrow() ? 'Open the terminal with the button on the Work.' : 'Open the terminal: the button on the Work, or Ctrl+' + TICK + ' on the computer.');
         await c.until(() => S.ui.desk.term || S.ui.phone.term);
-        c.coach('The agent' + APOS + 's commands run here, in a terminal Mayfly owns, so you see each one as it runs. Watch for the last test run.');
+        c.coach('The agent' + APOS + 's commands run here, in a terminal Tern owns, so you see each one as it runs. Watch for the last test run.');
         await c.until(() => holding(w) || w.state === 'done' || w.state === 'stopped');
         if (holding(w)) {
           c.coach('npm test has stopped to ask a question, and the agent cannot answer it. You can. On the Agent tab, type y. (^C would stop just this command.)');
@@ -1095,10 +1095,10 @@ fieldset { border: 0; min-width: 0; }
         await c.until(() => !anyOpen());
         finish(c, 'A page is one kind of result, beside changes and files. Next, the app changes itself.');
       } },
-    { key: 'grow', tab: 'Grow', name: 'Mayfly changes itself', flow: flowGrow,
-      setup() { base(); S.suggest = 'Show my open pull requests across all projects at the top.'; S.suggestScope = ['mayfly']; },
+    { key: 'grow', tab: 'Grow', name: 'Tern changes itself', flow: flowGrow,
+      setup() { base(); S.suggest = 'Show my open pull requests across all projects at the top.'; S.suggestScope = ['tern']; },
       async run(c) {
-        c.coach('Mayfly is one of its own projects. Ask it for something it does not have. Send the suggested request.');
+        c.coach('Tern is one of its own projects. Ask it for something it does not have. Send the suggested request.');
         await c.until(() => fresh());
         c.coach('It is writing a new part for itself. Nothing is added until you say so.');
         await c.until(() => fresh((w) => w.request || w.state === 'stopped'));
@@ -1277,7 +1277,7 @@ fieldset { border: 0; min-width: 0; }
   }
   function createShare(dev, id) {
     const r = S.host.results[id]; if (!r) return;
-    r.share = { url: 'https://share.mayfly.example/k3v9p2', life: S.ui[dev].shareLife, opened: 0 }; bump();
+    r.share = { url: 'https://share.tern.example/k3v9p2', life: S.ui[dev].shareLife, opened: 0 }; bump();
     const run = runId;
     setTimeout(() => { if (run === runId && r.share) { r.share.opened = 1; bump(); } }, 4200);
   }
@@ -1350,7 +1350,8 @@ fieldset { border: 0; min-width: 0; }
     moon: 'M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z', auto: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 3v18M12 7l5 2M12 12l7 0M12 17l5-2',
   };
   const icon = (n, s) => html`<svg class="ic" width=${s || 16} height=${s || 16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${I[n]} /></svg>`;
-  const Mark = () => html`<svg class="brand__mark" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v7M12 15l-3.5 7M12 15l3.5 7M12 15v7" /><path d="M12 11C8 10.5 4.5 7.5 5 2.5c4.5.3 7 3.6 7 8.5z" fill="var(--primary)" /><path d="M12 11c3-.4 5.6-2.4 5.6-6.2-3.4.2-5.6 2.6-5.6 6.2z" /></svg>`;
+  // The mark (docs/brand): a live dot held over the Line.
+  const Mark = () => html`<svg class="brand__mark" width="26" height="26" viewBox="0 0 64 64" aria-hidden="true"><rect x="9" y="39" width="46" height="9" rx="4.5" fill="currentColor" /><circle cx="42" cy="23.5" r="8" fill="var(--live)" /></svg>`;
 
   function Ring({ a, small }) {
     const frac = a.kept ? 1 : Math.max(0, Math.min(1, leftMin(a) / a.life));
@@ -1417,7 +1418,7 @@ fieldset { border: 0; min-width: 0; }
       <button class="iconbtn iconbtn--sm sidebtn" aria-label=${S.ui.desk.side ? 'Hide the list of Works' : 'Show the list of Works'} aria-pressed=${S.ui.desk.side ? 'true' : 'false'} onClick=${() => { S.ui.desk.side = !S.ui.desk.side; bump(); }}>${icon('side', 16)}</button>
       ${open && html`<${Back} id="desk" small=${true} />`}
       <div class="top__host"><span class="dot"></span><b>${S.host.name}</b></div>
-      <span class=${'dev__now' + (open ? '' : ' is-quiet')}>${open ? open.title : 'Mayfly'}</span>
+      <span class=${'dev__now' + (open ? '' : ' is-quiet')}>${open ? open.title : 'Tern'}</span>
       ${S.host.devices.desk.paired && html`<${BarButtons} id="desk" />`}
     </div>`;
   }
@@ -1544,7 +1545,7 @@ fieldset { border: 0; min-width: 0; }
   }
   function Line({ id }) {
     const v = S.ui[id]; const empty = !v.draft.trim(); const label = scopeLabel(v.scope);
-    // What Mayfly predicts will be said next shows in the field as ghost text: all of it while
+    // What Tern predicts will be said next shows in the field as ghost text: all of it while
     // nothing is typed, the rest of it while what is typed begins it. Tab takes it.
     const predicted = S.suggest && !v.listening && !v.quote ? S.suggest : null;
     const ghost = predicted && predicted.toLowerCase().startsWith(v.draft.toLowerCase()) && v.draft.length < predicted.length ? predicted.slice(v.draft.length) : null;
@@ -1634,8 +1635,8 @@ fieldset { border: 0; min-width: 0; }
       F('.nvmrc', 1, 1, [['hunk', '@@ -1 +1 @@'], ['del', '-20'], ['add', '+24']]),
       F('src/feed.ts', 1, 1, [['hunk', '@@ -14,3 +14,3 @@'], ['', ' export function feedHost(raw: string) {'], ['del', '-  return url.parse(raw).hostname;'], ['add', '+  return new URL(raw).hostname;'], ['', ' }']]),
     ] }],
-    grow: [{ project: 'mayfly', files: [
-      F('surfaces/open-pull-requests.tsx', 14, 0, [['hunk', '@@ -0,0 +1,14 @@'], ['add', '+import { projects, surface } from "mayfly";'], ['add', '+import { List, Row } from "mayfly/ui";'], ['add', '+'], ['add', '+// Open pull requests in every project, above the Works.'], ['add', '+export default surface({ slot: "above-works", title: "Open pull requests" }, () => {'], ['add', '+  const pulls = projects().flatMap((p) => p.pullRequests({ state: "open" }));'], ['add', '+  return ('], ['add', '+    <List>'], ['add', '+      {pulls.map((pr) => ('], ['add', '+        <Row key={pr.url} lead={pr.project} title={pr.title} trail={pr.status} />'], ['add', '+      ))}'], ['add', '+    </List>'], ['add', '+  );'], ['add', '+});']]),
+    grow: [{ project: 'tern', files: [
+      F('surfaces/open-pull-requests.tsx', 14, 0, [['hunk', '@@ -0,0 +1,14 @@'], ['add', '+import { projects, surface } from "tern";'], ['add', '+import { List, Row } from "tern/ui";'], ['add', '+'], ['add', '+// Open pull requests in every project, above the Works.'], ['add', '+export default surface({ slot: "above-works", title: "Open pull requests" }, () => {'], ['add', '+  const pulls = projects().flatMap((p) => p.pullRequests({ state: "open" }));'], ['add', '+  return ('], ['add', '+    <List>'], ['add', '+      {pulls.map((pr) => ('], ['add', '+        <Row key={pr.url} lead={pr.project} title={pr.title} trail={pr.status} />'], ['add', '+      ))}'], ['add', '+    </List>'], ['add', '+  );'], ['add', '+});']]),
     ] }],
   };
   function ChangesPage({ a, id }) {
@@ -1759,7 +1760,7 @@ fieldset { border: 0; min-width: 0; }
           <button type="button" class="btn btn--sm term__key" aria-label=${'Stop ' + w.hold.name + ' (Ctrl-C)'} onClick=${() => termInto(id, w, null)}>^C</button>
         </form>` : html`
         <div class="term__note">
-          <span>${live ? 'The agent' + APOS + 's commands run here, in a terminal Mayfly owns. When one waits or runs away, you can answer it or stop it here.' : 'The agent' + APOS + 's commands run here, in a terminal Mayfly owns.'}</span>
+          <span>${live ? 'The agent' + APOS + 's commands run here, in a terminal Tern owns. When one waits or runs away, you can answer it or stop it here.' : 'The agent' + APOS + 's commands run here, in a terminal Tern owns.'}</span>
           ${live && html`<button class="btn btn--sm" onClick=${() => stopWork(w)}>${icon('stop', 14)}<span>Stop</span></button>`}
         </div>`}` : html`
         <div class="term__body" ref=${body} tabindex="0" aria-label="Your shell's output">
@@ -1804,7 +1805,7 @@ fieldset { border: 0; min-width: 0; }
     const h = S.host; const v = S.ui[id];
     const busy = (p) => h.works.filter((w) => (w.state === 'running' || w.state === 'waiting') && w.where.includes(p.id)).length;
     return html`
-      <p class="sheet__p">Folders already on ${h.name}. Mayfly works in them where they are. Nothing is copied or moved.</p>
+      <p class="sheet__p">Folders already on ${h.name}. Tern works in them where they are. Nothing is copied or moved.</p>
       <ul class="devlist">${h.projects.map((p) => html`<li key=${p.id}>
         <span class="devlist__ic">${icon(p.git ? 'branch' : 'folder', 18)}</span>
         <div><b>${p.id}</b><small class="mono">${p.path}${p.self ? ' · this app' : p.git ? '' : ' · a folder, not a repository'}</small></div>
@@ -1899,7 +1900,7 @@ fieldset { border: 0; min-width: 0; }
     const themeIcon = S.theme === 'system' ? 'auto' : S.theme === 'light' ? 'sun' : 'moon';
     return html`<div class="stage" data-view=${S.view} data-paused=${S.paused ? 'true' : 'false'}>
       <header class="bar">
-        <div class="brand"><${Mark} /><span class="brand__name">Mayfly</span><span class="brand__tag">Prototype</span></div>
+        <div class="brand"><${Mark} /><span class="brand__name">Tern</span><span class="brand__tag">Prototype</span></div>
         <div class="bar__right">
           <div class="switch" role="group" aria-label="Show">${[['both', 'Both'], ['desk', 'Computer'], ['phone', 'Phone']].map(([k, l]) => html`<button key=${k} aria-pressed=${S.view === k ? 'true' : 'false'} onClick=${() => { S.view = k; bump(); }}>${l}</button>`)}</div>
           <button class="iconbtn" aria-label=${'Theme: ' + S.theme} onClick=${setTheme}>${icon(themeIcon, 18)}</button>

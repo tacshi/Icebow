@@ -1,4 +1,4 @@
-# Mayfly design
+# Tern design
 
 Draft 3, 2026-11-28. Taken from the interactive prototype in
 `prototype/index.html`. It becomes the source of truth once the NSH app
@@ -13,7 +13,7 @@ before it the rule was one column everywhere.
 
 - **Top bar.** On a computer it is the window's own title bar, not a row
   under one: the window's buttons, then the host; in the middle the title of
-  the open Work, which is the Work the Line continues ("Mayfly" when none is
+  the open Work, which is the Work the Line continues ("Tern" when none is
   open); at the end a plus that closes the open Work so the next thing said
   starts a new one, the Projects button with a count, and the presence
   cluster (one glyph per device, the one in your hand tinted). Everything at
@@ -87,7 +87,7 @@ before it the rule was one column everywhere.
   asks anything: "Ask The studio PC to do this?", what it would say there in
   full, where the Work runs ("On this computer, in tide-tables"), and Ask,
   "Ask, always" and Don't ask, with what "always" stands for written under
-  them. What comes of it are steps of that Work in Mayfly's words, and the
+  them. What comes of it are steps of that Work in Tern's words, and the
   other computer's own Work in the list. In Settings, under Devices, a
   computer that is asked without asking says so under its row, with "Ask me
   first".
@@ -146,7 +146,7 @@ before it the rule was one column everywhere.
 - **The list's toggle.** In two panes, a button after the window's buttons
   folds the inbox away and gives the open Work the window, in the one
   column's measure. It is not shown where there is one column.
-- **Surfaces.** Parts Mayfly made for this person. The first slot is above
+- **Surfaces.** Parts Tern made for this person. The first slot is above
   the Works: a card in the same column with a dashed edge, its title, a "Made
   for you" tag and a remove button. A dashed edge always means "added, not
   shipped".
@@ -171,7 +171,7 @@ before it the rule was one column everywhere.
   its own back arrow while a result is open.
 - **Terminal drawer.** Rises from the bottom over whatever is showing,
   including a result. It has two views, switched in its bar. *Agent* is the
-  terminal a Work's agent runs its commands in. Mayfly owns it, so each
+  terminal a Work's agent runs its commands in. Tern owns it, so each
   command shows as it runs, and when one waits or runs away a person can
   type into it or stop it alone with Ctrl-C. Otherwise its foot says what it
   is and carries Stop for the Work. *Your shell* is a shell of your own on
@@ -189,12 +189,16 @@ before it the rule was one column everywhere.
   section that is open, set to a 560pt measure. Nothing is on a card: a
   section is a heading, a sentence, and groups of rows under small names
   with a line above each group. The sections: *General* (the computer's
-  name; where handed files are saved), *Appearance* (System, Light, Dark),
-  *Agent* (which agent takes the turns: Choose for me, each agent Mayfly
+  name; where handed files are saved), *Appearance* (System, Light, Dark;
+  and the app's icon, one of four, which the Dock shows while Tern is
+  open, or a phone's home screen in a build that carries them),
+  *Agent* (which agent takes the turns: Choose for me, each agent Tern
   knows with Installed or Not installed, or a command of one's own),
-  *Devices* (the phones that see this computer; the computers it is paired
-  with, each one row though each sees the other; how it is reached away
-  from home) and *About*. A device whose hosts are all elsewhere has no
+  *Devices* (the phones that see this computer, and "Add a device…", which
+  shows a pairing code; the computers it is paired with, each one row though
+  each sees the other, and "Add a computer…", which takes the other
+  computer's eight digits or, from another network, its long code; how it is
+  reached away from home) and *About*. A device whose hosts are all elsewhere has no
   General, reads Agent without changing it, and has *Computers* in place of
   Devices. A host's settings are the host's: its own screen changes them.
 - **Files a Work hands over.** A chip on the open Work's project line beside
@@ -209,14 +213,14 @@ before it the rule was one column everywhere.
 
 ### What must not appear
 
-Mayfly must not read as an agent IDE. No list of threads per project, no
+Tern must not read as an agent IDE. No list of threads per project, no
 transcript of messages and tool calls, no file tree, no editor, no diff
 panel, no model picker in the main view. Review of changes is a page the
 host serves, shown in the Result frame like any other result.
 
 Two panes are allowed since the design pass of 2026-11-28, and the inbox is
 taken from T3 Code on purpose: it is a good idea. What keeps the screen
-Mayfly's is what the panes hold. The list is Works across every project by
+Tern's is what the panes hold. The list is Works across every project by
 what they ask of you, not threads under a project. The pane is a Work's
 answer, steps and results, not a transcript with a diff beside it. If either
 pane starts to hold the other thing, redraw it.
@@ -278,7 +282,13 @@ page or component code.
   `radius-xl` 20 for the Line, whose 10pt inset meets its controls' 10. A
   full round is only for small marks one line high: pills, tags, toasts,
   status glyphs. Nothing two lines high, and no control, is a pill.
-- **Type:** Geist for the interface; Bricolage Grotesque for the wordmark,
+- **The mark:** a live dot held over the Line: a pill, and over its right
+  half a dot, on a tile (`docs/brand/`). The app's icon is the mark in one
+  of four colourings, the same by day and by night: *Ink* (a teal dot on
+  ink, the one Tern is packaged with), *Sea* (sun on teal), *Sun* (teal on
+  sulphur) and *Night* (sun on ink). They are `icon-*` in `theme.json`; the
+  icon's sulphur is a picture's colour, not a sign that something waits.
+- **Type:** Geist for the interface; Archivo for the wordmark,
   sheet titles and headings on first-party pages (22pt bold); JetBrains Mono
   for the terminal, commands and paths only. All three ship with the app
   (`assets/fonts/`), so every platform shows the same faces. 16pt semibold Work titles, 14pt body, 13pt steps
@@ -322,7 +332,7 @@ rest arrive with the screens that need them. The whole set:
 | `Bar` | 44pt. The window's title bar on a computer: it drags the window, keeps clear of the window's buttons, and holds a lead (the host mark), a title in the middle of the window, and a trail of small 28pt icon buttons |
 | `Frame`, `Feed` | A screen that fills its window: its bar, a body, the Line as its foot, and a toast floating over the foot. The feed is the body as one scrolling column |
 | `Answer`, `Said` | What the agent said when a turn ended, in full, as Markdown shown natively (tables, code, lists), selectable. Above it, in semibold, what the person said to continue the Work. An open Work shows its latest turn: said, answer, steps |
-| `Notice` | What the body says when there is nothing to list: a heading, a sentence, and at most one thing under them, all to one 320pt measure, so a field there is as wide as the words above it and has room at its sides on a phone. Nothing here yet (with three things a newcomer might say, as `Suggestion`s: pressed, one is in the Line to change or send, and nothing is sent for it); no host (with "Start the host" where the app can find the host's program, which starts it as `mayflyd serve` does, and otherwise the command that starts one); the host cannot be reached (with the reason). It scrolls if it must, so a tap beside a field in it lets the keyboard go |
+| `Notice` | What the body says when there is nothing to list: a heading, a sentence, and at most one thing under them, all to one 320pt measure, so a field there is as wide as the words above it and has room at its sides on a phone. Nothing here yet (with three things a newcomer might say, as `Suggestion`s: pressed, one is in the Line to change or send, and nothing is sent for it); no host (with "Start the host" where the app can find the host's program, which starts it as `ternd serve` does, and otherwise the command that starts one); the host cannot be reached (with the reason). It scrolls if it must, so a tap beside a field in it lets the keyboard go |
 | `Home`, `Listing`, `TileRow` | The pane with no Work open: a notice's heading and sentence, and under them short lists, each under its name, set to one 440pt measure and read from its edge. "Projects" holds tile rows (repository or folder glyph on a tile, name, path on one line); "Recent" holds Work rows. A tile row is the project picker's row too |
 | `Stack`, `Stacked` | One column's body as the system's pages: the list under, the open Work over it, neither with a header of its own. Going back is the system's (a swipe from the left edge on a phone) as well as the bar's |
 | `HostMark` | In the bar: a dot (teal while every host is heard, grey while one is not), the host's name ("This computer", or elsewhere its machine's name) or how many computers there are, and a few words when one cannot be heard. The dot sits in a Work glyph's slot, so the name starts where Work titles do |
@@ -338,13 +348,14 @@ rest arrive with the screens that need them. The whole set:
 | `RequestCard` | Title, command, where, the agent's own choices on one line, each a button with a short name. A choice for more than this once says how much it covers, which is a sentence and not a button: its button says "always" ("Yes, always" beside a plain "Yes", else "Always allow"), and the agent's words stand in full on a line under the choices. Nothing is cut with an ellipsis; a name that cannot be shortened takes the next line. For a command, "always" names how the command starts and never covers every command; stacked on a phone. It leads the open Work, and the Work's sentence steps aside for it. Outside the limit: the command, the agent's reason, what could not be written; Run once without the limit, No |
 | `ResultChip` | One line, on the Work's project line: that line says where, so the chip says only what ("5 files", a file's name, a page's name and time left; "2 files in storefront-web" when not every project changed). A glyph and those words: changes (plus-minus), file, page (a small lifespan ring). 22pt, a tag in a line of text, and 28pt on a phone for a finger; filled, a rounded rectangle, never a pill and never outlined. In two panes it is in the open Work's pane and not in the list. It was a two-line tile on a row of its own, which said the projects twice and took a row to do it |
 | `LifeRing` | A page's time left as an arc; kept (full, sulphur, pin); low (red) |
-| `Devices`, `pairing` | On the host's own screen, from a phone glyph in the bar: the devices it trusts (name, "Here now" in teal or "Away"), each with a remove button, and "Add a device…". A device's name is a field that looks like its name until it is pointed at or typed in: the host's owner gives it the name they know it by, with Return, since a phone can say only "iPhone", which becomes the pairing code: a sentence ("Point the other device's camera at this, or copy the code and paste it into Mayfly there. It works once, for five minutes."), the code as a `QrCode` 256pt across, centred, and "Copy the code" under it. The code's text is some 250 characters and not for reading, so it is not shown. On a device with no host: a field for a pasted code and Pair; on a phone the sentence above them says to point its camera at the host's screen. The field does not capitalise or correct. While a code is being tried, scanned or pasted, the button says "Pairing…" and waits. Nothing else is on that screen: no Line and no plus until the device has a host. Where the build has a scanner, a Scan button stands beside the field, at its height: it puts the `Viewfinder` in the field's place, with "No code in view yet" and Cancel under it, until a pairing code is read. If the camera may not be used, or there is none, the field is back with a sentence under Pair that says so. A device its host lets go is back at this screen, with none of that host's Works |
-| `QrCode` | Text as a QR code for a camera: black on white whatever the theme, with the four-module quiet margin, on a tile with small corners. The least error correction, since a screen is clean and larger squares read from further. Named for whoever cannot see it |
+| `Devices`, `pairing` | On the host's own screen, from a phone glyph in the bar: the devices it trusts (name, "Here now" in teal or "Away"), each with a remove button, and "Add a device…". A device's name is a field that looks like its name until it is pointed at or typed in: the host's owner gives it the name they know it by, with Return, since a phone can say only "iPhone". "Add a device…" becomes the pairing code: a sentence ("On the other device, type this code into Tern, or scan it. It works on this network, once, for five minutes."), the eight digits in two groups (`1234 5678`, 30pt semibold, tabular, selectable, read one digit at a time to a screen reader), the same as a `QrCode` 176pt across, centred, and under it "Copy a long code" and "New code" side by side, with "A long code pairs a computer on another network." under them. The code goes when a device pairs or its five minutes are up. On a device with no host, and in "Add a computer…": eight cells for the digits in two groups of four (nsh-base's `OtpInput`), which take digits only and bring up a phone's number pad, and Pair under them. The last digit typed pairs too. While a code is being tried, the button says "Pairing…" and waits. Where the build has a scanner, Scan stands beside Pair: it puts the `Viewfinder` in the cells' place, with "No code in view yet" and Cancel under it, until a pairing code is read. If the camera may not be used, or there is none, the cells are back with a sentence under them that says so. Where it has none, "Paste a long code" stands under Pair, and says so under it when the clipboard holds none. Nothing else is on that screen: no Line and no plus until the device has a host. A device its host lets go is back at this screen, with none of that host's Works |
+| `QrCode` | Text as a QR code for a camera: black on white whatever the theme, with the four-module quiet margin, on a tile with small corners. The least error correction, since a screen is clean and larger squares read from further. Named for whoever cannot see it. The pairing code's holds only `tern1:` and the digits, so its squares are few and large |
 | `OpenIn` | At the end of a result's bar: one control in two parts at one height. "Open in Browser" opens where a person chose last; the chevron lists the other places with a tick on that one. Choosing opens there and becomes what the button says. With one place it is one part |
 | `ResultFrame` | Bar and body; a page adds Keep, Share, Let go. Built for Changes: back, the result's glyph on a tile, its name, what of ("2 files · tide-tables"), and `OpenIn`; the body is a web view on the page the host serves, so the Changes page is HTML with the same tokens, in the system's light or dark. Until the page has loaded the web view is not drawn (it is a white sheet until then): the body is the app's ground, with "Opening…" in its middle once the wait is worth remarking. The page starts with the files: it has no heading and no sentence of its own, since the bar above it and the window's title already say what it is, how much, and what was asked |
 | `TerminalDrawer` | Agent: running, gone quiet, waiting for you, finished, stopped, nothing yet; a line to type into the running command with `^C`, or a note with Stop; read-only when the project uses the agent's own shell. Your shell: shared by your devices, you typed last, another device typed last; key row on a phone |
 | `Sheet` | Centered card or bottom sheet; scrim |
 | `Segmented` | A few ways side by side on a muted track, the chosen one raised: light or dark. Later the share expiry choice |
+| `Swatches`, `Mark` | One icon among a few, each drawn as it looks: the mark on its tile, 52pt, with a hairline at its edge so an ink icon keeps its shape on a dark page, its name under it, and a 2pt teal ring 3pt outside the one chosen, its corners following the icon's. Named "Sea, chosen" for whoever cannot see it |
 | `SettingsFrame`, `Part` | Settings' cover: bar, sections by name (side list or top row), and the open section in a scrolling 560pt measure |
 | `Setting`, `GroupOf`, `Note` | A row that names one thing to choose, with a sentence and its control at the row's end (under the words on a phone); a group of rows under a small name with a line above; a muted sentence where nothing is chosen |
 | `Ways` | One way among several where each needs a sentence: a round mark filled for the chosen one, a name, a sentence, and a few words at the end ("Installed") that give way to the name. A way that cannot be chosen is shown dimmed |
@@ -357,7 +368,7 @@ rest arrive with the screens that need them. The whole set:
 | `Pick` | One thing among a list too long to lay out, at a setting's end: a 30pt button on the card's ground with a hairline, what is chosen and a chevron, 240pt at most; behind it a 280pt list of names, each with a few muted words under it and a tick on the one chosen |
 | `Hint` | What an icon-only button is for, on an ink tile under it while the pointer rests there. Never on a phone |
 | `PresenceCluster` | This device, another device here, a device away |
-| `Viewfinder` | A 240pt square: a pane the camera's picture fills, and four corner marks 14pt outside it on their own curve; ink with nothing in view, teal once a pairing code is read. The picture is the system's own view (`mayfly.scanner`, built for iOS) |
+| `Viewfinder` | A 240pt square: a pane the camera's picture fills, and four corner marks 14pt outside it on their own curve; ink with nothing in view, teal once a pairing code is read (the digits' QR code, or a long code). The picture is the system's own view (`tern.scanner`, built for iOS) |
 | `Toast`, `Banner` | Plain, with Undo; the request banner |
 | `Pill`, `Badge`, `KeyCap` | The terminal's state, counts, terminal keys |
 
@@ -444,7 +455,7 @@ changes stay.
 | A sheet opens on a computer | Fades in and settles up 4%, `BASE`; the scrim fades in | Cross-fades |
 | A sheet opens on a phone | Slides from the bottom edge, `BASE` | Cross-fades |
 | A toast arrives | Rises 14pt and fades in, `BASE`; leaves after 4s | Fades in |
-| A code comes into view | In the app's viewfinder the corner marks turn from ink to teal, `BASE`, and the caption under them says "Pairing…". A code that is not a pairing code changes nothing. Read by the phone's own camera instead, the system offers to open Mayfly | Same |
+| A code comes into view | In the app's viewfinder the corner marks turn from ink to teal, `BASE`, and the caption under them says "Pairing…". A code that is not a pairing code changes nothing. Read by the phone's own camera instead, the system offers to open Tern | Same |
 | A device is paired | Its glyph in the presence cluster goes from 30% to full, `BASE` | Instant |
 
 ## Words
@@ -455,22 +466,22 @@ for the same thing everywhere:
 | Word | Used for | Not |
 | --- | --- | --- |
 | Work | A request and what came of it | Thread, chat, session, task |
-| Project | A folder Mayfly works in, repository or not | Workspace, repo (when it may not be one) |
+| Project | A folder Tern works in, repository or not | Workspace, repo (when it may not be one) |
 | Result | What a Work leaves for you to open | Artifact, output, attachment |
 | Changes | The files a Work changed | Diff, patch |
 | Page | A small page or app a Work made | Artifact, preview |
 | Keep / Let go | Pin a page / delete it now | Save, archive, remove |
-| Surface | A part of Mayfly that Mayfly made for you | Plugin, extension, widget |
+| Surface | A part of Tern that Tern made for you | Plugin, extension, widget |
 | Made for you | The mark on anything added, not shipped | Custom, generated |
 | Host / Device | The machine doing the work / a screen onto it | Server, client |
 | Computer | A machine that is a host, where a person picks among machines or is told where something is: the Line's chip, a Work's row, Settings, the pairing screen ("Pair with your computer") | Host, in those places; server, node |
 | Attach / Point at | A file goes with what is said: attached. Another Work goes with it: pointed at, with "@" | Upload, mention, reference, tag |
 | Ask (a computer) | An agent asks another computer to do something, and a person is asked whether it may | Delegate, dispatch, remote, hand off |
-| Mayfly's host | The program on a computer that does the work and keeps it going | Daemon, service, backend |
+| Tern's host | The program on a computer that does the work and keeps it going | Daemon, service, backend |
 | Hand over / Save | A Work hands a file over; a person saves it on the device in their hand | Download, export, send, transfer |
 | Agent (in the terminal) | The terminal a Work's agent runs its commands in | Console, log, output |
 | Your shell | The shell on the host that is only yours | The agent's shell |
-| Gone quiet | A running command that has printed nothing for a while | Hung, stuck, frozen, waiting (Mayfly cannot tell) |
+| Gone quiet | A running command that has printed nothing for a while | Hung, stuck, frozen, waiting (Tern cannot tell) |
 | Stop / `^C` | Stop ends the Work. `^C` ends one command and the Work goes on | Cancel, kill, abort |
 | Write limit | What keeps a command's writing inside the Work's folders | Sandbox, jail, permissions |
 | Typed last | Which device last typed in your shell | Owner, control, lock |
@@ -495,5 +506,5 @@ for the same thing everywhere:
    there while a command runs, and how a phone shows it without stealing
    the screen.
 10. **Where commands run**, as a setting on a project: how the choice
-    between Mayfly's terminal and the agent's own shell is worded, and how
+    between Tern's terminal and the agent's own shell is worded, and how
     the drawer shows a record that arrives late in the second case.

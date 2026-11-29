@@ -40,8 +40,9 @@ pub(crate) use line::{
 pub(crate) use open::open_in;
 pub(crate) use settings::{
     Part, Pick, Way, group_of, kept_field, listed, note, part_head, pick, row_button, segmented, setting,
-    settings_frame, ways,
+    settings_frame, swatches, ways,
 };
 pub(crate) use status::{Reach, Tone, host_mark};
 pub(crate) use text::{code_tile, path_line};
+pub(crate) use tokens::Brand;
 pub(crate) use work::{Step, WorkRow, answer, picture, request_card, said, step_list};

@@ -1,0 +1,44 @@
+[package]
+name = "tern-link"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "How a device reaches its host: pairing and, from M1, the carriers."
+
+[dependencies]
+tern-proto = { path = "../tern-proto" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = "0.22"
+anyhow = "1"
+# The carrier. No lookup services: a device finds its host by a code, and keeps where it is.
+iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "sync", "time"] }
+# A pairing code's eight digits, checked so that they cannot be guessed offline: SPAKE2, and
+# each side's proof that it has the key.
+spake2 = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.3"
+
+# Finding a host on the same network while it shows a code: the system's own Bonjour where
+# there is one. Apple's lets an iPhone app look without the multicast entitlement Apple has to
+# grant; Android's lets a phone look without a multicast lock, through the NSH app it runs in,
+# which calls Java and keeps the app's context. Windows' lets a host announce itself without
+# sharing the mDNS port with the system's own. Elsewhere, mDNS spoken by this process.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+nsh = { package = "nsh-platform-android", version = "0.7.2", default-features = false }
+ndk-context = "0.1.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }
+
+[target.'cfg(not(any(target_vendor = "apple", target_os = "android", windows)))'.dependencies]
+mdns-sd = { version = "0.22", default-features = false }
+
+[dev-dependencies]
+# A relay to run beside a test, so that the link through one is tried with no server elsewhere.
+tern-relay = { path = "../tern-relay" }

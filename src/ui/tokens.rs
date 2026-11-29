@@ -39,6 +39,31 @@ pub fn ink(which: Ink) -> AdaptiveColor {
     }
 }
 
+/// A color of the mark and the app's icons. They are the same by day and by night: an icon is
+/// a picture of itself, not a part of the page it is shown on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brand {
+    Ink,
+    Paper,
+    /// The live dot's teal, light enough to glow on ink.
+    Live,
+    /// River teal, as a whole tile.
+    Sea,
+    /// Sulphur, as a whole tile or a dot.
+    Sun,
+}
+
+/// The color for `brand`.
+pub fn brand(which: Brand) -> AdaptiveColor {
+    match which {
+        Brand::Ink => role("icon-ink", theme().foreground),
+        Brand::Paper => role("icon-paper", theme().background),
+        Brand::Live => role("icon-live", theme().ring),
+        Brand::Sea => role("icon-sea", theme().ring),
+        Brand::Sun => role("icon-sun", theme().primary),
+    }
+}
+
 /// How round a corner is. An inner radius is the outer one minus the gap between them, so nested
 /// corners stay concentric: 20 around 10, 14 around 7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2,13 +2,13 @@
 //! which of them the Line speaks to. A computer that is a host sees itself first, and after it
 //! each computer it paired with. A phone sees the hosts it paired with. Which there are is kept
 //! in folders: the device's own for its first host, and one more for each other
-//! (`mayfly_link::other`), which a computer's host also makes when another computer pairs with
+//! (`tern_link::other`), which a computer's host also makes when another computer pairs with
 //! it.
 
 use std::{path::PathBuf, time::Duration};
 
-use mayfly_proto::{WorkId, WorkSummary};
 use nsh_core::prelude::*;
+use tern_proto::{WorkId, WorkSummary};
 
 use crate::{
     prefs::Prefs,
@@ -74,21 +74,21 @@ impl Listed {
 
 /// Where this device keeps its key and the hosts it paired with. A phone keeps them with the
 /// app's own data, the one place it may write: its home folder is not its own to make folders
-/// in, though a simulator lets it. `MAYFLY_HOME` names another place on any device.
+/// in, though a simulator lets it. `TERN_HOME` names another place on any device.
 fn keeps(phone: bool) -> PathBuf {
     match data_dir() {
-        Some(own) if phone && std::env::var_os("MAYFLY_HOME").is_none() => own,
-        _ => mayfly_link::home(),
+        Some(own) if phone && std::env::var_os("TERN_HOME").is_none() => own,
+        _ => tern_link::home(),
     }
 }
 
-/// The program that is Mayfly's host, where this app can find it: what `MAYFLY_DAEMON` names,
+/// The program that is Tern's host, where this app can find it: what `TERN_DAEMON` names,
 /// the one beside the app's own program, one on the path, or, in a build for development, the
 /// one cargo built in this checkout.
 fn daemon() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "mayflyd.exe" } else { "mayflyd" };
+    let name = if cfg!(windows) { "ternd.exe" } else { "ternd" };
     let there = |program: PathBuf| Some(program).filter(|program| program.is_file());
-    if let Some(named) = std::env::var_os("MAYFLY_DAEMON") {
+    if let Some(named) = std::env::var_os("TERN_DAEMON") {
         return there(PathBuf::from(named));
     }
     let beside = std::env::current_exe().ok().and_then(|app| there(app.parent()?.join(name)));
@@ -117,7 +117,7 @@ pub(crate) struct Desk {
     side: Signal<bool>,
     home: Stored<PathBuf>,
     /// Whether the first host is on this machine: a computer's, unless it was told to be only
-    /// a device (`MAYFLY_REMOTE`).
+    /// a device (`TERN_REMOTE`).
     own: bool,
     /// Whether a code for one more host is being tried.
     pairing: Signal<bool>,
@@ -132,7 +132,7 @@ impl Desk {
     pub(crate) fn start() -> Self {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let home = keeps(phone);
-        let own = !phone && std::env::var_os("MAYFLY_REMOTE").is_none();
+        let own = !phone && std::env::var_os("TERN_REMOTE").is_none();
         let first = if own { Place::Here(home.clone()) } else { Place::Elsewhere { home: home.clone(), code: None } };
         let shared = Shared::new();
         let desk = Self {
@@ -171,7 +171,7 @@ impl Desk {
         self.own && daemon().is_some()
     }
 
-    /// Starts the host on this machine, as `mayflyd serve` in a terminal does. It goes on
+    /// Starts the host on this machine, as `ternd serve` in a terminal does. It goes on
     /// running after this app has closed: that is what a host is for. The screen finds it by
     /// itself once it answers.
     pub(crate) fn start_host(&self) {
@@ -186,7 +186,7 @@ impl Desk {
             // Waited for on a thread of its own, so that it leaves nothing behind if it ends
             // while this app still runs.
             Ok(mut started) => drop(std::thread::spawn(move || drop(started.wait()))),
-            Err(why) => self.current().say(format!("Mayfly\u{2019}s host could not be started: {why}.")),
+            Err(why) => self.current().say(format!("Tern\u{2019}s host could not be started: {why}.")),
         }
     }
 
@@ -206,7 +206,7 @@ impl Desk {
 
     /// The devices that see the host on this machine, without the screens of the computers
     /// this one sees too: each of those is listed once, as a computer.
-    pub(crate) fn devices(&self) -> Vec<mayfly_proto::Device> {
+    pub(crate) fn devices(&self) -> Vec<tern_proto::Device> {
         let Some(own) = self.own() else { return Vec::new() };
         let computers: Vec<_> = self.sessions.with(|all| all.iter().filter_map(Session::screen).collect());
         own.devices().into_iter().filter(|device| !computers.contains(&device.id)).collect()
@@ -393,8 +393,8 @@ impl Desk {
     /// session for gets one: a computer that paired with this one's host while the app ran.
     /// A host that has let this device go leaves the list, and its folder goes with it.
     fn look(&self) {
-        for folder in self.home.with(|home| mayfly_link::others(home)) {
-            if mayfly_link::paired(&folder) && !self.has(&folder) {
+        for folder in self.home.with(|home| tern_link::others(home)) {
+            if tern_link::paired(&folder) && !self.has(&folder) {
                 let shared = self.shared;
                 let session = self.owner.run(|| Session::start(Place::Elsewhere { home: folder, code: None }, shared));
                 self.sessions.update(|all| all.push(session));
@@ -464,7 +464,7 @@ impl Desk {
         let (desk, code, home, hosts) = (*self, code.trim().to_owned(), self.home.get(), self.own);
         self.pairing.set(true);
         let pairs = async move {
-            let joined = off_thread(move || mayfly_client::join(&home, &code, &device_name(), hosts)).await;
+            let joined = off_thread(move || tern_client::join(&home, &code, &device_name(), hosts)).await;
             desk.pairing.set(false);
             match joined {
                 Some(Ok(joined)) => {

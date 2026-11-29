@@ -1,8 +1,8 @@
 //! A Work: its row in a list, the open one with the room to itself, its steps, and a request
 //! it raised.
 
-use mayfly_proto::WorkState;
 use std::time::Duration;
+use tern_proto::WorkState;
 
 use nsh_base::{ButtonElement, TextViewSelectionEvent, text_view, theme};
 use nsh_core::{element::IntoChild, prelude::*};

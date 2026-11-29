@@ -10,7 +10,7 @@ of work, once the person says it may: an errand, below. That is X1, and Hand
 off (X4, X5, X6) in a first form. Reach, the list a host gives of itself,
 and code that travels (X2, X3, X7) are not built.
 
-A person works across machines and expects Mayfly to follow: "test the app
+A person works across machines and expects Tern to follow: "test the app
 on the Windows" said on the Mac should run there and answer here. This file
 says how, without making one agent span two machines.
 
@@ -24,7 +24,7 @@ Related: [architecture.md](architecture.md), [protocol.md](protocol.md),
 An agent's session belongs to one machine: its files, its folder, its tools
 and its limits are all there. Stretching one session over two machines means
 remote file systems, states left half done when a link drops, and no clear
-answer to what an agent may touch. So Mayfly does not do that. It gives an
+answer to what an agent may touch. So Tern does not do that. It gives an
 agent two ways to use another host, and shows both inside the Work the person
 is already in.
 
@@ -34,14 +34,16 @@ is already in.
 | For | "Run the tests on Windows" | "Fix what fails on Windows" |
 | Needs there | The daemon | The daemon and an agent |
 | Who thinks | The agent that asked | A second agent, briefed by the first |
-| Built on | The `shell` tool, which already runs commands in a terminal Mayfly owns (spike S6) | `works.send`, from one host to another |
+| Built on | The `shell` tool, which already runs commands in a terminal Tern owns (spike S6) | `works.send`, from one host to another |
 
 Reach comes first: it is small, and it covers most requests of this kind.
 
 ## How it works
 
 - **Hosts pair with each other** (X1), as a device pairs with a host: a
-  secret shown on one and given to the other, then two keys. Each can end it.
+  code shown on one and given to the other, then two keys. On one network
+  that is the eight digits, typed in Settings or given to `ternd pair`;
+  from another, the long code, copied and pasted. Each can end it.
 - **A host describes itself** to its paired hosts (X2): name, operating
   system, projects by name and repository. The agent is given this list, so
   "the Windows" or "the build server" resolves to a host. When two fit or
@@ -68,8 +70,8 @@ Hand off, as it is built. An agent on one computer asks another, by name, to
 do something said in plain words. Nothing of the first agent's session
 crosses: the other computer starts a Work of its own, with its own agent.
 
-- **The tools.** Every agent a host starts is given Mayfly's own tools
-  ([agent-adapter.md](agent-adapter.md), "The `mayfly` tool server"):
+- **The tools.** Every agent a host starts is given Tern's own tools
+  ([agent-adapter.md](agent-adapter.md), "The `tern` tool server"):
   `list_computers`, `ask_computer(computer, request, seconds?)` and
   `wait_for_computer(errand, seconds?)`. The computers are the ones this
   host is paired with, by the names their owners gave them.
@@ -106,7 +108,7 @@ crosses: the other computer starts a Work of its own, with its own agent.
 Not built in it: Reach; a brief richer than the request's own words; the
 other computer's Work shown under the one that asked; a rule per project.
 Tried with the scripted agent on two hosts on one machine
-(`crates/mayflyd/tests/errands.rs`, and a flow of the app). Not tried with a
+(`crates/ternd/tests/errands.rs`, and a flow of the app). Not tried with a
 real agent, on two machines, or on Windows.
 
 ## What it does not do

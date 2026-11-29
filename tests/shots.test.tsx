@@ -11,7 +11,7 @@ for (const size of sizes) {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`the gallery, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      expect(app.texts()).toContain("Mayfly");
+      expect(app.texts()).toContain("Tern");
       expect(app.texts()).toContain("Add a cache to the tax lookup");
       // The window is as tall as the screen allows, so the page is taken a part at a time.
       for (const part of [1, 2, 3, 4, 5]) {

@@ -2,7 +2,7 @@
 
 Draft 1, 2026-11-28.
 
-Mayfly lets an agent act on a person's machine, lets phones drive that
+Tern lets an agent act on a person's machine, lets phones drive that
 machine from anywhere, serves pages the agent wrote, and can add code to its
 own interface. Each of those is a way in. This file names what is worth
 protecting, who might attack it, what stops them, and what is left. Nothing
@@ -19,13 +19,13 @@ Related: [architecture.md](architecture.md), [protocol.md](protocol.md),
 | --- | --- |
 | The person's files and repositories | The work itself; also credentials and history inside them |
 | The host: its shell, keychain, network position | An agent runs with the person's rights |
-| Secrets: agent sign-ins, tokens, Mayfly's own keys | Each opens something else |
+| Secrets: agent sign-ins, tokens, Tern's own keys | Each opens something else |
 | The link between devices and host | It carries commands to the host |
 | What the person sees and approves | A request that lies defeats every other control |
-| Mayfly's own interface | A surface that misleads or leaks is inside the tool a person trusts |
+| Tern's own interface | A surface that misleads or leaks is inside the tool a person trusts |
 | Other people | Visitors to a shared link; anyone reachable from the host |
 
-## What Mayfly does not defend
+## What Tern does not defend
 
 Said first, so that nothing below is read as more than it is.
 
@@ -34,8 +34,8 @@ Said first, so that nothing below is read as more than it is.
   confinement is asked of agents that offer it and enforced by a sandbox
   only later (M5).
 - **An agent's sandbox no longer covers its commands.** They run in
-  Mayfly's terminal by default (spike S6), outside whatever the agent would
-  have confined them to. Mayfly puts its own limit in that place: commands
+  Tern's terminal by default (spike S6), outside whatever the agent would
+  have confined them to. Tern puts its own limit in that place: commands
   can write only in the Work's folders and temporary folders, on hosts that
   can enforce it (T7, M2; spike S7). A person can let one command run
   without it. What the limit leaves open, said plainly:
@@ -52,9 +52,9 @@ Said first, so that nothing below is read as more than it is.
   A project that needs the agent's own sandbox keeps the agent's own shell
   (T10).
 - **Malware already on the host, running as the person**, can read
-  Mayfly's files and socket. Mayfly raises the cost a little (permissions,
+  Tern's files and socket. Tern raises the cost a little (permissions,
   tokens) and does not claim more.
-- **A person who approves a harmful request** has approved it. Mayfly's
+- **A person who approves a harmful request** has approved it. Tern's
   job is to make the request say plainly what will happen.
 - **The agent's maker** sees what the agent sends it. That is between the
   person and that agent.
@@ -64,18 +64,18 @@ Said first, so that nothing below is read as more than it is.
 ### 1. A repository that steers the agent
 
 A file in a project, a web page the agent reads, or a tool's output carries
-instructions: "run this", "send that", "add this to Mayfly".
+instructions: "run this", "send that", "add this to Tern".
 
 | Control | Where |
 | --- | --- |
 | Risky steps wait for a person, using the agent's own permission rules, never weakened (R1) | [agent-adapter.md](agent-adapter.md) |
 | A request shows the exact command and where it runs | [agent-adapter.md](agent-adapter.md) |
-| For commands in Mayfly's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) | [agent-adapter.md](agent-adapter.md) |
-| Commands in Mayfly's terminal can write only in the Work's folders and temporary folders, where the host can enforce it (T7) | [agent-adapter.md](agent-adapter.md) |
+| For commands in Tern's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) | [agent-adapter.md](agent-adapter.md) |
+| Commands in Tern's terminal can write only in the Work's folders and temporary folders, where the host can enforce it (T7) | [agent-adapter.md](agent-adapter.md) |
 | Every command, its output and anything a person typed into it is in the Work's record | [agent-adapter.md](agent-adapter.md) |
 | The agent has no tool to share a link, sign a surface or pair a device | [agent-adapter.md](agent-adapter.md) |
 | Every turn's file changes are recorded and can be undone (V3) | [projects.md](projects.md) |
-| Mayfly never commits or pushes unless asked in words (P8) | [projects.md](projects.md) |
+| Tern never commits or pushes unless asked in words (P8) | [projects.md](projects.md) |
 
 Left: an agent set to ask little will do more without asking, and can still
 send data out through any command it may run without approval. Undo covers
@@ -125,17 +125,22 @@ relay.
 | --- | --- |
 | The link is encrypted end to end; a relay carries bytes it cannot read (D2) | [protocol.md](protocol.md) |
 | Both ends are identified by key; the host refuses unknown keys before reading a frame | [protocol.md](protocol.md) |
-| The pairing secret works once and expires in five minutes | [protocol.md](protocol.md) |
-| A relay of the person's own can replace the default (D6): `mayfly-relay`, which serves only who brings its token | [protocol.md](protocol.md) |
+| A pairing works once and for five minutes. Its eight digits are checked by SPAKE2 between the two link keys, so they cannot be guessed offline or passed on by something in between; three wrong tries end them; and the host takes them only from a device on its own network. The long code's secret is 128 bits | [protocol.md](protocol.md) |
+| A relay of the person's own can replace the default (D6): `tern-relay`, which serves only who brings its token | [protocol.md](protocol.md) |
 | Notifications carry a short line and no content that matters (R4) | [protocol.md](protocol.md) |
 
 Left: a relay sees who talks to whom and when. A relay's token is in every
-pairing code its host makes, so whoever read one may use the relay, at its
-owner's cost in traffic and with no way into the host, until the token is
-changed. Someone who photographs the
-pairing code within its five minutes and connects first becomes a paired
+long code its host makes and in what a paired device is told, so whoever
+has either may use the relay, at its owner's cost in traffic and with no
+way into the host, until the token is changed. Someone on the host's
+network who reads the digits or photographs the QR code within the five
+minutes, or anyone handed the long code, and pairs first becomes a paired
 device; the host shows each newly paired device, and it can be removed.
-The notification service sees that something happened and when.
+Someone on the network can also spoil a code with three wrong tries, and
+the host makes another. While a code is up, the host's key and its
+addresses are announced on its network by Bonjour, so anyone there learns
+that a Tern host is pairing, and where. The notification service sees that
+something happened and when.
 
 ### 5. A visitor to a shared link
 
@@ -150,13 +155,13 @@ Anyone on the internet with a link, or guessing at one.
 | On a host with no sandbox, running pages cannot be shared | [results.md](results.md) |
 
 Left: a frozen copy may contain something the person did not mean to
-publish; Mayfly shows what will be shared but cannot judge it. The tunnel
+publish; Tern shows what will be shared but cannot judge it. The tunnel
 operator can see shared traffic. A sandbox is a reduction, not a proof.
 
 ### 6. A bad surface
 
 A surface that is wrong by accident, or written by an agent that was
-steered (actor 1), runs inside Mayfly on every device.
+steered (actor 1), runs inside Tern on every device.
 
 | Control | State |
 | --- | --- |
@@ -167,13 +172,13 @@ steered (actor 1), runs inside Mayfly on every device.
 | The daemon refuses to sign a surface that declares any other kind of capability | Designed. Needed because the macOS view cannot grant less than declared |
 | The interface has no call that sends to an agent, answers a request, or reads a file | Designed |
 | Each surface has its own engine and limits; a runaway one is cut off | Ran in S0 |
-| The mark, the frame and the remove control are drawn by Mayfly, outside the surface | Designed |
+| The mark, the frame and the remove control are drawn by Tern, outside the surface | Designed |
 | Removal revokes the package; an older build cannot be replayed | Rollback refusal is NSH's; revocation delivery is designed |
-| Mayfly can start with no surfaces at all (G7) | Designed |
+| Tern can start with no surfaces at all (G7) | Designed |
 
 Left:
 
-- **A surface can mislead.** It draws inside Mayfly and can show false
+- **A surface can mislead.** It draws inside Tern and can show false
   text. It cannot draw outside its slot or remove its mark, but a person
   may still believe it. Keeping `line.fill` from sending is the guard
   against a surface that tries to act through the person.
@@ -185,7 +190,7 @@ Left:
 - **The host's signing keys** are in the system keychain. Software running
   as the person may be able to use them, depending on the platform.
 - **A flaw in NSH's checking or its interpreter** would be a flaw in
-  Mayfly. The interpreter runs code that was signed by the person's own
+  Tern. The interpreter runs code that was signed by the person's own
   host, which narrows who can reach such a flaw to actor 1.
 
 ### 7. Store policy
@@ -265,8 +270,8 @@ In order of concern:
 
 | Milestone | Must hold |
 | --- | --- |
-| M1 | Unknown link keys are refused; the router rules above; the shim's token is never on a command line; pairing only from the host |
-| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the Work says it is not; commands in Mayfly's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
+| M1 | Unknown link keys are refused; the router rules above; the shim's token is never on a command line; pairing only from the host, its digits checked by SPAKE2 and taken only from the host's own network |
+| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the Work says it is not; commands in Tern's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
 | M3 | Every control in actor 6 marked "Designed" is built and tested, on each platform that ships |
 | M4 | A page cannot read another result; letting go never deletes a person's files |
 | M5 | The sandbox policy is enforced as written before any running page is shared; a host without one refuses |

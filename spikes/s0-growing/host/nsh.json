@@ -1,8 +1,0 @@
-{
-  "name": "host",
-  "id": "com.example.host",
-  "version": "1.0.0",
-  "build": 1,
-  "rust": ".",
-  "root": "App"
-}

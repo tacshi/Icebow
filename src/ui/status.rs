@@ -1,8 +1,8 @@
 //! Small marks of state: a Work's glyph, and pills.
 
-use mayfly_proto::WorkState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
+use tern_proto::WorkState;
 
 use super::{
     icons::{Icon, icon},

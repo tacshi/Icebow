@@ -21,8 +21,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p mayfly-proto -p mayfly-link -p mayfly-client -p mayflyd
-      - run: cargo run -p mayflyd -- --version
+      - run: cargo test -p tern-proto -p tern-link -p tern-client -p ternd
+      - run: cargo run -p ternd -- --version
 
   # The app: formatting, lints, and its flows on the headless engine.
   app:

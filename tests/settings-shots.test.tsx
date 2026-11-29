@@ -126,7 +126,7 @@ for (const size of sizes) {
       await app.screenshot(`out/settings-${name}-along.png`);
       // A picture let go over the Line goes with what is said, and is the Work's to look at
       // from then on, on any device.
-      await app.dropFiles(line, ["file:///tmp/mayfly-shots/tide%20chart.png"]);
+      await app.dropFiles(line, ["file:///tmp/tern-shots/tide%20chart.png"]);
       await app.waitFor("label:Attached: tide chart.png");
       await app.type(line, ` with this chart (${name})`);
       await app.press("label:Send");

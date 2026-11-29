@@ -1,22 +1,26 @@
 {
-  "name": "Mayfly",
-  "id": "app.capyvibe.mayfly",
+  "name": "Tern",
+  "id": "app.capyvibe.tern",
   "version": "0.1.0",
   "build": 1,
+  "icon": "src/app_icon/ink-square.png",
   "appearance": "system",
   "theme": "theme.json",
   "rust": ".",
   "root": "App",
   "schemes": [
-    "mayfly1"
+    "tern1"
   ],
   "ios": {
     "infoPlist": {
       "NSAppTransportSecurity": {
         "NSAllowsLocalNetworking": true
       },
-      "NSLocalNetworkUsageDescription": "Mayfly reaches the host you paired with on your network.",
-      "NSCameraUsageDescription": "Mayfly reads the pairing code your host shows."
+      "NSLocalNetworkUsageDescription": "Tern finds the computer you pair with on your network, and reaches it there.",
+      "NSBonjourServices": [
+        "_tern._udp"
+      ],
+      "NSCameraUsageDescription": "Tern reads the pairing code your host shows."
     }
   }
 }

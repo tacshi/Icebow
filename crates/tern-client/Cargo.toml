@@ -1,0 +1,11 @@
+[package]
+name = "tern-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A device's view of its hosts: what it has heard, kept in order. Draws nothing."
+
+[dependencies]
+tern-link = { path = "../tern-link" }
+tern-proto = { path = "../tern-proto" }
+serde_json = { workspace = true }

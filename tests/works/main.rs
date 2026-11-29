@@ -8,13 +8,13 @@ use std::{
     time::Duration,
 };
 
-use mayflyd::{Config, Running};
 use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
+use ternd::{Config, Running};
 
 const GONE: Duration = Duration::from_secs(3);
 
-/// The app finds its host through `MAYFLY_HOME`, which the whole process shares.
+/// The app finds its host through `TERN_HOME`, which the whole process shares.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// One test's host folder, and its turn to use the process's environment.
@@ -30,13 +30,13 @@ impl Bench {
         let home = std::env::temp_dir().join(format!("mf-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         // SAFETY: tests that read or write the environment hold `ONE_AT_A_TIME`.
-        unsafe { std::env::set_var("MAYFLY_HOME", &home) };
+        unsafe { std::env::set_var("TERN_HOME", &home) };
         Self { home, _turn: turn }
     }
 
     /// A host whose stand-in agent takes `pace_ms` over each step.
     fn host(&self, pace_ms: u64) -> Running {
-        mayflyd::start(Config {
+        ternd::start(Config {
             home: self.home.clone(),
             pace: Duration::from_millis(pace_ms),
             agent: None,
@@ -44,7 +44,7 @@ impl Bench {
             editors: Vec::new(),
             tool: None,
             link: false,
-            relays: Some(mayfly_link::Relays::Off),
+            relays: Some(tern_link::Relays::Off),
         })
         .unwrap()
     }
@@ -53,10 +53,10 @@ impl Bench {
     fn project(&self, name: &str) {
         let folder = self.home.join("code").join(name);
         std::fs::create_dir_all(folder.join(".git")).unwrap();
-        let other = mayfly_client::Client::connect(mayfly_client::Host::Here(self.home.clone()), |_| {});
+        let other = tern_client::Client::connect(tern_client::Host::Here(self.home.clone()), |_| {});
         let added = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
-            other.ask(mayfly_proto::Call::AddProject { path: folder.to_string_lossy().into_owned() })
+            other.ask(tern_proto::Call::AddProject { path: folder.to_string_lossy().into_owned() })
         });
         assert!(added, "the host never heard the other device");
     }
@@ -90,19 +90,19 @@ impl Bench {
             .ancestors()
             .map(|above| above.join("examples").join("scripted_agent"))
             .find(|agent| agent.is_file())
-            .expect("the scripted agent is built: cargo build -p mayflyd --examples");
+            .expect("the scripted agent is built: cargo build -p ternd --examples");
         let agent = Some(vec![agent.to_string_lossy().into_owned()]);
         // Its one editor writes down what it is asked to open: no real editor is started here.
         let script = self.home.join("editor.sh");
         std::fs::create_dir_all(&self.home).unwrap();
         std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
-        let quill = mayflyd::Editor {
+        let quill = ternd::Editor {
             id: "quill".into(),
             name: "Quill".into(),
             command: vec!["/bin/sh".into(), script.to_string_lossy().into_owned()],
             at_line: Some("--goto".into()),
         };
-        mayflyd::start(Config {
+        ternd::start(Config {
             home: self.home.clone(),
             pace: Duration::ZERO,
             agent,
@@ -110,7 +110,7 @@ impl Bench {
             editors: vec![quill],
             tool: None,
             link: false,
-            relays: Some(mayfly_link::Relays::Off),
+            relays: Some(tern_link::Relays::Off),
         })
         .unwrap()
     }
@@ -119,7 +119,7 @@ impl Bench {
         Headless::start(EngineConfig {
             viewport: Size::new(Points(width), Points(800.0)),
             // The links the app claims are its settings' own, as in the app a person runs.
-            ..EngineConfig::new(Root::of::<nsh_app_mayfly::App>().links_json(include_str!("../../nsh.json")))
+            ..EngineConfig::new(Root::of::<nsh_app_tern::App>().links_json(include_str!("../../nsh.json")))
         })
         .unwrap()
     }
@@ -127,8 +127,7 @@ impl Bench {
     /// The app as a Mac runs it: what only a computer does (files let go over a window) is
     /// there to try.
     fn mac(&self, width: f32) -> Headless {
-        let mut config =
-            EngineConfig::new(Root::of::<nsh_app_mayfly::App>().links_json(include_str!("../../nsh.json")));
+        let mut config = EngineConfig::new(Root::of::<nsh_app_tern::App>().links_json(include_str!("../../nsh.json")));
         config.viewport = Size::new(Points(width), Points(800.0));
         config.environment.os = nsh_core::platform::Os::MacOs;
         Headless::start(config).unwrap()
@@ -194,20 +193,20 @@ fn a_host_is_started_from_the_screen_that_finds_none() -> Result<(), String> {
     // that the test can end it. It reaches no relay, and its agent is the scripted one.
     std::fs::create_dir_all(&bench.home).unwrap();
     let (script, process) = (bench.home.join("host.sh"), bench.home.join("host.pid"));
-    let runs = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", process.display(), built("mayflyd").display());
+    let runs = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", process.display(), built("ternd").display());
     std::fs::write(&script, runs).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let agent = built("examples/scripted_agent");
     let _told = Told::that(&[
-        ("MAYFLY_DAEMON", script.as_os_str()),
-        ("MAYFLY_RELAY", "off".as_ref()),
-        ("MAYFLY_AGENT", agent.as_os_str()),
+        ("TERN_DAEMON", script.as_os_str()),
+        ("TERN_RELAY", "off".as_ref()),
+        ("TERN_AGENT", agent.as_os_str()),
     ]);
     let _started = Started(process);
     let mut app = bench.app(COLUMN);
     app.wait_for("No host is running here")?;
     // No terminal is asked for where the app can start the host itself.
-    assert_eq!(app.screen().count("mayflyd serve")?, 0);
+    assert_eq!(app.screen().count("ternd serve")?, 0);
     app.press("text:/^Start the host$/")?;
     app.wait_for_gone("Not running", Duration::from_secs(20))?;
     app.wait_for("Nothing here yet")?;
@@ -219,11 +218,11 @@ fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), 
     let bench = Bench::new("none");
     // Where the app cannot find the host's program, the person starts it, and is told how.
     let nowhere = bench.home.join("no-such-program");
-    let _told = Told::that(&[("MAYFLY_DAEMON", nowhere.as_os_str())]);
+    let _told = Told::that(&[("TERN_DAEMON", nowhere.as_os_str())]);
     let mut app = bench.app(COLUMN);
     app.wait_for("No host is running here")?;
     assert_eq!(app.screen().count("text:/^Start the host$/")?, 0);
-    app.wait_for("mayflyd serve")?;
+    app.wait_for("ternd serve")?;
     app.wait_for("Not running")?;
     // What is typed has nowhere to go yet, and stays.
     app.type_text("text:Say what you want…", "Tidy the changelog")?;
@@ -343,7 +342,7 @@ fn the_bar_names_the_open_work_and_plus_starts_a_new_one() -> Result<(), String>
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     // With no Work open the bar carries the app's name.
-    app.wait_for("text:Mayfly")?;
+    app.wait_for("text:Tern")?;
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
     // The Work just started is open: its title is in the bar as well as on its row.
@@ -355,7 +354,7 @@ fn the_bar_names_the_open_work_and_plus_starts_a_new_one() -> Result<(), String>
     app.wait_for("label:Settled: 1, folded")?;
     assert_eq!(app.screen().count("The first thing")?, 0);
     say(&mut app, "The second thing")?;
-    app.wait_for("text:/Mayfly heard: “The second thing”/")?;
+    app.wait_for("text:/Tern heard: “The second thing”/")?;
     assert_eq!(app.screen().count("The second thing")?, 2);
     // Back at the list both are looked at and left.
     app.press("label:Back to Works")?;
@@ -377,11 +376,11 @@ fn saying_more_continues_the_open_work() -> Result<(), String> {
     app.wait_for("Working")?;
     app.type_text(LINE, "Shorter, please")?;
     assert!(!app.screen().enabled("label:Send")?);
-    app.wait_for("text:/Mayfly heard: “Draft the notes”/")?;
+    app.wait_for("text:/Tern heard: “Draft the notes”/")?;
     assert!(app.screen().enabled("label:Send")?);
     app.press("label:Send")?;
     // What was said heads the steps that follow, and the same Work answers.
-    app.wait_for("text:/Mayfly heard: “Shorter, please”/")?;
+    app.wait_for("text:/Tern heard: “Shorter, please”/")?;
     assert_eq!(app.screen().count("Shorter, please")?, 1);
     assert_eq!(app.screen().count("Draft the notes")?, 2);
     Ok(())
@@ -496,7 +495,7 @@ fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String
     for width in [COLUMN, PANES, COLUMN] {
         app.set_viewport(Size::new(Points(width), Points(800.0)))?;
         app.wait_for("text:This computer")?;
-        app.wait_for("text:Mayfly")?;
+        app.wait_for("text:Tern")?;
         app.wait_for("text:No folder")?;
         app.wait_for("label:Settled: 1, folded")?;
     }
@@ -662,9 +661,9 @@ fn linked_host(home: &std::path::Path) -> Running {
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(mayfly_link::Relays::Off),
+        relays: Some(tern_link::Relays::Off),
     };
-    mayflyd::start(config).unwrap()
+    ternd::start(config).unwrap()
 }
 
 /// A device of the host at `home` that keeps what it hears: the host's own screen with `None`,
@@ -672,17 +671,15 @@ fn linked_host(home: &std::path::Path) -> Running {
 fn device(
     home: &std::path::Path,
     code: Option<String>,
-) -> (mayfly_client::Client, std::sync::mpsc::Receiver<mayfly_client::Update>) {
+) -> (tern_client::Client, std::sync::mpsc::Receiver<tern_client::Update>) {
     let (heard, updates) = std::sync::mpsc::channel();
     let host = match code {
-        None => mayfly_client::Host::Here(home.to_path_buf()),
-        Some(code) => mayfly_client::Host::Linked {
-            home: home.to_path_buf(),
-            code: Some(code),
-            name: "Ada\u{2019}s phone".into(),
-        },
+        None => tern_client::Host::Here(home.to_path_buf()),
+        Some(code) => {
+            tern_client::Host::Linked { home: home.to_path_buf(), code: Some(code), name: "Ada\u{2019}s phone".into() }
+        }
     };
-    let client = mayfly_client::Client::connect(host, move |update| drop(heard.send(update)));
+    let client = tern_client::Client::connect(host, move |update| drop(heard.send(update)));
     (client, updates)
 }
 
@@ -694,14 +691,27 @@ fn the_hosts_own_screen_adds_a_device_and_removes_it() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     app.press("label:Devices")?;
     app.wait_for("text:/^No other devices yet/")?;
-    // A code to give the new device, once: a picture for its camera, and text only to copy,
-    // which is too long to be worth showing.
+    // A code to give the new device, once: its digits to type, read one at a time to whoever
+    // cannot see them, the same as a picture for its camera, and a long code only to copy, for
+    // a computer on another network.
     app.press("text:/^Add a device/")?;
     app.wait_for("label:Pairing code, to scan")?;
-    assert_eq!(app.screen().count("text:/^mayfly1:/")?, 0);
-    app.press("text:/^Copy the code$/")?;
+    app.wait_for("label:/^Pairing code: [0-9]( [0-9]){7}$/")?;
+    let digits = |app: &Headless| app.screen().texts().into_iter().find(|text| digits_shown(text)).map(str::to_owned);
+    let first = digits(&app).ok_or("no digits were shown")?;
+    assert_eq!(app.screen().count("text:/^tern1:/")?, 0);
+    // Another code takes its place when asked for.
+    app.press("text:/^New code$/")?;
+    for _ in 0..300 {
+        if digits(&app).is_some_and(|shown| shown != first) {
+            break;
+        }
+        app.wait_for("label:Pairing code, to scan")?;
+    }
+    assert_ne!(digits(&app), Some(first));
+    app.press("text:/^Copy a long code$/")?;
     let code = app.screen().clipboard().unwrap_or_default().to_owned();
-    assert!(code.starts_with("mayfly1:"), "{code}");
+    assert!(code.starts_with("tern1:"), "{code}");
     // Opened on the host's own screen it does nothing but say where it belongs.
     app.open_with_url(&code)?;
     app.wait_for("text:/^That pairing code is for another device/")?;
@@ -731,7 +741,7 @@ struct Elsewhere;
 impl Elsewhere {
     fn new() -> Self {
         // SAFETY: tests that read or write the environment hold `ONE_AT_A_TIME`.
-        unsafe { std::env::set_var("MAYFLY_REMOTE", "1") };
+        unsafe { std::env::set_var("TERN_REMOTE", "1") };
         Self
     }
 }
@@ -739,24 +749,35 @@ impl Elsewhere {
 impl Drop for Elsewhere {
     fn drop(&mut self) {
         // SAFETY: as above.
-        unsafe { std::env::remove_var("MAYFLY_REMOTE") };
+        unsafe { std::env::remove_var("TERN_REMOTE") };
     }
 }
 
-/// A pairing code, asked for as the host's own screen asks.
+/// Whether `text` is a pairing code's digits as the host's screen shows them: `1234 5678`.
+fn digits_shown(text: &str) -> bool {
+    let (first, last) = text.split_once(' ').unwrap_or_default();
+    [first, last].iter().all(|half| half.len() == 4 && half.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Digits that are not `digits`, one off.
+fn wrong(digits: &str) -> String {
+    format!("{:08}", (digits.parse::<u32>().unwrap_or_default() + 1) % 100_000_000)
+}
+
+/// A pairing code, asked for as the host's own screen asks: its digits, and its long code.
 fn invited(
-    own: &mayfly_client::Client,
-    heard: &std::sync::mpsc::Receiver<mayfly_client::Update>,
-) -> Result<String, String> {
+    own: &tern_client::Client,
+    heard: &std::sync::mpsc::Receiver<tern_client::Update>,
+) -> Result<(String, String), String> {
     let asked = (0..300).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
-        own.ask(mayfly_proto::Call::Invite {})
+        own.ask(tern_proto::Call::Invite {})
     });
     if !asked {
         return Err("the host never heard its own screen".into());
     }
     let code = (0..300).find_map(|_| match heard.recv_timeout(Duration::from_millis(50)) {
-        Ok(mayfly_client::Update::Invited(code)) => Some(code),
+        Ok(tern_client::Update::Invited(offered)) => Some((offered.code.digits().to_owned(), offered.long.to_text())),
         _ => None,
     });
     code.ok_or_else(|| "the host made no pairing code".into())
@@ -777,19 +798,23 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_works() -> Result<
     app.wait_for("Not paired")?;
     assert_eq!(app.screen().count(LINE)?, 0);
     assert_eq!(app.screen().count("label:New Work")?, 0);
-    // Scanning is offered where the build has a scanner: a phone's, not this computer's.
+    // Scanning is offered where the build has a scanner: a phone's, not this computer's, which
+    // may paste a long code instead.
     assert_eq!(app.screen().count("text:/^Scan$/")?, 0);
     assert!(!app.screen().enabled("text:/^Pair$/")?);
-    // What is not a code is said not to be one.
-    app.type_text("label:Pairing code", "https://example.com")?;
-    app.press("text:/^Pair$/")?;
-    app.wait_for("text:/^That is not a pairing code/")?;
-    // A code from the host's own screen pairs it, and it is a device like any other.
-    app.type_text("label:Pairing code", &invited(&own, &heard)?)?;
-    app.press("text:/^Pair$/")?;
+    // What is pasted and is no code is said not to be one.
+    app.set_clipboard(Some("https://example.com".into()));
+    app.press("text:/^Paste a long code$/")?;
+    app.wait_for("text:/^There is no long code to paste/")?;
+    // Digits that are not the host's are said to be wrong as soon as the last is typed.
+    let (digits, _) = invited(&own, &heard)?;
+    app.type_text("label:Pairing code", &wrong(&digits))?;
+    app.wait_for("text:/^That is not the code the computer shows/")?;
+    // The host's own digits pair it, and it is a device like any other.
+    app.type_text("label:Pairing code", &digits)?;
     app.wait_for("Nothing here yet")?;
     // Paired, the host goes by its machine's name, which it says as it greets a device.
-    let named = mayfly_link::machine_name().expect("this machine has a name");
+    let named = tern_link::machine_name().expect("this machine has a name");
     app.wait_for(&format!("text:{named}"))?;
     assert_eq!(app.screen().count("Your host")?, 0);
     app.wait_for("label:New Work")?;
@@ -799,13 +824,13 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_works() -> Result<
     assert_eq!(app.screen().count("label:Devices")?, 0);
     // Let go by its host, it has nothing of that host's left to show: not the Work it had
     // open, only where a code goes, so that it can pair again.
-    assert!(own.ask(mayfly_proto::Call::Devices {}));
+    assert!(own.ask(tern_proto::Call::Devices {}));
     let listed = (0..300).find_map(|_| match heard.recv_timeout(Duration::from_millis(50)) {
-        Ok(mayfly_client::Update::Devices(devices)) if !devices.is_empty() => Some(devices),
+        Ok(tern_client::Update::Devices(devices)) if !devices.is_empty() => Some(devices),
         _ => None,
     });
     let device = listed.ok_or("the host listed no device")?.remove(0).id;
-    assert!(own.ask(mayfly_proto::Call::RemoveDevice { device }));
+    assert!(own.ask(tern_proto::Call::RemoveDevice { device }));
     app.wait_for("Pair with your computer")?;
     app.wait_for("label:Pairing code")?;
     assert_eq!(app.screen().count("Look around")?, 0);
@@ -823,13 +848,14 @@ fn a_pairing_code_that_opens_the_app_pairs_a_device_with_no_host() -> Result<(),
     let mut app = bench.app(COLUMN);
     app.wait_for("Pair with your computer")?;
     // The system hands the app the code as a link: what happens when a phone's camera reads
-    // it from the host's screen and its owner taps to open it. Nothing is typed.
-    app.open_with_url(&invited(&own, &heard)?)?;
+    // the QR code on the host's screen and its owner taps to open it. Nothing is typed.
+    app.open_with_url(&format!("tern1:{}", invited(&own, &heard)?.0))?;
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/ >> nth=0")?;
-    // A code met later moves nothing: the device has a host, and keeps it.
-    app.open_with_url(&invited(&own, &heard)?)?;
+    // A code met later moves nothing, a long code no more than the digits: the device has a
+    // host, and keeps it.
+    app.open_with_url(&invited(&own, &heard)?.1)?;
     app.wait_for("text:/^This device already has a host/")?;
     app.wait_for("Look around")?;
     Ok(())
@@ -843,7 +869,7 @@ impl Downloads {
     fn in_bench(bench: &Bench) -> Self {
         let folder = bench.home.join("downloads");
         // SAFETY: tests that read or write the environment hold `ONE_AT_A_TIME`.
-        unsafe { std::env::set_var("MAYFLY_DOWNLOADS", &folder) };
+        unsafe { std::env::set_var("TERN_DOWNLOADS", &folder) };
         Self(folder)
     }
 }
@@ -851,12 +877,12 @@ impl Downloads {
 impl Drop for Downloads {
     fn drop(&mut self) {
         // SAFETY: as above.
-        unsafe { std::env::remove_var("MAYFLY_DOWNLOADS") };
+        unsafe { std::env::remove_var("TERN_DOWNLOADS") };
     }
 }
 
 /// Asks a host something as its own screen does, once it is there to hear.
-fn asked(own: &mayfly_client::Client, call: mayfly_proto::Call) -> Result<(), String> {
+fn asked(own: &tern_client::Client, call: tern_proto::Call) -> Result<(), String> {
     let heard = (0..300).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
         own.ask(call.clone())
@@ -865,7 +891,7 @@ fn asked(own: &mayfly_client::Client, call: mayfly_proto::Call) -> Result<(), St
 }
 
 #[test]
-fn settings_change_how_the_app_looks_and_what_the_host_is_called() -> Result<(), String> {
+fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> Result<(), String> {
     let bench = Bench::new("settings");
     let _host = bench.host(5);
     let mut app = bench.app(PANES);
@@ -879,18 +905,23 @@ fn settings_change_how_the_app_looks_and_what_the_host_is_called() -> Result<(),
     app.press("text:/^Save$/")?;
     // How the app looks is this device's own, kept beside its key.
     app.press("text:/^Appearance$/")?;
-    app.wait_for("How Mayfly looks on this device.")?;
+    app.wait_for("How Tern looks on this device.")?;
     app.press("text:/^Dark$/")?;
     let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
-    assert_eq!(kept(), "appearance=dark\n");
+    assert_eq!(kept(), "appearance=dark\nicon=ink\n");
+    // So is the icon the system shows for it.
+    app.wait_for("label:Ink, chosen")?;
+    app.press("label:Sea")?;
+    app.wait_for("label:Sea, chosen")?;
+    assert_eq!(kept(), "appearance=dark\nicon=sea\n");
     app.press("text:/^System$/")?;
-    assert_eq!(kept(), "appearance=system\n");
+    assert_eq!(kept(), "appearance=system\nicon=sea\n");
     // What the host says of itself, by the name it was just given.
     app.press("text:/^About$/")?;
-    app.wait_for("text:/^The studio Mac: Mayfly\u{2019}s host /")?;
+    app.wait_for("text:/^The studio Mac: Tern\u{2019}s host /")?;
     // Closed, the Works are as they were.
     app.press("label:Close Settings")?;
-    app.wait_for_gone("How Mayfly looks on this device.", GONE)?;
+    app.wait_for_gone("How Tern looks on this device.", GONE)?;
     app.wait_for("Nothing here yet")?;
     Ok(())
 }
@@ -903,13 +934,13 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
         let agent = tests.ancestors().map(|above| above.join("examples").join("scripted_agent"));
         agent.clone().find(|agent| agent.is_file()).expect("the scripted agent is built").to_string_lossy().into_owned()
     };
-    let known = |id: &str, name: &str, found: bool| mayflyd::KnownAgent {
+    let known = |id: &str, name: &str, found: bool| ternd::KnownAgent {
         id: id.into(),
         name: name.into(),
         command: vec![scripted.clone()],
         found,
     };
-    let _host = mayflyd::start(Config {
+    let _host = ternd::start(Config {
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
@@ -917,7 +948,7 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
         editors: Vec::new(),
         tool: None,
         link: false,
-        relays: Some(mayfly_link::Relays::Off),
+        relays: Some(tern_link::Relays::Off),
     })
     .unwrap();
     let mut app = bench.app(PANES);
@@ -987,7 +1018,7 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     let scripted = std::env::current_exe().unwrap();
     let scripted = scripted.ancestors().map(|above| above.join("examples").join("scripted_agent"));
     let scripted = scripted.clone().find(|agent| agent.is_file()).expect("the scripted agent is built");
-    let _pc = mayflyd::start(Config {
+    let _pc = ternd::start(Config {
         home: pc_home.clone(),
         pace: Duration::ZERO,
         agent: Some(vec![scripted.to_string_lossy().into_owned()]),
@@ -995,12 +1026,12 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(mayfly_link::Relays::Off),
+        relays: Some(tern_link::Relays::Off),
     })
     .unwrap();
     let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, mayfly_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
-    let code = invited(&pc_own, &pc_heard)?;
+    asked(&pc_own, tern_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let (digits, _) = invited(&pc_own, &pc_heard)?;
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     // With one computer the Line says nothing of which. Another is added in Settings.
@@ -1010,14 +1041,14 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     app.wait_for("text:/^The phones that see this computer/")?;
     app.press("text:/^Add a computer/")?;
     app.wait_for("label:Pairing code")?;
-    app.type_text("label:Pairing code", &code)?;
-    app.press("text:/^Pair$/")?;
+    // The PC's digits pair the two once the last is typed.
+    app.type_text("label:Pairing code", &digits)?;
     // Settings steps aside. The bar counts the computers, and the Line speaks to the new one.
     app.wait_for("label:Computer: The studio PC")?;
     app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s Works\\.$/")?;
     app.wait_for("text:2 computers")?;
     // Each keeps the other: the PC's own screen will see this computer too.
-    assert_eq!(mayfly_link::others(&pc_home).len(), 1);
+    assert_eq!(tern_link::others(&pc_home).len(), 1);
     // What is said now is the other computer's to do, and what it hands over is saved here.
     say(&mut app, "Build the Windows version and deliver it")?;
     app.wait_for("label:Files, tide tables 1.txt")?;
@@ -1066,7 +1097,7 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
     app.wait_for("label:Remove The studio PC")?;
     app.press("label:Remove The studio PC")?;
     app.wait_for_gone("label:Remove The studio PC", GONE)?;
-    assert!(mayfly_link::others(&bench.home).is_empty());
+    assert!(tern_link::others(&bench.home).is_empty());
     // It was one row, though each saw the other: its screen no longer sees this computer.
     app.wait_for("text:/^No other devices yet/")?;
     app.press("label:Close Settings")?;
@@ -1080,11 +1111,11 @@ fn another_computer_is_added_in_settings_and_its_works_join_the_one_list() -> Re
 }
 
 /// A computer with the scripted agent, which answers other devices over the link. With
-/// `tools`, its agent is given Mayfly's own, as the host's program serves them.
+/// `tools`, its agent is given Tern's own, as the host's program serves them.
 fn computer(home: &std::path::Path, tools: bool) -> Running {
     let agent = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let tool = tools.then(|| vec![built("mayflyd").to_string_lossy().into_owned(), "tool".to_owned()]);
-    mayflyd::start(Config {
+    let tool = tools.then(|| vec![built("ternd").to_string_lossy().into_owned(), "tool".to_owned()]);
+    ternd::start(Config {
         home: home.to_path_buf(),
         pace: Duration::ZERO,
         agent: Some(vec![agent]),
@@ -1092,7 +1123,7 @@ fn computer(home: &std::path::Path, tools: bool) -> Running {
         editors: Vec::new(),
         tool,
         link: true,
-        relays: Some(mayfly_link::Relays::Off),
+        relays: Some(tern_link::Relays::Off),
     })
     .unwrap()
 }
@@ -1106,9 +1137,9 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let _ = std::fs::remove_dir_all(&pc_home);
     let _pc = computer(&pc_home, false);
     let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, mayfly_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
-    let code = invited(&pc_own, &pc_heard)?;
-    mayfly_client::join(&bench.home, &code, "This Mac", true)?;
+    asked(&pc_own, tern_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    tern_client::join(&bench.home, &long, "This Mac", true)?;
     let mut app = bench.app(PANES);
     app.wait_for("label:Computer: This computer")?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;

@@ -1,4 +1,4 @@
-# Mayfly protocol
+# Tern protocol
 
 Draft 1, 2026-11-28.
 
@@ -15,9 +15,9 @@ Related: [architecture.md](architecture.md), [results.md](results.md),
 | Carrier | Used by | Gives |
 | --- | --- | --- |
 | iroh (QUIC) | Every device that is not the host | Encryption end to end, both ends identified by key, direct paths where the network allows and a relay where it does not (D2), many streams with their own flow control |
-| Local socket | The app on the host itself | A Unix socket (a named pipe on Windows), `~/.mayfly/mayflyd.sock`, readable only by the user. `MAYFLY_HOME` names another folder. The path stays short because a socket's path may not be long |
+| Local socket | The app on the host itself | A Unix socket (a named pipe on Windows), `~/.tern/ternd.sock`, readable only by the user. `TERN_HOME` names another folder. The path stays short because a socket's path may not be long |
 
-Both sit behind one `Carrier` interface in `mayfly-link`: open a stream,
+Both sit behind one `Carrier` interface in `tern-link`: open a stream,
 accept a stream, close. The local carrier opens one socket connection per
 stream. There is no multiplexer of our own.
 
@@ -37,52 +37,57 @@ self-hosted relay is needed from the start (D6).
 - The host keeps a list of paired devices. A connection from any other key is
   refused before a frame is read (D3).
 
-Pairing (D1):
+Pairing (D1, D5):
 
-1. On the host, the person chooses Add a device. The daemon makes a
-   128-bit secret that works once and expires in five minutes.
-2. The host shows a QR code: its `HostId`, how to reach it (relay and direct
-   addresses), and the secret.
-3. The device scans it, connects, and presents the secret in its first
-   message.
-4. The daemon adds the device's key to the list and sends back the host's
-   name and the public key that signs its surfaces ([growing.md](growing.md)).
+1. On the host, the person chooses Add a device. The daemon offers a pairing
+   for five minutes: eight random digits, and a long code.
+2. The host shows the digits (`1234 5678`), and the same as a QR code. While
+   they are good it announces itself on its network by Bonjour.
+3. The device, on the same network, is given the digits: typed, or read by
+   its camera from the QR code. It finds the hosts announcing and checks the
+   digits with each by SPAKE2, over the link and bound to both link keys.
+4. The host that shows those digits adds the device's key to the list and
+   tells it where the host can be reached from anywhere, its relay included.
+   Later the answer also gives the host's name and the public key that signs
+   its surfaces ([growing.md](growing.md)).
+
+A computer on another network pairs by the long code instead: the host's key,
+where to reach it, and a 128-bit secret, checked the same way.
 
 From then on the two keys are the whole of authentication. There is no
-account and no password. Pairing by typed code where there is no camera (D5)
-adds a short code checked with SPAKE2, as Listenook does; it is not in the
-first version.
+account and no password.
 
 Pairing can only be started on the host's own carrier. A paired phone cannot
 add another device.
 
 ### As built (M1 slice 5)
 
-- **Keys.** The host's key is `~/.mayfly/host.key` and a device's is
+- **Keys.** The host's key is `~/.tern/host.key` and a device's is
   `device.key` in its own folder, each readable by its user alone and made
   the first time it is needed. `HostId` and `DeviceId` are the keys' public
   halves, as iroh writes them.
 - **The carrier.** iroh 1.5 with address lookup off: a device reaches the
-  host at the places its pairing code carried, which are this machine, the
-  host's address on its network, and the host's relay.
+  host at the places the host gave it when it paired, which are this
+  machine, the host's address on its network, and the host's relay.
 - **Relays** (decided 2026-11-28, D2 and D6): a choice of each host, with
   iroh's public relays as the default, so that a phone on mobile data
-  reaches a host at home without anything being set up. `mayflyd relay`
+  reaches a host at home without anything being set up. `ternd relay`
   names a relay of one's own by its address, or `off`, kept by the host and
-  used from its next start; `MAYFLY_RELAY` names one for a single run. The
-  pairing code carries the relay the host is connected to, and a device
-  uses that relay and none of its own choosing. A relay carries bytes it
+  used from its next start; `TERN_RELAY` names one for a single run. A host
+  tells a device that pairs which relay it is connected to, and so does its
+  long code. A device uses that relay and none of its own choosing. A relay carries bytes it
   cannot read, and learns which keys talk and from which addresses: with
   the public ones that is iroh's makers, which is why the choice is the
-  host's. A relay to run oneself is `mayfly-relay`, in this workspace:
+  host's. A relay to run oneself is `tern-relay`, in this workspace:
   iroh's relay server with a token. It serves only who brings the token
   it made the first time it started, and prints its address with that
   token before its name (`https://<token>@relay.example.com`), which is
-  what `mayflyd relay` is given. The host's pairing codes carry the
-  address as it was given, so the devices a host pairs are served too
-  and nothing is set up on them. Whoever has read a pairing code can
-  therefore use the relay, though not the host: deleting the relay's
-  `token` file gives it another, and every host is told again.
+  what `ternd relay` is given. A host gives the address as it was given,
+  token and all, to the devices it pairs and in its long codes, so they are
+  served too and nothing is set up on them. Whoever has a paired device or
+  has read a long code can therefore use the relay, though not the host:
+  deleting the relay's `token` file gives it another, and every host is
+  told again.
 - **Tried 2026-11-28** through iroh's public relays (`usw1-1.relay.n0.iroh.link`
   from here): a device with no way to the host but the relay was taken in
   about two seconds and carried 256 KB there and back intact; a device
@@ -92,29 +97,22 @@ add another device.
   and run only when asked, since they talk to those servers. Not shown:
   two networks with no direct path between them, where all of it stays on
   the relay, which from here carried about 60 KB a second each way.
-- **A code waits for the relay.** A host is connected to its relay a few
-  seconds after it starts. Its pairing code is made after that, waiting up
-  to six seconds, since a code that names no relay is of no use to a
-  device on another network.
-- **The host's port.** A device comes back to the places its pairing code
-  carried, so the host keeps the port it listens on (`host.port`, beside
+- **Where a host is waits for the relay.** A host is connected to its relay
+  a few seconds after it starts. What it tells a device that paired, and
+  its long code, are made after that, waiting up to six seconds, since
+  neither is of use away from home without the relay.
+- **The host's port.** A device comes back to the places the host gave it
+  when it paired, so the host keeps the port it listens on (`host.port`, beside
   its key) and takes it again when it starts. If something else has taken
   it, the host takes another, and with no relay a paired device then has
   to be paired again. A host that stops closes the link first, so its
   devices hear that it went rather than waiting for the silence to say so;
   one that is killed is noticed only after that wait.
 - **A stream's first words.** Every stream starts with a two-byte length and
-  a small JSON header: `{"open":"control","name":…,"secret":…}` or
-  `{"open":"tcp","port":…}`. To a control stream the host answers one byte:
-  1, and then the same frames its own screen speaks; or 0, and nothing.
-- **The pairing code** is text, `mayfly1:` and then the host's key, where to
-  reach it, and a 128-bit secret, in base64. The host makes one when its own
-  screen asks (`devices.invite`, or `mayflyd invite` in a terminal). It
-  works once and for five minutes, and is kept only in the host's memory. A
-  device that brings its secret is trusted from then on by its key
-  (`devices` in the store); one that brings a spent or old one gets the 0.
-  A phone's keyboard may capitalise it and a message may break it across
-  lines: it is read all the same.
+  a small JSON header: `{"open":"control"}`, `{"open":"pair","name":…,"far":…}`
+  or `{"open":"tcp","port":…}`. To a control stream the host answers one
+  byte: 1, and then the same frames its own screen speaks; or 0, and
+  nothing. A pairing stream is below, under "Pairing by code".
 - **A device keeps its host** in `host.json` in its own folder: who the host
   is and where it was reached. Beside it, `host.name` is what the host last
   called itself, so a device that starts with its host away still says whose
@@ -124,34 +122,105 @@ add another device.
   name when it pairs: a computer its machine's name, a phone what kind of
   phone it is, since iOS keeps the name its owner gave it from apps. The
   host's owner can give it a better one (`devices.name`). It dials again by itself every second it is
-  not connected, with no code. If the host answers 0 to that, the device
-  was removed there: it forgets the host and says it is not paired.
+  not connected. If the host answers 0 to that, the device was removed
+  there: it forgets the host and says it is not paired.
 - **Removing a device** (`devices.remove`) ends its connections and its
   trust. **Which devices there are**, and which are connected now, every
   device may ask (`devices.list`) and is told when it changes (the `devices`
   event). Only the host's own screen may make a code or remove a device.
-- **The code is a link.** `mayfly1:` is a URL scheme the app claims
-  (`nsh.json` `schemes`), so the same text is pasted, typed, or drawn as a
-  QR code on the host's own screen. A phone's own camera reads the QR and
-  offers to open Mayfly with it; the app is handed the code and pairs. A
-  device with no host pairs at once. A device that has one keeps it and
-  says so, since anyone can show a phone a code: moving to another host
-  begins with the first host removing the device. On the host's own screen
-  a code says it is for another device.
+- **The code is a link.** `tern1:` is a URL scheme the app claims
+  (`nsh.json` `schemes`). The QR code on the host's own screen holds
+  `tern1:` and the eight digits, and the long code is `tern1:` and more. A
+  phone's own camera reads the QR and offers to open Tern with it, and a
+  long code sent in a message opens Tern when tapped; the app is handed the
+  code and pairs. A device with no host pairs at once. A device that has
+  one keeps it and says so, since anyone can show a phone a code: moving to
+  another host begins with the first host removing the device. On the
+  host's own screen a code says it is for another device.
 - **A code whose host does not answer** is said to be that, and the device
   stays without a host. "Out of reach" is said only of a host a device has.
 - **Not yet:** the host's name and its surface-signing key in the pairing
-  answer; typed short codes with SPAKE2; a scanner inside the app, for
-  platforms whose camera does not open such links.
+  answer; a scanner inside the app on Android, whose camera opens the link
+  instead.
+
+### Pairing by code (built 2026-11-29)
+
+A host offers one pairing at a time, when its own screen asks (`devices.invite`, or `ternd
+invite` in a terminal). A new offer takes the place of the last. It lasts five minutes, is
+kept only in the host's memory, and ends when a device pairs by either half of it:
+
+- **The digits**, eight at random: about 27 bits. The host's own screen shows them as
+  `1234 5678`, and as a QR code that holds `tern1:` and the digits. They are for a device on
+  the host's own network.
+- **The long code**, for a computer somewhere else: `tern1:` and then the host's key, where to
+  reach it (its addresses, then its relay), and a 128-bit secret, in base64. The host's own
+  screen copies it; a person sends it to the other computer and pastes it there. A phone's
+  keyboard may capitalise it and a message may break it across lines: it is read all the same.
+
+**Finding the host.** While its digits are good, a host announces itself on its network by
+Bonjour (mDNS), as the service `_tern._udp`. The record says the host's key and its addresses
+on that network, and nothing about the code. A device given digits looks for three seconds at
+most (less once it has heard a host and then nothing more), and tries the digits with each host
+it heard, which is nearly always one. The system's own Bonjour is asked where there is one.
+On Apple's systems that is `dns_sd`, so an iPhone app needs only `NSBonjourServices` and the
+person's leave to use the local network, not the multicast entitlement Apple has to grant. On
+Android it is `NsdManager`, called through NSH's JNI with its listeners implemented in Rust
+(`nsh::proxy`), so the app holds no multicast lock. On Windows it is the system's DNS-SD
+(`DnsServiceRegister`, `DnsServiceBrowse`, from Windows 10 1809), so a host does not share the
+mDNS port with the DNS Client service, which already speaks it. On Linux the `mdns-sd` crate
+speaks mDNS itself. Wherever the host is, its firewall has to let devices on its network reach
+its port, as it does for any device there: Windows asks the first time `ternd` listens. An
+iPhone, and a Mac from macOS 15, ask the person once whether Tern may look on the local
+network. So the app looks briefly, its findings dropped, as soon as a device has no host or
+"Add a computer…" opens, and the question is answered before a code is typed. A device whose
+owner said no is told where to allow it (Settings, Privacy & Security, Local Network). The
+long code needs no finding: it says where the host is.
+
+**The check.** The device opens a pairing stream (`{"open":"pair","name":…,"far":…}`; `far`
+says it brings the long code) and the two run SPAKE2 (RFC 9382, RustCrypto's `spake2`, the
+Ed25519 group). The device is side A and the host side B, and their identities are their link
+keys, so the key each ends with is for those two keys and no others. The password is the
+digits, or the long code's secret, each marked as which it is. Each side then proves it has
+the key with an HMAC-SHA256 over a word of its own, the host first. In bytes, after the header:
+the device's SPAKE2 message; the host's one byte (1, go on; 0, nothing offered now; 2, those
+digits are not for a device on another network), and then its SPAKE2 message and its proof;
+the device's proof; the host's answer, 1 and where it can be reached from anywhere (the same
+JSON list as `host.reach`), or 0 and the tries left. Each message of variable length has a
+two-byte length before it.
+
+So a wrong guess teaches nothing about the next: a device, or a fake host that a device tries,
+learns from each run only that one guess was wrong. And something between the two that
+passes the messages on makes each end's key for a different pair of keys, so neither proof
+holds.
+
+**Tries, and where from.** Each run with the digits takes a try, counted when it starts. Three
+wrong tries end the digits, and the host stops announcing itself; the long code is good until it
+is used or the five minutes are up, since its 128 bits are not something to guess. The host
+takes the digits only from a device that reached it directly from an address on a local
+network (loopback, private, link-local, or IPv6 unique-local); a device that pairs by them
+dials with no relay. The long code is taken from anywhere.
+
+**On the device**, `tern_link::pair` finds or names the host, runs the check, and keeps the
+host and where it can be reached (`host.json`); it then dials as a device the host trusts. A
+host passed over by the caller (this computer itself, or one this device already sees) costs
+that host no try. Said to the person: a code that is not one ("A code is 8 digits."); no
+computer on this network showing one; the wrong digits, with the tries left; a computer that
+shows no code now; digits from elsewhere; and a host that did not answer.
+
+**Not yet run:** Windows and Android compile and pass clippy, but have not paired a real phone.
+What to check there is in [windows-pairing-handoff.md](windows-pairing-handoff.md).
 
 ### Two computers (built 2026-11-29)
 
 Two computers that are each a host pair both ways from one code. The one given the code
-(`mayfly_client::join`, which the app's Settings and `mayflyd pair <code>` both use):
+(`tern_client::join`, which the app's Settings and `ternd pair <code>` both use):
 
-1. asks its own host who it is (`host.reach`), and refuses a code that is its own;
-2. pairs with the other host as a device does, with a key of its own for that host, kept in
-   `hosts/<host id>/` under its folder beside where that host was reached;
+1. asks its own host who it is (`host.reach`), so that its own host, if it hears it showing
+   digits, is passed over and told "That code is this computer's own", and so is a host it
+   already sees;
+2. pairs with the other host as a device does, by its digits or its long code, with a key of
+   its own for that host, kept in `hosts/<host id>/` under its folder beside where that host
+   was reached;
 3. brings its own host (`hosts.join`): the other host keeps it the same way, under its own
    folder, and says who its own screen will be there;
 4. has its own host trust that screen (`devices.trust`).
@@ -172,14 +241,14 @@ asking, and nothing new: `works.send`, `works.watch`, `results.files`, `works.st
 
 A host answers its own screen on its own machine: a Unix socket in its folder where the system
 has them, and elsewhere (Windows) a port on loopback with a secret. The port and the secret
-are in `mayflyd.local` in the host's folder; whoever connects says the secret first and is
-answered one byte before the control stream begins. `MAYFLY_LOCAL=loopback` asks for the
+are in `ternd.local` in the host's folder; whoever connects says the secret first and is
+answered one byte before the control stream begins. `TERN_LOCAL=loopback` asks for the
 second on a machine that has both. The loopback door is tested on macOS; the daemon has not
 been compiled or run on Windows.
 
 ## Encoding and versions
 
-- The link's protocol name is `mayfly/1`. A change that an old peer cannot
+- The link's protocol name is `tern/1`. A change that an old peer cannot
   survive raises the number.
 - The control stream carries frames: a 4-byte length, then one JSON object.
   JSON because a phone's app and a host's daemon update at different times,
@@ -191,7 +260,7 @@ been compiled or run on Windows.
   machine's owner gave it (a Mac's computer name; elsewhere its name on the
   network without the domain), and a device shows its host by it.
   The peers use the highest version both speak. If there is none, the
-  connection ends with a message a person can act on ("update Mayfly on this
+  connection ends with a message a person can act on ("update Tern on this
   phone").
 - Within one version, messages and fields are only added. A peer ignores
   what it does not know.
@@ -225,7 +294,7 @@ Work, which must have ended; its projects are the ones it started in.
 | `works.option` `{work, option, value}` | Chooses one of its agent's own options for one Work alone, from its next turn on: a value the agent offers, or empty to go back to what the host's owner chose for every Work (`host.set`). The Work's summary carries what was chosen (`chosen`), so every device shows it. Any device the host trusts. Built | N5 |
 | `results.attached` `{work}` | The files that were attached to what was said in a Work: answers `{attached: [{name, bytes, at, place}], from, by}`, as `results.files` does. One with a `place` is a folder that was attached where it is on the host: it is listed, and has no address. A file's address is `from`, then `at` (the folder the host keeps it in), a slash, and its name. A picture is answered as one (`image/png` and the like, to be shown where it is listed); anything else as a file to save. Refused if nothing was attached. The Work's summary says how many there are (`attached`). Any device the host trusts, whichever device attached them. Built | V5 |
 | `works.describe` `{work}` | What this host would tell an agent of one of its Works: answers `{title, told}`, the request it began with and a few lines about it, for a device to carry to another host in `brought`. Any device the host trusts. Built | L9 |
-| `files.put` `{id, name, at, data}` | A part of a file a device sends ahead of what it says. The first part has no `id` and names the file, by its own name alone; the answer `{id, path, bytes}` gives the `id` for the parts that follow and the path for `works.send`. `at` is how much of the file the host should have, so a part sent twice is refused, and `data` the next bytes as base64, 256 KB a part from Mayfly's own app. Kept under `attached/` in the host's folder, 2 GB a file at most. Any device the host trusts. Built | L9 |
+| `files.put` `{id, name, at, data}` | A part of a file a device sends ahead of what it says. The first part has no `id` and names the file, by its own name alone; the answer `{id, path, bytes}` gives the `id` for the parts that follow and the path for `works.send`. `at` is how much of the file the host should have, so a part sent twice is refused, and `data` the next bytes as base64, 256 KB a part from Tern's own app. Kept under `attached/` in the host's folder, 2 GB a file at most. Any device the host trusts. Built | L9 |
 | `works.stop` `{work}` | Stops a running Work. Its agent's session stays, for the next thing said | W5 |
 | `works.settle` `{work}` | A person has looked at an ended Work and left it: it is settled on every device until it goes on | W10 |
 | `projects.add` `{path}` | Adds a folder that exists on the host as a project | P1 |
@@ -242,20 +311,20 @@ Work, which must have ended; its projects are the ones it started in.
 | `surfaces.remove` | Removes a surface | G6 |
 | `devices.list`, `.remove` | Paired devices | D3 |
 | `share.create`, `.revoke` | A public link (M5) | S2, S3 |
-| `devices.invite` | Makes a pairing code, and answers with it and the devices. The host's own screen only. Built | D1 |
+| `devices.invite` | Offers a new device a pairing, in place of any before: answers `{code, long, devices}`, the eight digits, the long code and the devices. The host's own screen only. Built | D1, D5 |
 | `devices.list` | The devices the host trusts, and which are connected now. Built | D3 |
 | `devices.remove` `{device}` | Stops trusting a device and ends its connections. The host's own screen only. Built | D3 |
 | `devices.name` `{device, name}` | Gives a device the name its owner knows it by, in place of the one it said when it paired; an empty name gives the device's own back. Kept by the host until the device is removed, 40 characters at most. The host's own screen only. Built | D3 |
 | `host.relays` `{relays}` | Chooses the relays the host is reached through: `public`, `off`, or a relay's address. Kept, and used from the host's next start. The host's own screen only. Built | D2, D6 |
 | `host.settings` | What the host says of itself and what its owner chose for it: answers `{settings}` with its `name`, the `agents` it knows (`{id, name, found}`), which is chosen (`agent`: `auto`, an agent's id, or `custom`), the `command` written for `custom`, what that comes to now (`taking`, a name, or none when a stand-in would take the turn), its `relays`, `build`, `system` and `home`, and `options`: what the agent that takes the turns lets its owner choose, as the host last heard from it (`{id, name, about, choices: [{value, name, about}], current, chosen}`; none until a Work of that agent's has started). Any device may ask, and a device asks each time it finds its host again. Built | N5 |
 | `host.set` `{key, value}` | Changes one of them: `name` (empty gives the machine's own back; said to devices as they next connect), `agent`, `command` (used by Works that start or go on after it), `relays` (as `host.relays`), or `option:<id>` for one of the agent's own options (a value it offers, or empty to leave it as the agent has it; set at the start of each turn). Answers with the settings as they now stand. The host's own screen only. Built | N5 |
-| `host.reach` | Who the host is on the link and where it can be reached now: `{host, reach, name}`, what a pairing code says without the secret. The host's own screen only. Built | X1 |
+| `host.reach` | Who the host is on the link and where it can be reached now: `{host, reach, name}`, what a long code says without the secret. The host's own screen only. Built | X1 |
 | `hosts.join` `{host, reach, name}` | Asked by a device that is the screen of a host of its own: this host keeps that one among the computers its own screen sees (a folder under its own, as a device keeps a host), and answers `{screen, name}`, who its own screen will be when it dials there. Refused from a host's own screen, and for the host itself. Built | X1 |
 | `devices.trust` `{device, name}` | Trusts a device by its key, with no code: the other half of `hosts.join`, asked by the screen of the host that was joined to. The host's own screen only. Built | X1 |
 | `results.files` `{work}` | The files a Work handed over: answers `{handed: [{name, bytes}], from, by}`. `from` is what each file's address begins with on the host's router (`http://127.0.0.1:<port>/get/<key>/`, the file's name after it); a device elsewhere reaches that port through a tunnel, as it does a result's page. Refused if the Work handed over nothing. Built | V5 |
 | `hosts.list` | The other computers this host is paired with, which its agents can ask to do work: answers `{computers: [{id, name, unasked}]}`. `unasked` is whether its agents ask that one with no word to the person first. Any device may ask. Built | X4 |
 | `hosts.unasked` `{host, unasked}` | Keeps whether they may, and answers as `hosts.list`. The person's "always" in answer to an errand's request sets it; Settings takes it back. The host's own screen only. Built | X6 |
-| `errands.ask` `{work, computer, text, wait}` | The agent of `work`, in a turn of it, asks `computer` (a name from `hosts.list`, however capitalised, or an id) to do `text`. Answers `{errand: {id, computer, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said, in full; `files` where what it handed over now is on this host. Asked at the host's own door by Mayfly's tools for an agent; refused over the link. Built | X4, X5 |
+| `errands.ask` `{work, computer, text, wait}` | The agent of `work`, in a turn of it, asks `computer` (a name from `hosts.list`, however capitalised, or an id) to do `text`. Answers `{errand: {id, computer, state, says, answer, files}}` when the errand is over, or after `wait` seconds (50 with none, 600 at most) as it stands: `state` is `asking` (the person has not answered), `reaching`, `working`, `needs_you` (that computer's agent waits for a person), `done`, `refused` or `failed`; `says` a sentence; `answer` what the other agent said, in full; `files` where what it handed over now is on this host. Asked at the host's own door by Tern's tools for an agent; refused over the link. Built | X4, X5 |
 | `errands.wait` `{errand, wait}` | The same answer for an errand already asked. Built | X4 |
 
 ### Subscriptions and resume
@@ -281,7 +350,7 @@ and takes the snapshot.
 A device keeps one connection and makes it again by itself, once a second,
 when it ends. After each reconnect it subscribes to `shell` from its cursor
 and watches again every Work it was watching, each from its last item
-(`mayfly-client`).
+(`tern-client`).
 
 Presence: the host counts a device as present while its control stream is
 open, and tells the others through `shell` (D3).
@@ -329,7 +398,7 @@ A result that is a page is served by the host's router on loopback
 ([results.md](results.md)). A device reaches it like this:
 
 ```
- web view on the phone ──▶ loopback port on the phone (mayfly-client)
+ web view on the phone ──▶ loopback port on the phone (tern-client)
         one TCP connection = one QUIC stream, bytes copied both ways
  host: stream ──▶ the router's port for that result
 ```

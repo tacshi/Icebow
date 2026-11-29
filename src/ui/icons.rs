@@ -29,7 +29,7 @@ pub enum Icon {
     ChevronRight,
     /// Back from a result to the Works.
     Back,
-    /// Out of Mayfly, to another app.
+    /// Out of Tern, to another app.
     External,
     /// Another device: a phone.
     Phone,
@@ -84,8 +84,9 @@ impl Icon {
             Icon::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
             Icon::Back => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
             Icon::Phone => r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>"#,
+            // The camera's frame and the line it reads along: no code drawn inside.
             Icon::Scan => {
-                r#"<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect width="5" height="5" x="7" y="7" rx="1"/><path d="M17 12v4a1 1 0 0 1-1 1h-4"/><path d="M17 8V7"/><path d="M7 17h.01"/>"#
+                r#"<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>"#
             }
             Icon::External => {
                 r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#

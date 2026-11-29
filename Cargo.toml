@@ -1,33 +1,31 @@
 [package]
-name = "nsh-app-mayfly"
+name = "nsh-app-tern"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Mayfly's app: the interface on every device."
+description = "Tern's app: the interface on every device."
 
 [[bin]]
-name = "Mayfly"
+name = "Tern"
 path = "src/main.rs"
 
 [workspace]
 members = [
-    "crates/mayfly-proto",
-    "crates/mayfly-link",
-    "crates/mayfly-client",
-    "crates/mayflyd",
-    "crates/mayfly-relay",
+    "crates/tern-proto",
+    "crates/tern-link",
+    "crates/tern-client",
+    "crates/ternd",
+    "crates/tern-relay",
 ]
-# Throwaway code, each spike with a manifest of its own.
-exclude = ["spikes"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dependencies]
-mayfly-client = { path = "crates/mayfly-client" }
-mayfly-link = { path = "crates/mayfly-link" }
-mayfly-proto = { path = "crates/mayfly-proto" }
+tern-client = { path = "crates/tern-client" }
+tern-link = { path = "crates/tern-link" }
+tern-proto = { path = "crates/tern-proto" }
 # Only a channel: what the connection's thread hears, handed to the engine's thread.
 tokio = { version = "1", default-features = false, features = ["sync"] }
 nsh-core = { version = "0.7.2" }
@@ -44,14 +42,19 @@ nsh-platform-linux = { version = "0.7.2", default-features = false, features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.7.2", default-features = false, features = ["term", "svg", "websocket", "updater"] }
+# The Dock's icon (src/app_icon/macos.rs): only what that takes of each framework.
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 nsh-platform-ios = { version = "0.7.2", default-features = false }
-# The pairing code's scanner (src/scanner.rs): the camera, and the codes it reads. Only what
-# that takes of each framework.
+# The pairing code's scanner (src/scanner.rs): the camera, and the codes it reads; and the
+# home screen's icon (src/app_icon/ios.rs). Only what those take of each framework.
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
@@ -75,6 +78,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "block2",
+    "UIApplication",
     "UIResponder",
     "UIView",
     "objc2-core-foundation",
@@ -85,6 +90,6 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
 nsh = { package = "nsh-platform-android", version = "0.7.2", default-features = false }
 
 [dev-dependencies]
-mayflyd = { path = "crates/mayflyd" }
+ternd = { path = "crates/ternd" }
 nsh-engine = { version = "0.7.2", default-features = false }
 nsh-testing = { version = "0.7.2", default-features = false }

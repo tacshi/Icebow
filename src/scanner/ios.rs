@@ -57,7 +57,7 @@ impl Running {
 /// Where sessions start and stop, one after another, off the thread that draws.
 fn cameras() -> &'static DispatchQueue {
     static QUEUE: OnceLock<DispatchRetained<DispatchQueue>> = OnceLock::new();
-    QUEUE.get_or_init(|| DispatchQueue::new("app.capyvibe.mayfly.scanner", DispatchQueueAttr::SERIAL))
+    QUEUE.get_or_init(|| DispatchQueue::new("app.capyvibe.tern.scanner", DispatchQueueAttr::SERIAL))
 }
 
 struct Ivars {
@@ -73,7 +73,7 @@ define_class!(
     /// The camera's picture, and the one the reader of codes tells what it read.
     #[unsafe(super(UIView, UIResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MayflyScannerView"]
+    #[name = "TernScannerView"]
     #[ivars = Ivars]
     struct ScannerView;
 

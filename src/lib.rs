@@ -1,8 +1,9 @@
-//! Mayfly's app: the interface on every device (`docs/architecture.md`).
+//! Tern's app: the interface on every device (`docs/architecture.md`).
 //!
 //! It shows what its hosts say and passes on what a person does: the host on this computer,
-//! and each host elsewhere it has paired with, all reached through `mayfly-client`.
+//! and each host elsewhere it has paired with, all reached through `tern-client`.
 
+mod app_icon;
 mod desk;
 mod prefs;
 mod scanner;
@@ -18,7 +19,7 @@ use nsh_core::{
 };
 
 /// The app's UI set (`nsh.json` `"rust"`).
-#[native_module("mayfly/native")]
+#[native_module("tern/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
     registry.register::<Gallery>();
@@ -35,8 +36,8 @@ fn components(components: &nsh_platform_ios::Components) {
 /// The app's root: the first window's content on a computer, the app's screen on a phone.
 #[component]
 pub fn App() -> impl IntoElement {
-    // `MAYFLY_SHOW=gallery` opens the design system in place of the host's Works (`make shots`).
-    let gallery = std::env::var_os("MAYFLY_SHOW").is_some_and(|show| show == "gallery");
+    // `TERN_SHOW=gallery` opens the design system in place of the host's Works (`make shots`).
+    let gallery = std::env::var_os("TERN_SHOW").is_some_and(|show| show == "gallery");
     // The home screen's bar is the window's title bar: the window gives up the system's.
     let mut bar = TitleBarOptions::default();
     if !gallery {

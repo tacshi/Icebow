@@ -1,5 +1,5 @@
 {
-  "name": "Mayfly",
+  "name": "Tern",
   "cssVars": {
     "theme": {
       "radius": "0.625rem",
@@ -8,7 +8,7 @@
       "radius-xl": "1.25rem",
       "font-sans": "Geist, system-ui, sans-serif",
       "font-mono": "'JetBrains Mono', ui-monospace, monospace",
-      "font-display": "'Bricolage Grotesque', Geist, sans-serif"
+      "font-display": "Archivo, Geist, sans-serif"
     },
     "light": {
       "background": "#FAF9F6",
@@ -50,7 +50,12 @@
       "term-agent": "#6FD3C8",
       "term-you": "#F2D45C",
       "term-ok": "#7CCB9A",
-      "term-bad": "#FF9A91"
+      "term-bad": "#FF9A91",
+      "icon-ink": "#1B1B18",
+      "icon-paper": "#FAF9F6",
+      "icon-live": "#5FD0C5",
+      "icon-sea": "#0E7C6B",
+      "icon-sun": "#EFC52E"
     },
     "dark": {
       "background": "#141413",
@@ -92,7 +97,12 @@
       "term-agent": "#6FD3C8",
       "term-you": "#F2D45C",
       "term-ok": "#7CCB9A",
-      "term-bad": "#FF9A91"
+      "term-bad": "#FF9A91",
+      "icon-ink": "#1B1B18",
+      "icon-paper": "#FAF9F6",
+      "icon-live": "#5FD0C5",
+      "icon-sea": "#0E7C6B",
+      "icon-sun": "#EFC52E"
     }
   }
 }

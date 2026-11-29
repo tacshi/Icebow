@@ -4,12 +4,12 @@
 
 use std::time::Duration;
 
-use mayfly_client::Link;
-use mayfly_proto::{
+use nsh_core::prelude::*;
+use tern_client::Link;
+use tern_proto::{
     Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, ProjectId, Request, WorkId, WorkState,
     WorkSummary,
 };
-use nsh_core::prelude::*;
 
 use super::settings::{self, Open};
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-/// What a page of Mayfly's own tells the app once it has drawn its first frame.
+/// What a page of Tern's own tells the app once it has drawn its first frame.
 const DRAWN: &str = "drawn";
 /// How long a page that says nothing is given to draw after it has loaded.
 const PAGE_DRAWS: Duration = Duration::from_millis(300);
@@ -152,7 +152,7 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
     let title = move || match session().open_work() {
         _ if !session().connected() => SharedString::default(),
         Some(work) => work.title.into(),
-        None => "Mayfly".into(),
+        None => "Tern".into(),
     };
     let toggle = panes().then(|| {
         let name =
@@ -196,7 +196,7 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
             on_name: move |device: &SharedString, name: String| {
                 own.name_device(&DeviceId(device.to_string()), name);
             },
-            on_copy: move |code: SharedString| own.copy_code(code),
+            on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
         }
         .build()
     });
@@ -399,7 +399,7 @@ fn handed(session: Session) -> impl IntoElement {
                         .into_element();
                 }
                 // What the host is asked for it by, which tells two attached files of one name apart.
-                let key = stored(file.with_untracked(mayfly_client::asked_by));
+                let key = stored(file.with_untracked(tern_client::asked_by));
                 let state = computed(move || session.saved(&key.get()));
                 // What it offers follows what became of saving it.
                 let end = dynamic(move || {
@@ -446,7 +446,7 @@ fn handed(session: Session) -> impl IntoElement {
                     move || {
                         let address = move || {
                             let from = open().and_then(|open| open.from).unwrap_or_default();
-                            SharedString::from(file.with(|file| mayfly_client::address(&from, file)))
+                            SharedString::from(file.with(|file| tern_client::address(&from, file)))
                         };
                         view().pb_2().child(picture(address, move || SharedString::from(name.get())))
                     },
@@ -456,7 +456,7 @@ fn handed(session: Session) -> impl IntoElement {
             // What tells one row from another: a folder by where it is, a file by what it is
             // asked for by.
             let known = |file: &HandedFile| {
-                if file.place.is_empty() { mayfly_client::asked_by(file) } else { file.place.clone() }
+                if file.place.is_empty() { tern_client::asked_by(file) } else { file.place.clone() }
             };
             let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
@@ -477,7 +477,7 @@ fn handed(session: Session) -> impl IntoElement {
                 move || {
                     button(Variant::Default, Size::Sm, "Save all").on_press(move || {
                         for file in to_save() {
-                            let key = mayfly_client::asked_by(&file);
+                            let key = tern_client::asked_by(&file);
                             if !matches!(session.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
                                 session.save(&key);
                             }
@@ -508,7 +508,7 @@ fn result(session: Session) -> impl IntoElement {
             // wait long enough to notice says what it is.
             let loaded = signal(false);
             // Loaded is not drawn: for a few frames after its page has loaded a web view is
-            // still that sheet, black in the dark. Mayfly's own pages say when they have
+            // still that sheet, black in the dark. Tern's own pages say when they have
             // drawn; a page that does not is given a moment.
             let finished = signal(false);
             effect(move || {
@@ -768,19 +768,19 @@ fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) ->
         // person starts it, and is told how.
         Showing::NoHost if desk.can_start_host() => notice(
             "No host is running here",
-            "Mayfly\u{2019}s host does the work on this computer, and keeps it going while this window is closed.",
+            "Tern\u{2019}s host does the work on this computer, and keeps it going while this window is closed.",
             view()
                 .w_full()
                 .gap_3()
                 .child(button(Variant::Primary, Size::Md, "Start the host").on_press(move || desk.start_host()))
-                .child(note("It keeps running after you close Mayfly.").text_center()),
+                .child(note("It keeps running after you close Tern.").text_center()),
         )
         .into_element(),
         Showing::NoHost => notice(
             "No host is running here",
             "The host does the work, and keeps it going while this window is closed. Start it in a terminal and \
              this window finds it.",
-            code_tile("mayflyd serve"),
+            code_tile("ternd serve"),
         )
         .into_element(),
         Showing::Lost => notice(
@@ -795,27 +795,28 @@ fn nothing(desk: Desk, session: Session, field: ElementRef, showing: Showing) ->
         Showing::Unpaired => notice(
             "Pair with your computer",
             if scans() {
-                "On the computer, open Mayfly\u{2019}s Settings, then Devices, and choose Add a device. Scan the code \
-                 it shows, or paste it here."
+                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                 it shows, or scan it. This phone needs to be on the same Wi\u{2011}Fi."
             } else if cfg!(target_os = "android") {
-                "On the computer, open Mayfly\u{2019}s Settings, then Devices, and choose Add a device. Point this \
-                 phone\u{2019}s camera at the code it shows, or paste it here."
+                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                 it shows, or point this phone\u{2019}s camera at it. This phone needs to be on the same \
+                 Wi\u{2011}Fi."
             } else {
-                "On the computer, open Mayfly\u{2019}s Settings, then Devices, and choose Add a device. Paste the \
-                 code it shows here."
+                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                 it shows. On another network, paste its long code instead."
             },
             pairing(
                 session.pairing(),
                 move || session.pairing_now(),
                 move || session.pair(),
-                scans().then_some(move |text: &str| session.scanned(text)),
+                move |text: &str| session.given(text),
             ),
         )
         .into_element(),
         Showing::Unreachable => notice(
             "Your computer is out of reach",
             "This device is paired with a computer that does not answer. It may be asleep, or on another network. \
-             Mayfly keeps trying.",
+             Tern keeps trying.",
             None::<View>,
         )
         .into_element(),
@@ -865,7 +866,7 @@ const RECENT_WORKS: usize = 4;
 /// that moved last, each a way back into it.
 fn start(desk: Desk, session: Session, field: ElementRef) -> impl IntoElement {
     let projects = move || session.recent_projects(RECENT_PROJECTS);
-    let project = move |project: ReadSignal<mayfly_proto::Project>, _| {
+    let project = move |project: ReadSignal<tern_proto::Project>, _| {
         let known = project.get_untracked();
         let glyph = if known.repository { Icon::Branch } else { Icon::Folder };
         let name = SharedString::from(known.name.clone());
@@ -884,7 +885,7 @@ fn start(desk: Desk, session: Session, field: ElementRef) -> impl IntoElement {
         .gap_5()
         .child(when(
             move || !projects().is_empty(),
-            move || listing("Projects", each(projects, |project: &mayfly_proto::Project| project.id.clone(), project)),
+            move || listing("Projects", each(projects, |project: &tern_proto::Project| project.id.clone(), project)),
         ))
         .child(when(
             move || !works().is_empty(),
@@ -935,7 +936,7 @@ fn folders(session: Session, continuing: bool) -> AnyElement {
         return project_mark(names).into_element();
     }
     let places = move || {
-        let place = |(project, chosen): (mayfly_proto::Project, bool)| Place {
+        let place = |(project, chosen): (tern_proto::Project, bool)| Place {
             key: project.id.0.into(),
             name: project.name.into(),
             path: project.path.into(),
@@ -1035,7 +1036,7 @@ fn line_tools(desk: Desk) -> impl IntoElement {
     let all = move || {
         let session = session();
         let preferred = session.preferred();
-        let option = |option: mayfly_proto::AgentOption| {
+        let option = |option: tern_proto::AgentOption| {
             let named =
                 |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
             let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());

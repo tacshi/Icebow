@@ -3,12 +3,13 @@
 
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use mayfly_client::{By, Client, Link, Step, Update};
-use mayfly_proto::{
+use nsh_core::{file_dialog::OpenDialog, prelude::*, time::unix_ms};
+use tern_client::{By, Client, Link, Step, Update};
+use tern_link::{Given, Invitation};
+use tern_proto::{
     Brought, Call, Chosen, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, ProjectId,
     WorkId, WorkState, WorkSummary,
 };
-use nsh_core::{file_dialog::OpenDialog, prelude::*, time::unix_ms};
 
 /// Where a host is, for the device this app is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub(crate) enum Place {
 /// What this device calls itself to a host elsewhere. A computer says the name its owner gave
 /// it. A phone's system keeps that name from an app, so a phone says what kind of phone it is.
 pub(crate) fn device_name() -> String {
-    mayfly_link::machine_name().unwrap_or_else(|| {
+    tern_link::machine_name().unwrap_or_else(|| {
         let kind = if cfg!(target_os = "ios") {
             "iPhone"
         } else if cfg!(target_os = "android") {
@@ -44,11 +45,11 @@ impl Place {
     }
 
     /// How the connection is told to reach it.
-    fn host(&self) -> mayfly_client::Host {
+    fn host(&self) -> tern_client::Host {
         match self {
-            Place::Here(home) => mayfly_client::Host::Here(home.clone()),
+            Place::Here(home) => tern_client::Host::Here(home.clone()),
             Place::Elsewhere { home, code } => {
-                mayfly_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
+                tern_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
             }
         }
     }
@@ -69,6 +70,8 @@ fn folder_name(file: &std::path::Path) -> String {
         .map_or_else(|| "this device".to_owned(), |folder| folder.to_string_lossy().into_owned())
 }
 
+/// How long the host offers a pairing: it is shown no longer than that.
+const OFFER_LASTS: Duration = Duration::from_secs(5 * 60);
 /// How often "2 min ago" is looked at again.
 const TICK: Duration = Duration::from_secs(20);
 /// How long a sentence about what happened stays on screen.
@@ -123,8 +126,8 @@ pub(crate) enum Saved {
 /// Where a person keeps what they save: their Downloads folder on a computer. A phone has no
 /// such folder an app may write, so there it is one of the app's own.
 pub(crate) fn downloads() -> PathBuf {
-    // `MAYFLY_DOWNLOADS` names another folder: what a test saves is not put among a person's own.
-    if let Some(named) = std::env::var_os("MAYFLY_DOWNLOADS") {
+    // `TERN_DOWNLOADS` names another folder: what a test saves is not put among a person's own.
+    if let Some(named) = std::env::var_os("TERN_DOWNLOADS") {
         return PathBuf::from(named);
     }
     let phone = cfg!(any(target_os = "ios", target_os = "android"));
@@ -300,9 +303,9 @@ pub(crate) struct Session {
     devices: Signal<Vec<Device>>,
     /// The other computers the host can ask to do work, once it has been asked which.
     computers: Signal<Vec<Computer>>,
-    /// A pairing code the host made here, still to be given to a new device.
-    invited: Signal<Option<SharedString>>,
-    /// A pairing code being typed or pasted on a device that has no host yet.
+    /// A pairing the host offers here, still to be given to a new device.
+    invited: Signal<Option<Invitation>>,
+    /// The digits being typed on a device that has no host yet.
     pairing: Signal<String>,
     /// A pairing code that opened the app as a link, before the app knew whether it has a host.
     arrived: Signal<Option<String>>,
@@ -389,7 +392,7 @@ impl Session {
     /// Who this session's host is as a device of the host on this machine, if the two are
     /// computers that paired both ways: its own screen, which sees this computer's Works.
     pub(crate) fn screen(&self) -> Option<DeviceId> {
-        mayfly_link::screen_of(self.place().home())
+        tern_link::screen_of(self.place().home())
     }
 
     /// Forgets the host this device paired with, and keeps the session: it is back to having
@@ -448,6 +451,9 @@ impl Session {
                 self.link.set(link);
                 if let_go {
                     self.forget();
+                    // The pairing screen is next: where the system asks the person whether Tern
+                    // may look on the network, it asks now, before a code is typed.
+                    tern_link::ask_leave_to_look();
                 }
                 // However a code fared, it is no longer being tried.
                 self.trying.set(false);
@@ -511,7 +517,7 @@ impl Session {
                 }
                 self.devices.set(devices);
             }
-            Update::Invited(code) => self.invited.set(Some(code.into())),
+            Update::Invited(offered) => self.offered(offered),
             // The host's settings follow, and say the same.
             Update::Relays(_) => {}
             Update::Settings(settings) => self.settings.set(Some(settings)),
@@ -710,7 +716,7 @@ impl Session {
         self.saved.update(|saved| drop(saved.insert(name.clone(), Saved::Saving)));
         self.task(async move {
             let (asked, called) = (from, name.clone());
-            let fetched = off_thread(move || mayfly_client::save(&asked, &called, &downloads())).await;
+            let fetched = off_thread(move || tern_client::save(&asked, &called, &downloads())).await;
             // An attached file is asked for with its folder before its name: only the name is said.
             let called = name.rsplit('/').next().unwrap_or(&name).to_owned();
             let (now, says) = match fetched {
@@ -793,7 +799,7 @@ impl Session {
 
     /// Which host this session is of on the link, if its host is elsewhere and paired.
     pub(crate) fn host_id(&self) -> Option<HostId> {
-        mayfly_link::host_of(self.place().home())
+        tern_link::host_of(self.place().home())
     }
 
     /// Asks the host which other computers its agents can ask to do work, and which of them
@@ -822,15 +828,28 @@ impl Session {
         }
     }
 
-    /// The pairing code made here and not yet used, if there is one.
-    pub(crate) fn invited(&self) -> Option<SharedString> {
+    /// The host offers a pairing: shown until a new device uses it, or for the five minutes it
+    /// works. Then it is gone from here too.
+    fn offered(&self, offered: Invitation) {
+        self.invited.set(Some(offered.clone()));
+        let invited = self.invited;
+        spawn(async move {
+            timer(OFFER_LASTS).await;
+            if invited.get_untracked().as_ref() == Some(&offered) {
+                invited.set(None);
+            }
+        });
+    }
+
+    /// The pairing offered here and not yet used, if there is one.
+    pub(crate) fn invited(&self) -> Option<Invitation> {
         self.invited.get()
     }
 
-    /// Puts the pairing code where it can be pasted on the other device.
-    pub(crate) fn copy_code(&self, code: SharedString) {
-        drop(set_clipboard(code.to_string()));
-        self.say("Copied. It works once, for five minutes.");
+    /// Puts the long code where it can be pasted on a computer somewhere else.
+    pub(crate) fn copy_long(&self, long: &tern_link::Ticket) {
+        drop(set_clipboard(long.to_text()));
+        self.say("Copied. Paste it into Tern on the other computer. It works once, for five minutes.");
     }
 
     /// Gives a device the name its owner knows it by.
@@ -846,26 +865,26 @@ impl Session {
         }
     }
 
-    /// The pairing code being given on this device, which has no host yet.
+    /// The digits being typed on this device, which has no host yet.
     pub(crate) fn pairing(&self) -> Signal<String> {
         self.pairing
     }
 
-    /// Uses the code that was given: the host that made it is tried at once.
+    /// Uses the digits that were typed: the host showing them is looked for at once.
     pub(crate) fn pair(&self) {
         let code = self.pairing.get_untracked();
-        if code.trim().is_empty() {
+        if code.trim().is_empty() || self.trying.get_untracked() {
             return;
         }
         self.try_code(&code);
         self.pairing.set(String::new());
     }
 
-    /// This device's camera read `text`. A pairing code is used as one that was typed is: its
-    /// host is tried at once. Whether it was one: a camera reads other codes too, and those
-    /// are passed over without a word.
-    pub(crate) fn scanned(&self, text: &str) -> bool {
-        let pairs = mayfly_link::Ticket::parse(text).is_ok();
+    /// This device was handed `text` whole: its camera read it, or it was pasted. A pairing
+    /// code is used as digits that were typed are: its host is tried at once. Whether it was
+    /// one: a camera reads other codes too, and those are passed over without a word.
+    pub(crate) fn given(&self, text: &str) -> bool {
+        let pairs = Given::parse(text).is_ok();
         if pairs {
             self.try_code(text);
         }
@@ -950,7 +969,7 @@ impl Session {
     pub(crate) fn add_project(&self) {
         let session = *self;
         self.task(async move {
-            let dialog = OpenDialog::folders().title("Add a folder to Mayfly").button_label("Add");
+            let dialog = OpenDialog::folders().title("Add a folder to Tern").button_label("Add");
             match pick_paths(dialog).await {
                 Ok(Some(folders)) => {
                     for folder in folders {
@@ -1041,7 +1060,7 @@ impl Session {
         // that host says of it, carried here by this device.
         let (here, there): (Vec<&Pointed>, Vec<&Pointed>) = pointed.iter().partition(|at| at.home == home);
         let mentions: Vec<WorkId> = here.into_iter().map(|at| at.work.clone()).collect();
-        let there: Vec<(mayfly_client::Host, WorkId, String)> =
+        let there: Vec<(tern_client::Host, WorkId, String)> =
             there.into_iter().map(|at| (at.place.host(), at.work.clone(), at.on.to_string())).collect();
         // What was chosen for a new Work starts with it, and is then the Work's own.
         let preferred = if open.is_none() { self.preferred.get_untracked() } else { Vec::new() };
@@ -1086,9 +1105,9 @@ impl Session {
         }
         self.task(async move {
             let fetched = off_thread(move || {
-                let files = if crosses { mayfly_client::attach(&host, &files)? } else { where_they_are(&files) };
-                let told = |(host, work, on): &(mayfly_client::Host, WorkId, String)| {
-                    let (title, text) = mayfly_client::describe(host, work)?;
+                let files = if crosses { tern_client::attach(&host, &files)? } else { where_they_are(&files) };
+                let told = |(host, work, on): &(tern_client::Host, WorkId, String)| {
+                    let (title, text) = tern_client::describe(host, work)?;
                     Ok(Brought { title, on: on.clone(), text })
                 };
                 let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;

@@ -2,10 +2,10 @@
 
 Draft 1, 2026-11-28.
 
-Mayfly drives agents that already exist; it is not one. The daemon talks to
+Tern drives agents that already exist; it is not one. The daemon talks to
 every agent through one interface, the adapter. The first adapter speaks ACP,
 which reaches Claude Code, Codex, Gemini CLI and others (H4). This file
-defines the adapter, how ACP maps onto it, the small tool server Mayfly adds
+defines the adapter, how ACP maps onto it, the small tool server Tern adds
 to each session, and what happens to requests.
 
 Related: [architecture.md](architecture.md), [projects.md](projects.md),
@@ -47,7 +47,7 @@ add to the system prompt, how much the agent should ask (P10), and a
 
 Rule, taken from T3 Code: **the adapter passes the agent's own choices
 through and never imitates one.** If an agent offers "Allow once", "Always
-allow" and "Deny", those three are what the person sees (R1). Mayfly adds
+allow" and "Deny", those three are what the person sees (R1). Tern adds
 none and renames none.
 
 ## Events
@@ -63,14 +63,14 @@ none and renames none.
 
 ### Status sentences
 
-A Work shows one sentence a person can read (W2). Mayfly runs no model of
+A Work shows one sentence a person can read (W2). Tern runs no model of
 its own to write it. In order:
 
 1. While a turn runs: the plan entry in progress, if the agent keeps a plan.
 2. Otherwise the title of the tool call that started last.
 3. When the turn ends: the opening sentences of the agent's last message.
 
-The text Mayfly adds to the system prompt asks the agent to open its final
+The text Tern adds to the system prompt asks the agent to open its final
 message with what happened, in two sentences a person would say. That text
 is short and is the same for every agent.
 
@@ -79,14 +79,14 @@ is short and is the same for every agent.
 The first adapter is an ACP client. The daemon starts the agent as a child
 process and speaks over its standard input and output.
 
-As built (M1, slice 2, `mayflyd::acp`): the messages are written by hand, as
-in spikes S2 and S6, not through the `agent-client-protocol` crate. Mayfly
+As built (M1, slice 2, `ternd::acp`): the messages are written by hand, as
+in spikes S2 and S6, not through the `agent-client-protocol` crate. Tern
 uses a small part of the protocol, and reading it as plain JSON lets an
 agent add fields this build does not know. A real session can be recorded
-with `MAYFLY_WIRE_LOG=<file>`; what it shows is pinned in the tests of
-`mayflyd::shape`.
+with `TERN_WIRE_LOG=<file>`; what it shows is pinned in the tests of
+`ternd::shape`.
 
-- **Which agent.** `MAYFLY_AGENT` names the command (a command line, or a
+- **Which agent.** `TERN_AGENT` names the command (a command line, or a
   JSON list when a part has a space); otherwise the first of
   `claude-agent-acp` and `codex-acp` on the path. A host with neither has a
   stand-in that takes each turn, does nothing and says so.
@@ -100,7 +100,7 @@ with `MAYFLY_WIRE_LOG=<file>`; what it shows is pinned in the tests of
   the README") and reads as that; with none it reads "Run `<command>`". The
   plan entry in progress is a step. The agent looking through its own tools
   is not.
-- **Predictions.** Mayfly tells the agent it takes predictions of the next
+- **Predictions.** Tern tells the agent it takes predictions of the next
   prompt (`clientCapabilities.session.promptSuggestions`). An agent that
   makes them sends `prompt_suggestions_update` after a turn ends; the first
   suggestion is kept on the Work and offered in the Line, where Tab takes
@@ -112,27 +112,27 @@ with `MAYFLY_WIRE_LOG=<file>`; what it shows is pinned in the tests of
   The first line of the answer is kept as the prediction. Nothing of the
   exchange is shown in the Work, and a thing the person says first calls it
   off. It costs one more request a turn and stays in the agent's session;
-  `MAYFLY_PREDICT=off` turns it off.
+  `TERN_PREDICT=off` turns it off.
 - **Requests reach the person.** `session/request_permission` becomes a
   request on the Work, with the agent's own choices unchanged, and the turn
   waits for the answer. One at a time: a second request while one waits is
   told no. A stop calls the request off with the turn. How much an agent
-  asks is its own mode: `MAYFLY_MODE` names one for the host
+  asks is its own mode: `TERN_MODE` names one for the host
   (`session/set_mode`) until a project has that setting; without it an
   agent keeps the mode it is set to, and one set to ask about nothing acts
   as it would in a terminal.
 - **Summing up a long session.** An agent makes a long session shorter by
   itself to go on (compaction), and goes quiet for a minute or two while it
-  does. Mayfly tells the agent it takes word of that
+  does. Tern tells the agent it takes word of that
   (`clientCapabilities.session.compaction`), and a `compaction_update` is one
   step in plain words when it starts ("The agent is summing up the work so
   far so that it can go on. This can take a minute or two"), nothing more
   when it ends well, and a step that says why when it fails. The summary the
-  agent keeps is its own: Mayfly does not show or store it, and the Work's
+  agent keeps is its own: Tern does not show or store it, and the Work's
   own record is untouched. An agent that reports it as a tool call instead
   shows that call's title as a step, like any other.
 - **Its own shell, for now.** Commands run in the agent's own shell, the
-  fallback below. Mayfly's terminal, the `shell` tool and the write limit
+  fallback below. Tern's terminal, the `shell` tool and the write limit
   are M2.
 
 | Agent | How |
@@ -168,15 +168,15 @@ request looks like after a daemon restart.
 
 Two spikes settled this. S2: both agents run their own commands, and neither
 uses a terminal the client offers (`terminal/create`). S6: with its own shell
-turned off, each runs every command through a `shell` tool on Mayfly's tool
-server instead. **Mayfly builds on S6.** By default an agent's commands run
+turned off, each runs every command through a `shell` tool on Tern's tool
+server instead. **Tern builds on S6.** By default an agent's commands run
 in a terminal the daemon owns (T1). The agent's own shell is a setting per
 project, and the fallback (T10).
 
-### Commands in Mayfly's terminal
+### Commands in Tern's terminal
 
 - When a session opens, the adapter turns the agent's own shell off and
-  offers `shell` on the `mayfly` tool server.
+  offers `shell` on the `tern` tool server.
 - A `shell` call goes from the tool server to the daemon. The daemon checks
   the folder, applies the write limit (T7, [below](#the-write-limit)) and
   runs the command in a PTY of its own, in the Work's first folder or the one
@@ -207,24 +207,25 @@ What every adapter owes this design:
 - **Proof that the shell is off.** Both switches are the adapters' own, not
   part of ACP, and can change with a release. If an agent reports a command
   it ran itself, the adapter records it as in the fallback below, and the
-  Work says that a command ran outside Mayfly's terminal.
+  Work says that a command ran outside Tern's terminal.
 - **Requests for the tool, narrowed.** An agent's choice to stop asking
   about every command is left out (R6). If one of the person's own rules
   covers the command, the adapter gives the agent's narrowest allow itself
-  (R7). Mayfly never answers a request the agent did not raise.
+  (R7). Tern never answers a request the agent did not raise.
 - **One sentence in the system prompt**, the same for every agent: commands
   run in the person's terminal through `shell`. S6 showed it is not needed
   when the shell is off; it costs nothing and covers an agent that hesitates.
 
 Codex pays more for this than Claude Code: it loses its way of editing
-files and adds a review to each command. Mayfly's snapshots still find its
+files and adds a review to each command. Tern's snapshots still find its
 changes ([projects.md](projects.md)). Whether Codex should default to its
 own shell is PRD open question 10.
 
 ### The write limit
 
-Spike S7 settled what it is on macOS (`spikes/s7-limit/README.md`). A
-command in Mayfly's terminal can do anything except write outside:
+Spike S7 settled what it is on macOS (its report: `spikes/s7-limit/README.md` in
+commit `9ec40cb`). A
+command in Tern's terminal can do anything except write outside:
 
 - the Work's folders;
 - temporary folders, and the user's own temporary and cache folders;
@@ -264,7 +265,7 @@ agent's own file tools. See [threat-model.md](threat-model.md).
 ### The agent's own shell
 
 The design S2 allows, used when a project chooses it (P10, T10) and for any
-agent whose shell Mayfly does not know how to turn off.
+agent whose shell Tern does not know how to turn off.
 
 - **What the agent ran** is a read-only record built from tool-call updates:
   the command, its folder where the agent gives it, and its output. Codex
@@ -292,9 +293,9 @@ This is the shared terminal of spike S1.
 - The write limit on Linux, and inside a PTY with a long-running program.
 - Shared tool caches, or one per Work.
 
-## The `mayfly` tool server
+## The `tern` tool server
 
-Every session gets one extra tool server: `mayfly mcp --work <id>`, a small
+Every session gets one extra tool server: `tern mcp --work <id>`, a small
 stdio program the agent starts. It connects to the daemon's local socket and
 proves itself with a token read from a file only the user can read. The
 token is never put on a command line or in the environment, because some
@@ -302,12 +303,12 @@ agent wrappers print both.
 
 | Tool | Does |
 | --- | --- |
-| `shell(command, cwd?, timeout_ms?, outside_limit?, reason?)` | Runs a command in the Work's terminal, which the daemon owns, under the write limit, and returns what it printed and how it ended ([above](#commands-in-mayflys-terminal)). With `outside_limit` the person is asked first. Not offered when the project uses the agent's own shell |
-| `present(path, title?)` | Hands back a file or a folder as a result. A folder with an `index.html` or a `mayfly.toml` is a page ([results.md](results.md)) |
+| `shell(command, cwd?, timeout_ms?, outside_limit?, reason?)` | Runs a command in the Work's terminal, which the daemon owns, under the write limit, and returns what it printed and how it ended ([above](#commands-in-terns-terminal)). With `outside_limit` the person is asked first. Not offered when the project uses the agent's own shell |
+| `present(path, title?)` | Hands back a file or a folder as a result. A folder with an `index.html` or a `tern.toml` is a page ([results.md](results.md)) |
 | `ask(question, choices?)` | Asks the person something and waits (R2) |
 | `app_logs(result)` | Reads the log of a page this Work made, so the agent can fix it |
 
-As built (2026-11-29): `mayflyd tool --home <folder> --work <id>`, the
+As built (2026-11-29): `ternd tool --home <folder> --work <id>`, the
 host's own program, named to the agent in `mcpServers` when its session
 opens. It speaks MCP over its standard input and output (`initialize`,
 `tools/list`, `tools/call`, `ping`), and passes each call to the host at its
@@ -322,7 +323,7 @@ door"). Three tools, and none of the four above yet:
 | `wait_for_computer(errand, seconds?)` | Waits on for an errand that was not over |
 
 An agent that asks to be allowed one of these (Claude Code asks for a tool
-that is not its own, as `mcp__mayfly__<tool>`) is told yes by the host
+that is not its own, as `mcp__tern__<tool>`) is told yes by the host
 itself, for that once: what is the person's to decide, the tool asks them,
 and they would otherwise be asked twice. The name must be the tool's and
 nothing else, so a command that only mentions one is still asked about. A
@@ -336,7 +337,7 @@ Not tools, on purpose:
   ([projects.md](projects.md)).
 - **Sharing.** Only a person shares (S1). An agent that could publish a
   link could send anything out.
-- **Adding a surface.** A Work in Mayfly's own project writes files; the
+- **Adding a surface.** A Work in Tern's own project writes files; the
   daemon raises the request and signs after a person approves
   ([growing.md](growing.md)).
 
@@ -376,7 +377,7 @@ version” on The studio PC".
 ## What the agent is told
 
 One paragraph added to the agent's system prompt, the same for every agent
-(`TOLD` in `agent/acp.rs`): that it is working inside Mayfly, an app through
+(`TOLD` in `agent/acp.rs`): that it is working inside Tern, an app through
 which a person hands work to an agent on their own computers and follows it
 from any device, often a phone; that they see one sentence, the steps with
 what it says between them, and its last message in full, and no terminal,
@@ -386,7 +387,7 @@ that files and other Works may come with what they say; that the work goes
 on while they are away; and that everything else it can do, it can do here
 as anywhere, with its own tools, commands, skills and settings untouched.
 After it: where a file goes to be handed over, and, where the agent is given
-Mayfly's tools, that other computers can be asked and where what they hand
+Tern's tools, that other computers can be asked and where what they hand
 back arrives.
 
 A person sees what was attached, on any of their devices, from the Work it
@@ -397,7 +398,7 @@ was attached in ([results.md](results.md), "Attached").
 Built 2026-11-29. An agent says what it lets its owner choose when a
 session opens (`configOptions`, as Claude Code's adapter 0.113 sends them):
 its model, how hard it thinks, how much it asks before it acts, and whatever
-else it has, each one thing among a list, by the agent's own names. Mayfly
+else it has, each one thing among a list, by the agent's own names. Tern
 hard-codes none of them.
 
 - The host keeps what the agent last said, per agent, and gives it with
@@ -417,7 +418,7 @@ hard-codes none of them.
   hears, and Settings shows it.
 
 Only lists are taken: a switch is offered as two values to a client that
-has not said it takes switches, which Mayfly has not. `MAYFLY_MODE` still
+has not said it takes switches, which Tern has not. `TERN_MODE` still
 names a mode for an agent that offers its modes the older way. Tried with
 the scripted agent, which offers a model and a mode in the same shape; not
 with a real agent.
@@ -426,7 +427,7 @@ with a real agent.
 
 | Kind | Raised by | Shows | Answers |
 | --- | --- | --- | --- |
-| Approval | The agent | What will run, where, and the agent's own choices. For `shell`, without a choice that covers every command (R6) | One of those choices (R1), or "always" for commands that start the same way, which Mayfly keeps (R7) |
+| Approval | The agent | What will run, where, and the agent's own choices. For `shell`, without a choice that covers every command (R6) | One of those choices (R1), or "always" for commands that start the same way, which Tern keeps (R7) |
 | Question | The agent, or `ask` | The question, with choices or a short field | A choice or text (R2) |
 | Sign-in | The adapter | That the agent needs signing in again, and how | Done, or cancel |
 | Outside the limit | The daemon, when `shell` is called with `outside_limit` | The command, the agent's reason, and what the limit stopped | Run it once without the limit, or no |
@@ -458,7 +459,7 @@ request cannot be answered, whatever the store says.
 ## How much the agent asks
 
 Set per project (P10), in the agent's own words: the names of its
-permission modes. Mayfly stores the chosen name and passes it at session
+permission modes. Tern stores the chosen name and passes it at session
 start. It has no permission system of its own, with one narrow exception:
 for commands in its terminal it can remember "always allow" for commands
 that start the same way in a project (R7). Such a rule only answers a
@@ -473,11 +474,11 @@ default and may add any ACP agent by its command.
 
 ## Claude and sign-in
 
-Claude Code reaches Mayfly through a wrapper around Anthropic's Agent SDK.
+Claude Code reaches Tern through a wrapper around Anthropic's Agent SDK.
 The SDK's documentation says a third-party product may not offer Claude
 subscription sign-in without approval; an API key always works. Before the
 Claude path ships, this has to be checked against the terms as they then
-stand. If subscription sign-in is not allowed, Mayfly says so plainly and
+stand. If subscription sign-in is not allowed, Tern says so plainly and
 asks for a key.
 
 ## Open, and what decides it
@@ -486,7 +487,7 @@ asks for a key.
 | --- | --- |
 | Several folders, terminals, resume, pending requests, per agent | S2 |
 | Whether the terminal promise (T1, T2) holds for all three agents | S2 |
-| Agents' own shells, or Mayfly's shell tool | Decided after S6: Mayfly's, with the agent's own as a setting |
+| Agents' own shells, or Tern's shell tool | Decided after S6: Tern's, with the agent's own as a setting |
 | What the write limit on commands lets through | Settled on macOS by S7; Linux before M2 |
 | Whether Codex defaults to its own shell | A long session on a real repository, before M2 |
 | Claude subscription sign-in | A reading of the terms before M1 ships |

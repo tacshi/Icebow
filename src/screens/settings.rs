@@ -2,16 +2,17 @@
 //! (its name, its agent, who may see it and how), and which other computers this device sees.
 //! A host's settings are the host's: its own screen changes them, and any device reads them.
 
-use mayfly_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOption, Device, DeviceId, HostSettings};
 use nsh_core::prelude::*;
+use tern_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOption, Device, DeviceId, HostSettings};
 
 use crate::{
+    app_icon::{self, AppIcon},
     desk::Desk,
     scanner::scans,
     session::Session,
     ui::{
         Devices, Icon, Paired, Part, Pick, Way, group_of, kept_field, listed, note, pairing, part_head, pick,
-        row_button, segmented, setting, settings_frame, tile_row, ways,
+        row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
     },
 };
 
@@ -94,14 +95,28 @@ fn appearance(desk: Desk) -> impl IntoElement {
         });
     };
     let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
-    view().child(part_head("Appearance", "How Mayfly looks on this device.")).child(group_of(
-        "Theme",
-        setting(
-            "Light or dark",
-            "System follows this device: light by day and dark by night, if that is how it is set.",
-            segmented("Theme", looks, chosen, choose),
-        ),
-    ))
+    view()
+        .child(part_head("Appearance", "How Tern looks on this device."))
+        .child(group_of(
+            "Theme",
+            setting(
+                "Light or dark",
+                "System follows this device: light by day and dark by night, if that is how it is set.",
+                segmented("Theme", looks, chosen, choose),
+            ),
+        ))
+        .child(app_icon::shown_on().map(|shown| app_icons(desk, shown)))
+}
+
+/// Which icon the system shows for Tern on this device, and a sentence on where it does.
+fn app_icons(desk: Desk, shown: &'static str) -> impl IntoElement {
+    let prefs = desk.prefs();
+    let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), icon.colours())).to_vec();
+    let choose = move |key: &str| prefs.set_icon(AppIcon::from_key(key).unwrap_or_default());
+    group_of(
+        "Icon",
+        view().gap_3().child(note(shown)).child(swatches("App icon", icons, move || prefs.icon().key(), choose)),
+    )
 }
 
 /// The ways an agent is chosen, from what a host says of its agents.
@@ -144,7 +159,7 @@ fn agent(session: Session) -> impl IntoElement {
         SharedString::from(match settings().taking {
             Some(taking) => format!("On {} now: {taking}.", called(session)),
             None => format!(
-                "No agent would start on {} now. Until one is installed, Mayfly only says back what it heard.",
+                "No agent would start on {} now. Until one is installed, Tern only says back what it heard.",
                 called(session)
             ),
         })
@@ -171,7 +186,7 @@ fn agent(session: Session) -> impl IntoElement {
     view()
         .child(part_head(
             "Agent",
-            "Mayfly does not do the work itself. It hands what you say to an agent installed on the computer, and \
+            "Tern does not do the work itself. It hands what you say to an agent installed on the computer, and \
              shows you what the agent did.",
         ))
         .child(group_of(
@@ -214,7 +229,7 @@ fn agent_options(session: Session, changes: bool) -> impl IntoElement {
             let unset = Pick {
                 key: AS_IT_IS.into(),
                 name: format!("As it is: {}", now()).into(),
-                about: "Mayfly sets nothing, and the agent keeps what it has.".into(),
+                about: "Tern sets nothing, and the agent keeps what it has.".into(),
             };
             let offered = option.with(|option| option.choices.clone()).into_iter().map(|choice| Pick {
                 key: choice.value.into(),
@@ -264,7 +279,7 @@ fn reach_ways(owning: bool) -> Vec<Way> {
         open: true,
     };
     let own =
-        if owning { "Its address, as mayfly-relay prints it:" } else { "A relay you run yourself, with mayfly-relay." };
+        if owning { "Its address, as tern-relay prints it:" } else { "A relay you run yourself, with tern-relay." };
     vec![
         way(
             "public",
@@ -308,7 +323,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             SharedString::from(match (session.connected(), session.elsewhere()) {
                 (true, true) if both => "Here now \u{00b7} sees this computer too",
                 (true, true) => "Here now",
-                (true, false) => "Mayfly\u{2019}s host is running",
+                (true, false) => "Tern\u{2019}s host is running",
                 (false, true) if !session.has_host() => "Not paired",
                 (false, _) => "Away",
             })
@@ -347,40 +362,50 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         if !adding.get() {
             // The same row as "Add a device": a plus on a tile, and what it adds.
             let add = tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view());
-            return view().mx(px(-6.0)).child(add.on_press(move || adding.set(true))).into_element();
+            // Where the system asks the person whether Tern may look on the network, it asks
+            // as the code is about to be typed, not after.
+            let start = move || {
+                tern_link::ask_leave_to_look();
+                adding.set(true);
+            };
+            return view().mx(px(-6.0)).child(add.on_press(start)).into_element();
         }
-        let pair = move || {
-            let given = code.get_untracked();
-            if given.trim().is_empty() {
-                return;
-            }
+        // It goes on screen as it connects: Settings steps aside for it.
+        let add = move |given: &str| {
             code.set(String::new());
             adding.set(false);
-            // It goes on screen as it connects: Settings steps aside for it.
             open.set(None);
-            desk.add(&given);
+            desk.add(given);
         };
-        let scan = scans().then_some(move |text: &str| {
-            let pairs = mayfly_link::Ticket::parse(text).is_ok();
+        let pair = move || {
+            let typed = code.get_untracked();
+            if !typed.trim().is_empty() && !desk.pairing() {
+                add(&typed);
+            }
+        };
+        let given = move |text: &str| {
+            let pairs = tern_link::Given::parse(text).is_ok();
             if pairs {
-                adding.set(false);
-                open.set(None);
-                desk.add(text);
+                add(text);
             }
             pairs
-        });
+        };
         let says = if own {
-            "On the other computer, open Mayfly\u{2019}s Settings, then Devices, and choose Add a device. Paste the \
-             code it shows here. Each computer then sees the other\u{2019}s Works."
+            "On the other computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+             code it shows here, or paste its long code if it is on another network. Each computer then sees the \
+             other\u{2019}s Works."
+        } else if scans() {
+            "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
+             shows, or scan it. This phone needs to be on the same Wi\u{2011}Fi."
         } else {
-            "On the computer, open Mayfly\u{2019}s Settings, then Devices, and choose Add a device. Scan the code it \
-             shows, or paste it here."
+            "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
+             shows, or paste its long code if it is on another network."
         };
         view()
             .gap_2()
             .max_w(px(360.0))
             .child(note(says))
-            .child(pairing(code, move || desk.pairing(), pair, scan))
+            .child(pairing(code, move || desk.pairing(), pair, given))
             .into_element()
     });
     view().gap_2().child(view().child(each(seen, |session: &Session| session.place().home().clone(), row))).child(add)
@@ -399,7 +424,7 @@ fn paired_here(desk: Desk, own: Session, open: Open) -> impl IntoElement {
         on_invite: move || own.invite(),
         on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
         on_name: move |device: &SharedString, name: String| own.name_device(&DeviceId(device.to_string()), name),
-        on_copy: move |code: SharedString| own.copy_code(code),
+        on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
     };
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
     // A relay of one's own is chosen by giving its address: until then the choice only shows.
@@ -443,7 +468,7 @@ fn paired_here(desk: Desk, own: Session, open: Open) -> impl IntoElement {
                 .gap_2()
                 .child(ways("How this computer is reached", move || reach_ways(owning.get()), chosen, choose))
                 .child(address)
-                .child(note("A change here is used the next time Mayfly\u{2019}s host starts on this computer.")),
+                .child(note("A change here is used the next time Tern\u{2019}s host starts on this computer.")),
         ))
 }
 
@@ -463,7 +488,7 @@ fn about(desk: Desk) -> impl IntoElement {
     let host = move || {
         SharedString::from(match session.settings() {
             Some(settings) => {
-                format!("{}: Mayfly\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
+                format!("{}: Tern\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
             }
             None if session.has_host() => "Not heard from just now.".to_owned(),
             None => "This device has no host yet.".to_owned(),
@@ -483,9 +508,9 @@ fn about(desk: Desk) -> impl IntoElement {
     view()
         .child(part_head(
             "About",
-            "Mayfly keeps your work on your own computers. It has no account, and sends nothing anywhere else.",
+            "Tern keeps your work on your own computers. It has no account, and sends nothing anywhere else.",
         ))
-        .child(group_of("This device", setting("Mayfly", SharedString::from(format!("Version {app}.")), None::<View>)))
+        .child(group_of("This device", setting("Tern", SharedString::from(format!("Version {app}.")), None::<View>)))
         .child(group_of("The host", view().child(setting("Host", host, None::<View>)).child(kept)))
 }
 
@@ -513,7 +538,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use mayfly_proto::AgentOffer;
+    use tern_proto::AgentOffer;
 
     use super::*;
 

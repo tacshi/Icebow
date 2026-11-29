@@ -113,7 +113,7 @@
   const token = document.body.dataset.token;
   // Every question carries what only this page was told.
   const ask = async (path, method = 'GET') => {
-    const told = await fetch(path, { method, headers: { 'X-Mayfly-Token': token } });
+    const told = await fetch(path, { method, headers: { 'X-Tern-Token': token } });
     if (!told.ok) throw new Error(String(told.status));
     return told.json();
   };

@@ -7,7 +7,7 @@ use nsh_core::{element::FontAsset, prelude::*};
 use super::tokens::{self, Corner};
 
 /// The wordmark, sheet titles and headings.
-const DISPLAY: FontAsset = asset!("fonts/bricolage-grotesque/BricolageGrotesque.ttf");
+const DISPLAY: FontAsset = asset!("fonts/archivo/Archivo.ttf");
 /// The terminal, commands and paths.
 const MONO: FontAsset = asset!("fonts/jetbrains-mono/JetBrainsMono.ttf");
 
@@ -110,6 +110,6 @@ mod tests {
         let theme = Theme::from_json(include_str!("../../theme.json")).unwrap();
         assert_eq!(theme.font_sans.as_deref(), Some(SANS.family));
         assert_eq!(theme.font_mono.as_deref(), Some(MONO.family));
-        assert_eq!(DISPLAY.family, "Bricolage Grotesque");
+        assert_eq!(DISPLAY.family, "Archivo");
     }
 }

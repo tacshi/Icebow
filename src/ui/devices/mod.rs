@@ -1,6 +1,7 @@
 //! Who is paired with whom (DESIGN.md, "The `ui` layer"). A host's devices: on the host's own
-//! screen, the devices it trusts and a way to add one. A device's hosts: the computers it
-//! sees, on the Line ([`computer_chip`]). And between the two, where a pairing code goes.
+//! screen, the devices it trusts and a way to add one, which shows a pairing code. A device's
+//! hosts: the computers it sees, on the Line ([`computer_chip`]). And between the two, where a
+//! pairing code is typed ([`pairing`]).
 
 mod finder;
 mod hosts;
@@ -8,8 +9,9 @@ mod qr;
 
 pub use hosts::{Computer, computer_chip, computer_mark};
 
-use nsh_base::{ButtonElement, input, popover, theme};
+use nsh_base::{ButtonElement, OtpInputCompleteEvent, input, otp_input, popover, theme};
 use nsh_core::prelude::*;
+use tern_link::{Invitation, Ticket};
 
 use finder::viewfinder;
 use qr::qr_code;
@@ -21,7 +23,7 @@ use super::{
     text::{Type, label},
     tokens::{self, Corner, Ink},
 };
-use crate::scanner::{Seen, scanner};
+use crate::scanner::{Seen, scanner, scans};
 
 /// One device a host trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +40,7 @@ pub struct Paired {
 pub struct Devices<List, Code, Invite, Remove, Name, Copy> {
     /// The devices the host trusts, in the order they paired.
     pub devices: List,
-    /// A pairing code that was made and is still to be given, if one was.
+    /// The pairing offered and not yet used, if there is one.
     pub code: Code,
     /// The person asked for a pairing code.
     pub on_invite: Invite,
@@ -47,13 +49,16 @@ pub struct Devices<List, Code, Invite, Remove, Name, Copy> {
     /// The person gave a device a name: a device says only what it can of itself, and a phone
     /// can say no more than what kind of phone it is.
     pub on_name: Name,
-    /// The person asked for the code to be copied.
+    /// The person asked for the long code to be copied.
     pub on_copy: Copy,
 }
 
-/// How wide a pairing code is drawn: as wide as the list lets it be, so that each square is
-/// three or four points, which a camera reads from a screen at arm's length.
-const CODE_ACROSS: f32 = 256.0;
+/// How wide the QR code is drawn. It holds only the digits, so it has few squares, each about
+/// eight points: a camera reads it from across a desk.
+const CODE_ACROSS: f32 = 176.0;
+
+/// How many digits a pairing code has.
+const DIGITS: u32 = 8;
 
 /// A row to press: a glyph on a tile and a line beside it.
 fn action(glyph: Icon, says: &'static str) -> ButtonElement {
@@ -87,11 +92,11 @@ fn tile(glyph: Icon) -> View {
 impl<List, Code, Invite, Remove, Name, Copy> Devices<List, Code, Invite, Remove, Name, Copy>
 where
     List: Fn() -> Vec<Paired> + std::marker::Copy + 'static,
-    Code: Fn() -> Option<SharedString> + std::marker::Copy + 'static,
+    Code: Fn() -> Option<Invitation> + std::marker::Copy + 'static,
     Invite: Fn() + std::marker::Copy + 'static,
     Remove: Fn(&SharedString) + std::marker::Copy + 'static,
     Name: Fn(&SharedString, String) + std::marker::Copy + 'static,
-    Copy: Fn(SharedString) + std::marker::Copy + 'static,
+    Copy: Fn(&Ticket) + std::marker::Copy + 'static,
 {
     /// The devices and the way to add one, as rows: what the list in the bar holds, and what
     /// Settings shows under a name of its own.
@@ -145,33 +150,45 @@ where
                     .text_color(|| theme().muted_foreground)
             },
         );
-        // Until a code is asked for, the way to ask. Then the code, to be given once.
+        // Until a code is asked for, the way to ask. Then the code, to be given once: the
+        // digits to type, the same as a QR code for a camera, and the long code to copy for a
+        // computer somewhere else.
         let adding = dynamic(move || match code() {
             None => action(Icon::Plus, "Add a device\u{2026}").on_press(on_invite).into_element(),
-            Some(code) => {
-                let copied = code.clone();
-                // The code is a link: a phone's camera that reads it opens Mayfly there.
-                // Its text is long and not for reading, so it is only copied.
-                let picture = qr_code(&code, CODE_ACROSS, "Pairing code, to scan")
+            Some(offered) => {
+                let Invitation { code, long } = offered;
+                // Read one digit at a time, as they are typed.
+                let spoken: Vec<String> = code.digits().chars().map(String::from).collect();
+                let shown = label(SharedString::from(code.to_string()), Type::Head)
+                    .self_center()
+                    .text_size(px(30.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tabular_nums()
+                    .selectable(true)
+                    .accessible(true)
+                    .label(SharedString::from(format!("Pairing code: {}", spoken.join(" "))))
+                    .test_id("pairing-digits");
+                let picture = qr_code(&code.link(), CODE_ACROSS, "Pairing code, to scan")
                     .map(|picture| view().items_center().child(picture.test_id("pairing-code")));
+                let ways = view()
+                    .flex_row()
+                    .justify_center()
+                    .gap_2()
+                    .child(button(Variant::Default, Size::Sm, "Copy a long code").on_press(move || on_copy(&long)))
+                    .child(button(Variant::Default, Size::Sm, "New code").on_press(on_invite));
+                let muted =
+                    |says: &'static str| label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground);
                 view()
                     .gap_2p5()
                     .p_1p5()
-                    .child(
-                        label(
-                            "Point the other device\u{2019}s camera at this, or copy the code and paste it into \
-                             Mayfly there. It works once, for five minutes.",
-                            Type::Step,
-                        )
-                        .text_pretty()
-                        .text_color(|| theme().muted_foreground),
-                    )
+                    .child(muted(
+                        "On the other device, type this code into Tern, or scan it. It works on this network, once, \
+                         for five minutes.",
+                    ))
+                    .child(shown)
                     .child(picture)
-                    .child(
-                        button(Variant::Default, Size::Sm, "Copy the code")
-                            .self_center()
-                            .on_press(move || on_copy(copied.clone())),
-                    )
+                    .child(ways)
+                    .child(muted("A long code pairs a computer on another network.").text_center())
                     .into_element()
             }
         });
@@ -217,56 +234,86 @@ where
 /// What the camera said that keeps it from scanning, in words for under the field.
 fn no_scan(seen: &Seen) -> Option<&'static str> {
     match seen {
-        Seen::Refused => Some("Mayfly may not use the camera. Allow it in Settings, or paste the code."),
-        Seen::NoCamera => Some("This device has no camera to scan with. Paste the code instead."),
+        Seen::Refused => Some("Tern may not use the camera. Allow it in Settings, or type the code."),
+        Seen::NoCamera => Some("This device has no camera to scan with. Type the code instead."),
         Seen::Code(_) => None,
     }
 }
 
-/// Where a pairing code goes, on a device that has no host yet: a field for the code a host's
-/// own screen showed, and a button that uses it, as wide as the notice they stand in. While a code is being `tried`, typed here or
-/// read by the device's camera, the button says so and waits.
+/// Where a pairing code goes, on a device that has no host yet or is adding one: eight cells
+/// for the digits a host's own screen shows, in two groups of four, which take digits only and
+/// bring up a phone's number pad, and a button that uses them, as wide as the notice they
+/// stand in. The last digit typed uses them too. While a code is being `tried`, the button
+/// says so and waits.
 ///
-/// Given `on_scan`, a Scan button stands beside the field. It puts a viewfinder in the field's
-/// place, which looks until it reads a pairing code or the person gives up: `on_scan` hears
-/// each text the camera reads, and answers whether it was a pairing code, which is then being
-/// tried.
+/// Beside the cells, a second way in, which hands `on_given` whole text: answered whether it
+/// was a pairing code, which is then being tried. Where the build has a scanner, Scan puts a
+/// viewfinder in the cells' place, which looks until it reads a pairing code or the person
+/// gives up. Elsewhere, Paste a long code reads the clipboard, for a computer on another
+/// network.
 pub fn pairing(
     code: Signal<String>,
     tried: impl Fn() -> bool + std::marker::Copy + 'static,
     on_pair: impl Fn() + std::marker::Copy + 'static,
-    on_scan: Option<impl Fn(&str) -> bool + std::marker::Copy + 'static>,
+    on_given: impl Fn(&str) -> bool + std::marker::Copy + 'static,
 ) -> View {
-    let field = input()
-        .value(move || code.get())
-        .on_change(move |text: &str| code.set(text.to_owned()))
-        .on_submit(move |_: &str| on_pair())
-        // A code is not prose: a keyboard must leave it as it is typed.
-        .auto_capitalize(AutoCapitalize::None)
-        .auto_correct(false)
-        .placeholder("Pairing code")
-        .placeholder_color(|| color(theme().muted_foreground))
-        .caret_color(|| color(theme().ring))
-        .label("Pairing code")
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(tokens::control()))
-        .px_3()
-        // 16pt on a phone, so the system does not zoom the field.
-        .text_size(px(if tokens::compact() { 16.0 } else { 14.0 }))
-        .rounded(|| tokens::corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card);
-    let ready = move || !tried() && !code.with(|code| code.trim().is_empty());
+    let cell = if tokens::compact() { (36.0, 48.0, 22.0) } else { (30.0, 40.0, 18.0) };
+    let field = otp_input()
+        .length(DIGITS)
+        .groups(2u32)
+        .value(move || Some(SharedString::from(code.get())))
+        .on_change(move |digits: &SharedString| code.set(digits.to_string()))
+        .on_complete(move |_: &OtpInputCompleteEvent| on_pair())
+        .accessibility_label("Pairing code")
+        .flex_row()
+        .justify_center()
+        .gap_4()
+        .group_style(|s| s.flex_row().gap_1p5())
+        .cell_style(move |s| {
+            s.w(px(cell.0))
+                .h(px(cell.1))
+                .items_center()
+                .justify_center()
+                .rounded(tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(theme().border)
+                .bg(theme().card)
+                .text_size(px(cell.2))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tabular_nums()
+        })
+        .cell_class("focus:border-ring")
+        .caret_style(|s| s.w(px(1.5)).h(px(cell.2)).bg(theme().foreground));
+    let ready = move || !tried() && code.with(|code| code.len() == DIGITS as usize);
     let says = move || SharedString::from(if tried() { "Pairing\u{2026}" } else { "Pair" });
     let pair = button(Variant::Primary, Size::Md, says).disabled(move || !ready()).on_press(on_pair);
-    let Some(on_scan) = on_scan else {
-        return view().w_full().gap_2().child(field).child(pair);
-    };
-    // Looking through the camera, whether it has read a pairing code, and why it cannot look.
-    let (looking, read, trouble) = (signal(false), signal(false), signal(None::<&'static str>));
-    // A code that was read and came to nothing: back to the field, where the reason shows.
+    // Why the other way in came to nothing: the camera could not look, or what was pasted was
+    // no code.
+    let trouble = signal(None::<&'static str>);
+    let why = when(
+        move || trouble.get().is_some(),
+        move || {
+            label(move || SharedString::from(trouble.get().unwrap_or_default()), Type::Step)
+                .text_center()
+                .text_pretty()
+                .text_color(|| theme().muted_foreground)
+        },
+    );
+    if !scans() {
+        let paste = button(Variant::Default, Size::Md, "Paste a long code").on_press(move || {
+            trouble.set(None);
+            spawn(async move {
+                let pasted = clipboard_string().await;
+                if !on_given(&pasted) {
+                    trouble.set(Some("There is no long code to paste. Copy it on the other computer first."));
+                }
+            });
+        });
+        return view().w_full().gap_2().child(field).child(pair).child(paste).child(why);
+    }
+    // Looking through the camera, and whether it has read a pairing code.
+    let (looking, read) = (signal(false), signal(false));
+    // A code that was read and came to nothing: back to the cells, where the reason shows.
     effect(move || {
         if read.get() && !tried() {
             looking.set(false);
@@ -281,23 +328,15 @@ pub fn pairing(
     let entry = view()
         .gap_2()
         .style_when(move || looking.get(), |s| s.hidden())
-        .child(view().flex_row().items_center().gap_2().child(field).child(scan))
-        .child(pair)
-        .child(when(
-            move || trouble.get().is_some(),
-            move || {
-                label(move || SharedString::from(trouble.get().unwrap_or_default()), Type::Step)
-                    .text_center()
-                    .text_pretty()
-                    .text_color(|| theme().muted_foreground)
-            },
-        ));
+        .child(field)
+        .child(view().flex_row().gap_2().child(pair.flex_1()).child(scan))
+        .child(why);
     let finder = when(
         move || looking.get(),
         move || {
             let picture = scanner(move |seen| match seen {
-                // One code is read many times a second, and other codes are not for Mayfly.
-                Seen::Code(text) if !read.get_untracked() => read.set(on_scan(&text)),
+                // One code is read many times a second, and other codes are not for Tern.
+                Seen::Code(text) if !read.get_untracked() => read.set(on_given(&text)),
                 Seen::Code(_) => {}
                 kept => {
                     trouble.set(no_scan(&kept));

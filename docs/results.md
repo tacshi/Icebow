@@ -20,7 +20,7 @@ Related: [architecture.md](architecture.md), [protocol.md](protocol.md),
 | Page | The agent's `present` of a folder (A1, A2) | A lifespan, unless kept (A4) | M4 |
 
 All three open the same way: a web view in the Result frame, pointed at the
-result's address on the router. That is why Mayfly needs no diff view, file
+result's address on the router. That is why Tern needs no diff view, file
 viewer or app runner of its own (V2).
 
 ### In the Work itself
@@ -32,7 +32,7 @@ Work's items, and it has no address on the router.
 
 A direction, not yet designed (PRD open question on what an agent can
 show): an answer should be able to be more than text. A chart, a form, a
-card a person acts on. Some of that is a typed block Mayfly draws itself;
+card a person acts on. Some of that is a typed block Tern draws itself;
 some is a small page shown inside the Work in place of opening the Result
 frame, with the same isolation a page has. Which is which, how each agent
 hands one over, and what it may do are to be worked out before any of it is
@@ -82,7 +82,7 @@ lists the others: the browser, then the editors found on the host. The
 browser is given the page's first address by the device, so the same page
 opens there with a cookie of its own. An editor is started by the host
 with the folder and the changed files of the latest turn. The choice is a
-setting of the host. Mayfly knows VS Code, Cursor and Zed by their commands;
+setting of the host. Tern knows VS Code, Cursor and Zed by their commands;
 nothing is installed, and an editor's own settings are not read or written.
 
 All of it is for the host's own screen, since that is where a browser or an
@@ -109,7 +109,7 @@ folder. Opening it shows a preview page from `apps-builtin/file`:
 | Images, PDF | The browser's own viewer |
 | Anything else | Name, size, where it is, and "Reveal on the host" |
 
-The file is never copied into Mayfly. If it is deleted or moved, the result
+The file is never copied into Tern. If it is deleted or moved, the result
 says the file is gone.
 
 ### Attached (built 2026-11-29)
@@ -131,8 +131,8 @@ is named and not fetched.
 What is built is narrower, and made for one case: a Work on one computer
 makes something (a build, an export) and the person wants it on the device
 in their hand. Until the `present` tool exists the agent is told, in what
-Mayfly adds to its system prompt, a folder of the Work's own
-(`~/.mayfly/handed/<work>/`) to copy such a file into; that folder is among
+Tern adds to its system prompt, a folder of the Work's own
+(`~/.tern/handed/<work>/`) to copy such a file into; that folder is among
 the folders it may write. When a turn ends the host looks there: the files
 in it are what the Work handed over, said on its summary (`handed`) and
 shown on the open Work as a chip (the file's name, or "3 files to save").
@@ -155,10 +155,10 @@ A page is a folder the agent hands back with `present` (M4).
 | Form | What the folder holds | How it is served |
 | --- | --- | --- |
 | Static (A1) | `index.html` and its assets | The router serves the files, with a strict content security policy |
-| Running (A2) | A `mayfly.toml` naming a command | The daemon starts the command, tells it a port, and the router forwards to it |
+| Running (A2) | A `tern.toml` naming a command | The daemon starts the command, tells it a port, and the router forwards to it |
 
 ```toml
-# mayfly.toml
+# tern.toml
 name = "Checkout latency"
 run = "node server.js"      # started in this folder; must listen on $PORT
 ready = "/health"           # optional: a path that answers once it is up
@@ -175,9 +175,9 @@ Life of a page:
 
 - **Lifespan** (A4): counted from the last time the page was opened. The
   prototype uses one day. The length is PRD open question 6.
-- **Let go**: deletes the page's folder under `~/.mayfly/pages/`, not
+- **Let go**: deletes the page's folder under `~/.tern/pages/`, not
   anything in a project. A page built inside a project is copied to
-  `~/.mayfly/pages/<id>/` when presented, so letting it go never deletes a
+  `~/.tern/pages/<id>/` when presented, so letting it go never deletes a
   person's files.
 - **Logs**: a running page's output is kept, bounded, for `app_logs` and for
   a "Show log" action.
@@ -187,12 +187,12 @@ Life of a page:
   never shared.
 
 A page can put text in the Line of its Work (A6) by posting a message to
-its frame, which Mayfly shows as a filled Line and never sends.
+its frame, which Tern shows as a filled Line and never sends.
 
 ## The router
 
 One HTTP listener in the daemon, bound to loopback only. It serves every
-result. It is the part of Mayfly most exposed to other software on the
+result. It is the part of Tern most exposed to other software on the
 host, so its rules are strict.
 
 | Rule | Why |
@@ -211,15 +211,15 @@ to loopback on this Mac, but no web engine has been tried with it, and iOS
 and WebKitGTK are in doubt. Spike S3 tries both on the
 four web engines; one port per result is the form that must work.
 
-As built (M1 slice 4), in `mayflyd`'s `router`: one port per result, opened
+As built (M1 slice 4), in `ternd`'s `router`: one port per result, opened
 when a device first asks for the result (`results.open`) and kept while the
-host runs. `GET /open/<key>` answers with the cookie (`mayfly-<port>`,
+host runs. `GET /open/<key>` answers with the cookie (`tern-<port>`,
 `HttpOnly`, `SameSite=Strict`) and sends the web view on to `/`. Cookies
 are not kept apart by port, so the cookie is named for its port and each
 port accepts only its own. The page is served with its token in it and a
 content security policy that allows its own script and style by a nonce
 and connections to itself alone. `/api/…` needs the cookie and the token
-(`X-Mayfly-Token`). `Host` must be `127.0.0.1:<port>`, an `Origin` that is
+(`X-Tern-Token`). `Host` must be `127.0.0.1:<port>`, an `Origin` that is
 not the page's own is refused, and only `GET` is answered. It reads one
 request a connection, with `httparse`, and closes. Spike S3 (a name per
 result) has not been run.
@@ -244,7 +244,7 @@ the host's router. To the web view it is an ordinary local address.
 
 ## Sharing
 
-Sharing gives someone without Mayfly a link (S2). It is the one place
+Sharing gives someone without Tern a link (S2). It is the one place
 where the public internet reaches the host, so it is separate from
 everything above.
 
@@ -274,7 +274,7 @@ limits on memory and processes; stopped when the link ends.
 | --- | --- |
 | macOS | Seatbelt |
 | Linux | bubblewrap, with its own network namespace and a socket to the listener |
-| Windows | None yet. Mayfly says so and offers frozen copies only |
+| Windows | None yet. Tern says so and offers frozen copies only |
 
 The reason for the line between the tiers: a page running with the agent's
 trust is acceptable when only its owner uses it. A stranger sending requests

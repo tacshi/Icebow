@@ -32,7 +32,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     /// Words a Work showed that the next thing said is about, while there are any. The Line shows
     /// them over what is typed, with a way to drop them.
     pub quote: Signal<Option<String>>,
-    /// What Mayfly predicts will be said next, while it predicts anything. The Line shows it as
+    /// What Tern predicts will be said next, while it predicts anything. The Line shows it as
     /// ghost text in the field: all of it while nothing is typed, the rest of it while what is
     /// typed begins it. Tab takes it (a button on a phone); nothing sends it.
     pub predicts: Predicts,

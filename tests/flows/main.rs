@@ -12,7 +12,7 @@ const GONE: Duration = Duration::from_secs(2);
 fn start(width: f32) -> Headless {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(Points(width), Points(800.0)),
-        ..EngineConfig::new(Root::of::<nsh_app_mayfly::Gallery>())
+        ..EngineConfig::new(Root::of::<nsh_app_tern::Gallery>())
     })
     .unwrap();
     app.wait_for("Add a cache to the tax lookup").unwrap();
@@ -134,7 +134,7 @@ fn a_phone_gets_the_phone_form_and_a_wide_window_does_not() -> Result<(), String
 fn it_starts_in_the_dark_and_without_motion() -> Result<(), String> {
     let environment = Environment { color_scheme: ColorScheme::Dark, reduce_motion: true, ..Environment::default() };
     let mut app =
-        Headless::start(EngineConfig { environment, ..EngineConfig::new(Root::of::<nsh_app_mayfly::Gallery>()) })
+        Headless::start(EngineConfig { environment, ..EngineConfig::new(Root::of::<nsh_app_tern::Gallery>()) })
             .unwrap();
     app.wait_for("Add a cache to the tax lookup")?;
     app.press("text:Allow once >> nth=1")?;

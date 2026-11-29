@@ -3,8 +3,8 @@
 //! layer, not a screen of the app: it is the one place that needs every control by name, so
 //! screens are shown only what a screen is built from. Nothing here reaches a host.
 
-use mayfly_proto::WorkState;
 use nsh_core::prelude::*;
+use tern_proto::WorkState;
 
 use super::{
     button::{Size, Variant, button, icon_button, icon_text_button},
@@ -14,10 +14,12 @@ use super::{
     layout::{for_form, notice, page, row, section, toast},
     line::{Along, Choosable, Line, Offer, along_row, offer_list, options_menu},
     settings::{
-        Pick, Way, group_of, kept_field, listed as named_row, note, pick, row_button, segmented, setting, ways,
+        Pick, Way, group_of, kept_field, listed as named_row, note, pick, row_button, segmented, setting, swatches,
+        ways,
     },
     status::{Reach, Tone, host_mark, pill, status_glyph},
     text::{Type, code_tile, heading, label, mono},
+    tokens::Brand,
     work::{Step, WorkRow, request_card, step_list},
 };
 
@@ -250,13 +252,14 @@ fn notices() -> impl IntoElement {
         .child(view().h(px(210.0)).child(notice(
             "No host is running here",
             "The host does the work, and keeps it going while this window is closed.",
-            code_tile("mayflyd serve"),
+            code_tile("ternd serve"),
         )))
         .child(toast("That Work is not running."))
 }
 
 /// What Settings is made of: a way among a few, a way among several with a sentence each, a
-/// line of text that is kept, and a row that names something there is one of.
+/// line of text that is kept, a row that names something there is one of, and an icon among a
+/// few.
 fn choices() -> impl IntoElement {
     let look = signal("system");
     let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
@@ -312,7 +315,7 @@ fn choices() -> impl IntoElement {
                     about: about.into(),
                 };
                 vec![
-                    one("", "As it is: Sonnet", "Mayfly sets nothing, and the agent keeps what it has."),
+                    one("", "As it is: Sonnet", "Tern sets nothing, and the agent keeps what it has."),
                     one("opus", "Opus", "Most capable, for hard work"),
                     one("sonnet", "Sonnet", "Fast, for everyday work"),
                 ]
@@ -320,6 +323,17 @@ fn choices() -> impl IntoElement {
             let choose =
                 pick(|| "Model".into(), models, move || model.get(), move |key: &SharedString| model.set(key.clone()));
             setting("Model", "Which model answers", choose)
+        }))
+        // One icon among a few, each as it looks.
+        .child(group_of("Icon", {
+            let icon = signal("ink");
+            let icons = vec![
+                ("ink", "Ink", (Brand::Ink, Brand::Paper, Brand::Live)),
+                ("sea", "Sea", (Brand::Sea, Brand::Paper, Brand::Sun)),
+                ("sun", "Sun", (Brand::Sun, Brand::Ink, Brand::Sea)),
+                ("night", "Night", (Brand::Ink, Brand::Paper, Brand::Sun)),
+            ];
+            swatches("App icon", icons, move || icon.get(), move |chosen| icon.set(chosen))
         }))
 }
 
@@ -516,7 +530,7 @@ fn content(sample: Sample) -> impl IntoElement {
         .child(
             view()
                 .gap_1()
-                .child(heading("Mayfly"))
+                .child(heading("Tern"))
                 .child(label("The design system. Every control, in every variant and state.", Type::Body)),
         )
         .child(section("Buttons", buttons()))
@@ -584,7 +598,7 @@ fn content(sample: Sample) -> impl IntoElement {
                     }
                     .build(None::<View>, None::<View>),
                 )
-                // What Mayfly predicts will be said next, as ghost text that Tab takes.
+                // What Tern predicts will be said next, as ghost text that Tab takes.
                 .child(
                     Line {
                         draft: signal(String::new()),
