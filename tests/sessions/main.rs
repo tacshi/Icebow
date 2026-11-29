@@ -985,6 +985,7 @@ fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists()
     app.press("label:Back")?;
     app.wait_for("text:/^notes$/")?;
     app.press("text:/^tide-tables$/")?;
+    app.wait_for("text:/^Add tide-tables$/")?;
     app.press("text:/^Add tide-tables$/")?;
     app.wait_for("label:tide-tables, chosen")?;
     app.wait_for("label:Where: tide-tables")?;
