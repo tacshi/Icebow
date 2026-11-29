@@ -353,6 +353,8 @@ impl Keeper {
                     }
                 }
                 Frame::Res { id, answer } => self.answered(id, answer),
+                // What changed in the host's settings without this device asking.
+                Frame::Settings(settings) => (self.hear)(Update::Settings(settings)),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }

@@ -265,17 +265,25 @@ fn choices() -> impl IntoElement {
     let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
     let agent = signal(SharedString::from("auto"));
     let agents = || {
-        let way = |key: &str, name: &str, about: &str, says: &str, open: bool| Way {
+        let way = |key: &str, name: &str, about: &str, says: &str, open: bool, act: &str| Way {
             key: key.to_owned().into(),
             name: name.to_owned().into(),
             about: about.to_owned().into(),
             says: says.to_owned().into(),
             open,
+            act: act.to_owned().into(),
         };
         vec![
-            way("auto", "Choose for me", "The first agent found on the computer.", "Claude Code", true),
-            way("claude", "Claude Code", "", "Installed", true),
-            way("codex", "Codex", "", "Not installed", false),
+            way("auto", "Choose for me", "The first agent found on the computer.", "Claude Code", true, ""),
+            way(
+                "claude",
+                "Claude Code",
+                "Tern\u{2019}s own copy, 0.113.0. 0.114.0 is out.",
+                "Installed",
+                true,
+                "Update",
+            ),
+            way("codex", "Codex", "", "Not installed", false, "Install"),
         ]
     };
     let name = signal(SharedString::from("The studio Mac"));
@@ -287,7 +295,7 @@ fn choices() -> impl IntoElement {
         ))
         .child(group_of(
             "Which agent",
-            ways("Agent", agents, move || agent.get(), move |chosen: &SharedString| agent.set(chosen.clone())),
+            ways("Agent", agents, move || agent.get(), move |chosen: &SharedString| agent.set(chosen.clone()), |_| {}),
         ))
         .child(group_of(
             "Name",

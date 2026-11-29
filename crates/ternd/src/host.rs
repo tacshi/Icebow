@@ -15,14 +15,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Brought, Changes, ChoiceKind, Chosen, Computer, Device,
-    DeviceId, Event, Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq, WorkId,
-    WorkState,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOption, Brought, Changes, ChoiceKind, Chosen, Computer, Device, DeviceId, Event,
+    Handed, HandedFile, HostId, HostSettings, Item, Opener, Project, ProjectId, Request, Seq, WorkId, WorkState,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::{
-    agent::{self, Ask, Did, KnownAgent, Start},
+    agent::{self, Agents, Ask, Did, KnownAgent, Start},
     attached::{self, Pointed},
     editors::Editor,
     files::{self, How, Line},
@@ -82,6 +81,9 @@ pub(crate) enum Change {
     Item { work: WorkId, seq: Seq, item: Item },
     /// A device is no longer trusted: its connections end.
     Untrusted(DeviceId),
+    /// The host's settings changed by themselves: an agent finished installing, or the host
+    /// heard of a newer version of one.
+    Settings,
 }
 
 /// The longest name a device is given: one that fits its row in the list.
@@ -132,8 +134,8 @@ pub(crate) struct Host {
     /// A command named for this run that starts an agent, speaking ACP: used unless the host's
     /// owner chose an agent.
     given: Option<Vec<String>>,
-    /// The agents this host can start by name, each with whether it is installed.
-    agents: Vec<KnownAgent>,
+    /// The agents this host can start by name: which are installed, and its own copies.
+    agents: Arc<Agents>,
     /// How long the stand-in takes over each step.
     pace: Duration,
     /// Where each Work's Changes page is served to each kind of screen, once one has opened it.
@@ -171,7 +173,7 @@ impl Host {
             live: Mutex::new(HashMap::new()),
             starts: AtomicU64::new(0),
             given,
-            agents,
+            agents: Agents::open(home, agents),
             pace,
             doors: Mutex::new(HashMap::new()),
             handed: Mutex::new(HashMap::new()),
@@ -222,8 +224,8 @@ impl Host {
     /// without what makes it a program (`claude`, not `claude.cmd`).
     fn called(&self, command: &[String]) -> String {
         let line = command.join(" ");
-        if let Some(known) = self.agents.iter().find(|agent| line.contains(&agent.id)) {
-            return known.name.clone();
+        if let Some(known) = self.agents.called(&line) {
+            return known;
         }
         let program = command.first().map(Path::new);
         let ran = |program: &Path| {
@@ -239,7 +241,6 @@ impl Host {
     /// run, or else the first agent found here. `None` when nothing would start.
     fn taking(&self) -> Option<(String, Vec<String>)> {
         let chosen = self.store().setting(AGENT).ok().flatten().unwrap_or_else(|| AGENT_AUTO.to_owned());
-        let known = |agent: &KnownAgent| (agent.name.clone(), agent.command.clone());
         match chosen.as_str() {
             AGENT_CUSTOM => {
                 let written = self.store().setting(COMMAND).ok().flatten()?;
@@ -247,9 +248,9 @@ impl Host {
             }
             AGENT_AUTO => {
                 let given = self.given.clone().map(|command| (self.called(&command), command));
-                given.or_else(|| self.agents.iter().find(|agent| agent.found).map(known))
+                given.or_else(|| self.agents.first())
             }
-            id => self.agents.iter().find(|agent| agent.id == id && agent.found).map(known),
+            id => self.agents.start(id),
         }
     }
 
@@ -304,11 +305,8 @@ impl Host {
         };
         HostSettings {
             name: self.name().unwrap_or_default(),
-            agents: self
-                .agents
-                .iter()
-                .map(|agent| AgentOffer { id: agent.id.clone(), name: agent.name.clone(), found: agent.found })
-                .collect(),
+            agents: self.agents.offers(),
+            updating: self.agents.updating(),
             agent: kept(AGENT).unwrap_or_else(|| AGENT_AUTO.to_owned()),
             command: kept(COMMAND).unwrap_or_default(),
             taking: self.taking().map(|(name, _)| name),
@@ -318,6 +316,39 @@ impl Host {
             system: system.to_owned(),
             home: self.home.to_string_lossy().into_owned(),
         }
+    }
+
+    /// A screen is looking at the settings: where the host has not heard for a while what
+    /// there is to install of its agents, it finds out, and tells every device if that changes
+    /// what they say.
+    pub(crate) fn look_for_agents(self: &Arc<Self>) {
+        let host = self.clone();
+        self.agents.look(move || host.tell(Change::Settings));
+    }
+
+    /// Installs the host's own copy of the agent known as `id`, or updates it, in the
+    /// background. Every device is told the settings again once it has ended.
+    pub(crate) fn install_agent(self: &Arc<Self>, id: &str) -> Result<()> {
+        let host = self.clone();
+        self.agents.install(id, move || host.tell(Change::Settings))
+    }
+
+    /// Finds out now which of the agents the host installed have newer versions and updates
+    /// those, in the background. Every device is told the settings again once it is done.
+    pub(crate) fn update_agents(self: &Arc<Self>) {
+        let host = self.clone();
+        self.agents.update(move || host.tell(Change::Settings));
+    }
+
+    /// Keeps the agents the host installed up to date by itself from now on, telling every
+    /// device the settings each time it has looked. It stops when the host does.
+    pub(crate) fn keep_agents_up_to_date(self: &Arc<Self>) {
+        let host = Arc::downgrade(self);
+        self.agents.keep_up_to_date(move || {
+            if let Some(host) = host.upgrade() {
+                host.tell(Change::Settings);
+            }
+        });
     }
 
     /// Keeps one thing the host's owner chose for it: its `name` (none gives its machine's
@@ -334,7 +365,7 @@ impl Host {
             NAME => self.store().set(NAME, value),
             AGENT => {
                 let known = value == AGENT_AUTO || value == AGENT_CUSTOM;
-                if !known && !self.agents.iter().any(|agent| agent.id == value) {
+                if !known && !self.agents.knows(value) {
                     bail!("This host does not know an agent called {value}.")
                 }
                 self.store().set(AGENT, value)

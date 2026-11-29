@@ -16,6 +16,8 @@ getrandom = "0.3"
 httparse = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = { workspace = true }
+# An agent's archive is checked against the digest its registry gives before it is unpacked.
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "signal", "fs"] }
 
 [dev-dependencies]

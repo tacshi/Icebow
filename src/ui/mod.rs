@@ -25,7 +25,9 @@ mod text;
 mod tokens;
 mod work;
 
-pub(crate) use button::{Size, Variant, button, icon_text_button, small_icon_button, tile_row};
+pub(crate) use button::{
+    Size, Updates, Variant, button, foot_icon_button, icon_text_button, small_icon_button, tile_row, update_button,
+};
 pub(crate) use chip::{ResultKind, project_chip, project_mark, result_chip, suggestion};
 pub(crate) use devices::{Computer, Devices, Paired, computer_chip, computer_mark, pairing};
 pub(crate) use gallery::gallery;

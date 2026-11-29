@@ -23,7 +23,7 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 
-pub use agent::{KnownAgent, serve_tools};
+pub use agent::{KnownAgent, Listing, serve_tools};
 pub use editors::Editor;
 pub use service::start as keep_running;
 
@@ -110,6 +110,7 @@ async fn asked_to_stop() -> Result<()> {
 pub async fn serve(config: Config) -> Result<()> {
     let door = tern_link::open_locally(&config.home, tern_link::Local::of_this_machine())?;
     let host = host::Host::open(&config.home, config.pace, config.agent, config.agents, config.editors, config.tool)?;
+    host.keep_agents_up_to_date();
     let link =
         if config.link { Some(link::listen(host.clone(), &relays_of(config.relays, &host)).await?) } else { None };
     let served = tokio::select! {
@@ -148,6 +149,7 @@ pub fn start(config: Config) -> Result<Running> {
             let (agents, editors) = (config.agents, config.editors);
             let opened = host::Host::open(&config.home, config.pace, config.agent, agents, editors, config.tool);
             let Ok(host) = opened else { return };
+            host.keep_agents_up_to_date();
             let link = if config.link {
                 link::listen(host.clone(), &relays_of(config.relays, &host)).await.ok()
             } else {

@@ -7,8 +7,8 @@ use nsh_core::{file_dialog::OpenDialog, prelude::*, time::unix_ms};
 use tern_client::{By, Client, Link, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
-    Brought, Call, Chosen, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project, ProjectId,
-    WorkId, WorkState, WorkSummary,
+    AgentOffer, Brought, Call, Chosen, Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Project,
+    ProjectId, WorkId, WorkState, WorkSummary,
 };
 
 /// Where a host is, for the device this app is.
@@ -157,6 +157,29 @@ fn where_they_are(files: &[PathBuf]) -> Vec<String> {
     files.iter().map(|file| file.to_string_lossy().into_owned()).collect()
 }
 
+/// What a screen says once the host it asked has updated its agents, from how they stood
+/// `before` it asked and how they stand `now`: what went wrong, else what was brought.
+fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
+    let was = |agent: &AgentOffer| before.iter().find(|was| was.id == agent.id);
+    let new_trouble =
+        now.iter().find(|agent| !agent.trouble.is_empty() && was(agent).is_none_or(|was| was.trouble != agent.trouble));
+    if let Some(agent) = new_trouble {
+        return agent.trouble.clone();
+    }
+    let brought: Vec<String> = now
+        .iter()
+        .filter(|agent| !agent.version.is_empty() && was(agent).is_none_or(|was| was.version != agent.version))
+        .map(|agent| format!("{} to {}", agent.name, agent.version))
+        .collect();
+    match brought.as_slice() {
+        [] if now.iter().all(|agent| agent.version.is_empty()) => {
+            "Tern has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
+        }
+        [] => "The agents Tern installed are up to date.".to_owned(),
+        brought => format!("Updated {}.", brought.join(" and ")),
+    }
+}
+
 /// What every host's session on a device shares. There is one Line however many hosts the
 /// device sees, and one place where a sentence about what happened shows.
 #[derive(Clone, Copy)]
@@ -297,6 +320,10 @@ pub(crate) struct Session {
     elsewhere: bool,
     /// What the host says of itself and what its owner chose for it, once it has said.
     settings: Signal<Option<HostSettings>>,
+    /// The agents' versions when this screen asked the host to update them, and whether the
+    /// host has said since that it is at it: once it says it is done, this screen says how it
+    /// went.
+    updating: Signal<Option<(Vec<AgentOffer>, bool)>>,
     /// What the host calls itself, once it has said.
     host_name: Signal<Option<SharedString>>,
     /// The devices the host trusts, and which are connected now.
@@ -358,6 +385,7 @@ impl Session {
             place: stored(place),
             elsewhere,
             settings: signal(None),
+            updating: signal(None),
             host_name: signal(None),
             devices: signal(Vec::new()),
             computers: signal(Vec::new()),
@@ -520,7 +548,10 @@ impl Session {
             Update::Invited(offered) => self.offered(offered),
             // The host's settings follow, and say the same.
             Update::Relays(_) => {}
-            Update::Settings(settings) => self.settings.set(Some(settings)),
+            Update::Settings(settings) => {
+                self.heard_updating(&settings);
+                self.settings.set(Some(settings));
+            }
             // Asked only by whoever pairs two computers, on a connection of its own.
             Update::Reach { .. } | Update::Joined { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
@@ -676,6 +707,38 @@ impl Session {
     /// Changes one thing chosen for the host: its own screen's to do.
     pub(crate) fn set(&self, key: &str, value: &str) {
         if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Asks the host to find out which of the agents it installed have newer versions and to
+    /// bring those: its own screen's to do. Once it is done, this screen says how that went.
+    pub(crate) fn update_agents(&self) {
+        let before = self.settings.with_untracked(|settings| settings.as_ref().map(|settings| settings.agents.clone()));
+        if self.ask(Call::UpdateAgents {}) {
+            self.updating.set(Some((before.unwrap_or_default(), false)));
+        } else {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Hears how the host's updating of its agents stands, and once it has been at it and is
+    /// done, says how that went.
+    fn heard_updating(&self, settings: &HostSettings) {
+        let Some((before, seen)) = self.updating.get_untracked() else { return };
+        let busy = settings.updating || settings.agents.iter().any(|agent| agent.installing);
+        if busy {
+            self.updating.set(Some((before, true)));
+        } else if seen {
+            self.updating.set(None);
+            self.say(updated(&before, &settings.agents));
+        }
+    }
+
+    /// Installs the host's own copy of an agent it knows, by its id, or updates the copy: its
+    /// own screen's to do. The host says the settings again once it is done.
+    pub(crate) fn install(&self, agent: &str) {
+        if !self.ask(Call::InstallAgent { agent: agent.to_owned() }) {
             self.say("The host did not hear that.");
         }
     }
@@ -1172,5 +1235,33 @@ impl Session {
     /// The time, as often as the screen needs it.
     pub(crate) fn now_ms(&self) -> f64 {
         self.now_ms.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(name: &str, version: &str) -> AgentOffer {
+        AgentOffer {
+            id: name.to_lowercase(),
+            name: name.to_owned(),
+            version: version.to_owned(),
+            ..AgentOffer::default()
+        }
+    }
+
+    #[test]
+    fn once_the_host_has_updated_its_agents_the_screen_says_what_it_brought_or_what_went_wrong() {
+        let before = [agent("Claude", "0.113.0"), agent("Codex", "2.12.1")];
+        assert_eq!(updated(&before, &before), "The agents Tern installed are up to date.");
+        let now = [agent("Claude", "0.114.0"), agent("Codex", "2.13.0")];
+        assert_eq!(updated(&before, &now), "Updated Claude to 0.114.0 and Codex to 2.13.0.");
+        let failed = [AgentOffer { trouble: "Tern could not download Claude.".into(), ..agent("Claude", "0.113.0") }];
+        assert_eq!(updated(&before, &failed), "Tern could not download Claude.");
+        // Trouble it had before it was asked is not news.
+        assert_eq!(updated(&failed, &failed), "The agents Tern installed are up to date.");
+        let none = [agent("Claude", ""), agent("Codex", "")];
+        assert!(updated(&none, &none).starts_with("Tern has installed no agents here"));
     }
 }

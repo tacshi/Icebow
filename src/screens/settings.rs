@@ -3,7 +3,7 @@
 //! A host's settings are the host's: its own screen changes them, and any device reads them.
 
 use nsh_core::prelude::*;
-use tern_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOption, Device, DeviceId, HostSettings};
+use tern_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostSettings};
 
 use crate::{
     app_icon::{self, AppIcon},
@@ -126,6 +126,7 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
         key: AGENT_AUTO.into(),
         name: "Choose for me".into(),
         about: "The first agent found on the computer.".into(),
+        act: SharedString::default(),
         says: match (settings.agent == AGENT_AUTO, &settings.taking, found) {
             (true, Some(taking), _) => taking.clone().into(),
             (false, _, Some(found)) => found.into(),
@@ -136,9 +137,20 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
     let known = settings.agents.iter().map(|agent| Way {
         key: agent.id.clone().into(),
         name: agent.name.clone().into(),
-        about: SharedString::default(),
-        says: if agent.found { "Installed".into() } else { "Not installed".into() },
+        about: agent_about(agent).into(),
+        says: match (agent.installing, agent.found) {
+            (true, true) => "Updating\u{2026}".into(),
+            (true, false) => "Installing\u{2026}".into(),
+            (false, true) => "Installed".into(),
+            (false, false) => "Not installed".into(),
+        },
         open: changes && agent.found,
+        act: match () {
+            _ if !changes || agent.installing || !agent.installable => SharedString::default(),
+            _ if !agent.found => "Install".into(),
+            _ if !agent.latest.is_empty() => "Update".into(),
+            _ => SharedString::default(),
+        },
     });
     let custom = Way {
         key: AGENT_CUSTOM.into(),
@@ -146,8 +158,21 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
         about: "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
         says: SharedString::default(),
         open: changes,
+        act: SharedString::default(),
     };
     std::iter::once(auto).chain(known).chain(std::iter::once(custom)).collect()
+}
+
+/// The sentence under an agent the host knows: why its install failed, or which version of
+/// the host's own copy it has and which is newer. Nothing for the person's own, which is theirs
+/// to keep.
+fn agent_about(agent: &AgentOffer) -> String {
+    match (agent.trouble.is_empty(), agent.version.is_empty(), agent.latest.is_empty()) {
+        (false, ..) => agent.trouble.clone(),
+        (true, false, false) => format!("Tern\u{2019}s own copy, {}. {} is out.", agent.version, agent.latest),
+        (true, false, true) => format!("Tern\u{2019}s own copy, {}.", agent.version),
+        (true, true, _) => String::new(),
+    }
 }
 
 /// Which agent takes a host's turns. `session` is the host on this machine where there is
@@ -194,7 +219,13 @@ fn agent(session: Session) -> impl IntoElement {
             view()
                 .gap_2()
                 .child(note(stands))
-                .child(ways("Agent", all, chosen, move |key: &SharedString| session.set("agent", key)))
+                .child(ways(
+                    "Agent",
+                    all,
+                    chosen,
+                    move |key: &SharedString| session.set("agent", key),
+                    move |key: &SharedString| session.install(key),
+                ))
                 .child(own_command)
                 .child(note(whose)),
         ))
@@ -277,6 +308,7 @@ fn reach_ways(owning: bool) -> Vec<Way> {
         about: about.to_owned().into(),
         says: SharedString::default(),
         open: true,
+        act: SharedString::default(),
     };
     let own =
         if owning { "Its address, as tern-relay prints it:" } else { "A relay you run yourself, with tern-relay." };
@@ -466,7 +498,7 @@ fn paired_here(desk: Desk, own: Session, open: Open) -> impl IntoElement {
             "Away from home",
             view()
                 .gap_2()
-                .child(ways("How this computer is reached", move || reach_ways(owning.get()), chosen, choose))
+                .child(ways("How this computer is reached", move || reach_ways(owning.get()), chosen, choose, |_| {}))
                 .child(address)
                 .child(note("A change here is used the next time Tern\u{2019}s host starts on this computer.")),
         ))
@@ -538,12 +570,10 @@ pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use tern_proto::AgentOffer;
-
     use super::*;
 
     fn offered(name: &str, found: bool) -> AgentOffer {
-        AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found }
+        AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
     }
 
     fn says(ways: &[Way]) -> Vec<(String, String, bool)> {
@@ -576,5 +606,40 @@ mod tests {
             ..HostSettings::default()
         };
         assert_eq!(agent_ways(&none, true)[0].says, "None found");
+    }
+
+    #[test]
+    fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it() {
+        let ways = |agent: AgentOffer, changes: bool| {
+            let settings =
+                HostSettings { agents: vec![agent], agent: AGENT_AUTO.to_owned(), ..HostSettings::default() };
+            let way = agent_ways(&settings, changes).remove(1);
+            (way.says.to_string(), way.act.to_string(), way.about.to_string())
+        };
+        let claude = AgentOffer { installable: true, latest: "0.113.0".into(), ..offered("Claude", false) };
+        assert_eq!(ways(claude.clone(), true), ("Not installed".into(), "Install".into(), String::new()));
+        // Only its own screen installs it.
+        assert_eq!(ways(claude.clone(), false).1, "");
+        let installing = AgentOffer { installing: true, ..claude.clone() };
+        assert_eq!(ways(installing, true), ("Installing\u{2026}".into(), String::new(), String::new()));
+        let installed = AgentOffer { found: true, version: "0.113.0".into(), latest: String::new(), ..claude.clone() };
+        assert_eq!(
+            ways(installed.clone(), true),
+            ("Installed".into(), String::new(), "Tern\u{2019}s own copy, 0.113.0.".into())
+        );
+        let behind = AgentOffer { latest: "0.114.0".into(), ..installed.clone() };
+        assert_eq!(
+            ways(behind, true),
+            ("Installed".into(), "Update".into(), "Tern\u{2019}s own copy, 0.113.0. 0.114.0 is out.".into())
+        );
+        // What went wrong is said where it went wrong, and it can be tried again.
+        let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
+        assert_eq!(
+            ways(failed, true),
+            ("Not installed".into(), "Install".into(), "npm could not install Claude: offline.".into())
+        );
+        // The person's own is theirs to keep up to date.
+        let own = AgentOffer { installable: false, ..offered("Codex", true) };
+        assert_eq!(ways(own, true), ("Installed".into(), String::new(), String::new()));
     }
 }

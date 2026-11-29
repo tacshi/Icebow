@@ -8,16 +8,35 @@ pub const AGENT_AUTO: &str = "auto";
 /// The choice of agent that is a command its owner wrote.
 pub const AGENT_CUSTOM: &str = "custom";
 
-/// An agent the host knows how to start, and whether it is installed there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An agent the host knows how to start, whether it is installed there, and whether the host
+/// can install or update a copy of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AgentOffer {
     /// What the host knows it by: the name of its program.
     pub id: String,
     /// What a person calls it.
     pub name: String,
-    /// Whether its program is on the host now.
+    /// Whether its program is on the host now: the person's own, or the host's copy.
     #[serde(default)]
     pub found: bool,
+    /// The version of the copy the host installed, which is the one it starts where the
+    /// person has none of their own. Empty when it has none.
+    #[serde(default)]
+    pub version: String,
+    /// A version the host can install that is newer than its copy, or with no copy the one it
+    /// would install, as far as it has heard. Empty when it knows of none.
+    #[serde(default)]
+    pub latest: String,
+    /// Whether the host can install a copy of its own (`agents.install`).
+    #[serde(default)]
+    pub installable: bool,
+    /// Whether it is installing one now.
+    #[serde(default)]
+    pub installing: bool,
+    /// Why the last install failed, or why the host could not find out what there is to
+    /// install, in words a person can act on. Empty when nothing went wrong.
+    #[serde(default)]
+    pub trouble: String,
 }
 
 /// Something an agent lets its owner choose for it, in the agent's own words: its model, how
@@ -61,6 +80,10 @@ pub struct HostSettings {
     /// The agents it knows, in the order it prefers them.
     #[serde(default)]
     pub agents: Vec<AgentOffer>,
+    /// Whether it is finding out now which of the agents it installed have newer versions, and
+    /// updating those (`agents.update`, and on its own every few hours).
+    #[serde(default)]
+    pub updating: bool,
     /// Which takes its Works' turns: [`AGENT_AUTO`], one of `agents` by its id, or
     /// [`AGENT_CUSTOM`].
     #[serde(default)]

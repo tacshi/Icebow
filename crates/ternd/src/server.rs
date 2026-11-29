@@ -252,10 +252,23 @@ impl Connection {
                 self.host.trust_device(&device, &name)?;
                 Ok(json!({ "devices": self.host.devices()? }))
             }
-            Call::Settings {} => Ok(json!({ "settings": self.host.settings() })),
+            Call::Settings {} => {
+                self.host.look_for_agents();
+                Ok(json!({ "settings": self.host.settings() }))
+            }
             Call::Set { key, value } => {
                 self.own_screen("A host's settings are changed")?;
                 self.host.set(&key, &value)?;
+                Ok(json!({ "settings": self.host.settings() }))
+            }
+            Call::InstallAgent { agent } => {
+                self.own_screen("Agents are installed")?;
+                self.host.install_agent(&agent)?;
+                Ok(json!({ "settings": self.host.settings() }))
+            }
+            Call::UpdateAgents {} => {
+                self.own_screen("Agents are updated")?;
+                self.host.update_agents();
                 Ok(json!({ "settings": self.host.settings() }))
             }
             Call::Reach {} => {
@@ -323,6 +336,10 @@ impl Connection {
                     let _ = self.send(&Frame::Bye { reason: "This device was removed from the host.".into() }).await;
                     bail!("the device was removed")
                 }
+            }
+            Change::Settings => {
+                let settings = self.host.settings();
+                self.send(&Frame::Settings(settings)).await?;
             }
             Change::Shell(event) => {
                 if self.shell.is_some_and(|heard| event.seq() > heard) {

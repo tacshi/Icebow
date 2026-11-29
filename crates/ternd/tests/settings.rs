@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::{Person, connected, device, home, scripted_agent, until, works_when};
 use tern_client::Update;
 use tern_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, HostSettings, WorkState, WorkSummary};
-use ternd::{Config, KnownAgent};
+use ternd::{Config, KnownAgent, Listing};
 
 fn settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
     until(updates, |update| match update {
@@ -28,9 +28,20 @@ fn ended(works: &[WorkSummary]) -> bool {
 /// A host that knows two agents by name: one made up and installed (the scripted agent under
 /// another name), and one that is not there.
 fn host_that_knows_two(home: &std::path::Path) -> ternd::Running {
-    let quill = KnownAgent { id: "quill-acp".into(), name: "Quill".into(), command: scripted_agent(), found: true };
-    let absent =
-        KnownAgent { id: "absent-acp".into(), name: "Absent".into(), command: vec!["absent-acp".into()], found: false };
+    let quill = KnownAgent {
+        id: "quill-acp".into(),
+        name: "Quill".into(),
+        command: scripted_agent(),
+        found: true,
+        listed: None,
+    };
+    let absent = KnownAgent {
+        id: "absent-acp".into(),
+        name: "Absent".into(),
+        command: vec!["absent-acp".into()],
+        found: false,
+        listed: None,
+    };
     ternd::start(Config {
         home: home.to_path_buf(),
         pace: Duration::ZERO,
@@ -280,4 +291,139 @@ fn a_work_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_set
     assert_eq!(refused(&updates), "Mode cannot be set to that.");
     assert!(own.does(Call::Prefer { work: first.id.clone(), option: "mode".into(), value: String::new() }));
     works_when(&updates, |works| works.iter().any(|work| work.id == first.id && work.chosen.is_empty()));
+}
+
+/// What a registry names this kind of computer's builds.
+#[cfg(unix)]
+fn this_computer() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin-aarch64",
+        ("macos", _) => "darwin-x86_64",
+        ("linux", "aarch64") => "linux-aarch64",
+        _ => "linux-x86_64",
+    }
+}
+
+/// A registry in `shelf` that offers Quill at `version`: an archive that holds a program that
+/// starts the scripted agent, and what the archive hashes to, or a wrong digest if `tampered`.
+/// Gives its address.
+#[cfg(unix)]
+fn registry_offering(shelf: &std::path::Path, version: &str, tampered: bool) -> String {
+    use sha2::Digest;
+    let build = shelf.join(format!("build-{version}"));
+    std::fs::create_dir_all(&build).unwrap();
+    // Not made runnable here: the host does that once it has unpacked it.
+    let program = format!("#!/bin/sh\nexec '{}' \"$@\"\n", scripted_agent()[0]);
+    std::fs::write(build.join("quill-acp"), program).unwrap();
+    let archive = shelf.join(format!("quill-{version}.tar.gz"));
+    let mut tar = std::process::Command::new("tar");
+    tar.arg("-czf").arg(&archive).arg("-C").arg(&build).arg("quill-acp");
+    assert!(tar.status().unwrap().success());
+    let hashed: String =
+        sha2::Sha256::digest(std::fs::read(&archive).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+    let sha256 = if tampered { "0".repeat(64) } else { hashed };
+    let built = serde_json::json!({ "archive": format!("file://{}", archive.display()), "cmd": "./quill-acp", "sha256": sha256 });
+    let quill = serde_json::json!({ "id": "quill", "name": "Quill", "version": version,
+        "distribution": { "binary": { this_computer(): built } } });
+    let registry = shelf.join("registry.json");
+    std::fs::write(&registry, serde_json::json!({ "version": "1.0.0", "agents": [quill] }).to_string()).unwrap();
+    format!("file://{}", registry.display())
+}
+
+/// The first agent the host knows, once its settings say what `wanted` looks for.
+#[cfg(unix)]
+fn agent_when(
+    updates: &std::sync::mpsc::Receiver<Update>,
+    wanted: impl Fn(&tern_proto::AgentOffer) -> bool,
+) -> HostSettings {
+    until(updates, |update| match update {
+        Update::Settings(settings) if settings.agents.first().is_some_and(&wanted) => Some(settings.clone()),
+        _ => None,
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn the_host_installs_its_own_copy_of_an_agent_from_a_registry_and_updates_it() {
+    let home = home("settings-install");
+    let shelf = home.with_extension("registry");
+    let _ = std::fs::remove_dir_all(&shelf);
+    std::fs::create_dir_all(&shelf).unwrap();
+    let registry = registry_offering(&shelf, "1.0.0", false);
+    let quill = KnownAgent {
+        id: "quill-acp".into(),
+        name: "Quill".into(),
+        command: vec!["quill-acp".into()],
+        found: false,
+        listed: Some(Listing { registry, id: "quill".into() }),
+    };
+    let _host = ternd::start(Config {
+        home: home.to_path_buf(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![quill],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(tern_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    // Not installed, and the host can install it: looking at the settings, it finds out which
+    // version it would, and says so unasked.
+    assert!(own.does(Call::Settings {}));
+    let offered = agent_when(&updates, |agent| agent.latest == "1.0.0");
+    let quill = &offered.agents[0];
+    assert!(!quill.found && quill.installable && quill.version.is_empty() && quill.trouble.is_empty(), "{quill:?}");
+    assert_eq!(offered.taking, None);
+    // Installed, in the host's own folder, it takes the turns left to the host.
+    let install = || Call::InstallAgent { agent: "quill-acp".into() };
+    assert!(own.does(install()));
+    let installed = agent_when(&updates, |agent| agent.version == "1.0.0");
+    let quill = &installed.agents[0];
+    assert!(quill.found && quill.latest.is_empty() && !quill.installing, "{quill:?}");
+    assert_eq!(installed.taking.as_deref(), Some("Quill"));
+    assert!(home.join("agents").join("quill-acp").join("1.0.0").join("quill-acp").is_file());
+    assert!(own.send("Look around", &[], None, None));
+    let done = works_when(&updates, ended);
+    assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
+    // A newer version: installing again brings it. The version before stays, for a Work whose
+    // agent still runs from it.
+    let version = |version: &str| home.join("agents").join("quill-acp").join(version);
+    registry_offering(&shelf, "1.1.0", false);
+    assert!(own.does(install()));
+    agent_when(&updates, |agent| agent.version == "1.1.0" && !agent.installing);
+    assert!(version("1.0.0").exists());
+    // An archive that is not what the registry names is not installed, and the host says why.
+    registry_offering(&shelf, "1.2.0", true);
+    assert!(own.does(install()));
+    let refused = agent_when(&updates, |agent| !agent.trouble.is_empty());
+    let quill = &refused.agents[0];
+    assert!(quill.trouble.contains("not the Quill"), "{}", quill.trouble);
+    assert!(quill.version == "1.1.0" && quill.found && !quill.installing, "{quill:?}");
+    // Updating every agent finds the newer one and brings it, saying it is busy meanwhile;
+    // the version two before is gone then.
+    registry_offering(&shelf, "1.3.0", false);
+    assert!(own.does(Call::UpdateAgents {}));
+    let updated = until(&updates, |update| match update {
+        Update::Settings(settings) if !settings.updating && settings.agents[0].version == "1.3.0" => {
+            Some(settings.clone())
+        }
+        _ => None,
+    });
+    assert!(updated.agents[0].trouble.is_empty() && updated.agents[0].latest.is_empty(), "{updated:?}");
+    assert!(!version("1.0.0").exists() && version("1.1.0").exists() && version("1.3.0").exists());
+    // With nothing newer, it looks and changes nothing.
+    assert!(own.does(Call::UpdateAgents {}));
+    until(&updates, |update| matches!(update, Update::Settings(settings) if !settings.updating).then_some(()));
+    assert!(own.does(Call::Settings {}));
+    assert_eq!(settings(&updates).agents[0].version, "1.3.0");
+    // An agent the host does not install is refused, as is one it never heard of.
+    assert!(own.does(Call::InstallAgent { agent: "made-up".into() }));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.contains("does not know an agent called made-up"), "{why}");
 }

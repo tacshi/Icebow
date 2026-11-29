@@ -184,6 +184,12 @@ pub fn tile_row<M>(
 /// What a button with no words on it is for, shown under it on a computer while the pointer
 /// rests there: a glyph alone is a guess. It is a child of its button, and takes no room in it.
 fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
+    hint_on(name, Placement::Bottom)
+}
+
+/// The same, on the side `on`: over a button at the foot of the window, where under it is
+/// out of the window.
+fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoElement {
     let says = view()
         .px_2()
         .py_1()
@@ -191,8 +197,7 @@ fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
         .bg(|| theme().foreground)
         .shadow_lg()
         .child(label(name, Type::Meta).number_of_lines(1).text_color(|| theme().background));
-    // Under the button: a bar's buttons stand at the top of the window.
-    nsh_base::tooltip().placement(Placement::Bottom).offset(px(6.0)).child(says)
+    nsh_base::tooltip().placement(on).offset(px(6.0)).child(says)
 }
 
 /// A quiet icon-only button. `name` is what a screen reader says, and what shows over it
@@ -207,8 +212,63 @@ pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
 }
 
 /// A smaller quiet icon button, for a bar or the end of a row, where a full control would crowd.
-/// `name` is what a screen reader says, and what shows over it while the pointer rests on it.
+/// `name` is what a screen reader says, and what shows under it while the pointer rests on it:
+/// a bar's buttons stand at the top of the window.
 pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
+}
+
+/// The same at the foot of a list, where what it says shows over it.
+pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    small_button(name, Placement::Top).child(icon(glyph, 16.0))
+}
+
+/// How the updates an [`update_button`] brings stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Updates {
+    /// None is known of: pressed, it looks, and brings any it finds.
+    Unheard,
+    /// Some are waiting: pressed, it brings them.
+    Waiting,
+    /// It is looking, or bringing them, now.
+    Busy,
+}
+
+/// The button at the foot of a list that looks for updates and brings them in one press. It
+/// turns while it does, and has a dot while some are waiting.
+pub fn update_button(stands: impl Fn() -> Updates + Copy + 'static, on_press: impl Fn() + 'static) -> ButtonElement {
+    let name = move || {
+        SharedString::from(match stands() {
+            Updates::Unheard => "Check for updates",
+            Updates::Waiting => "Install updates",
+            Updates::Busy => "Updating\u{2026}",
+        })
+    };
+    let busy = move || stands() == Updates::Busy;
+    let turning = when(busy, || {
+        let turn = motion();
+        let _ = turn.play(MotionPreset::Spin);
+        view().bind_motion(&turn).size(px(16.0)).child(icon(Icon::Arc, 16.0))
+    });
+    let dot = view()
+        .absolute()
+        .top(px(5.0))
+        .right(px(5.0))
+        .size(px(6.0))
+        .rounded_full()
+        .bg(|| tokens::ink(Ink::Live))
+        .style_when(move || stands() != Updates::Waiting, |s| s.hidden());
+    small_button(name, Placement::Top)
+        .relative()
+        .disabled(busy)
+        .on_press(on_press)
+        .child(turning)
+        .child(when(move || !busy(), || icon(Icon::Refresh, 16.0)))
+        .child(dot)
+}
+
+/// What a small icon button is made of, but its glyph: its hint shows on the side `hint`.
+fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
     let scale = motion::press_scale(true);
     nsh_base::button()
         .size(px(28.0))
@@ -224,8 +284,7 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
         .active(move |s| s.bg(|| theme().border).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
-        .child(icon(glyph, 16.0))
-        .child(hint(name))
+        .child(hint_on(name, hint))
 }
 
 /// The Line's own button: ink when it can act, muted when it cannot. `name` is what a screen

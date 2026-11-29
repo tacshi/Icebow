@@ -3,11 +3,12 @@
 //! at a time, and the host decides what that becomes.
 //!
 //! Everything of an agent's is in here, behind that: the agents a host can start by name
-//! (`known`), one reached over ACP (`acp`) and how what it reports reads as steps (`shape`),
-//! the stand-in for a host that has none (`stand_in`), and Tern's own tools, which an agent
-//! is given to call (`tool`).
+//! (`known`) and the copies of them it installs itself (`install`), one reached over ACP
+//! (`acp`) and how what it reports reads as steps (`shape`), the stand-in for a host that
+//! has none (`stand_in`), and Tern's own tools, which an agent is given to call (`tool`).
 
 mod acp;
+mod install;
 mod known;
 mod shape;
 mod stand_in;
@@ -18,8 +19,9 @@ use std::{path::PathBuf, time::Duration};
 use tern_proto::{AgentOption, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-pub use known::KnownAgent;
+pub(crate) use known::Agents;
 pub(crate) use known::command_line;
+pub use known::{KnownAgent, Listing};
 pub(crate) use shape::opening;
 pub use tool::serve_tools;
 

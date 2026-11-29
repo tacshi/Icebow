@@ -962,6 +962,7 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
         name: name.into(),
         command: vec![scripted.clone()],
         found,
+        listed: None,
     };
     let _host = ternd::start(Config {
         home: bench.home.clone(),

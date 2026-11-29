@@ -18,11 +18,11 @@ use crate::{
     session::{Saved, Session},
     ui::{
         Along, Choosable, Computer, Devices, Icon, Line, Offer, Paired, Pick, Place, ProjectPicker, Reach, ResultKind,
-        Size, Step, Tone, Variant, WorkRow, along_row, answer, attach_button, bar, button, computer_chip,
-        computer_mark, feed, fold, for_form, frame, group, home, host_mark, icon_text_button, listed as named_row,
-        listing, note, notice, offer_list, open_in, options_menu, pairing, panes, path_line, picture, project_chip,
-        project_mark, request_card, result_chip, result_frame, row, row_button, said, side_list, small_icon_button,
-        stack, stacked, step_list, suggestion, tile_row, toast, waiting,
+        Size, Step, Tone, Updates, Variant, WorkRow, along_row, answer, attach_button, bar, button, computer_chip,
+        computer_mark, feed, fold, foot_icon_button, for_form, frame, group, home, host_mark, icon_text_button,
+        listed as named_row, listing, note, notice, offer_list, open_in, options_menu, pairing, panes, path_line,
+        picture, project_chip, project_mark, request_card, result_chip, result_frame, row, row_button, said, side_list,
+        small_icon_button, stack, stacked, step_list, suggestion, tile_row, toast, update_button, waiting,
     },
 };
 
@@ -207,12 +207,49 @@ fn top(desk: Desk, field: ElementRef, open: Open) -> impl IntoElement {
         move || if seen(desk).1 { Reach::Here } else { Reach::Away },
         move || seen(desk).2,
     );
-    let gear =
-        small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))));
+    // Settings stands at the foot of the list at the side; with no list there, it is here.
+    let gear = when(
+        move || !beside(desk),
+        move || {
+            small_icon_button(Icon::Settings, || "Settings".into())
+                .on_press(move || open.set(Some(settings::first(desk))))
+        },
+    );
     let lead = view().flex_row().items_center().child(toggle).child(back).child(mark);
     // What starts something leads; what is only looked at now and then follows it.
     let trail = view().flex_row().items_center().gap_0p5().child(new).child(devices).child(gear);
     bar(lead, title, move || session().open_work().is_none(), trail)
+}
+
+/// Whether the Works are listed at the side: in two panes, unless the person folded the list
+/// away. It is there as soon as there is a host to say something to, with Works or without: a
+/// column that came in with the first Work would push what was just said across the window.
+/// Only a screen with no host to hear has no list beside it.
+fn beside(desk: Desk) -> bool {
+    panes() && desk.side() && (desk.has_works() || showing(desk.current()) == Showing::Nothing)
+}
+
+/// The foot of the list at the side: Settings, and on a computer that is a host, the button
+/// that finds out which of the agents it installed have newer versions and brings them.
+fn side_foot(desk: Desk, open: Open) -> impl IntoElement {
+    let gear =
+        foot_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))));
+    let update = desk.own().map(|own| {
+        let stands = move || {
+            let Some(settings) = own.settings() else { return Updates::Unheard };
+            let busy = settings.updating || settings.agents.iter().any(|agent| agent.installing);
+            let waiting = settings.agents.iter().any(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
+            if busy {
+                Updates::Busy
+            } else if waiting {
+                Updates::Waiting
+            } else {
+                Updates::Unheard
+            }
+        };
+        update_button(stands, move || own.update_agents())
+    });
+    view().flex_1().flex_row().items_center().justify_between().child(gear).child(update)
 }
 
 /// What a Work that is gone from the list is drawn from, for the moment before it is not drawn.
@@ -1128,12 +1165,9 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
     // In two panes the inbox is a list at the side and the open Work has the pane. In one
     // column the inbox is the body, and the open Work takes its place.
     if panes() {
-        // The list is at the side as soon as there is a host to say something to, with Works
-        // or without: a column that came in with the first Work would push what was just said
-        // across the window. Only a screen with no host to hear has no list beside it.
-        let listed = move || desk.has_works() || showing(desk.current()) == Showing::Nothing;
         let (bar, pane) = (top(desk, field, open), pane(desk, field));
-        frame(bar, side_list(inbox(desk)), pane, move || desk.side() && listed(), trouble, line, cover, false)
+        let side = side_list(inbox(desk), side_foot(desk, open));
+        frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
     } else {
         // On a phone what lies over the Works takes the whole screen, the app's bar with it:
         // its own bar is the only one. A computer's bar is its window's own, and stays.

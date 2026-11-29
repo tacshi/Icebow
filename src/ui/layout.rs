@@ -263,9 +263,11 @@ pub fn result_frame<T, B>(
 const INBOX: f32 = 300.0;
 
 /// The inbox at the side of two panes: its groups in one scrolling list, closer to its edges
-/// than a page's column is.
-pub fn side_list<M>(content: impl IntoChild<M>) -> impl IntoElement {
-    scrolling().test_id("inbox").child(view().px_2().pt_1().pb_5().gap_3().child(content))
+/// than a page's column is, and `foot` in a row that stays under it.
+pub fn side_list<M, F>(content: impl IntoChild<M>, foot: impl IntoChild<F>) -> impl IntoElement {
+    let list =
+        scrolling().flex_1().min_h(px(0.0)).test_id("inbox").child(view().px_2().pt_1().pb_5().gap_3().child(content));
+    view().flex_1().min_h(px(0.0)).child(list).child(view().flex_row().items_center().px_2().py_2().child(foot))
 }
 
 /// A frame's body when there is something to list: one scrolling column.

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Bytes, Chosen, DeviceId, Event, Hello, HostId, ProjectId, Seq, WorkId};
+use crate::{Bytes, Chosen, DeviceId, Event, Hello, HostId, HostSettings, ProjectId, Seq, WorkId};
 
 /// One frame on the control stream, either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,10 @@ pub enum Frame {
         #[serde(flatten)]
         item: Item,
     },
+    /// The host's settings changed by themselves, as they now stand: an agent finished
+    /// installing, or the host heard of a newer version of one. What a device changes itself
+    /// comes back in the answer instead.
+    Settings(HostSettings),
     /// The host is ending the connection, and why, in words a person can act on.
     Bye { reason: String },
 }
@@ -156,6 +160,17 @@ pub enum Call {
     /// may ask.
     #[serde(rename = "host.set")]
     Set { key: String, value: String },
+    /// Installs the host's own copy of one of the agents it knows, by its id, or updates the
+    /// copy to the newest version. It answers at once with the settings, the agent among them
+    /// installing, and the host sends them again (`settings`) once it is done. Only the
+    /// host's own screen may ask.
+    #[serde(rename = "agents.install")]
+    InstallAgent { agent: String },
+    /// Finds out now which of the agents the host installed have newer versions, and updates
+    /// those. It answers at once with the settings, `updating` among them, and the host sends
+    /// them again (`settings`) once it is done. Only the host's own screen may ask.
+    #[serde(rename = "agents.update")]
+    UpdateAgents {},
     /// Who the host is on the link and where it can be reached now: what a pairing code says,
     /// without the secret. Only the host's own screen may ask.
     #[serde(rename = "host.reach")]
@@ -300,5 +315,17 @@ mod tests {
         let hello = Frame::Hello(Hello::ours("0.1.0"));
         assert_eq!(wire(&hello)["frame"], "hello");
         assert_eq!(serde_json::from_value::<Frame>(wire(&hello)).unwrap(), hello);
+    }
+
+    #[test]
+    fn settings_the_host_sends_unasked_are_the_settings_beside_the_frame() {
+        let settings = HostSettings { name: "The studio Mac".into(), agent: "auto".into(), ..HostSettings::default() };
+        let frame = Frame::Settings(settings);
+        let json = wire(&frame);
+        assert_eq!(
+            (&json["frame"], &json["name"], &json["agent"]),
+            (&json!("settings"), &json!("The studio Mac"), &json!("auto"))
+        );
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
     }
 }

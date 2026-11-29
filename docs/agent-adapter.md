@@ -88,7 +88,8 @@ with `TERN_WIRE_LOG=<file>`; what it shows is pinned in the tests of
 
 - **Which agent.** `TERN_AGENT` names the command (a command line, or a
   JSON list when a part has a space); otherwise the first of
-  `claude-agent-acp` and `codex-acp` on the path. A host with neither has a
+  `claude-agent-acp` and `codex-acp` on the path, or else of the copies the
+  host installed ([below](#finding-agents)). A host with neither has a
   stand-in that takes each turn, does nothing and says so.
 - **One session per Work**, kept while the daemon runs and for fifteen
   minutes after the last turn. Its id is stored on the Work. When a Work
@@ -469,8 +470,39 @@ does not appear.
 ## Finding agents
 
 At start the daemon looks for known agent commands on the user's path and
-records which are present and their versions (H3). The person picks a
-default and may add any ACP agent by its command.
+records which are present (H3). The person picks a default and may add any
+ACP agent by its command.
+
+As built (2026-11-29), following T3 Code's ACP Registry support
+(`AcpRegistrySupport.ts`): an agent Tern knows that the person has not
+installed, the host installs itself, on a press in Settings
+(`agents.install`).
+
+- **From the ACP Registry**
+  (`cdn.agentclientprotocol.com/registry/v1/latest/registry.json`), which
+  names each agent's latest version and how each kind of computer gets it.
+  Claude Code is `claude-acp` there and Codex `codex-acp`.
+- **An archive built for this computer, else the npm package.** An archive
+  is used only where the registry gives its SHA-256, which the download must
+  match; `curl` fetches it and `tar` unpacks it. Otherwise `npm install
+  --global --prefix <folder>` installs the package; a computer without npm
+  is told that it takes Node.js. Today Claude Code comes as an archive on
+  macOS and Linux and as a package on Windows; Codex is a package
+  everywhere, and brings its own `codex`.
+- **The host's alone.** A copy goes in `agents/<id>/<version>` under the
+  host's folder, with a receipt (`agents/<id>/installed.json`) naming the
+  version that is whole and the command that starts it. Nothing is
+  installed for the whole computer, and the person's own install, where
+  there is one, is always the one used and is theirs to update.
+- **Kept up to date.** When a screen opens the settings, the host reads the
+  registry if it has not for an hour and offers a newer version (`latest`).
+  Install again, or `agents.update` (the button at the foot of the list of
+  Works), brings it; so does the host by itself, a minute after it starts
+  and every six hours. The version before stays on disk, for a Work whose
+  agent still runs from it, and the one before that goes.
+
+Tern's own updates are M6, with signed releases: the same button is to
+bring them then.
 
 ## Claude and sign-in
 

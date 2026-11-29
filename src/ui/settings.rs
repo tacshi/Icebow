@@ -287,8 +287,9 @@ fn mark((tile, line, dot): (Brand, Brand, Brand), side: f32) -> View {
 }
 
 /// One way among several, where each needs a sentence: a mark that is filled for the one
-/// chosen, its name, the sentence, and a few words at its end (`says`: "Not installed").
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// chosen, its name, the sentence, and a few words at its end (`says`: "Not installed"). It may
+/// have a button of its own past those, for what has to be done before it can be chosen.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Way {
     pub key: SharedString,
     pub name: SharedString,
@@ -296,14 +297,18 @@ pub struct Way {
     pub says: SharedString,
     /// Whether it can be chosen now.
     pub open: bool,
+    /// What its own button says ("Install"), or empty for none.
+    pub act: SharedString,
 }
 
-/// Such ways as a list, one chosen. A way that is not `open` is shown, and not pressed.
+/// Such ways as a list, one chosen. A way that is not `open` is shown, and not pressed; a way's
+/// own button is pressed whether it is open or not, and `on_act` is told which way's it was.
 pub fn ways(
     name: &'static str,
     all: impl Fn() -> Vec<Way> + Copy + 'static,
     chosen: impl Fn() -> SharedString + Copy + 'static,
     on_choose: impl Fn(&SharedString) + Copy + 'static,
+    on_act: impl Fn(&SharedString) + Copy + 'static,
 ) -> View {
     let way = move |way: ReadSignal<Way>, _| {
         let key = way.with_untracked(|way| way.key.clone());
@@ -357,13 +362,24 @@ pub fn ways(
                 format!("{name}, {says}{state}")
             }))
         };
-        nsh_base::button()
+        // Its own button, past the row it acts for: pressed, it chooses nothing.
+        let act = when(
+            move || way.with(|way| !way.act.is_empty()),
+            move || {
+                let key = way.with_untracked(|way| way.key.clone());
+                view()
+                    .pr(px(10.0))
+                    .child(row_button(move || way.with(|way| way.act.clone())).on_press(move || on_act(&key)))
+            },
+        );
+        let row = nsh_base::button()
+            .flex_1()
+            .min_w(px(0.0))
             .flex_row()
             .items_center()
             .gap_3()
             .px_2p5()
             .py_2()
-            .mx(px(-10.0))
             .rounded(|| tokens::corner(Corner::Medium))
             .transition_all()
             .duration(motion::INSTANT)
@@ -376,7 +392,9 @@ pub fn ways(
             .on_press(move || on_choose(&key))
             .child(mark)
             .child(words)
-            .child(says)
+            .child(says);
+        // The row reaches past the words on either side, so what it lights on hover frames them.
+        view().flex_row().items_center().gap_2().mx(px(-10.0)).child(row).child(act)
     };
     view().accessible(true).label(name).gap_0p5().child(each(all, |way: &Way| way.key.clone(), way))
 }
