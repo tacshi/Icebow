@@ -117,6 +117,14 @@ pub struct HostSettings {
     /// until the host has asked it, or a session of that agent's has started.
     #[serde(default)]
     pub commands: Vec<AgentCommand>,
+    /// Whether the host is asking that agent now what it offers, before any session of its: it
+    /// starts the agent on its own for that, which takes a few seconds.
+    #[serde(default)]
+    pub asking: bool,
+    /// Why the agent did not say, when the host last asked it, in words a person can act on.
+    /// Empty when nothing went wrong.
+    #[serde(default)]
+    pub unheard: String,
     /// The relays it is reached through across networks: `public`, `off`, or an address.
     #[serde(default)]
     pub relays: String,

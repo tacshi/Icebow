@@ -2,7 +2,7 @@
 //! listens.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
@@ -116,6 +116,15 @@ const OPTION: &str = "option:";
 /// that computer with no word to the person first.
 const UNASKED: &str = "unasked:";
 
+/// How asking an agent what it offers, before any session of its, went.
+#[derive(Debug, Clone)]
+enum Probe {
+    Asking,
+    Heard,
+    /// Why it did not say.
+    Failed(String),
+}
+
 /// Something the host itself asked the person on a session, and where their answer goes.
 struct Raised {
     request: String,
@@ -160,9 +169,9 @@ pub(crate) struct Host {
     tool: Option<Vec<String>>,
     /// What the host itself has asked the person, on the sessions that wait for it.
     raised: Mutex<HashMap<SessionId, Raised>>,
-    /// The agents, by name, the host has started on their own once while it runs, to hear what
-    /// they offer before any session of theirs.
-    probed: Mutex<HashSet<String>>,
+    /// The agents, by name, the host has started on their own while it runs, to hear what they
+    /// offer before any session of theirs, and how that went.
+    probes: Mutex<HashMap<String, Probe>>,
 }
 
 impl Host {
@@ -193,7 +202,7 @@ impl Host {
             here: Mutex::new(HashMap::new()),
             tool,
             raised: Mutex::new(HashMap::new()),
-            probed: Mutex::new(HashSet::new()),
+            probes: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -324,6 +333,8 @@ impl Host {
     /// What this host says of itself and what its owner chose for it.
     pub(crate) fn settings(&self) -> HostSettings {
         let kept = |key: &str| self.store().setting(key).ok().flatten();
+        // How asking the agent that takes the turns what it offers stands, if the host has.
+        let probe = self.taking().and_then(|(name, _)| self.probes().get(&name).cloned());
         let system = match std::env::consts::OS {
             "macos" => "macOS",
             "windows" => "Windows",
@@ -339,6 +350,11 @@ impl Host {
             taking: self.taking().map(|(name, _)| name),
             options: self.options(),
             commands: self.commands(),
+            asking: probe.as_ref().is_some_and(|probe| matches!(probe, Probe::Asking)),
+            unheard: match probe {
+                Some(Probe::Failed(why)) => why,
+                _ => String::new(),
+            },
             relays: self.relays().unwrap_or_else(|| tern_link::Relays::Public.name().to_owned()),
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
@@ -363,23 +379,37 @@ impl Host {
     pub(crate) fn probe_agent(self: &Arc<Self>) {
         let Some((name, command)) = self.taking() else { return };
         let heard = self.store().setting(&format!("{OFFERS}{name}")).ok().flatten().is_some();
-        if heard || !self.probed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(name.clone()) {
+        // Asked again only where the last asking failed: it may have been signed in since.
+        let again = matches!(self.probes().get(&name), None | Some(Probe::Failed(_)));
+        if heard || !again {
             return;
         }
+        self.probes().insert(name.clone(), Probe::Asking);
         let host = self.clone();
         tokio::spawn(async move {
             let folder = host.home.join("probe");
             let _ = tokio::fs::create_dir_all(&folder).await;
-            let Ok((options, commands)) = agent::probe(&command, &folder).await else { return };
+            let said = agent::probe(&command, &folder).await;
             let keep = |key: &str, said: String| drop(host.store().set(&format!("{key}{name}"), &said));
-            if !options.is_empty() {
-                keep(OFFERS, serde_json::to_string(&options).unwrap_or_default());
-            }
-            if !commands.is_empty() {
-                keep(COMMANDS, serde_json::to_string(&commands).unwrap_or_default());
-            }
+            let probe = match said {
+                Ok((options, commands)) => {
+                    if !options.is_empty() {
+                        keep(OFFERS, serde_json::to_string(&options).unwrap_or_default());
+                    }
+                    if !commands.is_empty() {
+                        keep(COMMANDS, serde_json::to_string(&commands).unwrap_or_default());
+                    }
+                    Probe::Heard
+                }
+                Err(why) => Probe::Failed(format!("{why:#}")),
+            };
+            host.probes().insert(name, probe);
             host.tell(Change::Settings);
         });
+    }
+
+    fn probes(&self) -> MutexGuard<'_, HashMap<String, Probe>> {
+        self.probes.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Installs the host's own copy of the agent known as `id`, or updates it, in the

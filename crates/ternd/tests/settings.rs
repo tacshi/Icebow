@@ -212,11 +212,12 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     // says so unasked: before any session of the agent's.
     assert!(own.does(Call::Settings {}));
     let before = settings(&updates);
-    assert!(before.options.is_empty() && before.commands.is_empty());
+    assert!(before.options.is_empty() && before.commands.is_empty() && before.asking, "{before:?}");
     let probed = until(&updates, |update| match update {
         Update::Settings(settings) if !settings.options.is_empty() => Some(settings.clone()),
         _ => None,
     });
+    assert!(!probed.asking && probed.unheard.is_empty(), "{probed:?}");
     assert_eq!(probed.options.iter().map(|option| option.name.as_str()).collect::<Vec<_>>(), ["Model", "Mode"]);
     assert_eq!(probed.commands.len(), 2);
     assert!(own.send("What is in here?", &[], None, None));
@@ -510,4 +511,26 @@ fn the_hosts_own_copy_is_used_before_one_the_person_installed() {
     assert!(own.send("Look again", &[], None, None));
     let done = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "Look again");
     assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
+}
+
+#[test]
+fn an_agent_that_cannot_be_asked_what_it_offers_says_why() {
+    let home = home("settings-unheard");
+    let _host = ternd::start(Config {
+        home: home.to_path_buf(),
+        pace: Duration::ZERO,
+        agent: Some(vec!["/nowhere/agent".into()]),
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(tern_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    let unheard = settings_where(&updates, |settings| !settings.unheard.is_empty());
+    assert!(!unheard.asking && unheard.options.is_empty(), "{unheard:?}");
+    assert!(unheard.unheard.contains("could not be started"), "{}", unheard.unheard);
 }

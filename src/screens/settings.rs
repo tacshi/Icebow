@@ -234,6 +234,22 @@ fn agent(host: Host) -> impl IntoElement {
         .child(group_of("The agent\u{2019}s own settings", agent_options(host, changes)))
 }
 
+/// What the page says while it has none of an agent's own settings to show: that Tern is
+/// asking the agent, why the agent did not say, or when they will show.
+fn unheard(agent: &str, asking: bool, why: &str) -> String {
+    if asking {
+        return format!("Asking {agent} what it lets you choose\u{2026}");
+    }
+    if !why.is_empty() {
+        let why = why.trim_end_matches('.');
+        return format!("{agent} did not say what it lets you choose: {why}. Tern asks again when this page opens.");
+    }
+    format!(
+        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Tern \
+         has heard from it. Tern asks it when this page opens."
+    )
+}
+
 /// The choice that leaves one of an agent's options as the agent has it.
 const AS_IT_IS: &str = "";
 
@@ -279,11 +295,8 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
         move || options().is_empty(),
         move || {
             note(move || {
-                SharedString::from(format!(
-                    "What {} lets you choose, such as its model and how much it asks before it acts, shows here once \
-                     Tern has heard from it. Tern asks it when this page opens.",
-                    agent()
-                ))
+                let settings = host.settings().unwrap_or_default();
+                SharedString::from(unheard(&agent(), settings.asking, &settings.unheard))
             })
         },
     );
@@ -618,6 +631,17 @@ mod tests {
             ..HostSettings::default()
         };
         assert_eq!(agent_ways(&none, true)[0].says, "None found");
+    }
+
+    #[test]
+    fn with_none_of_an_agents_settings_yet_the_page_says_it_is_asking_or_why_it_did_not_hear() {
+        assert_eq!(unheard("Codex", true, ""), "Asking Codex what it lets you choose\u{2026}");
+        assert_eq!(
+            unheard("Codex", false, "The agent could not open its own session: not signed in."),
+            "Codex did not say what it lets you choose: The agent could not open its own session: not signed in. \
+             Tern asks again when this page opens."
+        );
+        assert!(unheard("Codex", false, "").starts_with("What Codex lets you choose"));
     }
 
     #[test]

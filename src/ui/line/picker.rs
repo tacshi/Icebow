@@ -42,7 +42,7 @@ pub struct Computer {
 }
 
 /// What the picker needs from its screen.
-pub struct WherePicker<Computers, Toggle, Nowhere, Remove, Add, AddComputer> {
+pub struct WherePicker<Computers, Toggle, Nowhere, Remove, Add> {
     /// Every computer the device sees, with its projects. One alone is not named.
     pub computers: Computers,
     /// The person ticked or unticked a project of a computer, each by its key: the next request
@@ -55,24 +55,20 @@ pub struct WherePicker<Computers, Toggle, Nowhere, Remove, Add, AddComputer> {
     /// The person asked to add a folder of this computer's. `None` where that cannot be asked: a
     /// folder is picked on the host's own screen.
     pub on_add: Option<Add>,
-    /// The person asked to add another computer.
-    pub on_add_computer: AddComputer,
 }
 
-impl<Computers, Toggle, Nowhere, Remove, Add, AddComputer>
-    WherePicker<Computers, Toggle, Nowhere, Remove, Add, AddComputer>
+impl<Computers, Toggle, Nowhere, Remove, Add> WherePicker<Computers, Toggle, Nowhere, Remove, Add>
 where
     Computers: Fn() -> Vec<Computer> + Copy + 'static,
     Toggle: Fn(&SharedString, &SharedString) + Copy + 'static,
     Nowhere: Fn() + Copy + 'static,
     Remove: Fn(&SharedString, &SharedString) + Copy + 'static,
     Add: Fn() + Copy + 'static,
-    AddComputer: Fn() + Copy + 'static,
 {
     /// The picker, opening from `button` (the where chip) and staying open while projects are
     /// ticked. Choosing another computer, or asking for another, closes it.
     pub fn build(self, button: ButtonElement) -> impl IntoElement {
-        let Self { computers, on_toggle, on_none, on_remove, on_add, on_add_computer } = self;
+        let Self { computers, on_toggle, on_none, on_remove, on_add } = self;
         let listed = signal(false);
         let several = move || computers().len() > 1;
         let list = move || {
@@ -199,12 +195,6 @@ where
             );
             let add = on_add
                 .map(|on_add| tile_row(Icon::Plus, "Add a folder\u{2026}", None::<View>, view()).on_press(on_add));
-            let add_computer = when(several, move || {
-                tile_row(Icon::Plus, "Add a computer\u{2026}", None::<View>, view()).on_press(move || {
-                    listed.set(false);
-                    on_add_computer();
-                })
-            });
             view()
                 .w(px(320.0))
                 .p_1p5()
@@ -226,7 +216,6 @@ where
                 .child(each(shown, |computer: &Computer| computer.key.clone(), computer))
                 .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
                 .child(add)
-                .child(add_computer)
         };
         popover()
             .open(move || Some(listed.get()))

@@ -1068,7 +1068,7 @@ fn runs(desk: Desk) -> impl IntoElement {
 
 /// Where the next thing said will run, chosen in one place: a folder of one of the computers
 /// this device sees, or none there. A folder is on one computer, so choosing it chooses both.
-fn place(desk: Desk, open: Open) -> impl IntoElement {
+fn place(desk: Desk) -> impl IntoElement {
     let computers = move || {
         let chosen = desk.current();
         let place = |(project, chosen): (tern_proto::Project, bool)| Place {
@@ -1124,18 +1124,17 @@ fn place(desk: Desk, open: Open) -> impl IntoElement {
                 own.add_project();
             }
         }),
-        on_add_computer: move || open.set(Some(settings::PAIRED)),
     };
     let on = move || elsewhere_name(desk).map(|name| (name, desk.current().connected()));
     picker.build(where_chip(on, move || desk.current().chosen_names()))
 }
 
 /// Where the next thing said will run, or with a session open where that one runs.
-fn scope(desk: Desk, open: Open) -> impl IntoElement {
+fn scope(desk: Desk) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
         let continuing = continuing.get();
-        untracked(|| if continuing { runs(desk).into_element() } else { place(desk, open).into_element() })
+        untracked(|| if continuing { runs(desk).into_element() } else { place(desk).into_element() })
     });
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().child(shown)
 }
@@ -1274,7 +1273,7 @@ fn screen(desk: Desk, open: Open) -> impl IntoElement {
                 on_drop: Some(Box::new(move |files| desk.attach(files))),
                 takes_return: Some(Box::new(move || desk.take_first())),
             }
-            .build(Some(scope(desk, open)), Some(line_tools(desk)))
+            .build(Some(scope(desk)), Some(line_tools(desk)))
         },
     );
     // What lies over the sessions: a result that is open, of the host the Line speaks to, and

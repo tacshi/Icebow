@@ -442,7 +442,11 @@ hard-codes none of them.
   heard nothing, the host asks the agent when a screen opens the settings, or
   it is chosen or installed: as T3 Code probes one, it starts the agent on its
   own in a folder of the host's, opens an agent session, reads what it offers
-  and its commands, and stops it. Once an agent while the host runs.
+  and its commands, and stops it, which takes a few seconds. Meanwhile the
+  settings say it is `asking`, and Settings shows "Asking Codex what it lets
+  you choose…". An agent that cannot be asked (not signed in, or not able to
+  start) leaves why in `unheard`, which Settings shows, and is asked again
+  the next time; one that said is not asked again while the host runs.
 - The owner chooses on the host's own screen (`host.set`, `option:<id>`):
   a value the agent offers, or nothing, which leaves it as the agent has it.
 - A session may have its own choice of any of them (`sessions.option`, or
