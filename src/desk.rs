@@ -223,15 +223,16 @@ impl Desk {
                 _ => {}
             });
         }
+        // It keeps looking for a computer that paired with its host, or one that let it go; and
+        // each computer that a host this device sees is paired with is one it sees too.
         desk.look();
         spawn(async move {
             loop {
                 timer(LOOKS).await;
                 desk.look();
+                desk.meet();
             }
         });
-        // Each computer that a host this device sees is paired with is one this device sees too.
-        effect(move || desk.meet());
         // A pairing code is a link of a scheme the app claims: a camera that reads one from a
         // host's screen opens the app with it. It is for the device's first host.
         spawn(async move {
@@ -537,9 +538,10 @@ impl Desk {
     /// The computers the hosts this device sees are paired with and it does not see yet: a host
     /// that trusts this device is asked to vouch for it at each, and it sees that computer from
     /// then on. A device paired with one of a person's computers comes to see them all. The
-    /// host on this machine is not asked: its computers are this device's already.
+    /// host on this machine is not asked: its computers are this device's already. Each look
+    /// meets them, so a computer that did not take the device is asked again a while later.
     fn meet(&self) {
-        let hosts = self.hosts.get();
+        let hosts = self.hosts.get_untracked();
         let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
         seen.extend(self.home.with(|home| tern_link::own_host(home)));
         for host in hosts {
@@ -547,26 +549,35 @@ impl Desk {
                 continue;
             }
             for computer in host.computers() {
-                let due = self.met.with(|met| met.get(&computer.id).is_none_or(|asked| asked.elapsed() >= MEET_AGAIN));
-                if seen.contains(&computer.id) || !due {
+                let asked = self.met.with(|met| met.get(&computer.id).copied());
+                if seen.contains(&computer.id) || asked.is_some_and(|asked| asked.elapsed() < MEET_AGAIN) {
                     continue;
                 }
                 seen.push(computer.id.clone());
                 self.met.with(|met| met.insert(computer.id.clone(), Instant::now()));
-                self.introduce(host, computer);
+                self.introduce(host, computer, asked.is_none());
             }
         }
     }
 
     /// Asks `via` to vouch for this device at `computer`, and sees that computer once it has.
-    fn introduce(&self, via: Host, computer: Computer) {
-        let (desk, home, own, by) = (*self, self.home.get(), self.own, via.place().host());
+    /// The `first` time it does not work, the person is told why; after that it is asked again
+    /// without a word.
+    fn introduce(&self, via: Host, computer: Computer, first: bool) {
+        let (desk, home, own, by, called) = (*self, self.home.get(), self.own, via.place().host(), device_name());
+        let vouches = via.host_name_kept().unwrap_or_else(|| "The computer this device sees".into());
         let meets = async move {
             let name = computer.name.clone();
-            let met = off_thread(move || tern_client::introduce(&home, &by, &computer, &device_name(), own)).await;
-            if let Some(Ok(_)) = met {
-                desk.look();
-                desk.current().say(format!("This device now sees {name} too."));
+            let met = off_thread(move || tern_client::introduce(&home, &by, &computer, &called, own)).await;
+            match met {
+                Some(Ok(_)) => {
+                    desk.look();
+                    desk.current().say(format!("This device now sees {name} too."));
+                }
+                Some(Err(why)) if first => {
+                    desk.current().say(format!("{vouches} could not add {name} to this device: {why}"))
+                }
+                _ => {}
             }
         };
         self.owner.run(|| drop(spawn(meets)));
@@ -617,10 +628,11 @@ impl Desk {
             self.show(&first);
             return first.try_code(code);
         }
-        let (desk, code, home, hosts) = (*self, code.trim().to_owned(), self.home.get(), self.own);
+        let (desk, code, home, hosts, called) =
+            (*self, code.trim().to_owned(), self.home.get(), self.own, device_name());
         self.pairing.set(true);
         let pairs = async move {
-            let answer = off_thread(move || tern_client::join(&home, &code, &device_name(), hosts)).await;
+            let answer = off_thread(move || tern_client::join(&home, &code, &called, hosts)).await;
             desk.pairing.set(false);
             match answer {
                 Some(Ok(paired)) => {

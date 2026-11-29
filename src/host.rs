@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use nsh_core::{file_dialog::OpenDialog, prelude::*, time::unix_ms};
+use nsh_core::{file_dialog::OpenDialog, platform::Idiom, prelude::*, time::unix_ms};
 use tern_client::{By, Client, Link, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
@@ -22,13 +22,16 @@ pub(crate) enum Place {
 }
 
 /// What this device calls itself to a host elsewhere. A computer says the name its owner gave
-/// it. A phone's system keeps that name from an app, so a phone says what kind of phone it is.
+/// it. A phone's or a tablet's system keeps that name from an app, so it says what kind of
+/// device it is: an iPad is not an iPhone. The kind is the window's, so this is called on the
+/// thread that draws.
 pub(crate) fn device_name() -> String {
     tern_link::machine_name().unwrap_or_else(|| {
+        let tablet = || idiom() == Idiom::Pad;
         let kind = if cfg!(target_os = "ios") {
-            "iPhone"
+            if tablet() { "iPad" } else { "iPhone" }
         } else if cfg!(target_os = "android") {
-            "Android phone"
+            if tablet() { "Android tablet" } else { "Android phone" }
         } else {
             "Another computer"
         };

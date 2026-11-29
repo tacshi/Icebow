@@ -254,13 +254,13 @@ devices change, the app asks it for its computers (`hosts.list`). For each one i
    it; a device that is a computer's own screen then brings its own host (`hosts.join`), as
    pairing two computers does.
 
-A computer that could not be reached is asked again after five minutes. A host that stops
-trusting a device, because its owner removed it or a computer took it back, tells each
-computer it is paired with (`devices.disown`), and those let go of the device it vouched for,
-and tell theirs. A device removed by a computer's owner after it was vouched for there is not
-taken again from another computer: it is paired there with a code. Tried with two hosts and
-two phones on one machine (`crates/ternd/tests/computers.rs`, and a flow of the app); not on
-two machines.
+A computer that could not be reached, or did not take the device, is asked again after five
+minutes; the first time, the device says why. A host that stops trusting a device, because its
+owner removed it or a computer took it back, tells each computer it is paired with
+(`devices.disown`), and those let go of the device it vouched for, and tell theirs. A device
+removed by a computer's owner after it was vouched for there is not taken again from another
+computer: it is paired there with a code. Tried with two hosts and two phones on one machine
+(`crates/ternd/tests/computers.rs`, and a flow of the app); not on two machines.
 
 ### The local door (built 2026-11-29)
 
