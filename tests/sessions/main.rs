@@ -455,7 +455,7 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     app.press("label:New session")?;
     app.wait_for("Say what you want")?;
     app.wait_for("text:/^Done$/")?;
-    assert_eq!(app.screen().count("The first thing")?, 2);
+    assert_eq!(app.screen().count("The first thing")?, 1, "the inbox alone lists it");
     app.press("id:inbox >> The first thing")?;
     app.wait_for(FOLDED)?;
     assert_eq!(app.screen().count("The first thing")?, 3);
@@ -682,7 +682,7 @@ fn on_a_phone_or_a_tablet_back_closes_what_covers_the_session_and_then_the_sessi
 }
 
 #[test]
-fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), String> {
+fn with_no_session_open_a_wide_window_offers_its_projects_and_leaves_its_sessions_to_the_inbox() -> Result<(), String> {
     let bench = Bench::new("home");
     let _host = bench.host(5);
     let mut app = bench.app(PANES);
@@ -696,16 +696,12 @@ fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), 
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
-    app.wait_for("text:/^Recent$/")?;
+    app.wait_for("label:Work in storefront")?;
     app.wait_for("text:/^Done$/")?;
-    assert_eq!(app.screen().count("Look around")?, 2);
+    assert_eq!(app.screen().count("Look around")?, 1, "the inbox alone lists the session");
     app.press("id:inbox >> Look around")?;
     app.wait_for("text:/^\u{200b}?Say more/")?;
-    app.press("label:New session")?;
-    app.wait_for("text:/^Recent$/")?;
-    app.press("Look around >> nth=1")?;
-    app.wait_for("text:/^\u{200b}?Say more/")?;
-    app.wait_for_gone("text:/^Recent$/", GONE)?;
+    app.wait_for_gone("label:Work in storefront", GONE)?;
     Ok(())
 }
 

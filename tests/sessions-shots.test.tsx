@@ -64,7 +64,7 @@ for (const size of sizes) {
       await app.screenshot(`out/sessions-${name}-done.png`);
       await leave(`Draft the release notes for 3.8 (${name})`);
       if (size.name === "computer") {
-        await app.waitFor("text:/^Recent$/");
+        await app.waitFor("text:/^​?Say what you want/");
         await app.screenshot(`out/sessions-${name}-home.png`);
       }
       await app.waitFor("text:/^Done$/");
