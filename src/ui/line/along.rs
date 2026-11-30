@@ -1,8 +1,8 @@
-use nsh_base::{ButtonElement, PopoverEvent, popover, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, prelude::*};
 
 use crate::ui::{
-    button::{LINE_BUTTON, corner_icon_button, focus_ring, icon_button},
+    button::{LINE_BUTTON, corner_icon_button, focus_ring, icon_button, system_menu},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -197,6 +197,23 @@ impl Adding {
     fn keys(self) -> Option<String> {
         (self == Adding::Files && is_desktop()).then(|| key_label("mod+u"))
     }
+
+    fn symbol(self) -> &'static str {
+        match self {
+            Adding::Photos => "photo.on.rectangle",
+            Adding::Files => "doc",
+            Adding::Folder => "folder",
+        }
+    }
+}
+
+/// The ways to add as the system's menu shows them, each named by its id.
+fn add_items(ways: &[Adding]) -> Vec<MenuButtonItem> {
+    ways.iter().map(|way| MenuButtonItem::new(way.name(), way.name()).icon(way.symbol())).collect()
+}
+
+fn added(ways: &[Adding], id: &str) -> Option<Adding> {
+    ways.iter().copied().find(|way| way.name() == id)
 }
 
 fn plus(name: &'static str) -> ButtonElement {
@@ -250,6 +267,11 @@ pub fn add_menu(
             let only = *only;
             untracked(|| plus(only.says()).on_press(move || on_add(only)).into_element())
         }
+        _ if !is_desktop() => untracked(|| {
+            let items = move || ways.with(|ways| add_items(ways));
+            let add = move |id: &str| ways.with_untracked(|ways| added(ways, id)).into_iter().for_each(on_add);
+            system_menu(|| "Attach".into(), items, add, plus("Attach")).into_element()
+        }),
         _ => untracked(|| {
             popover()
                 .open(move || Some(listed.get()))

@@ -98,11 +98,18 @@ pub fn agent_chip(
         model if model.is_empty() => agent(),
         model => SharedString::from(unpraised(&model).to_owned()),
     };
-    let spoken = move || match (agent(), model()) {
+    let spoken = agent_spoken(agent, model);
+    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), one_line(says), spoken).min_w(px(LEAST_AGENT))
+}
+
+pub fn agent_spoken(
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    model: impl Fn() -> SharedString + Copy + 'static,
+) -> impl Fn() -> SharedString + Copy + 'static {
+    move || match (agent(), model()) {
         (agent, model) if model.is_empty() => format!("Agent: {agent}").into(),
         (agent, model) => format!("Agent: {agent} \u{00b7} {model}").into(),
-    };
-    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), one_line(says), spoken).min_w(px(LEAST_AGENT))
+    }
 }
 
 pub const LEAST_AGENT: f32 = 92.0;

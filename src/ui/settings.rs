@@ -1,8 +1,16 @@
-use nsh_base::{ButtonElement, PopoverEvent, input, popover, tab, tabs, theme};
-use nsh_core::{element::IntoChild, geometry::Axis, prelude::*};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, tab, tabs, theme};
+use nsh_core::{
+    element::IntoChild,
+    geometry::Axis,
+    mobile::{SegmentedControlItem, segmented_control},
+    platform::Os,
+    prelude::*,
+};
 
 use super::{
-    button::{Size, TILE, Variant, button, focus_ring, glyph_tile, icon_button, small_icon_button, tile_row},
+    button::{
+        Size, TILE, Variant, button, focus_ring, glyph_tile, icon_button, small_icon_button, system_menu, tile_row,
+    },
     icons::{Icon, icon},
     motion,
     status::project_mark,
@@ -19,6 +27,78 @@ pub struct Part {
 
 const PARTS: f32 = 196.0;
 const MEASURE: f32 = 560.0;
+
+/// Settings is on the system's sheet (phones and tablets): its parts are
+/// grouped as the system's own lists are, each under the sheet's bar, which
+/// names it.
+#[derive(Clone, Copy)]
+struct Grouped;
+
+pub fn grouped_here() {
+    provide_context(Grouped);
+}
+
+fn grouped() -> bool {
+    use_context::<Grouped>().is_some()
+}
+
+/// The parts of Settings on the sheet's first page, each opening its own,
+/// as rows of the system's lists: a line between them from the name on.
+/// `beside`, the list stands beside the part `chosen` (a wide tablet): its
+/// row is marked, and none leads anywhere else.
+pub fn settings_list(
+    parts: Vec<Part>,
+    beside: bool,
+    chosen: impl Fn() -> Option<&'static str> + Copy + 'static,
+    on_show: impl Fn(&'static str) + Copy + 'static,
+) -> View {
+    let last = parts.len().saturating_sub(1);
+    let row = move |(at, part): (usize, Part)| {
+        let opens =
+            (!beside).then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0)));
+        let named = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .style_when(move || at < last, |s| s.border_b(px(0.5)).border_color(|| theme().border))
+            .child(label(part.name, Type::Body).flex_1().number_of_lines(1))
+            .child(opens);
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .h(px(ROW))
+            .mx(px(-8.0))
+            .px_2()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .style_when(move || chosen() == Some(part.key), |s| s.bg(|| theme().muted))
+            .accessibility_label(part.name)
+            .on_press(move || on_show(part.key))
+            .child(glyph_tile(part.glyph))
+            .child(named)
+    };
+    card(view().child(parts.into_iter().enumerate().map(row).collect::<Vec<_>>()))
+}
+
+/// A row of the system's lists.
+const ROW: f32 = 52.0;
+
+/// A page of the sheet: it scrolls, and the keyboard goes as it does.
+pub fn grouped_page<M>(content: impl IntoChild<M>) -> impl IntoElement {
+    scroll()
+        .flex_1()
+        .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
+        .keyboard_taps(KeyboardTaps::Handled)
+        .test_id("settings-body")
+        .child(view().px(px(tokens::inset())).pt_2().pb_8().child(content))
+}
+
+fn card<M>(rows: impl IntoChild<M>) -> View {
+    view().px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).child(rows)
+}
 
 pub fn settings_frame<B>(
     parts: Vec<Part>,
@@ -96,6 +176,12 @@ pub fn settings_frame<B>(
 }
 
 pub fn part_head(name: impl IntoReactive<SharedString>, about: impl IntoReactive<SharedString>) -> View {
+    if grouped() {
+        return view()
+            .px_4()
+            .pb_1()
+            .child(label(about, Type::Step).text_pretty().text_color(|| theme().muted_foreground));
+    }
     view()
         .gap_1()
         .pb_2()
@@ -104,6 +190,10 @@ pub fn part_head(name: impl IntoReactive<SharedString>, about: impl IntoReactive
 }
 
 pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M>) -> View {
+    if grouped() {
+        let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
+        return view().mt_6().gap_1p5().child(name).child(card(rows));
+    }
     let name = label(name, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
     view().mt_4().pt_4().gap_2().border_t(px(1.0)).border_color(|| theme().border).child(name).child(rows)
 }
@@ -113,6 +203,18 @@ pub fn setting<C>(
     about: impl IntoReactive<SharedString>,
     control: impl IntoChild<C>,
 ) -> View {
+    if grouped() {
+        // A row of the system's lists: the name, the control at its end,
+        // and what it does under both.
+        let named = view()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(label(name, Type::Body).flex_1().min_w(px(0.0)))
+            .child(view().flex_shrink_0().child(control));
+        let about = label(about, Type::Step).text_pretty().text_color(|| theme().muted_foreground);
+        return view().py_2().gap_1().child(named).child(about);
+    }
     let words = view()
         .flex_1()
         .min_w(px(0.0))
@@ -135,7 +237,17 @@ pub fn segmented(
     ways: Vec<(&'static str, Icon, &'static str)>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
-) -> impl IntoElement {
+) -> AnyElement {
+    if grouped() && os() == Os::Ios {
+        let keys: Vec<&'static str> = ways.iter().map(|(key, ..)| *key).collect();
+        let at = keys.clone();
+        let items: Vec<_> = ways.iter().map(|(_, _, says)| SegmentedControlItem::new(*says)).collect();
+        return segmented_control()
+            .items(items)
+            .selected_index(move || at.iter().position(|key| *key == chosen()).unwrap_or_default() as u32)
+            .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose))
+            .into_element();
+    }
     let way = move |(key, glyph, says): (&'static str, Icon, &'static str)| {
         let on = move || chosen() == key;
         tab()
@@ -167,6 +279,7 @@ pub fn segmented(
         .rounded(|| tokens::corner(Corner::Medium))
         .bg(|| theme().muted)
         .child(ways.into_iter().map(way).collect::<Vec<_>>())
+        .into_element()
 }
 
 const SWATCH: f32 = 52.0;
@@ -498,7 +611,7 @@ pub fn pick(
     all: impl Fn() -> Vec<Pick> + Copy + 'static,
     chosen: impl Fn() -> SharedString + Copy + 'static,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
-) -> impl IntoElement {
+) -> AnyElement {
     let says = move || all().into_iter().find(|one| one.key == chosen()).map_or_else(chosen, |one| one.name);
     let listed = signal(false);
     let trigger = nsh_base::button()
@@ -523,6 +636,21 @@ pub fn pick(
         .accessibility_label(move || Some(SharedString::from(format!("{}: {}", name(), says()))))
         .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+    if grouped() {
+        // The value at the row's end, as the system's pop-up buttons show it.
+        let trigger = view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .min_h(px(32.0))
+            .text_color(|| theme().muted_foreground)
+            .child(label(says, Type::Body).number_of_lines(1).text_color(|| theme().muted_foreground))
+            .child(icon(Icon::ChevronDown, 14.0));
+        let spoken = move || SharedString::from(format!("{}: {}", name(), says()));
+        let items = move || pick_items(&all(), &chosen());
+        let choose = move |key: &str| on_pick(&SharedString::from(key.to_owned()));
+        return system_menu(spoken, items, choose, trigger).into_element();
+    }
     let list = move || {
         let row = move |one: ReadSignal<Pick>, _| {
             let key = one.with_untracked(|one| one.key.clone());
@@ -595,6 +723,13 @@ pub fn pick(
         .margin(px(tokens::MARGIN))
         .trigger(trigger)
         .child(dynamic(list))
+        .into_element()
+}
+
+/// The choices as the system's menu shows them, one of them checked.
+fn pick_items(all: &[Pick], chosen: &str) -> Vec<MenuButtonItem> {
+    let one = |one: &Pick| MenuButtonItem::new(one.key.clone(), one.name.clone()).checked(one.key == chosen);
+    vec![MenuButtonItem::section("", all.iter().map(one)).single_selection(true)]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -796,5 +931,22 @@ where
             .child(view().child(each(projects, |kept: &Kept| kept.key.clone(), project)))
             .child(away)
             .child(add)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_system_menu_of_a_setting_checks_the_one_chosen() {
+        let one =
+            |key: &str, name: &str| Pick { key: key.to_owned().into(), name: name.to_owned().into(), about: "".into() };
+        let [choice] =
+            <[MenuButtonItem; 1]>::try_from(pick_items(&[one("opus", "Opus"), one("sonnet", "Sonnet")], "sonnet"))
+                .unwrap();
+        assert!(choice.inline && choice.single_selection);
+        let checks: Vec<_> = choice.items.iter().map(|item| (item.id.to_string(), item.checked)).collect();
+        assert_eq!(checks, [("opus".to_owned(), Some(false)), ("sonnet".to_owned(), Some(true))]);
     }
 }

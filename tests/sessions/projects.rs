@@ -9,10 +9,10 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
     app.wait_for("label:Where: No folder")?;
     bench.project("storefront");
     app.press("label:Where: No folder")?;
-    app.wait_for("Where to work")?;
     app.press("label:storefront")?;
     app.wait_for("label:storefront, chosen")?;
     app.wait_for("label:Where: storefront")?;
+    done_choosing(&mut app)?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for("label:Runs in storefront")?;
@@ -30,6 +30,7 @@ fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched()
     app.press("label:Where: No folder")?;
     app.press("label:tide-tables")?;
     app.wait_for("label:Where: tide-tables, branch main")?;
+    done_choosing(&mut app)?;
     git(&bench.home.join("code/tide-tables"), &["switch", "--quiet", "-c", "tide-fix"]);
     app.wait_for("label:Where: tide-tables, branch tide-fix")?;
     say(&mut app, "Look around")?;
@@ -48,15 +49,13 @@ fn a_project_is_removed_in_settings_and_not_from_the_picker() -> Result<(), Stri
     app.press("label:Where: No folder")?;
     app.wait_for("label:storefront")?;
     assert_eq!(app.screen().count("label:Remove storefront")?, 0, "projects are removed in Settings");
-    app.press("label:Where: No folder")?;
-    app.wait_for_gone("Where to work", GONE)?;
+    done_choosing(&mut app)?;
     app.press("label:Settings")?;
     app.press("text:/^Projects$/")?;
     app.wait_for("text:/^storefront$/")?;
     app.press("label:Remove storefront")?;
     app.wait_for("text:/^No projects yet.$/")?;
-    app.press("label:Close Settings")?;
-    app.wait_for_gone("label:Close Settings", GONE)?;
+    close_settings(&mut app)?;
     app.press("label:Where: No folder")?;
     app.wait_for("text:/^No projects yet. A project/")?;
     assert!(bench.home.join("code/storefront/.git").is_dir());

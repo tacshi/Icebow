@@ -1,9 +1,10 @@
-use nsh_base::{ButtonElement, PopoverEvent, popover, theme};
-use nsh_core::prelude::*;
+use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
+use nsh_core::{ModalPresentation, SheetDetent, prelude::*};
 
 use crate::ui::{
-    button::{TILE, glyph_tile, tile_row},
+    button::{BarButton, TILE, glyph_tile, tile_row},
     icons::{Icon, icon},
+    layout::{PageBar, stack, stacked},
     settings::{FolderBrowser, Listing},
     status::{Reach, computer_glyph, project_mark},
     text::{STRONG, Type, label, path_line},
@@ -101,7 +102,7 @@ where
     Open: Fn(Option<SharedString>) + Copy + 'static,
     Take: Fn(SharedString) + Copy + 'static,
 {
-    pub fn build(self, button: ButtonElement) -> impl IntoElement {
+    pub fn build(self, button: ButtonElement) -> AnyElement {
         let Self { computers, on_choose, on_toggle, on_add, browser } = self;
         let listed = signal(false);
         let browsing = signal(false);
@@ -150,7 +151,7 @@ where
                 .child(tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", on, view()).on_press(add));
             view()
                 .gap_0p5()
-                .child(muted("Where to work", Type::Meta).px_1p5().py_1p5().font_weight(STRONG))
+                .child(is_desktop().then(|| muted("Where to work", Type::Meta).px_1p5().py_1p5().font_weight(STRONG)))
                 .child(none)
                 .child(scroll().max_h(px(SECTIONS)).child(view().gap_0p5().child(each(
                     computers,
@@ -159,11 +160,17 @@ where
                 ))))
                 .child(adding)
         };
-        let list = move || {
-            let shown = dynamic(move || match browsing.get() {
+        let shown = move || {
+            dynamic(move || match browsing.get() {
                 true => browser.build(move || browsing.set(false)).into_element(),
                 false => checklist().into_element(),
-            });
+            })
+        };
+        if !is_desktop() {
+            return sheet(button, listed, browsing, shown).into_element();
+        }
+        let list = move || {
+            let shown = shown();
             view()
                 .w(px(tokens::floating(320.0)))
                 .p_1p5()
@@ -191,5 +198,32 @@ where
             .margin(px(tokens::MARGIN))
             .trigger(button)
             .child(dynamic(list))
+            .into_element()
     }
+}
+
+/// On a phone or a tablet the picker is the system's sheet, resting at
+/// half the screen or all of it, under a bar of its own.
+fn sheet<E: IntoElement>(
+    button: ButtonElement,
+    listed: Signal<bool>,
+    browsing: Signal<bool>,
+    shown: impl Fn() -> E + Copy + 'static,
+) -> impl IntoElement {
+    let close = move || {
+        listed.set(false);
+        browsing.set(false);
+    };
+    let title = move || SharedString::from(if browsing.get() { "Add a folder" } else { "Where to work" });
+    let sheet = move || {
+        let done = BarButton::new("done-choosing", Icon::Check, "checkmark", || "Done".into(), close);
+        let page = stacked("where", Some(PageBar::new(title).trail([done])), || {}, view().p_4().child(shown()));
+        dialog()
+            .presentation(ModalPresentation::FormSheet)
+            .detents(vec![SheetDetent::Medium, SheetDetent::Large])
+            .grabber(true)
+            .on_cancel(close)
+            .child(stack(page, None::<View>))
+    };
+    view().child(button.on_press(move || listed.set(true))).child(when(move || listed.get(), sheet))
 }

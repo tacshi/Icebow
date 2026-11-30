@@ -1,6 +1,6 @@
 use tern_proto::SessionState;
 
-use nsh_base::theme;
+use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 mod drawing;
@@ -147,6 +147,8 @@ fn place(
 pub struct Act {
     pub key: &'static str,
     pub name: &'static str,
+    /// Its SF Symbol, in the system's menu.
+    pub symbol: &'static str,
 }
 
 pub fn offering(
@@ -155,7 +157,7 @@ pub fn offering(
     on_act: impl Fn(&'static str) + Copy + 'static,
 ) -> impl IntoElement {
     let act = move |act: ReadSignal<Act>, _| {
-        let Act { key, name } = act.get_untracked();
+        let Act { key, name, .. } = act.get_untracked();
         nsh_base::menu_item()
             .on_select(move || on_act(key))
             .px_3()
@@ -175,6 +177,14 @@ pub fn offering(
                 .shadow_lg()
         })
         .disabled(move || acts().is_empty())
+        .items(move || {
+            acts().iter().map(|act| MenuButtonItem::new(act.key, act.name).icon(act.symbol)).collect::<Vec<_>>()
+        })
+        .on_select(move |key: &SharedString| {
+            if let Some(act) = acts().into_iter().find(|act| act.key == key.as_str()) {
+                on_act(act.key);
+            }
+        })
         .trigger(row)
         .child(each(acts, |act: &Act| act.key, act))
 }

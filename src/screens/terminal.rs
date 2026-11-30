@@ -1,4 +1,4 @@
-use nsh_base::{PopoverEvent, TerminalEvent, popover, theme};
+use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, popover, theme};
 use nsh_core::{keymap::When, platform::Os, prelude::*};
 use tern_proto::{Cells, SessionId, Shell, TerminalId};
 
@@ -10,7 +10,7 @@ use crate::{
     terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
     ui::{
         Corner, Icon, LineField, MARGIN, Type, compact, corner, foot_icon_button, icon_of, label, line_tool_button,
-        rising, room_below,
+        rising, room_below, system_menu,
     },
 };
 
@@ -163,13 +163,8 @@ fn elsewhere(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl In
     let listed = signal(false);
     let agents = move || shells.elsewhere();
     let row = move |agent: ReadSignal<Shell>, _| {
-        let Shell { session, folder, .. } = agent.get_untracked();
-        let (session, folder) = (stored(session), stored(folder_name(&folder)));
-        let name = move || -> SharedString {
-            let known = session.with(|session| session.as_ref().and_then(|session| host.session(session)));
-            let title = known.map(|known| known.title).filter(|title| !title.is_empty());
-            title.unwrap_or_else(|| folder.with(|folder| folder.clone())).into()
-        };
+        let session = stored(agent.with_untracked(|agent| agent.session.clone()));
+        let name = move || agent_name(host, &agent.get());
         nsh_base::button()
             .flex_row()
             .items_center()
@@ -205,6 +200,10 @@ fn elsewhere(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl In
             .child(each(agents, |agent: &Shell| agent.id.clone(), row))
     };
     let count = move || -> SharedString { agents().len().to_string().into() };
+    let open = move |id: &str| {
+        visit(&SessionId(id.to_owned()));
+        shells.show_agent();
+    };
     let more = move || {
         let trigger = nsh_base::button()
             .flex_row()
@@ -218,6 +217,10 @@ fn elsewhere(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl In
             .accessibility_label(|| Some("Agents of other sessions".into()))
             .child(icon_of(|| Icon::Agent, 12.0))
             .child(label(count, Type::Meta));
+        if !is_desktop() {
+            let items = move || agent_items(&agents(), |agent| agent_name(host, agent));
+            return system_menu(|| "Agents of other sessions".into(), items, open, trigger).into_element();
+        }
         popover()
             .open(move || Some(listed.get()))
             .on_open_change(move |event: &PopoverEvent| {
@@ -231,8 +234,24 @@ fn elsewhere(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl In
             .margin(px(8.0))
             .trigger(trigger)
             .child(dynamic(list))
+            .into_element()
     };
     when(move || !agents().is_empty(), more)
+}
+
+/// An agent of another session goes by its session's title, else its folder's name.
+fn agent_name(host: Host, agent: &Shell) -> SharedString {
+    let known = agent.session.as_ref().and_then(|session| host.session(session));
+    let title = known.map(|known| known.title).filter(|title| !title.is_empty());
+    title.unwrap_or_else(|| folder_name(&agent.folder)).into()
+}
+
+/// The agents of other sessions as the system's menu shows them, each
+/// named by its session.
+fn agent_items(agents: &[Shell], name: impl Fn(&Shell) -> SharedString) -> Vec<MenuButtonItem> {
+    let item =
+        |agent: &Shell| agent.session.as_ref().map(|session| MenuButtonItem::new(session.0.clone(), name(agent)));
+    vec![MenuButtonItem::section("Agents of other sessions", agents.iter().filter_map(item))]
 }
 
 fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {

@@ -1,8 +1,10 @@
 use nsh_base::{input, nav_page, nav_stack, theme, title_bar};
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::IntoChild, prelude::*, time::unix_ms};
+use nsh_core::{
+    LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, element::IntoChild, prelude::*, time::unix_ms,
+};
 
 use super::{
-    button::{focus_ring, icon_button, small_icon_button},
+    button::{BarButton, focus_ring, icon_button, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::Tone,
@@ -27,16 +29,50 @@ pub fn panes() -> bool {
     tokens::panes()
 }
 
+/// What stays at the bottom over the pages (the Line): its height, and the
+/// scroll views running under it, the newest on top.
 #[derive(Clone, Copy)]
-struct Underneath(Signal<f32>);
+struct Underneath {
+    room: Signal<f32>,
+    scrolls: Signal<Vec<ElementRef>>,
+    kept: Stored<Vec<ElementRef>>,
+}
 
 pub fn leave_room_underneath() {
-    provide_context(Underneath(signal(0.0)));
+    provide_context(Underneath { room: signal(0.0), scrolls: signal(Vec::new()), kept: stored(Vec::new()) });
 }
 
 pub fn room_below() -> impl Fn() -> f32 + Copy {
     let room = use_context::<Underneath>();
-    move || room.map_or(0.0, |room| room.0.get())
+    move || room.map_or(0.0, |room| room.room.get())
+}
+
+/// `scroll` runs under what stays at the bottom while it is shown: that
+/// shapes its edge, so what scrolls under it fades out (iOS).
+fn runs_underneath(scroll: ElementRef) {
+    let Some(under) = use_context::<Underneath>() else { return };
+    under.scrolls.set(under.kept.with(|kept| {
+        kept.push(scroll);
+        kept.clone()
+    }));
+    cleanup(move || {
+        let left = under.kept.try_with(|kept| {
+            kept.retain(|one| *one != scroll);
+            kept.clone()
+        });
+        if let Some(left) = left {
+            under.scrolls.try_set(left);
+        }
+    });
+}
+
+/// The keyboard leaves no room for the bar above what stays underneath.
+fn squeezed() -> impl Fn() -> bool + Copy {
+    let room = room_below();
+    move || {
+        let typing = keyboard_height().0;
+        typing > 0.0 && window().height.0 - safe_area().top.0 - typing < BAR + room()
+    }
 }
 
 pub fn kept_in_view<M>(content: impl IntoChild<M>) -> View {
@@ -156,6 +192,9 @@ pub fn fold<M>(
 
 pub const BAR: f32 = 44.0;
 
+/// How far above the Line what scrolls under it starts to fade.
+const FADE: f32 = 28.0;
+
 const BESIDE: f32 = 272.0;
 const CLEAR: f32 = 12.0;
 
@@ -204,37 +243,64 @@ fn column<M>(content: impl IntoChild<M>) -> View {
     view().items_center().px(px(tokens::inset())).child(view().w_full().max_w(px(tokens::COLUMN)).child(content))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn frame<T, I, P, O, F, C>(
-    bar: impl IntoChild<T>,
+/// What stands at the top of the frame: the app's own bar, or the system's
+/// over each page of the stacks (phones and tablets). Under the system's,
+/// the stacks reach the top of the screen, and what lies over them stays
+/// below the status bar.
+pub enum Top<B> {
+    Own(B),
+    System,
+}
+
+pub fn frame<B: IntoChild<T>, T, I, P, O, F, C>(
+    top: Top<B>,
     inbox: impl IntoChild<I>,
     pane: impl IntoChild<P>,
     side: impl Fn() -> bool + 'static,
     over: impl IntoChild<O>,
     foot: impl IntoChild<F>,
     cover: impl IntoChild<C>,
-    whole: bool,
 ) -> View {
     let inset = tokens::inset();
     let room = use_context::<Underneath>();
-    let tall = signal(0.0_f32);
     let over =
         column(view().relative().child(view().absolute().left_0().right_0().bottom(px(0.0)).child(over))).h(px(0.0));
-    let foot = column(foot).pt_2().pb(px(inset)).pointer_events(PointerEvents::BoxNone).on_layout(
-        move |bounds: &Bounds<Points>| {
-            tall.set(bounds.size.height.0);
+    let edge = move || room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied()));
+    let foot = column(foot)
+        .pt_2()
+        .pb(px(inset))
+        .pointer_events(PointerEvents::BoxNone)
+        .scroll_edge_element(edge, ScrollEdge::Bottom)
+        .on_layout(move |bounds: &Bounds<Points>| {
             if let Some(room) = room {
-                room.0.set(bounds.size.height.0);
+                room.room.set(bounds.size.height.0);
             }
-        },
-    );
-    let squeezed = move || {
-        let typing = keyboard_height().0;
-        typing > 0.0 && window().height.0 - safe_area().top.0 - typing < BAR + tall.get()
-    };
-    let bar = view().flex_shrink_0().style_when(squeezed, |s| s.hidden()).child(bar);
-    let below =
-        view().absolute().left_0().right_0().bottom_0().pointer_events(PointerEvents::BoxNone).child(over).child(foot);
+        });
+    // On a touch screen what scrolls under the Line fades out before it, and
+    // nothing shows between its chips.
+    let fade = (!is_desktop()).then(|| {
+        view()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .top(px(-FADE))
+            .pointer_events(PointerEvents::None)
+            .bg_linear_to_b()
+            .gradient_from(|| theme().background.opacity(0.0))
+            .gradient_via(|| theme().background)
+            .gradient_via_position(Percentage(0.25))
+            .gradient_to(|| theme().background)
+    });
+    let below = view()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(fade)
+        .child(over)
+        .child(foot);
     let body = if tokens::panes() {
         let list = view()
             .w(px(INBOX))
@@ -249,27 +315,38 @@ pub fn frame<T, I, P, O, F, C>(
     } else {
         view().flex_1().min_h(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(inbox)).child(below)
     };
-    let all = if whole {
-        let body = view().flex_1().min_h(px(0.0)).child(body);
-        view().flex_1().min_h(px(0.0)).relative().child(bar).child(body).child(cover)
-    } else {
-        let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
-        view().flex_1().min_h(px(0.0)).child(bar).child(body)
+    let all = match top {
+        Top::Own(bar) => {
+            let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
+            let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
+            view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
+        }
+        Top::System => {
+            let under = view().flex_1().min_h(px(0.0)).relative().pointer_events(PointerEvents::BoxNone).child(cover);
+            let lid = view().absolute().inset_0().pt_safe_area().pointer_events(PointerEvents::BoxNone).child(under);
+            view().flex_1().min_h(px(0.0)).relative().child(body).child(lid)
+        }
     };
     let shown = || keyboard_height().0 > 0.0;
-    view().flex_1().pb_keyboard().bg(|| theme().background).text_color(|| theme().foreground).child(
-        view().flex_1().pt_safe_area().px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(all),
-    )
+    view()
+        .flex_1()
+        .pb_keyboard()
+        .bg(|| theme().background)
+        .text_color(|| theme().foreground)
+        .child(view().flex_1().px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(all))
 }
 
 pub fn result_frame<T, B>(
     glyph: Icon,
     name: impl IntoReactive<SharedString>,
     of: impl IntoReactive<SharedString>,
-    on_back: impl Fn() + 'static,
+    on_back: impl Fn() + Copy + 'static,
     tools: impl IntoChild<T>,
     body: impl IntoChild<B>,
-) -> View {
+) -> AnyElement {
+    if !is_desktop() {
+        return result_sheet(name, of, on_back, tools, body).into_element();
+    }
     let opens = motion().entering(motion::result_opens());
     let tile = view()
         .size(px(28.0))
@@ -305,6 +382,34 @@ pub fn result_frame<T, B>(
         .test_id("result")
         .child(bar)
         .child(view().flex_1().min_h(px(0.0)).child(body))
+        .into_element()
+}
+
+/// A result on a phone or a tablet: the system's sheet, under a bar of its
+/// own naming it, what it is of and its tools above it.
+fn result_sheet<T, B>(
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+) -> impl IntoElement {
+    let name = name.into_reactive();
+    let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
+    let of = label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground);
+    let head = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .pt_1()
+        .pb_2()
+        .child(view().flex_1().min_w(px(0.0)).child(of))
+        .child(tools);
+    let content =
+        view().flex_1().min_h(px(0.0)).test_id("result").child(head).child(view().flex_1().min_h(px(0.0)).child(body));
+    let page = stacked("result", Some(PageBar::new(move || name.get()).trail([close])), on_back, content);
+    nsh_base::dialog().presentation(ModalPresentation::PageSheet).on_cancel(on_back).child(stack(page, None::<View>))
 }
 
 const INBOX: f32 = 300.0;
@@ -334,7 +439,12 @@ pub fn column_list<H, G, D>(
     let room = room_below();
     let head = view().items_center().px(px(tokens::inset())).child(measure().child(head));
     let list = ends().items_center().px(px(tokens::inset())).style_with(move |s| s.pb(px(20.0 + room())));
-    let list = scrolling().test_id("feed").child(list.child(measure().child(groups)).child(measure().child(folds)));
+    let scrolled = element_ref();
+    runs_underneath(scrolled);
+    let list = scrolling()
+        .test_id("feed")
+        .element_ref(&scrolled)
+        .child(list.child(measure().child(groups)).child(measure().child(folds)));
     view().flex_1().min_h(px(0.0)).child(head).child(list)
 }
 
@@ -398,7 +508,11 @@ pub struct Shot {
     pub src: SharedString,
 }
 
-pub fn pictures(all: impl Fn() -> Vec<Shot> + Copy + 'static, first: usize, on_back: impl Fn() + 'static) -> View {
+pub fn pictures(
+    all: impl Fn() -> Vec<Shot> + Copy + 'static,
+    first: usize,
+    on_back: impl Fn() + Copy + 'static,
+) -> AnyElement {
     let pager = element_ref();
     let width = signal(0.0_f32);
     let at = signal(first);
@@ -507,6 +621,7 @@ pub fn following<M>(
     );
     let touched = std::rc::Rc::new(std::cell::Cell::new(f64::MIN));
     let (wheeled, dragged) = (touched.clone(), touched.clone());
+    runs_underneath(list);
     let scroll = scrolling()
         .test_id("feed")
         .element_ref(&list)
@@ -579,17 +694,77 @@ fn to_the_end(flowing: bool) -> View {
         .child(view().absolute().inset_0().child(icon(Icon::Baseline, 14.0)))
 }
 
-pub fn stack<U, O>(under: impl IntoChild<U>, over: impl IntoChild<O>) -> impl IntoElement {
-    nav_stack().flex_1().child(stacked("under", || {}, under)).child(over)
+/// The bar the system draws over a page of a stack on a phone: its title, a
+/// button at its start and buttons at its end. It steps aside while the
+/// keyboard leaves it no room.
+pub struct PageBar {
+    title: Box<dyn Fn() -> SharedString>,
+    lead: Option<BarButton>,
+    trail: Vec<BarButton>,
 }
 
-pub fn stacked<M>(key: impl Into<SharedString>, on_back: impl Fn() + 'static, content: impl IntoChild<M>) -> Screen {
-    nav_page()
+impl PageBar {
+    pub fn new(title: impl Fn() -> SharedString + 'static) -> Self {
+        Self { title: Box::new(title), lead: None, trail: Vec::new() }
+    }
+
+    pub fn lead(self, button: BarButton) -> Self {
+        Self { lead: Some(button), ..self }
+    }
+
+    /// The buttons at the bar's end, in the order they read.
+    pub fn trail(self, buttons: impl IntoIterator<Item = BarButton>) -> Self {
+        Self { trail: buttons.into_iter().collect(), ..self }
+    }
+
+    fn over(self, page: Screen) -> Screen {
+        let Self { title, lead, trail } = self;
+        let squeezed = squeezed();
+        // The bar is Tern's own background: under it, the system's would
+        // show its own white, not the page's.
+        let page = page
+            .header_visible(move || !squeezed())
+            .title(title)
+            .header_style_with(|s| s.bg(|| theme().background))
+            .header_shadow_visible(false);
+        let page = match lead {
+            Some(button) => {
+                let symbol = button.clone();
+                page.header_left_symbol(move || SharedString::from(symbol.symbol())).header_left(button.drawn())
+            }
+            None => page,
+        };
+        if trail.is_empty() {
+            return page;
+        }
+        let items = trail.clone();
+        let items = move || items.iter().rev().filter_map(BarButton::item).collect::<Vec<_>>();
+        let row = view().flex_row().items_center().gap_0p5();
+        let drawn = trail.into_iter().fold(row, |row, button| row.child(button.drawn()));
+        page.header_right_items(items).header_right(drawn)
+    }
+}
+
+pub fn stack<O>(under: Screen, over: impl IntoChild<O>) -> impl IntoElement {
+    nav_stack().flex_1().child(under).child(over)
+}
+
+/// A page of a stack, under the system's `bar` where it draws one (phones).
+pub fn stacked<M>(
+    key: impl Into<SharedString>,
+    bar: Option<PageBar>,
+    on_back: impl Fn() + 'static,
+    content: impl IntoChild<M>,
+) -> Screen {
+    let page = nav_page()
         .key(key)
-        .header_visible(false)
         .pop_on_back(!is_desktop())
         .on_dismiss(on_back)
-        .child(view().flex_1().bg(|| theme().background).child(content))
+        .child(view().flex_1().bg(|| theme().background).child(content));
+    match bar {
+        Some(bar) => bar.over(page),
+        None => page.header_visible(false),
+    }
 }
 
 pub fn notice<M>(

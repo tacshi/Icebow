@@ -14,19 +14,17 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    Size, TILE, Updates, Variant, button, foot_icon_button, glyph_tile, line_tool_button, small_icon_button, tile_row,
-    update_button, waiting_icon_button, way_button,
+    BarButton, Size, TILE, Updates, Variant, button, foot_icon_button, glyph_tile, line_tool_button, small_icon_button,
+    system_menu, tile_row, update_button, waiting_icon_button, way_button,
 };
-pub(crate) use chip::{
-    LEAST_AGENT, ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip, worktree_check,
-};
+pub(crate) use chip::{LEAST_AGENT, ResultKind, place_mark, result_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, glance, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
-    BAR, Shot, bar, column_list, feed, fold, following, for_form, frame, group, home, leave_room_underneath, listing,
-    notice, panes, pictures, result_frame, rising, room_below, row, search_field, side_list, stack, stacked, toast,
-    waiting,
+    BAR, PageBar, Shot, Top, bar, column_list, feed, fold, following, for_form, frame, group, home,
+    leave_room_underneath, listing, notice, panes, pictures, result_frame, rising, room_below, row, search_field,
+    side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, Choosable, Choosing, Computer, Given, Line, LineField, Offer, Place, Shown, Stop, Taker,
@@ -39,8 +37,9 @@ pub(crate) use session::{
     turn::{history, in_background, printout},
 };
 pub(crate) use settings::{
-    Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, allowances, group_of, kept_field, listed, note,
-    part_head, pick, row_button, segmented, setting, settings_frame, swatches, ways,
+    Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, allowances, group_of, grouped_here,
+    grouped_page, kept_field, listed, note, part_head, pick, row_button, segmented, setting, settings_frame,
+    settings_list, swatches, ways,
 };
 pub(crate) use status::{Tone, away_mark, project_mark};
 pub(crate) use text::{Type, label, path_line, quoted};

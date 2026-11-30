@@ -19,10 +19,10 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, Going, ago, is_picture},
     ui::{
-        Act, Adding, AgentMenu, Along, Choosable, Choosing, Computer, Face, FolderBrowser, Given, Icon, LEAST_AGENT,
-        Line, LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker,
-        Tone, Updates, Variant, Waiting, WherePicker, add_menu, agent_chip, along_row, away_mark, bar, button,
-        column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
+        Act, Adding, AgentMenu, Along, BarButton, Choosable, Choosing, Computer, Face, FolderBrowser, Given, Icon,
+        LEAST_AGENT, Line, LineField, Listing, Offer, PageBar, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size,
+        Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
+        button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
         in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
         open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, quoted,
         request_card, result_chip, result_frame, row, row_button, search_field, segmented, side_list,
@@ -171,7 +171,7 @@ impl Ways {
             return;
         }
         if self.open.with_untracked(Option::is_some) {
-            return self.open.set(None);
+            return settings::back(self.open);
         }
         let host = self.desk.current();
         if untracked(|| host.pictures().is_some()) {
@@ -234,36 +234,14 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
         };
         small_icon_button(Icon::Sidebar, name).mr_1().on_press(move || desk.toggle_side())
     });
-    let arrows = (is_desktop() || panes()).then(|| {
-        let way = move |go: Go, glyph: Icon, name: &'static str| {
-            way_button(glyph, name, move || ways.can(go)).on_press(move || ways.go(go))
-        };
-        let (back, forward) =
-            (way(Go::Back, Icon::ChevronLeft, "Back"), way(Go::Forward, Icon::ChevronRight, "Forward"));
-        view().flex_row().items_center().mr_1().child(back).child(forward)
-    });
-    let back = (!panes() && !is_desktop()).then(|| {
-        when(
-            move || {
-                let host = host();
-                let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
-                host.open_session().is_some() && !over
-            },
-            move || {
-                small_icon_button(Icon::Back, || "Back to sessions".into())
-                    .mr_1()
-                    .on_press(move || back_to_list(host()))
-            },
-        )
-    });
+    let way = move |go: Go, glyph: Icon, name: &'static str| {
+        way_button(glyph, name, move || ways.can(go)).on_press(move || ways.go(go))
+    };
+    let (back, forward) = (way(Go::Back, Icon::ChevronLeft, "Back"), way(Go::Forward, Icon::ChevronRight, "Forward"));
+    let arrows = view().flex_row().items_center().mr_1().child(back).child(forward);
     let new = when(
         move || host().has_host(),
-        move || {
-            small_icon_button(Icon::Plus, || "New session".into()).on_press(move || {
-                host().close_session();
-                field.focus();
-            })
-        },
+        move || small_icon_button(Icon::Plus, || "New session".into()).on_press(move || new_session(desk, field)),
     );
     let search = when(
         move || desk.has_sessions(),
@@ -273,37 +251,139 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     );
     let starts = view().flex_row().items_center().gap_0p5().mr_1().child(new).child(search);
     let screen = when(
-        move || host().elsewhere() && host().connected() && host().shows_screen(),
+        move || shows_screen(host()),
         move || {
-            let name =
-                move || SharedString::from(if host().asking() { "Screen: its system is asking" } else { "Screen" });
+            let name = move || screen_name(host());
             waiting_icon_button(Icon::Screen, name, move || host().asking()).on_press(move || host().look_at_screen())
         },
     );
     let gear = (!panes()).then(|| {
         small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
     });
-    let away = move || {
-        let host = host();
-        let note = link_note(desk, &host.link());
-        match on_computer(desk, host) {
-            _ if note.is_empty() || !host.has_host() => SharedString::default(),
-            Some(computer) => format!("{computer} \u{00b7} {note}").into(),
-            None => note.into(),
-        }
-    };
+    let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || away_mark(away));
-    let lead = view()
-        .flex_row()
-        .items_center()
-        .min_w(px(0.0))
-        .child(toggle)
-        .child(arrows)
-        .child(back)
-        .child(starts)
-        .child(away);
+    let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
     let trail = view().flex_row().items_center().gap_0p5().child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
+}
+
+fn new_session(desk: Desk, field: LineField) {
+    desk.current().close_session();
+    field.focus();
+}
+
+fn shows_screen(host: Host) -> bool {
+    host.elsewhere() && host.connected() && host.shows_screen()
+}
+
+fn screen_name(host: Host) -> SharedString {
+    SharedString::from(if host.asking() { "Screen: its system is asking" } else { "Screen" })
+}
+
+fn away(desk: Desk) -> SharedString {
+    let host = desk.current();
+    let note = link_note(desk, &host.link());
+    match on_computer(desk, host) {
+        _ if note.is_empty() || !host.has_host() => SharedString::default(),
+        Some(computer) => format!("{computer} \u{00b7} {note}").into(),
+        None => note.into(),
+    }
+}
+
+/// What the system's bar over the list and over a session holds (phones).
+#[derive(Clone, Copy)]
+struct Bars {
+    desk: Desk,
+    field: LineField,
+    open: Open,
+    finder: ElementRef,
+}
+
+impl Bars {
+    fn new_session(self) -> BarButton {
+        let Self { desk, field, .. } = self;
+        BarButton::new(
+            "new-session",
+            Icon::Plus,
+            "square.and.pencil",
+            || "New session".into(),
+            move || new_session(desk, field),
+        )
+        .shown_when(move || desk.current().has_host())
+    }
+
+    fn screen(self) -> BarButton {
+        let host = move || self.desk.current();
+        BarButton::new(
+            "look-at-screen",
+            Icon::Screen,
+            "display",
+            move || screen_name(host()),
+            move || host().look_at_screen(),
+        )
+        .shown_when(move || shows_screen(host()))
+        .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
+    }
+
+    fn settings(self) -> BarButton {
+        let Self { desk, open, .. } = self;
+        let first = move || open.set(Some(settings::first(desk)));
+        BarButton::new("open-settings", Icon::Settings, "gearshape", || "Settings".into(), first)
+    }
+
+    fn search(self) -> BarButton {
+        let Self { desk, finder, .. } = self;
+        let named = || "Search sessions".into();
+        BarButton::new("search-sessions", Icon::Search, "magnifyingglass", named, move || open_search(desk, finder))
+            .shown_when(move || desk.has_sessions())
+    }
+
+    fn sessions(self, trail: impl IntoIterator<Item = BarButton>) -> PageBar {
+        let desk = self.desk;
+        let title = move || match away(desk) {
+            _ if !desk.current().has_host() => SharedString::default(),
+            away if !away.is_empty() => away,
+            _ => "Sessions".into(),
+        };
+        PageBar::new(title).lead(self.settings()).trail(trail)
+    }
+
+    fn list(self) -> PageBar {
+        self.sessions([self.screen(), self.search(), self.new_session()])
+    }
+
+    /// The sessions beside the open one (tablets), whose bar holds the screen.
+    fn side(self) -> PageBar {
+        self.sessions([self.search(), self.new_session()])
+    }
+
+    /// The open session beside the sessions (tablets): its title, the button
+    /// that shows or hides the sessions, and while they are hidden what
+    /// their bar holds.
+    fn pane(self) -> PageBar {
+        let desk = self.desk;
+        let named = move || {
+            SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
+        };
+        let toggle =
+            BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.toggle_side());
+        let title = move || match away(desk) {
+            away if !away.is_empty() => away,
+            _ => desk.current().open_session().map(|session| SharedString::from(session.title)).unwrap_or_default(),
+        };
+        let hidden = move || !beside(desk);
+        let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
+        PageBar::new(title).lead(toggle).trail([self.screen(), self.settings().shown_when(hidden), new])
+    }
+
+    fn session(self, host: Host, id: SessionId) -> PageBar {
+        let desk = self.desk;
+        let title = move || match away(desk) {
+            away if !away.is_empty() => away,
+            _ => host.session(&id).map(|session| SharedString::from(session.title)).unwrap_or_default(),
+        };
+        PageBar::new(title).trail([self.screen(), self.new_session()])
+    }
 }
 
 fn back_to_list(host: Host) {
@@ -795,11 +875,12 @@ const ARCHIVE: &str = "archive";
 const RESTORE: &str = "restore";
 
 fn acts(session: &SessionSummary) -> Vec<Act> {
-    let act = |key, name| Act { key, name };
+    let act = |key, name, symbol| Act { key, name, symbol };
+    let archive = act(ARCHIVE, "Archive", "archivebox");
     match (session.archived, ended(session), session.settled) {
-        (true, ..) => vec![act(RESTORE, "Bring back")],
-        (false, true, false) => vec![act(SETTLE, "Settle"), act(ARCHIVE, "Archive")],
-        (false, true, true) => vec![act(ARCHIVE, "Archive")],
+        (true, ..) => vec![act(RESTORE, "Bring back", "arrow.uturn.backward")],
+        (false, true, false) => vec![act(SETTLE, "Settle", "checkmark.circle"), archive],
+        (false, true, true) => vec![archive],
         (false, false, _) => Vec::new(),
     }
 }
@@ -1140,7 +1221,7 @@ fn filling(desk: Desk) -> Showing {
     if desk.has_sessions() { Showing::Sessions } else { showing(desk.current()) }
 }
 
-fn column(desk: Desk, field: LineField, finder: ElementRef) -> impl IntoElement {
+fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
@@ -1160,11 +1241,12 @@ fn column(desk: Desk, field: LineField, finder: ElementRef) -> impl IntoElement 
         untracked(|| {
             open.map(|id| {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
-                stacked(key, move || back_to_list(host), opened(desk, host, id, field))
+                let bar = bars.map(|bars| bars.session(host, id.clone()));
+                stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field))
             })
         })
     });
-    stack(list, session)
+    stack(stacked("under", bars.map(Bars::list), || {}, list), session)
 }
 
 const RECENT_PROJECTS: usize = 3;
@@ -1335,7 +1417,11 @@ fn scope(desk: Desk) -> impl IntoElement {
 }
 
 fn ways_to_add(host: Host) -> Vec<Adding> {
-    match (is_desktop(), host.elsewhere()) {
+    ways_on(is_desktop(), host.elsewhere())
+}
+
+fn ways_on(desktop: bool, elsewhere: bool) -> Vec<Adding> {
+    match (desktop, elsewhere) {
         (false, _) => vec![Adding::Photos, Adding::Files],
         (true, false) => vec![Adding::Files, Adding::Folder],
         (true, true) => vec![Adding::Files],
@@ -1551,7 +1637,7 @@ fn agent(desk: Desk) -> impl IntoElement {
             on_open: move || host().look_settings(),
             on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
         }
-        .build(agent_chip(agent, model))
+        .build(agent, model)
     })
 }
 
@@ -1673,7 +1759,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
-        .child(when(move || panes() && desk.side() && !beside(desk), move || corner_foot(desk, open)))
+        .child(when(move || is_desktop() && panes() && desk.side() && !beside(desk), move || corner_foot(desk, open)))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
@@ -1704,15 +1790,26 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
     }
-    if panes() {
+    if panes() && !is_desktop() {
+        let bars = Bars { desk, field, open, finder };
+        let (head, groups, folds) = inbox(desk, finder);
+        let side = stacked("side", Some(bars.side()), || {}, side_list(head, groups, folds, agents_update(desk)));
+        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field));
+        let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
+        let top = Top::<View>::System;
+        frame(top, side, pane, move || beside(desk), trouble, line, cover)
+    } else if panes() {
         let (bar, pane) = (top(desk, field, open, ways, finder), pane(desk, field));
         let (head, groups, folds) = inbox(desk, finder);
         let side = side_list(head, groups, folds, side_foot(desk, open));
-        frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
-    } else {
-        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
+    } else if is_desktop() {
         let bar = top(desk, field, open, ways, finder);
-        frame(bar, column(desk, field, finder), None::<View>, || true, trouble, line, cover, phone)
+        frame(Top::Own(bar), column(desk, field, finder, None), None::<View>, || true, trouble, line, cover)
+    } else {
+        let bars = Bars { desk, field, open, finder };
+        let top = Top::<View>::System;
+        frame(top, column(desk, field, finder, Some(bars)), None::<View>, || true, trouble, line, cover)
     }
 }
 
@@ -1755,6 +1852,14 @@ pub(crate) fn sessions() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_attaches_photos_and_files_and_a_computer_files_and_its_own_folders() {
+        assert_eq!(ways_on(false, false), [Adding::Photos, Adding::Files]);
+        assert_eq!(ways_on(false, true), [Adding::Photos, Adding::Files]);
+        assert_eq!(ways_on(true, false), [Adding::Files, Adding::Folder]);
+        assert_eq!(ways_on(true, true), [Adding::Files], "a folder elsewhere is not this computer's to send");
+    }
 
     #[test]
     fn a_running_session_says_how_long_its_turn_has_run() {

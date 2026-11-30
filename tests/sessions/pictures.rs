@@ -100,7 +100,7 @@ fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() ->
     app.press("label:Look at shot.png")?;
     app.wait_for("text:/^1 of 1$/")?;
     assert_eq!(app.screen().count("label:Next picture")?, 0, "one picture has nowhere to turn to");
-    app.press(BACK)?;
+    app.press("label:Back to sessions")?;
     app.wait_for_gone("id:pictures", GONE)?;
     let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
     let mut pasted = nsh_core::PasteEvent::new("");
@@ -113,6 +113,6 @@ fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() ->
     app.wait_for("text:/^3 of 3$/")?;
     app.press("label:Previous picture")?;
     app.wait_for("text:/^2 of 3$/")?;
-    app.wait_for("text:Pasted image.png")?;
+    app.wait_for("id:result >> label:Picture: Pasted image.png")?;
     Ok(())
 }

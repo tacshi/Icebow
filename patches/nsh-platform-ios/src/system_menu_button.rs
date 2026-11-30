@@ -36,6 +36,9 @@ use crate::component::{ComponentContext, ComponentFactory, NativeComponent};
 pub(crate) struct Entry {
     id: String,
     label: String,
+    /// What shows under the label (`UIMenuElement.subtitle`): a submenu's
+    /// current choice.
+    subtitle: String,
     icon: String,
     checked: Option<bool>,
     disabled: bool,
@@ -71,6 +74,7 @@ fn parse_level(items: &[JsonValue], depth: usize) -> Vec<Entry> {
             Entry {
                 id: text("id"),
                 label: text("label"),
+                subtitle: text("subtitle"),
                 icon: text("icon"),
                 checked: item.get("checked").and_then(JsonValue::as_bool),
                 disabled: flag("disabled"),
@@ -129,6 +133,13 @@ fn symbol(name: &str) -> Option<Retained<UIImage>> {
     image
 }
 
+/// Shows `subtitle` under the element's label (iOS 15, the deployment target).
+fn subtitled(element: &UIMenuElement, subtitle: &str) {
+    if !subtitle.is_empty() {
+        element.setSubtitle(Some(&NSString::from_str(subtitle)));
+    }
+}
+
 /// What a chosen action does with its id, told whether the action is one
 /// of a single-selection menu's own.
 pub(crate) type Choose = Rc<dyn Fn(String, bool)>;
@@ -172,6 +183,7 @@ fn level(
                     )
                 };
                 action.setAttributes(attributes(entry, disabled));
+                subtitled(&action, &entry.subtitle);
                 if let Some(checked) = entry.checked {
                     action.setState(if checked {
                         UIMenuElementState::On
@@ -196,6 +208,7 @@ fn level(
                     &children,
                     mtm,
                 );
+                subtitled(&menu, &entry.subtitle);
                 Retained::into_super(menu)
             }
         })

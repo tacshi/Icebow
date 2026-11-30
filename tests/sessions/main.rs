@@ -167,6 +167,26 @@ const FOLDED: &str = "text:/^Worked for /";
 
 const SETTLE: &str = "id:inbox >> label:Settle";
 
+/// On a phone or a tablet, where to work is chosen on a sheet, closed when done.
+fn done_choosing(app: &mut Headless) -> Result<(), String> {
+    app.press(DONE)?;
+    app.wait_for_gone(DONE, GONE)
+}
+
+const DONE: &str = "id:done-choosing";
+
+/// Settings on a phone or a tablet is a sheet, closed from its first page.
+const CLOSE_SETTINGS: &str = "id:close-settings";
+
+/// Back from a part of Settings to its first page, and Settings closed.
+fn close_settings(app: &mut Headless) -> Result<(), String> {
+    if app.screen().count(CLOSE_SETTINGS)? == 0 {
+        app.back()?;
+    }
+    app.press(CLOSE_SETTINGS)?;
+    app.wait_for_gone(CLOSE_SETTINGS, GONE)
+}
+
 fn say(app: &mut Headless, words: &str) -> Result<(), String> {
     app.type_text(LINE, words)?;
     app.press("label:Send")
@@ -271,7 +291,7 @@ fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), S
 #[test]
 fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Result<(), String> {
     let bench = Bench::new("again");
-    let mut app = bench.app(COLUMN);
+    let mut app = bench.mac(COLUMN);
     app.wait_for("Tern’s host did not start")?;
     app.wait_for("text:/^Tern could not find its host/")?;
     app.wait_for("Not running")?;
@@ -286,7 +306,7 @@ fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Resul
 #[test]
 fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), String> {
     let bench = Bench::new("none");
-    let mut app = bench.app(COLUMN);
+    let mut app = bench.mac(COLUMN);
     app.wait_for("Tern’s host did not start")?;
     app.wait_for("Not running")?;
     app.type_text(LINE, "Tidy the changelog")?;
@@ -330,7 +350,7 @@ fn stop_ends_a_running_session() -> Result<(), String> {
     app.press(STOP)?;
     app.wait_for("Stopped by you.")?;
     app.wait_for_gone(STOP, GONE)?;
-    app.press("label:Back to sessions")?;
+    app.back()?;
     app.wait_for("Nothing is running")?;
     Ok(())
 }
@@ -348,7 +368,6 @@ fn an_earlier_session_is_a_row_that_opens_in_the_lists_place() -> Result<(), Str
     let mut app = bench.app(COLUMN);
     app.wait_for("Asked before this window opened")?;
     assert_eq!(app.screen().count("Reading what you asked")?, 0);
-    assert_eq!(app.screen().count("label:Back to sessions")?, 0);
     app.press("text:/^Nothing was done/")?;
     app.wait_for(FOLDED)?;
     assert_eq!(app.screen().count("Reading what you asked")?, 0);
@@ -356,7 +375,7 @@ fn an_earlier_session_is_a_row_that_opens_in_the_lists_place() -> Result<(), Str
     app.wait_for("Reading what you asked")?;
     app.wait_for("Finding none connected yet")?;
     assert_eq!(app.screen().count("Nothing is running")?, 0);
-    app.press("label:Back to sessions")?;
+    app.back()?;
     app.wait_for_gone("Reading what you asked", GONE)?;
     app.wait_for("Nothing is running")?;
     app.wait_for("text:/^Done$/")?;
@@ -368,7 +387,7 @@ fn an_earlier_session_is_a_row_that_opens_in_the_lists_place() -> Result<(), Str
 fn when_the_host_goes_its_sessions_stay_and_the_line_waits() -> Result<(), String> {
     let bench = Bench::new("gone");
     let host = bench.host(5);
-    let mut app = bench.app(COLUMN);
+    let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Before the host stopped")?;
     app.wait_for("text:/^Nothing was done/")?;
@@ -398,15 +417,13 @@ fn a_narrow_window_sends_and_does_not_offer_to_talk() -> Result<(), String> {
 }
 
 #[test]
-fn the_bar_names_the_open_session_and_plus_starts_a_new_one() -> Result<(), String> {
+fn a_sessions_bar_starts_a_new_one_and_back_goes_to_the_list() -> Result<(), String> {
     let bench = Bench::new("bar");
     let _host = bench.host(5);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
-    app.wait_for("text:Tern")?;
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
-    assert_eq!(app.screen().count("The first thing")?, 2);
     app.wait_for("text:/^\u{200b}?Say more/")?;
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
@@ -414,8 +431,7 @@ fn the_bar_names_the_open_session_and_plus_starts_a_new_one() -> Result<(), Stri
     assert_eq!(app.screen().count("The first thing")?, 1);
     say(&mut app, "The second thing")?;
     app.wait_for("text:/Tern heard: “The second thing”/")?;
-    assert_eq!(app.screen().count("The second thing")?, 2);
-    app.press("label:Back to sessions")?;
+    app.back()?;
     app.wait_for("text:/^Done$/")?;
     assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
     assert_eq!(app.screen().count("The first thing")?, 1);
@@ -437,7 +453,7 @@ fn saying_more_continues_the_open_session() -> Result<(), String> {
     app.wait_for("text:/Tern heard: “Shorter, please”/")?;
     app.wait_for("text:/Tern heard: “Draft the notes”/")?;
     assert_eq!(app.screen().count("Shorter, please")?, 1);
-    assert_eq!(app.screen().count("Draft the notes")?, 2);
+    assert_eq!(app.screen().count("Draft the notes")?, 1);
     assert_eq!(app.screen().count(FOLDED)?, 2, "each turn keeps its work, folded");
     Ok(())
 }
@@ -450,14 +466,15 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
-    assert_eq!(app.screen().count("The first thing")?, 3);
+    assert_eq!(app.screen().count("The first thing")?, 2, "the inbox and the session; the bar's title is the system's");
     app.wait_for("Nothing is running")?;
-    app.wait_for(BACK)?;
-    app.wait_for(FORWARD)?;
+    assert_eq!(app.screen().count(BACK)?, 0, "going back and forward is a computer's");
     app.wait_for("label:Settings")?;
     app.press("label:Hide the list of sessions")?;
     app.wait_for("label:Show the list of sessions")?;
-    app.wait_for_gone("label:Settings", GONE)?;
+    app.wait_for_gone("id:inbox", GONE)?;
+    app.wait_for("label:Settings")?;
+    app.wait_for("label:New session")?;
     app.press("label:Show the list of sessions")?;
     app.wait_for("label:Hide the list of sessions")?;
     app.wait_for("label:Settings")?;
@@ -467,7 +484,7 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     assert_eq!(app.screen().count("The first thing")?, 1, "the inbox alone lists it");
     app.press("id:inbox >> The first thing")?;
     app.wait_for(FOLDED)?;
-    assert_eq!(app.screen().count("The first thing")?, 3);
+    assert_eq!(app.screen().count("The first thing")?, 2);
     Ok(())
 }
 
@@ -521,16 +538,18 @@ fn on_a_computer_command_f_searches_the_sessions() -> Result<(), String> {
 }
 
 #[test]
-fn on_a_phone_search_leaves_the_open_session_for_the_list_and_back_ends_it() -> Result<(), String> {
+fn on_a_phone_the_lists_bar_searches_it_and_back_ends_the_search() -> Result<(), String> {
     let bench = Bench::new("search-phone");
     let _host = bench.host(5);
     let mut phone = bench.app(390.0);
     phone.wait_for("Nothing here yet")?;
     say(&mut phone, "Check the tide table")?;
     phone.wait_for(FOLDED)?;
+    assert_eq!(phone.screen().count(SEARCH)?, 0, "a session's bar leaves searching to the list's");
+    phone.back()?;
+    phone.wait_for_gone(FOLDED, GONE)?;
     phone.press(SEARCH)?;
     phone.wait_for(SEARCHED)?;
-    phone.wait_for_gone(FOLDED, GONE)?;
     phone.type_text(SEARCHED, "tide")?;
     phone.wait_for("text:/^Found$/")?;
     phone.back()?;
@@ -749,21 +768,27 @@ fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said
 }
 
 #[test]
-fn on_a_phone_or_a_tablet_back_closes_what_covers_the_session_and_then_the_session() -> Result<(), String> {
+fn on_a_phone_or_a_tablet_back_closes_the_session_and_what_covers_the_screen() -> Result<(), String> {
     let bench = Bench::new("back-key");
     let _host = bench.host(5);
     let mut phone = bench.app(390.0);
     phone.wait_for("Nothing here yet")?;
     say(&mut phone, "The first thing")?;
     phone.wait_for(FOLDED)?;
-    phone.press("label:Settings")?;
-    phone.wait_for("label:Close Settings")?;
-    phone.back()?;
-    phone.wait_for_gone("label:Close Settings", GONE)?;
-    phone.wait_for(FOLDED)?;
+    assert_eq!(phone.screen().count("label:Settings")?, 0, "a session's bar leaves Settings to the list's");
     phone.back()?;
     phone.wait_for("Nothing is running")?;
     phone.wait_for_gone(FOLDED, GONE)?;
+    phone.press("label:Settings")?;
+    phone.wait_for(CLOSE_SETTINGS)?;
+    phone.press("text:/^Appearance$/")?;
+    phone.wait_for("text:/^Light or dark$/")?;
+    phone.back()?;
+    phone.wait_for_gone("text:/^Light or dark$/", GONE)?;
+    phone.wait_for(CLOSE_SETTINGS)?;
+    phone.back()?;
+    phone.wait_for_gone(CLOSE_SETTINGS, GONE)?;
+    phone.wait_for("Nothing is running")?;
     let mut tablet = bench.app(PANES);
     tablet.wait_for("text:/^Done$/")?;
     tablet.press("text:/^Nothing was done/ >> nth=0")?;
@@ -814,7 +839,6 @@ fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String
     for width in [COLUMN, PANES, COLUMN] {
         app.set_viewport(Size::new(Points(width), Points(800.0)))?;
         app.wait_for("label:New session")?;
-        app.wait_for("text:Tern")?;
         app.wait_for("text:No folder")?;
         app.wait_for("text:/^Done$/")?;
     }
@@ -956,7 +980,7 @@ fn in_one_column_a_request_leads_its_open_session_and_no_is_an_answer() -> Resul
 fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     let bench = Bench::new("changes");
     let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
     app.press("label:Where: No folder")?;
@@ -1014,6 +1038,7 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     app.press("label:Where: No folder")?;
     app.press("label:tide-tables")?;
     app.wait_for("label:Where: tide-tables, branch main")?;
+    done_choosing(&mut app)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Watch the CI of this push\\?$/")?;
     app.wait_for("text:/^Pushed [0-9a-f]{7} to main$/")?;
@@ -1051,7 +1076,7 @@ fn a_link_in_what_was_said_opens_where_it_leads() -> Result<(), String> {
 fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), String> {
     let bench = Bench::new("back");
     let host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
     app.press("label:Where: No folder")?;
@@ -1170,7 +1195,7 @@ fn asked(own: &tern_client::Client, call: tern_proto::Call) -> Result<(), String
 fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> Result<(), String> {
     let bench = Bench::new("settings");
     let _host = bench.host(5);
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
     app.wait_for("This computer, as your other devices know it.")?;
@@ -1225,7 +1250,7 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
     } else {
         app.wait_for("Tern knows of nothing this computer has to allow first.")?;
     }
-    app.press("label:Close Settings")?;
+    close_settings(&mut app)?;
     app.wait_for_gone("text:/^What agents may do$/", GONE)?;
     Ok(())
 }
@@ -1267,7 +1292,7 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.type_text("label:Agent command", &scripted)?;
     app.press("text:/^Save$/")?;
     app.wait_for("On this computer now: scripted_agent.")?;
-    app.press("label:Close Settings")?;
+    close_settings(&mut app)?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/Looked\\./ >> nth=0")?;
     Ok(())
@@ -1295,7 +1320,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
         relays: Some(tern_link::Relays::Off),
     })
     .unwrap();
-    let mut app = bench.app(COLUMN);
+    let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
     app.wait_for("label:/^Agent: Quill/")?;
     app.press("label:/^Agent: Quill/")?;
@@ -1385,6 +1410,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:windows-build, chosen")?;
     app.wait_for("label:The studio PC, chosen")?;
     app.wait_for("label:Where: windows-build, on The studio PC")?;
+    done_choosing(&mut app)?;
     say(&mut app, "Build the Windows version and deliver it")?;
     app.wait_for("label:Files, 1 file to save")?;
     app.wait_for("label:Runs in windows-build, on The studio PC")?;
@@ -1400,6 +1426,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:Where: windows-build, on The studio PC")?;
     app.press(&format!("label:{HERE}"))?;
     app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
+    done_choosing(&mut app)?;
     say(&mut app, "Tidy the notes")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
@@ -1428,7 +1455,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for_gone("label:Remove The studio PC", GONE)?;
     assert!(tern_link::others(&bench.home).is_empty());
     app.wait_for("text:/^No other devices yet/")?;
-    app.press("label:Close Settings")?;
+    close_settings(&mut app)?;
     app.wait_for_gone("Build the Windows version and deliver it", GONE)?;
     app.wait_for("id:inbox >> text:/^No folder$/")?;
     app.wait_for("label:Where: No folder")?;
@@ -1535,7 +1562,7 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
 }
 
 #[test]
-fn the_plus_attaches_files_and_a_folder_on_the_computer_and_photos_on_a_phone() -> Result<(), String> {
+fn the_plus_attaches_files_and_a_folder_on_the_computer() -> Result<(), String> {
     use nsh_core::file_dialog::{FileRequest, OpenDialogKind};
     let bench = Bench::new("plus");
     let _host = bench.host_with_agent();
@@ -1564,20 +1591,6 @@ fn the_plus_attaches_files_and_a_folder_on_the_computer_and_photos_on_a_phone() 
     app.type_text(LINE, "Compare these")?;
     app.press_key("mod+u")?;
     app.wait_for("label:Attached: tide table.csv")?;
-    drop(app);
-    let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
-    let mut phone = bench.app(PANES);
-    phone.wait_for("Nothing here yet")?;
-    phone.on_pick(move |_| {
-        let data = nsh_core::ImageData::new(chart.clone());
-        vec![nsh_core::picker::PickedFile::new("IMG_0042.png", "image/png", data)]
-    });
-    phone.press(PLUS)?;
-    phone.wait_for("label:Attach files")?;
-    assert_eq!(phone.screen().count("label:Attach a folder")?, 0);
-    phone.press("label:Attach photos")?;
-    phone.wait_for("label:Attached: IMG_0042.png")?;
-    phone.wait_for("label:Look at IMG_0042.png")?;
     Ok(())
 }
 
@@ -1614,7 +1627,7 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
 fn the_agents_own_settings_are_listed_before_its_first_session_and_are_chosen_in_settings() -> Result<(), String> {
     let bench = Bench::new("options");
     let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
     app.press("id:settings >> text:/^Agent$/")?;
@@ -1635,7 +1648,7 @@ fn the_agents_own_settings_are_listed_before_its_first_session_and_are_chosen_in
 fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), String> {
     let bench = Bench::new("per-session");
     let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Looked\\./")?;
@@ -1800,20 +1813,20 @@ fn a_queued_attachment_error_is_shown_beside_the_retry_action() -> Result<(), St
 fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back() -> Result<(), String> {
     let bench = Bench::new("menu");
     let _host = bench.host(5);
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Tidy the notes")?;
     let row = "id:inbox >> text:/^Tidy the notes$/";
     app.wait_for("text:/^Nothing was done/ >> nth=0")?;
-    app.long_press(row)?;
+    app.right_click(row)?;
     app.wait_for("text:/^Archive$/")?;
     app.press("text:/^Settle$/")?;
     app.wait_for("label:Settled: 1, folded")?;
-    app.long_press(row)?;
+    app.right_click(row)?;
     app.press("text:/^Archive$/")?;
     app.wait_for("label:Archived: 1, folded")?;
     assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
-    app.long_press(row)?;
+    app.right_click(row)?;
     app.press("text:/^Bring back$/")?;
     app.wait_for("label:Settled: 1, folded")?;
     assert_eq!(app.screen().count("label:/^Archived: /")?, 0);
@@ -1864,10 +1877,17 @@ fn a_device_paired_with_one_computer_comes_to_see_the_computer_that_one_is_paire
     app.press("label:/^Where: No folder, on /")?;
     app.press("label:The studio PC")?;
     app.wait_for("label:Where: No folder, on The studio PC")?;
+    done_choosing(&mut app)?;
     say(&mut app, "Look around the PC")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
+}
+
+/// The system's bar is over the screen: it hides above it, its buttons too.
+fn bar_shows(screen: &nsh_testing::Screen) -> bool {
+    let new = screen.layout("label:New session").ok().flatten();
+    new.is_some_and(|new| new.bounds.origin.y.0 >= 0.0)
 }
 
 fn on_its_side(width: f32, height: f32) -> Headless {
@@ -1888,11 +1908,11 @@ fn a_phone_on_its_side_has_panes_only_where_they_fit_and_its_bar_steps_aside_for
     phone.wait_for(FOLDED)?;
     assert_eq!(phone.screen().count("id:inbox")?, 0);
     phone.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(196.0))?;
-    phone.wait_for_gone("label:New session", GONE)?;
+    phone.wait_until("the bar to step aside", GONE, |screen| !bar_shows(screen))?;
     let line = phone.screen().layout(LINE)?.ok_or("the Line is not there")?;
     assert!(line.bounds.origin.y.0 >= 0.0 && !line.clipped);
     phone.set_environment("the keyboard goes", |e| e.keyboard_height = Points(0.0))?;
-    phone.wait_for("label:New session")?;
+    phone.wait_until("the bar to come back", GONE, bar_shows)?;
     let mut larger = on_its_side(956.0, 440.0);
     larger.wait_for("id:inbox")?;
     larger.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(196.0))?;

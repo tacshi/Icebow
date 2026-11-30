@@ -78,7 +78,8 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_sessions() -> Resu
     app.press("text:/^Computers$/")?;
     app.wait_for(&format!("text:{named}"))?;
     assert_eq!(app.screen().count("Your host")?, 0);
-    app.press("label:Close Settings")?;
+    app.back()?;
+    app.press(CLOSE_SETTINGS)?;
     app.wait_for("label:New session")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/ >> nth=0")?;

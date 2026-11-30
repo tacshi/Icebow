@@ -36,6 +36,10 @@ pub struct MenuButtonItem {
     /// What it shows and what VoiceOver says; a section's is its title
     /// (none when empty).
     pub label: SharedString,
+    /// What shows under the label on iOS (a submenu's current choice); the
+    /// other platforms show none.
+    #[prop(skip_none)]
+    pub subtitle: Option<SharedString>,
     /// Its icon, an SF Symbol's name (`"gearshape"`), on iOS; the desktops
     /// show none.
     #[prop(skip_none)]
@@ -116,6 +120,12 @@ impl MenuButtonItem {
     /// ([`MenuButtonItem::single_selection`]): for a submenu or a section.
     pub fn single_selection(mut self, single_selection: bool) -> Self {
         self.single_selection = single_selection;
+        self
+    }
+
+    /// What shows under its label ([`MenuButtonItem::subtitle`]).
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
         self
     }
 
@@ -268,6 +278,9 @@ pub(crate) fn menu_json(items: &[MenuButtonItem]) -> JsonValue {
             let mut entry = serde_json::Map::new();
             entry.insert("id".into(), item.id.as_ref().into());
             entry.insert("label".into(), item.label.as_ref().into());
+            if let Some(subtitle) = &item.subtitle {
+                entry.insert("subtitle".into(), subtitle.as_ref().into());
+            }
             if let Some(icon) = &item.icon {
                 entry.insert("icon".into(), icon.as_ref().into());
             }

@@ -546,8 +546,7 @@ fn chips() -> impl IntoElement {
                 on_open: || {},
                 on_choose: |_: &SharedString, _: &SharedString| {},
             }
-            .build(agent_chip(|| "Claude Code".into(), || "Opus".into()))
-            .into_element()
+            .build(|| "Claude Code".into(), || "Opus".into())
         })))
         .child(view().max_w(px(420.0)).child(history(
             || vec![sample_work(Stands::Done), sample_answer(), sample_work(Stands::Live)],

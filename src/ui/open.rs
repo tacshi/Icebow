@@ -1,8 +1,8 @@
-use nsh_base::{PopoverEvent, popover, theme};
+use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use super::{
-    button::{Size, focus_ring},
+    button::{Size, focus_ring, system_menu},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -97,6 +97,11 @@ pub fn open_in(
     };
     let others = move || {
         let more = part().w(px(26.0)).accessibility_label("Open somewhere else").child(icon(Icon::ChevronDown, 14.0));
+        if !is_desktop() {
+            let items = move || place_items(&places(), first().map(|(key, _)| key).as_ref());
+            let open = move |key: &str| on_open(&SharedString::from(key.to_owned()));
+            return system_menu(|| "Open somewhere else".into(), items, open, more).into_element();
+        }
         popover()
             .open(move || Some(listed.get()))
             .on_open_change(move |event: &PopoverEvent| {
@@ -110,6 +115,7 @@ pub fn open_in(
             .margin(px(8.0))
             .trigger(more)
             .child(dynamic(list))
+            .into_element()
     };
     let rest = when(
         move || places().len() > 1,
@@ -128,4 +134,25 @@ pub fn open_in(
         .text_color(|| theme().foreground)
         .child(main)
         .child(rest)
+}
+
+/// The places to open in as the system's menu shows them, the one a press
+/// opens in checked.
+fn place_items(places: &[Place], first: Option<&SharedString>) -> Vec<MenuButtonItem> {
+    let place = |(key, name): &Place| MenuButtonItem::new(key.clone(), name.clone()).checked(Some(key) == first);
+    vec![MenuButtonItem::section("Open in", places.iter().map(place)).single_selection(true)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_system_menu_checks_the_place_a_press_opens_in() {
+        let places: Vec<Place> = vec![("safari".into(), "Safari".into()), ("files".into(), "Files".into())];
+        let [section] = <[MenuButtonItem; 1]>::try_from(place_items(&places, Some(&"files".into()))).unwrap();
+        assert_eq!(section.label, "Open in");
+        let checks: Vec<_> = section.items.iter().map(|item| (item.id.to_string(), item.checked)).collect();
+        assert_eq!(checks, [("safari".to_owned(), Some(false)), ("files".to_owned(), Some(true))]);
+    }
 }

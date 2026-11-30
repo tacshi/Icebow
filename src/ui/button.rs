@@ -1,6 +1,8 @@
-use nsh_base::{ButtonElement, theme};
+use std::rc::Rc;
+
+use nsh_base::{ButtonElement, MenuButtonItem, theme};
 use nsh_core::{
-    element::{IntoChild, StyleRefinement},
+    element::{IntoChild, StyleRefinement, header::HeaderItem},
     prelude::*,
 };
 
@@ -396,3 +398,94 @@ pub fn line_tool_button(
 }
 
 pub const LINE_BUTTON: f32 = 28.0;
+
+/// A button of the bar the system draws over a page on a phone. iOS draws
+/// it as its own, with an SF Symbol; where it does not (Android, headless
+/// runs), it is Tern's, pressing the same.
+#[derive(Clone)]
+pub struct BarButton {
+    key: &'static str,
+    icon: Icon,
+    symbol: &'static str,
+    name: Rc<dyn Fn() -> SharedString>,
+    press: Rc<dyn Fn()>,
+    shown: Option<Holds>,
+    waits: Option<(Holds, &'static str)>,
+}
+
+type Holds = Rc<dyn Fn() -> bool>;
+
+impl BarButton {
+    pub fn new(
+        key: &'static str,
+        icon: Icon,
+        symbol: &'static str,
+        name: impl Fn() -> SharedString + 'static,
+        press: impl Fn() + 'static,
+    ) -> Self {
+        Self { key, icon, symbol, name: Rc::new(name), press: Rc::new(press), shown: None, waits: None }
+    }
+
+    pub fn shown_when(self, shown: impl Fn() -> bool + 'static) -> Self {
+        Self { shown: Some(Rc::new(shown)), ..self }
+    }
+
+    /// While `waits`, Tern's button wears a dot and iOS's shows `symbol`.
+    pub fn waiting(self, waits: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
+        Self { waits: Some((Rc::new(waits), symbol)), ..self }
+    }
+
+    /// The SF Symbol it shows now.
+    pub(super) fn symbol(&self) -> &'static str {
+        match &self.waits {
+            Some((waits, symbol)) if waits() => symbol,
+            _ => self.symbol,
+        }
+    }
+
+    /// The system's button, while it is shown.
+    pub(super) fn item(&self) -> Option<HeaderItem> {
+        if !self.shown.as_ref().is_none_or(|shown| shown()) {
+            return None;
+        }
+        let press = self.press.clone();
+        Some(HeaderItem::symbol(self.symbol()).key(self.key).label((self.name)().as_str()).on_press(move || press()))
+    }
+
+    /// Tern's, while it is shown.
+    pub(super) fn drawn(self) -> impl IntoElement {
+        let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
+        when(shown, move || {
+            let (name, press) = (copied(self.name.clone()), self.press.clone());
+            let button = match &self.waits {
+                Some((waits, _)) => waiting_icon_button(self.icon, name, copied(waits.clone())),
+                None => small_icon_button(self.icon, name),
+            };
+            button.test_id(self.key).on_press(move || press())
+        })
+    }
+}
+
+fn copied<R: 'static>(f: Rc<dyn Fn() -> R>) -> impl Fn() -> R + Copy + 'static {
+    let kept = stored(f);
+    move || {
+        let f = kept.with(|f| f.clone());
+        f()
+    }
+}
+
+/// `content` opens the system's own menu of `items` when pressed (phones
+/// and tablets); the chosen item's id goes to `on_select`. The system's
+/// button covers the content and is what screen readers find, as `name`.
+pub fn system_menu<M>(
+    name: impl Fn() -> SharedString + 'static,
+    items: impl Fn() -> Vec<MenuButtonItem> + 'static,
+    on_select: impl Fn(&str) + 'static,
+    content: impl IntoChild<M>,
+) -> impl IntoElement {
+    nsh_base::menu_button()
+        .items(items)
+        .accessibility_label(move || Some(name()))
+        .on_select(move |id: &SharedString| on_select(id))
+        .child(view().accessibility_elements_hidden(true).child(content))
+}

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use nsh_core::prelude::*;
+use nsh_base::{dialog, theme};
+use nsh_core::{ModalPresentation, prelude::*};
 use tern_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, Permissions, Project,
     ProjectId, THIS_COMPUTER,
@@ -12,9 +13,10 @@ use crate::{
     host::Host,
     scanner::scans,
     ui::{
-        Allowance, Brand, Devices, FolderBrowser, Icon, Kept, Listing, Paired, Part, Pick, Projects, Way, allowances,
-        glyph_tile, group_of, kept_field, listed, note, pairing, part_head, pick, row_button, segmented, setting,
-        settings_frame, swatches, tile_row, ways,
+        Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part, Pick,
+        Projects, Way, allowances, glyph_tile, group_of, grouped_here, grouped_page, kept_field, listed, note, pairing,
+        panes, part_head, pick, row_button, segmented, setting, settings_frame, settings_list, stack, stacked,
+        swatches, tile_row, ways,
     },
 };
 
@@ -28,9 +30,26 @@ const PROJECTS: &str = "projects";
 pub(crate) const PAIRED: &str = "paired";
 const ABOUT: &str = "about";
 
+/// The sheet's first page, the parts of Settings listed.
+const LIST: &str = "list";
+
+/// Settings is the system's sheet on a phone or a tablet, and Tern's own
+/// page over the screen on a computer.
+fn on_sheet() -> bool {
+    !is_desktop()
+}
+
 pub(crate) fn first(desk: Desk) -> &'static str {
+    if on_sheet() { LIST } else { opening(desk) }
+}
+
+/// The part Settings shows first where there is room for one beside the list.
+fn opening(desk: Desk) -> &'static str {
     if desk.own().is_some() { GENERAL } else { APPEARANCE }
 }
+
+/// How wide the list of parts is beside the part shown (a wide tablet).
+const SIDE: f32 = 300.0;
 
 fn parts(desk: Desk) -> Vec<Part> {
     let own = desk.own().is_some();
@@ -699,27 +718,90 @@ fn about(desk: Desk) -> impl IntoElement {
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
 }
 
-pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
+fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
+    match (part, desk.own()) {
+        (GENERAL, Some(own)) => general(own).into_element(),
+        (AGENT, _) => agent(desk).into_element(),
+        (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
+        (PROJECTS, _) => projects(desk).into_element(),
+        (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
+        (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
+        (ABOUT, _) => about(desk).into_element(),
+        _ => appearance(desk).into_element(),
+    }
+}
+
+pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
+    if on_sheet() {
+        return sheet(desk, open).into_element();
+    }
     when(
         move || open.with(Option::is_some),
         move || {
-            let shown = move || open.get().unwrap_or_else(|| first(desk));
+            let shown = move || open.get().filter(|part| *part != LIST).unwrap_or_else(|| first(desk));
             let body = dynamic(move || {
                 let part = shown();
-                untracked(|| match (part, desk.own()) {
-                    (GENERAL, Some(own)) => general(own).into_element(),
-                    (AGENT, _) => agent(desk).into_element(),
-                    (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
-                    (PROJECTS, _) => projects(desk).into_element(),
-                    (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
-                    (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
-                    (ABOUT, _) => about(desk).into_element(),
-                    _ => appearance(desk).into_element(),
-                })
+                untracked(|| body(desk, open, part))
             });
             settings_frame(parts(desk), shown, move |part| open.set(Some(part)), move || open.set(None), body)
         },
     )
+    .into_element()
+}
+
+/// The system's sheet, its parts listed on a first page and each pushed
+/// over it as a page of its own.
+fn sheet(desk: Desk, open: Open) -> impl IntoElement {
+    let close = move || open.set(None);
+    let done = move || BarButton::new("close-settings", Icon::Check, "checkmark", || "Done".into(), close);
+    let named = move |part: &'static str| {
+        parts(desk).into_iter().find(|one| one.key == part).map_or("Settings", |one| one.name)
+    };
+    let beside = move || {
+        grouped_here();
+        let shown = move || open.get().filter(|part| *part != LIST).unwrap_or_else(|| opening(desk));
+        let show = move |part| open.set(Some(part));
+        let listed = grouped_page(settings_list(parts(desk), true, move || Some(shown()), show));
+        let list = stack(stacked(LIST, Some(PageBar::new(|| "Settings".into())), || {}, listed), None::<View>);
+        let part = dynamic(move || {
+            let part = shown();
+            untracked(|| {
+                let bar = PageBar::new(move || named(part).into()).trail([done()]);
+                stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part))), None::<View>)
+            })
+        });
+        let side = view().w(px(SIDE)).flex_shrink_0().border_r(px(0.5)).border_color(|| theme().border).child(list);
+        let columns = view().flex_1().flex_row().child(side).child(view().flex_1().min_w(px(0.0)).child(part));
+        dialog().presentation(ModalPresentation::PageSheet).on_cancel(close).child(columns)
+    };
+    let pages = move || {
+        if panes() {
+            return beside().into_element();
+        }
+        grouped_here();
+        let done = done();
+        let listed = grouped_page(settings_list(parts(desk), false, || None, move |part| open.set(Some(part))));
+        let first = stacked(LIST, Some(PageBar::new(|| "Settings".into()).trail([done])), || {}, listed);
+        let part = dynamic(move || {
+            let shown = open.get().filter(|part| *part != LIST);
+            untracked(|| {
+                shown.map(|part| {
+                    let back = move || open.set(Some(LIST));
+                    let bar = PageBar::new(move || named(part).into());
+                    stacked(part, Some(bar), back, grouped_page(body(desk, open, part)))
+                })
+            })
+        });
+        dialog().presentation(ModalPresentation::FormSheet).on_cancel(close).child(stack(first, part)).into_element()
+    };
+    when(move || open.with(Option::is_some), pages)
+}
+
+/// Back from Settings: on the sheet, from a part to the list of them, and
+/// from the list, or from Tern's own page, out of Settings.
+pub(crate) fn back(open: Open) {
+    let part = open.get_untracked().filter(|part| on_sheet() && !panes() && *part != LIST);
+    open.set(part.map(|_| LIST));
 }
 
 #[cfg(test)]
