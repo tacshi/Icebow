@@ -4,7 +4,9 @@ use nsh_base::{
     ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
     TextViewParts, TextViewSelectionEvent, input, text_view, theme,
 };
-use nsh_core::{ResizeMode, color::Rgba, element::ImageSrc, prelude::*, time::unix_ms};
+use nsh_core::{
+    ResizeMode, color::Rgba, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms,
+};
 use tern_proto::Quote;
 
 use crate::{
@@ -793,30 +795,52 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> 
             settled.set(true);
         }
     });
-    let shown =
-        shown.links(TextViewLinks::Open).selectable(true).on_selection_change(move |event: &TextViewSelectionEvent| {
-            let words = SharedString::from(event.text.split_whitespace().collect::<Vec<_>>().join(" "));
-            match event.bounds {
-                Some(bounds) if !words.is_empty() => {
-                    let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
-                    let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
-                    settled.set(!untracked(held));
-                    marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
-                }
-                _ => {
-                    let was = marked.get_untracked();
-                    spawn(async move {
-                        timer(LINGER).await;
-                        if marked.get_untracked() == was {
-                            marked.set(None);
-                        }
-                    });
-                }
+    let selected = move |text: &str, bounds: Option<Bounds<Points>>| {
+        let words = SharedString::from(text.split_whitespace().collect::<Vec<_>>().join(" "));
+        match bounds {
+            Some(bounds) if !words.is_empty() => {
+                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
+                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+                settled.set(!untracked(held));
+                marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
             }
-        });
+            _ => {
+                let was = marked.get_untracked();
+                spawn(async move {
+                    timer(LINGER).await;
+                    if marked.get_untracked() == was {
+                        marked.set(None);
+                    }
+                });
+            }
+        }
+    };
     let at = move || {
         let over = marked.with(|marked| marked.as_ref().map(|marked| marked.over));
         over.map_or((0.0, 0.0), |over| over.quote_at(let_go.get(), room.get().0))
+    };
+    let quote = move || {
+        if let Some(marked) = marked.get_untracked() {
+            typed.set(String::new());
+            replying.set(Some(Replying { words: marked.words, at: untracked(at) }));
+        }
+        marked.set(None);
+    };
+    let shown = shown.links(TextViewLinks::Open).selectable(true);
+    // iPhone and iPad have an edit menu over a selection, so Quote is in it, after Select All: the
+    // selection is the outer view's, which holds the menu's items and reports what is selected.
+    let in_menu = os() == Os::Ios;
+    let shown = if in_menu {
+        view()
+            .selectable(true)
+            .selection_menu(vec![MenuItem::new("Quote").on_select(quote)])
+            .on_text_selection_change(move |event: &TextSelectionEvent| selected(&event.text, event.bounds))
+            .child(shown)
+            .into_element()
+    } else {
+        shown
+            .on_selection_change(move |event: &TextViewSelectionEvent| selected(&event.text, event.bounds))
+            .into_element()
     };
     let close = move || {
         replying.set(None);
@@ -828,7 +852,7 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> 
         }
         close();
     };
-    let offered = move || replying.with(Option::is_none) && marked.with(Option::is_some) && settled.get();
+    let offered = move || !in_menu && replying.with(Option::is_none) && marked.with(Option::is_some) && settled.get();
     let ask = when(offered, move || {
         view().absolute().left(move || px(at().0)).top(move || px(at().1)).child(
             nsh_base::button()
@@ -849,13 +873,7 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> 
                 .hover(|s| s.bg(|| theme().muted))
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(SharedString::from("Quote this and say something about it")))
-                .on_press(move || {
-                    if let Some(marked) = marked.get_untracked() {
-                        typed.set(String::new());
-                        replying.set(Some(Replying { words: marked.words, at: untracked(at) }));
-                    }
-                    marked.set(None);
-                })
+                .on_press(quote)
                 .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Quote, 13.0)))
                 .child(label("Quote", Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)),
         )
