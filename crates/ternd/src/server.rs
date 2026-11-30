@@ -382,8 +382,7 @@ impl Connection {
                 Ok(json!({ "settings": self.host.settings() }))
             }
             Call::Set { key, value } => {
-                self.own_screen("A host's settings are changed")?;
-                self.host.set(&key, &value)?;
+                self.host.set(&key, &value, self.screen())?;
                 if key == "agent" || key == "command" {
                     self.host.probe_agents();
                 }

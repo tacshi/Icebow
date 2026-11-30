@@ -2,16 +2,20 @@ mod common;
 
 use std::{path::Path, sync::mpsc::Receiver};
 
-use common::{Person, connected, device, elsewhere, home, invited, link_when, sessions_when, until};
+use common::{Person, connected, device, elsewhere, home, invited, link_when, scripted_agent, sessions_when, until};
 use tern_client::{Link, Update};
 use tern_proto::{Call, Device, Key, SessionState};
 use ternd::{Config, Running};
 
 fn linked_host(home: &Path) -> Running {
+    linked_host_with(home, None)
+}
+
+fn linked_host_with(home: &Path, agent: Option<Vec<String>>) -> Running {
     let config = Config {
         home: home.to_path_buf(),
         pace: std::time::Duration::ZERO,
-        agent: None,
+        agent,
         agents: Vec::new(),
         editors: Vec::new(),
         tool: None,
@@ -98,6 +102,43 @@ fn a_device_pairs_with_a_code_and_is_a_device_like_the_hosts_own() {
     devices_when(&own_updates, |devices| devices.is_empty());
     link_when(&phone_updates, Link::Unpaired);
     drop(phone);
+}
+
+#[test]
+fn a_device_elsewhere_chooses_the_agents_own_settings_and_the_host_alone_which_agent_runs() {
+    let (host_home, phone_home) = (home("link-options"), home("link-options-phone"));
+    let _host = linked_host_with(&host_home, Some(scripted_agent()));
+    let (own, own_updates) = device(&host_home);
+    connected(&own_updates);
+    let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", None);
+    link_when(&phone_updates, Link::Unpaired);
+    assert!(own.does(Call::Invite {}));
+    phone.pair(&invited(&own_updates));
+    link_when(&phone_updates, Link::Connected);
+    assert!(phone.does(Call::Settings {}));
+    until(&phone_updates, |update| match update {
+        Update::Settings(settings) if !settings.options.is_empty() => Some(()),
+        _ => None,
+    });
+    let set = |key: &str, value: &str| Call::Set { key: key.to_owned(), value: value.to_owned() };
+    let large = |updates: &Receiver<Update>| {
+        until(updates, |update| match update {
+            Update::Settings(settings) => settings.options.first().filter(|model| model.chosen == "large").map(drop),
+            _ => None,
+        });
+    };
+    assert!(phone.does(set("option:model", "large")));
+    large(&phone_updates);
+    assert!(own.does(Call::Settings {}));
+    large(&own_updates);
+    for key in ["agent", "command", "name"] {
+        assert!(phone.does(set(key, "anything")));
+        let refused = until(&phone_updates, |update| match update {
+            Update::Refused(why) => Some(why.clone()),
+            _ => None,
+        });
+        assert_eq!(refused, "A host's settings are changed on the host's own screen.");
+    }
 }
 
 #[test]

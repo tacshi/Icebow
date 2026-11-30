@@ -131,16 +131,9 @@ fn link_note(desk: Desk, link: &Link) -> &'static str {
     }
 }
 
-fn host_name(host: Host) -> SharedString {
-    match host.elsewhere() {
-        true => host.host_name().unwrap_or_else(|| "Your host".into()),
-        false => "This computer".into(),
-    }
-}
-
 fn place_line(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     let folders = projects_line(projects);
-    if desk.several() { format!("{} \u{00b7} {folders}", host_name(host)).into() } else { folders }
+    if desk.several() { format!("{} \u{00b7} {folders}", host.computer_name()).into() } else { folders }
 }
 
 fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
@@ -148,16 +141,12 @@ fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     if !desk.several() {
         return format!("In {folders}").into();
     }
-    let computer = if host.elsewhere() { host_name(host).to_string() } else { "this computer".to_owned() };
+    let computer = if host.elsewhere() { host.computer_name().to_string() } else { "this computer".to_owned() };
     format!("On {computer}, in {folders}").into()
 }
 
-fn home_key(host: Host) -> SharedString {
-    SharedString::from(host.place().home().to_string_lossy().into_owned())
-}
-
 fn on_computer(desk: Desk, host: Host) -> Option<SharedString> {
-    desk.several().then(|| host_name(host))
+    desk.several().then(|| host.computer_name())
 }
 
 #[derive(Clone, Copy)]
@@ -1144,7 +1133,7 @@ fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> imp
             });
         view().px_1().child(row)
     };
-    let key = |(host, project): &(Host, tern_proto::Project)| (home_key(*host), project.id.clone());
+    let key = |(host, project): &(Host, tern_proto::Project)| (host.key(), project.id.clone());
     let sessions = move || desk.recent_sessions(RECENT_SESSIONS);
     let recent = view()
         .gap_5()
@@ -1222,8 +1211,8 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 chosen: chosen && ticked,
             };
             Computer {
-                key: home_key(host),
-                name: host_name(host),
+                key: host.key(),
+                name: host.computer_name(),
                 here: host.connected(),
                 says: link_note(desk, &host.link()).into(),
                 chosen,
@@ -1234,7 +1223,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         let reached = desk.hosts().into_iter().filter(|host| host.has_host() || *host == current);
         reached.map(computer).collect::<Vec<_>>()
     };
-    let host_of = move |key: &SharedString| desk.hosts().into_iter().find(|host| home_key(*host) == *key);
+    let host_of = move |key: &SharedString| desk.hosts().into_iter().find(|host| host.key() == *key);
     let project = |place: &SharedString| ProjectId(place.to_string());
     let picker = WherePicker {
         computers,
@@ -1342,7 +1331,7 @@ fn goes_along(desk: Desk) -> impl IntoElement {
                 Offered::Session(listed) => {
                     let when = when_line(&listed.session, listed.host.now_ms());
                     let under =
-                        if several { format!("{} \u{00b7} {when}", host_name(listed.host)).into() } else { when };
+                        if several { format!("{} \u{00b7} {when}", listed.host.computer_name()).into() } else { when };
                     Offer { key, glyph: Icon::At, title: listed.session.title.into(), under }
                 }
                 Offered::File(file) => {

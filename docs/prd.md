@@ -474,7 +474,7 @@ with its own files.
 | N2 | Notify through ntfy or Bark when a session needs you or finishes | P0 | M3 |
 | N3 | The app updates itself from signed releases | P1 | M6 |
 | N4 | English first; Simplified Chinese and Japanese | P2 | M6 |
-| N5 | Settings: light, dark or the system's; the computer's name; which agent takes the turns, among those installed or a command of one's own; the devices and computers paired; how the host is reached away from home. A host's settings are changed on its own screen and read on any device | P0 | M1 |
+| N5 | Settings: light, dark or the system's; the computer's name; which agent takes the turns, among those installed or a command of one's own, and the agent's own choices, such as its model; the devices and computers paired; how the host is reached away from home. A host's settings are changed on its own screen and read on any device, but for the agent's own choices, which any device paired with it changes too, as it could already for each session it starts. The Agent page is about the computer the Line is on, and another computer is chosen there | P0 | M1 |
 
 ## 10. Security and privacy
 

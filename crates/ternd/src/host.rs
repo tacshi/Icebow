@@ -490,8 +490,14 @@ impl Host {
         });
     }
 
-    pub(crate) fn set(&self, key: &str, value: &str) -> Result<()> {
+    pub(crate) fn set(&self, key: &str, value: &str, screen: Screen) -> Result<()> {
         let value = value.trim();
+        if let Some(option) = key.strip_prefix(OPTION) {
+            return self.choose_option(option, value);
+        }
+        if screen == Screen::Elsewhere {
+            bail!("A host's settings are changed on the host's own screen.")
+        }
         match key {
             NAME if value.is_empty() => self.store().unset(NAME),
             NAME if value.chars().count() > HOST_NAME => {
@@ -507,7 +513,6 @@ impl Host {
             }
             COMMAND => self.store().set(COMMAND, value),
             RELAYS => self.set_relays(value),
-            _ if key.starts_with(OPTION) => self.choose_option(&key[OPTION.len()..], value),
             _ => bail!("This host has no setting called {key}. It may need updating."),
         }
     }

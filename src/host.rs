@@ -937,6 +937,14 @@ impl Host {
         self.host_name.get().filter(|_| self.has_host())
     }
 
+    pub(crate) fn computer_name(&self) -> SharedString {
+        if self.elsewhere { self.host_name().unwrap_or_else(|| "Your host".into()) } else { "This computer".into() }
+    }
+
+    pub(crate) fn key(&self) -> SharedString {
+        SharedString::from(self.place().home().to_string_lossy().into_owned())
+    }
+
     pub(crate) fn devices(&self) -> Vec<Device> {
         self.devices.get()
     }

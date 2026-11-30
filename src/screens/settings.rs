@@ -170,7 +170,49 @@ fn agent_about(agent: &AgentOffer) -> String {
     }
 }
 
-fn agent(host: Host) -> impl IntoElement {
+fn agent(desk: Desk) -> impl IntoElement {
+    let shown = signal(untracked(|| desk.current()));
+    let computers = move || {
+        let at = shown.get();
+        desk.hosts().into_iter().filter(|host| host.has_host() || *host == at).collect::<Vec<_>>()
+    };
+    let all = move || {
+        let computer =
+            |host: Host| Pick { key: host.key(), name: host.computer_name(), about: SharedString::default() };
+        computers().into_iter().map(computer).collect()
+    };
+    let choose = move |key: &SharedString| {
+        if let Some(host) = computers().into_iter().find(|host| host.key() == *key) {
+            shown.set(host);
+        }
+    };
+    let which = when(
+        move || computers().len() > 1,
+        move || {
+            group_of(
+                "Computer",
+                setting(
+                    "Computer",
+                    "Each computer has its own agent, and its own choices for it.",
+                    pick(|| "Computer".into(), all, move || shown.get().key(), choose),
+                ),
+            )
+        },
+    );
+    view()
+        .child(part_head(
+            "Agent",
+            "Tern does not do the work itself. It hands what you say to an agent installed on the computer, and \
+             shows you what the agent did.",
+        ))
+        .child(which)
+        .child(dynamic(move || {
+            let host = shown.get();
+            untracked(|| agent_on(host).into_element())
+        }))
+}
+
+fn agent_on(host: Host) -> impl IntoElement {
     let changes = !host.elsewhere();
     let settings = move || host.settings().unwrap_or_default();
     let stands = move || {
@@ -202,11 +244,6 @@ fn agent(host: Host) -> impl IntoElement {
         format!("This is chosen on the screen of {}.", called(host))
     };
     view()
-        .child(part_head(
-            "Agent",
-            "Tern does not do the work itself. It hands what you say to an agent installed on the computer, and \
-             shows you what the agent did.",
-        ))
         .child(group_of(
             "Which agent",
             view()
@@ -222,7 +259,7 @@ fn agent(host: Host) -> impl IntoElement {
                 .child(own_command)
                 .child(note(whose)),
         ))
-        .child(group_of("The agent\u{2019}s own settings", agent_options(host, changes)))
+        .child(group_of("The agent\u{2019}s own settings", agent_options(host)))
 }
 
 fn unheard(agent: &str, asking: bool, why: &str) -> String {
@@ -239,7 +276,7 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     )
 }
 
-fn agent_options(host: Host, changes: bool) -> impl IntoElement {
+fn agent_options(host: Host) -> impl IntoElement {
     host.look_settings();
     let options = move || host.settings().map(|settings| settings.options).unwrap_or_default();
     let agent = move || host.settings().and_then(|settings| settings.taking).unwrap_or_else(|| "the agent".into());
@@ -247,15 +284,6 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
         let id = stored(option.with_untracked(|option| option.id.clone()));
         let name = move || SharedString::from(option.with(|option| option.name.clone()));
         let about = move || SharedString::from(option.with(|option| option.about.clone()));
-        let now = move || {
-            option.with(|option| {
-                let at = option.choices.iter().find(|choice| choice.value == option.current);
-                at.map_or_else(|| option.current.clone(), |choice| choice.name.clone())
-            })
-        };
-        if !changes {
-            return setting(name, about, note(move || SharedString::from(now()))).into_element();
-        }
         let all = move || {
             let offered = option.with(|option| option.choices.clone()).into_iter();
             offered
@@ -268,7 +296,7 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
             SharedString::from(at)
         };
         let choose = move |value: &SharedString| host.set(&format!("option:{}", id.get()), value);
-        setting(name, about, pick(name, all, chosen, choose)).into_element()
+        setting(name, about, pick(name, all, chosen, choose))
     };
     let none = when(
         move || options().is_empty(),
@@ -280,11 +308,15 @@ fn agent_options(host: Host, changes: bool) -> impl IntoElement {
         },
     );
     let says = when(
-        move || changes && !options().is_empty(),
-        || {
-            note(
-                "These are the agent\u{2019}s own, in its own words. What you choose is set before each turn, in every session.",
-            )
+        move || !options().is_empty(),
+        move || {
+            note(move || {
+                SharedString::from(format!(
+                    "These are the agent\u{2019}s own, in its own words. What you choose is set before each turn, in \
+                     every session on {}.",
+                    called(host)
+                ))
+            })
         },
     );
     view()
@@ -632,7 +664,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
                 let part = shown();
                 untracked(|| match (part, desk.own()) {
                     (GENERAL, Some(own)) => general(own).into_element(),
-                    (AGENT, own) => agent(own.unwrap_or_else(|| desk.current())).into_element(),
+                    (AGENT, _) => agent(desk).into_element(),
                     (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
                     (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
                     (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
