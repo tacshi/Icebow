@@ -67,6 +67,16 @@ impl CiWatch {
         Ok(())
     }
 
+    /// Takes back the offer once the person says something new to the session, as if they had said no.
+    pub(super) fn pass_over(&self, session: &SessionId) {
+        let offered = self.store().ci_offered(session);
+        match offered {
+            Ok(Some((offered, _))) => self.heard(session, &offered.commit, None),
+            Ok(None) => {}
+            Err(why) => eprintln!("ternd: the offer to watch CI was not taken back: {why:#}"),
+        }
+    }
+
     pub(super) fn watch(self: &Arc<Self>) {
         for (session, watched, folder) in self.store().watching_ci().unwrap_or_default() {
             self.follow(session, ci::Watch::new(watched, folder));

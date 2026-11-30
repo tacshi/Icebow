@@ -594,6 +594,7 @@ impl Sessions {
         let place = timed.seq.0;
         self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
+        self.ci.pass_over(session);
         Ok(place)
     }
 
