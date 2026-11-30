@@ -358,6 +358,7 @@ fn gone(id: &SessionId) -> SessionSummary {
         tasks: Vec::new(),
         ci: None,
         forks: false,
+        worktree_branch: None,
     }
 }
 
@@ -1179,7 +1180,7 @@ fn runs(desk: Desk) -> impl IntoElement {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    place_mark(move || on_computer(desk, desk.current()), names)
+    place_mark(move || on_computer(desk, desk.current()), names, move || desk.current().open_branch())
 }
 
 fn where_to_work(desk: Desk) -> impl IntoElement {
@@ -1229,7 +1230,11 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
             on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
         },
     };
-    let chip = where_chip(move || on_computer(desk, desk.current()), move || desk.current().chosen_names());
+    let chip = where_chip(
+        move || on_computer(desk, desk.current()),
+        move || desk.current().chosen_names(),
+        move || desk.current().chosen_branch(),
+    );
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(picker.build(chip))
 }
 

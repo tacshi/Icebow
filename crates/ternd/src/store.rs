@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -8,7 +11,7 @@ use tern_proto::{
     ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
 };
 
-use crate::files::Worktree;
+use crate::{files::Worktree, projects::Folder};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -113,6 +116,7 @@ fn kept_before_sessions(db: &Connection) -> Result<bool> {
 
 pub(crate) struct Store {
     db: Connection,
+    branches: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -210,7 +214,8 @@ const BETWEEN: char = '\u{1f}';
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
     settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
-    created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks
+    created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks,
+    (SELECT branch FROM session_projects WHERE session_id = sessions.id ORDER BY position LIMIT 1)
     FROM sessions";
 
 fn summed(files: &[HandedFile]) -> Option<Handed> {
@@ -251,6 +256,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         created_ms: row.get::<_, i64>(18)? as u64,
         tasks: row.get::<_, Option<String>>(19)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         ci: ci_from(row.get(20)?),
+        worktree_branch: row.get(23)?,
     })
 }
 
@@ -297,11 +303,15 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         name: row.get(1)?,
         path: row.get(2)?,
         repository: row.get(3)?,
+        branch: None,
     })
 }
 
-fn projects(db: &Connection) -> rusqlite::Result<Vec<Project>> {
-    db.prepare("SELECT id, name, path, repository FROM projects ORDER BY id")?.query_map([], project)?.collect()
+fn projects(db: &Connection, branches: &HashMap<String, String>) -> rusqlite::Result<Vec<Project>> {
+    let mut all = db.prepare("SELECT id, name, path, repository FROM projects ORDER BY id")?;
+    let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let seen = |project: Project| Project { branch: branches.get(&project.path).cloned(), ..project };
+    Ok(all.into_iter().map(seen).collect())
 }
 
 fn project_row(id: &ProjectId) -> Result<i64> {
@@ -368,30 +378,53 @@ impl Store {
              WHERE created_ms = 0",
         )?;
         add_column(&db, "devices", "given", "TEXT")?;
-        Ok(Self { db })
+        Ok(Self { db, branches: HashMap::new() })
     }
 
     pub(crate) fn snapshot(&self) -> Result<Event> {
         let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
         let mut all = self.db.prepare(&format!("{SUMMARY} ORDER BY updated_ms DESC, id DESC"))?;
         let sessions = all.query_map([], summary)?.collect::<rusqlite::Result<_>>()?;
-        Ok(Event::Snapshot { seq: at.unwrap_or(Seq(0)), sessions, projects: projects(&self.db)? })
+        Ok(Event::Snapshot { seq: at.unwrap_or(Seq(0)), sessions, projects: projects(&self.db, &self.branches)? })
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<Project>> {
-        Ok(projects(&self.db)?)
+        Ok(projects(&self.db, &self.branches)?)
     }
 
-    pub(crate) fn add_project(&mut self, name: &str, path: &str, repository: bool) -> Result<Option<Event>> {
+    pub(crate) fn add_project(&mut self, name: &str, folder: &Folder) -> Result<Option<Event>> {
+        let path = folder.path.to_string_lossy();
         let tx = self.db.transaction()?;
         let added = tx.execute(
             "INSERT INTO projects (name, path, repository) VALUES (?1, ?2, ?3) ON CONFLICT (path) DO NOTHING",
-            params![name, path, repository],
+            params![name, path, folder.repository],
         )?;
         if added == 0 {
             return Ok(None);
         }
-        let event = Event::Projects { projects: projects(&tx)?, seq: bump(&tx)? };
+        if let Some(branch) = &folder.branch {
+            self.branches.insert(path.into_owned(), branch.clone());
+        }
+        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Keeps the branch each repository was seen on, by its path, and tells the projects again
+    /// when one differs from what was kept: every project told carries the branch kept for it.
+    pub(crate) fn branches_seen(&mut self, seen: HashMap<String, Option<String>>) -> Result<Option<Event>> {
+        let switched = seen.iter().any(|(path, branch)| self.branches.get(path) != branch.as_ref());
+        if !switched {
+            return Ok(None);
+        }
+        for (path, branch) in seen {
+            match branch {
+                Some(branch) => self.branches.insert(path, branch),
+                None => self.branches.remove(&path),
+            };
+        }
+        let tx = self.db.transaction()?;
+        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
     }
@@ -401,7 +434,7 @@ impl Store {
         if tx.execute("DELETE FROM projects WHERE id = ?1", [project_row(id)?])? == 0 {
             return Ok(None);
         }
-        let event = Event::Projects { projects: projects(&tx)?, seq: bump(&tx)? };
+        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
     }
@@ -509,19 +542,17 @@ impl Store {
         Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
     }
 
-    pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<()> {
-        self.db.execute(
+    pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<Event> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        tx.execute(
             "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5
              WHERE session_id = ?1 AND position = ?2 AND origin IS NULL",
-            params![
-                row(session)?,
-                position,
-                worktree.at.to_string_lossy(),
-                worktree.origin.to_string_lossy(),
-                worktree.branch
-            ],
+            params![id, position, worktree.at.to_string_lossy(), worktree.origin.to_string_lossy(), worktree.branch],
         )?;
-        Ok(())
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
     }
 
     pub(crate) fn worktrees(&self, session: &SessionId) -> Result<Vec<Worktree>> {
@@ -1376,6 +1407,27 @@ mod tests {
         assert_eq!(store.summary(&session.id).unwrap().unwrap().state, SessionState::Running);
         store.interrupt("Interrupted").unwrap();
         assert!(store.summary(&session.id).unwrap().unwrap().tasks.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_project_carries_the_branch_last_seen_and_a_switch_is_told_once() {
+        let (folder, mut store) = fresh("branches");
+        let tide = Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()) };
+        let Some(Event::Projects { projects, .. }) = store.add_project("tide-tables", &tide).unwrap() else {
+            panic!("a project added is told")
+        };
+        assert_eq!(projects[0].branch.as_deref(), Some("main"));
+        let seen = |branch: Option<&str>| HashMap::from([("/code/tide-tables".to_owned(), branch.map(str::to_owned))]);
+        assert!(store.branches_seen(seen(Some("main"))).unwrap().is_none(), "the same branch tells nothing");
+        let Some(Event::Projects { projects, .. }) = store.branches_seen(seen(Some("tide-fix"))).unwrap() else {
+            panic!("a branch switched is told")
+        };
+        assert_eq!(projects[0].branch.as_deref(), Some("tide-fix"));
+        assert_eq!(store.projects().unwrap()[0].branch.as_deref(), Some("tide-fix"));
+        assert!(store.branches_seen(seen(Some("tide-fix"))).unwrap().is_none());
+        assert!(store.branches_seen(seen(None)).unwrap().is_some(), "a HEAD that cannot be read is told too");
+        assert_eq!(store.projects().unwrap()[0].branch, None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

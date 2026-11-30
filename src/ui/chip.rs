@@ -1,5 +1,5 @@
 use nsh_base::{ButtonElement, theme};
-use nsh_core::prelude::*;
+use nsh_core::{element::IntoChild, prelude::*};
 use tern_proto::CiState;
 
 use super::{
@@ -29,13 +29,53 @@ fn spoken_on(computer: Option<SharedString>) -> String {
     computer.map(|computer| format!(", on {computer}")).unwrap_or_default()
 }
 
+fn spoken_branch(branch: Option<SharedString>) -> String {
+    branch.map(|branch| format!(", branch {branch}")).unwrap_or_default()
+}
+
+fn one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
+    label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
+}
+
+const BRANCH_MOST: f32 = 96.0;
+
+fn place_named(
+    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> View {
+    let checked_out = when(
+        move || branch().is_some(),
+        move || {
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .child(icon(Icon::Branch, 12.0))
+                .child(one_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
+        },
+    );
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(one_line(move || on(computer(), chosen(&names()))))
+        .child(checked_out)
+}
+
 pub fn where_chip(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> ButtonElement {
-    let folders = move || chosen(&names());
-    let spoken = move || format!("Where: {}{}", folders(), spoken_on(computer())).into();
-    line_chip(Some(icon(Icon::Folder, 14.0)), move || on(computer(), folders()), spoken)
+    let spoken = move || {
+        let (folders, branch, on) = (chosen(&names()), spoken_branch(branch()), spoken_on(computer()));
+        format!("Where: {folders}{branch}{on}").into()
+    };
+    line_chip(Some(icon(Icon::Folder, 14.0)), place_named(computer, names, branch), spoken)
 }
 
 fn unpraised(model: &str) -> &str {
@@ -62,16 +102,16 @@ pub fn agent_chip(
         (agent, model) if model.is_empty() => format!("Agent: {agent}").into(),
         (agent, model) => format!("Agent: {agent} \u{00b7} {model}").into(),
     };
-    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), says, spoken).min_w(px(LEAST_AGENT))
+    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), one_line(says), spoken).min_w(px(LEAST_AGENT))
 }
 
 pub const LEAST_AGENT: f32 = 92.0;
 
 const BACKED: f32 = 0.88;
 
-fn line_chip(
+fn line_chip<D>(
     lead: Option<Svg>,
-    says: impl Fn() -> SharedString + Copy + 'static,
+    body: impl IntoChild<D>,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
     nsh_base::button()
@@ -95,7 +135,7 @@ fn line_chip(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .child(lead)
-        .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+        .child(body)
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 12.0)))
 }
 
@@ -139,13 +179,14 @@ pub fn worktree_check(
 pub fn place_mark(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> View {
     let says = move || {
         let folders = match names().as_slice() {
             [] => "Runs in no folder".to_owned(),
             several => format!("Runs in {}", chosen(several)),
         };
-        SharedString::from(format!("{folders}{}", spoken_on(computer())))
+        SharedString::from(format!("{folders}{}{}", spoken_branch(branch()), spoken_on(computer())))
     };
     view()
         .h(px(tokens::small()))
@@ -163,12 +204,7 @@ pub fn place_mark(
         .accessible(true)
         .label(says)
         .child(icon(Icon::Folder, 14.0))
-        .child(
-            label(move || on(computer(), chosen(&names())), Type::Step)
-                .number_of_lines(1)
-                .flex_shrink(1.0)
-                .min_w(px(0.0)),
-        )
+        .child(place_named(computer, names, branch))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

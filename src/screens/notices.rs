@@ -341,6 +341,7 @@ mod tests {
             tasks: Vec::new(),
             ci: None,
             forks: false,
+            worktree_branch: None,
         };
         let done = notice(News::Done, &session, "w1".into());
         assert_eq!(done.title, "Logo roundness and hover buttons");

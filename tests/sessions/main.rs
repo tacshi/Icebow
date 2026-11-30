@@ -646,7 +646,7 @@ fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said
     std::fs::write(folder.join("src/moon.rs"), "fn moon() {}\n").unwrap();
     app.wait_for("label:Work in tides")?;
     app.press("label:Work in tides")?;
-    app.wait_for("label:Where: tides")?;
+    app.wait_for("label:Where: tides, branch main")?;
     app.type_text(LINE, "Read @mo")?;
     app.wait_for("label:Point at moon.rs")?;
     app.press("label:Point at moon.rs")?;
@@ -870,11 +870,11 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.press("label:Where: No folder")?;
     app.wait_for("label:tide-tables")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for("label:Where: tide-tables, branch main")?;
     say(&mut app, "Please note it")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
-    app.wait_for("label:Runs in tide-tables")?;
-    assert_eq!(app.screen().count("label:Where: tide-tables")?, 0);
+    app.wait_for("label:Runs in tide-tables, branch main")?;
+    assert_eq!(app.screen().count("label:Where: tide-tables, branch main")?, 0);
     app.wait_for("label:Changes, 2 files")?;
     app.wait_for("text:/^2 files$/")?;
     app.press("label:Changes, 2 files")?;
@@ -921,7 +921,7 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     bench.pushed_repository("tide-tables");
     app.press("label:Where: No folder")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for("label:Where: tide-tables, branch main")?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Watch the CI of this push\\?$/")?;
     app.wait_for("text:/^Pushed [0-9a-f]{7} to main$/")?;
@@ -965,7 +965,7 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     app.press("label:Where: No folder")?;
     app.wait_for("label:tide-tables")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for("label:Where: tide-tables, branch main")?;
     say(&mut app, "Please note it")?;
     app.wait_for("label:Changes, 2 files")?;
     app.press("label:Changes, 2 files")?;

@@ -295,7 +295,8 @@ fn where_to_work() -> impl IntoElement {
             on_take: |_: SharedString| {},
         },
     };
-    row([picker.build(where_chip(|| Some("This computer".into()), || vec!["storefront".into()])).into_element()])
+    let chip = where_chip(|| Some("This computer".into()), || vec!["storefront".into()], || Some("main".into()));
+    row([picker.build(chip).into_element()])
 }
 
 fn notices() -> impl IntoElement {
@@ -461,21 +462,24 @@ fn choices() -> impl IntoElement {
 }
 
 fn chips() -> impl IntoElement {
-    let chosen = |names: &'static [&'static str]| {
-        where_chip(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
+    let branch = |branch: Option<&'static str>| move || branch.map(SharedString::from);
+    let chosen = |names: &'static [&'static str], on: Option<&'static str>| {
+        where_chip(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect(), branch(on))
     };
-    let said = |names: &'static [&'static str]| {
-        place_mark(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
+    let said = |names: &'static [&'static str], on: Option<&'static str>| {
+        place_mark(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect(), branch(on))
     };
+    let several = &["storefront", "storefront-web", "storefront-ios"];
     let elsewhere = || Some(SharedString::from("The studio PC"));
     view()
         .gap_3()
-        .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
+        .child(row([chosen(&[], None), chosen(&["notes"], None), chosen(&["storefront"], Some("main"))]))
+        .child(row([chosen(several, Some("checkout-redesign"))]))
         .child(row([
-            where_chip(elsewhere, || vec!["windows-build".into()]).into_element(),
-            place_mark(elsewhere, || vec!["windows-build".into()]).into_element(),
+            where_chip(elsewhere, || vec!["windows-build".into()], branch(Some("main"))).into_element(),
+            place_mark(elsewhere, || vec!["windows-build".into()], branch(Some("main"))).into_element(),
         ]))
-        .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
+        .child(row([said(&[], None), said(&["storefront"], Some("main")), said(several, Some("tern/w12"))]))
         .child(row([
             agent_chip(|| "Claude Code".into(), || "Default (recommended)".into()),
             agent_chip(|| "Codex".into(), SharedString::default),
@@ -733,7 +737,7 @@ fn content(sample: Sample) -> impl IntoElement {
                             },
                         )),
                         Some(
-                            where_chip(|| None, || vec![SharedString::from("storefront")])
+                            where_chip(|| None, || vec![SharedString::from("storefront")], || Some("main".into()))
                                 .on_press(move || said.set("You asked where to work.".into())),
                         ),
                         None::<View>,

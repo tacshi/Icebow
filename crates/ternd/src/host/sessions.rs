@@ -194,7 +194,7 @@ impl Sessions {
         let mut store = self.store();
         let taken: Vec<String> = store.projects()?.into_iter().map(|project| project.name).collect();
         let name = projects::name(&folder.path, &taken);
-        let added = store.add_project(&name, &folder.path.to_string_lossy(), folder.repository)?;
+        let added = store.add_project(&name, &folder)?;
         drop(store);
         let Some(added) = added else { bail!("That folder is already a project.") };
         self.tell(Change::Shell(added));
@@ -501,7 +501,8 @@ impl Sessions {
                 self.settle(session, SessionState::Stopped, &format!("{why:#}"))?;
                 return Err(why);
             }
-            self.store().work_apart(session, place.position, &worktree)?;
+            let apart = self.store().work_apart(session, place.position, &worktree)?;
+            self.tell(Change::Shell(apart));
             branch = Some(worktree.branch);
         }
         if let Some(branch) = branch {

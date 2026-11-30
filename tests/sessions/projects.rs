@@ -21,6 +21,24 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
 }
 
 #[test]
+fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched() -> Result<(), String> {
+    let bench = Bench::new("branch");
+    let _host = bench.host(5);
+    let mut app = bench.app(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables, branch main")?;
+    git(&bench.home.join("code/tide-tables"), &["switch", "--quiet", "-c", "tide-fix"]);
+    app.wait_for("label:Where: tide-tables, branch tide-fix")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    Ok(())
+}
+
+#[test]
 fn a_project_is_removed_in_settings_and_not_from_the_picker() -> Result<(), String> {
     let bench = Bench::new("forget");
     let _host = bench.host(5);

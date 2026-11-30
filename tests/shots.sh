@@ -30,7 +30,7 @@ tides() {
   mkdir -p "$repo"
   printf '# tide-tables\n\nPrints high and low water for Whitby, from a table in `tides.csv`.\n' > "$repo/README.md"
   printf 'day,high,low\nmon,04:12,10:31\ntue,05:03,11:20\nwed,05:51,12:06\n' > "$repo/tides.csv"
-  git -C "$repo" init --quiet
+  git -C "$repo" -c init.defaultBranch=main init --quiet
   git -C "$repo" add --all
   git -C "$repo" -c user.name=Ada -c user.email=ada@example.com commit --quiet -m first
   target/debug/ternd add "$repo"

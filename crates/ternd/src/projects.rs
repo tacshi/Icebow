@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use tern_proto::{FolderEntry, FolderListing};
 
+use crate::files;
+
 const MOST_LISTED: usize = 500;
 const NOT_KEPT: [&str; 2] = ["Library", "AppData"];
 const KEPT_IN: [&str; 11] =
@@ -32,6 +34,7 @@ pub(crate) fn canonical_home() -> Option<PathBuf> {
 pub(crate) struct Folder {
     pub path: PathBuf,
     pub repository: bool,
+    pub branch: Option<String>,
 }
 
 pub(crate) fn look(path: &str) -> Result<Folder> {
@@ -50,7 +53,8 @@ pub(crate) fn look(path: &str) -> Result<Folder> {
         bail!("{} is a file. A project is a folder.", path.display())
     }
     let repository = path.join(".git").exists();
-    Ok(Folder { path, repository })
+    let branch = if repository { files::checked_out(&path) } else { None };
+    Ok(Folder { path, repository, branch })
 }
 
 pub(crate) fn name(path: &Path, taken: &[String]) -> String {

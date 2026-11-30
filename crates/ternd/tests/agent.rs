@@ -635,6 +635,7 @@ tue,05:03
     git(&repo, &["commit", "--quiet", "-m", "first"]);
     device.add_project(repo.to_str().unwrap());
     let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    assert_eq!(project.branch.as_deref(), Some("main"));
 
     let apart = tern_proto::Saying {
         text: "Please note it".into(),
@@ -644,7 +645,9 @@ tue,05:03
     };
     assert!(device.ask(Call::Send(apart)));
     let session = started(&updates);
-    assert_eq!(ended(&updates, &session, SessionState::Done).projects, ["tide-tables"]);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.projects, ["tide-tables"]);
+    assert_eq!(done.worktree_branch, Some(format!("tern/{}", session.0)));
     let tree = home.join("worktrees").join(&session.0).join("tide-tables");
     assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
     assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
@@ -669,6 +672,26 @@ tue,05:03
     ended(&updates, &session, SessionState::Running);
     ended(&updates, &session, SessionState::Done);
     assert!(tree.join("notes.txt").is_file(), "going on brings the worktree back on its branch");
+}
+
+#[test]
+fn a_branch_switched_in_a_project_is_told_to_every_device() {
+    let home = home("switched");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let on = |branch: &'static str| {
+        move |projects: &[Project]| projects.first().is_some_and(|project| project.branch.as_deref() == Some(branch))
+    };
+    projects_when(&updates, on("main"));
+    git(&repo, &["switch", "--quiet", "-c", "tide-fix"]);
+    projects_when(&updates, on("tide-fix"));
 }
 
 #[test]

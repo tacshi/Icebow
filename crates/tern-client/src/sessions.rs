@@ -100,6 +100,7 @@ mod tests {
             tasks: Vec::new(),
             ci: None,
             forks: false,
+            worktree_branch: None,
         }
     }
 
@@ -163,6 +164,7 @@ mod tests {
             name: id.into(),
             path: format!("/code/{id}"),
             repository: true,
+            branch: None,
         };
         let all = Event::Snapshot { seq: Seq(3), sessions: vec![session("a", "one")], projects: vec![project("p1")] };
         assert_eq!(sessions.hear(all), Heard::Everything);

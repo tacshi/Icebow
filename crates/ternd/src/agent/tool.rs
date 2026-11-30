@@ -446,6 +446,7 @@ mod tests {
             tasks: Vec::new(),
             ci: None,
             forks: false,
+            worktree_branch: None,
         };
         let mac = Described {
             name: "The Mac".into(),
@@ -458,6 +459,7 @@ mod tests {
                 name: "web".into(),
                 path: "/Users/me/web".into(),
                 repository: true,
+                branch: None,
             }],
             sessions: vec![session],
             ..Described::default()

@@ -12,7 +12,7 @@ mod find;
 mod remote;
 mod worktree;
 
-pub(crate) use branch::Branch;
+pub(crate) use branch::{Branch, checked_out};
 pub(crate) use find::find;
 pub(crate) use remote::{Pushed, Remotes};
 pub(crate) use worktree::Worktree;

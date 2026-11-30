@@ -7,6 +7,27 @@ use std::{
 use super::{git, out, word};
 
 const GITHUB_WAIT: Duration = Duration::from_secs(15);
+const SHORT_COMMIT: usize = 7;
+
+/// The branch a repository has checked out, read from its HEAD without running git, or the start
+/// of its commit when it is on no branch. A worktree's `.git` is a file naming where its HEAD is.
+pub(crate) fn checked_out(folder: &Path) -> Option<String> {
+    let dot_git = folder.join(".git");
+    let kept = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let pointer = std::fs::read_to_string(&dot_git).ok()?;
+        folder.join(pointer.strip_prefix("gitdir:")?.trim())
+    };
+    let head = std::fs::read_to_string(kept.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(named) = head.strip_prefix("ref:") {
+        let named = named.trim();
+        return Some(named.strip_prefix("refs/heads/").unwrap_or(named).to_owned());
+    }
+    let commit = head.get(..SHORT_COMMIT)?;
+    commit.chars().all(|c| c.is_ascii_hexdigit()).then(|| commit.to_owned())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Branch {
@@ -93,8 +114,8 @@ mod tests {
 
     use super::*;
 
-    fn repository() -> (PathBuf, PathBuf) {
-        let home = std::env::temp_dir().join(format!("mf-branch-{}", std::process::id()));
+    fn repository(name: &str) -> (PathBuf, PathBuf) {
+        let home = std::env::temp_dir().join(format!("mf-branch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -116,7 +137,7 @@ mod tests {
 
     #[test]
     fn work_on_a_branch_of_its_own_has_landed_once_the_trunk_holds_it_merged_or_rebased() {
-        let (home, repo) = repository();
+        let (home, repo) = repository("landed");
         let run = |args: &[&str]| {
             let done = git(&repo).args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]).args(args).output();
             assert!(done.unwrap().status.success(), "git {args:?}");
@@ -138,6 +159,23 @@ mod tests {
         assert!(!in_its_trunk(&repo, &own.head));
         run(&["merge", "--quiet", "--no-edit", "tide-fix"]);
         assert!(in_its_trunk(&repo, &own.head));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_branch_checked_out_is_read_from_the_repository_and_from_a_worktree_of_it() {
+        let (home, repo) = repository("checked-out");
+        let run = |args: &[&str]| assert!(git(&repo).args(args).output().unwrap().status.success(), "git {args:?}");
+        assert_eq!(checked_out(&repo).as_deref(), Some("main"));
+        run(&["switch", "--quiet", "-c", "feature/tide-fix"]);
+        assert_eq!(checked_out(&repo).as_deref(), Some("feature/tide-fix"));
+        run(&["switch", "--quiet", "--detach"]);
+        let commit = word(git(&repo).args(["rev-parse", "--short=7", "HEAD"])).unwrap();
+        assert_eq!(checked_out(&repo), Some(commit), "on no branch it is the commit");
+        let apart = home.join("apart");
+        run(&["worktree", "add", "--quiet", "-b", "tern/w7", &apart.to_string_lossy(), "main"]);
+        assert_eq!(checked_out(&apart).as_deref(), Some("tern/w7"));
+        assert_eq!(checked_out(&home), None, "a folder that is no repository has no branch");
         let _ = std::fs::remove_dir_all(home);
     }
 }

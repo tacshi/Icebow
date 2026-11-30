@@ -2,6 +2,7 @@
 //! settings and agents, and what its sessions leave to look at. A device's call comes in through
 //! `answer`, which hands it to the part that owns it.
 
+mod branches;
 mod ci_watch;
 mod pairing;
 mod results;
@@ -75,13 +76,14 @@ impl Host {
 
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
     /// computers of devices removed here, and watching for the system's prompts, for changes that
-    /// landed and for CI.
+    /// landed, for CI and for branches switched in its projects.
     pub(crate) fn begin(self: &Arc<Self>) {
         self.setup.keep_agents_up_to_date();
         self.pairing.disown_later();
         self.watch_prompts();
         self.sessions.watch_landings();
         self.ci.watch();
+        branches::watch(&self.shared);
     }
 
     fn watch_prompts(self: &Arc<Self>) {

@@ -88,6 +88,8 @@ pub struct SessionSummary {
     pub ci: Option<Ci>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forks: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +189,8 @@ pub struct Project {
     pub path: String,
     #[serde(default)]
     pub repository: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

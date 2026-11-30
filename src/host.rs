@@ -1241,6 +1241,26 @@ impl Host {
         })
     }
 
+    /// The branch checked out in the first folder chosen, the one an agent starts in.
+    pub(crate) fn chosen_branch(&self) -> Option<SharedString> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| {
+            let first = chosen.iter().find_map(|id| all.iter().find(|project| project.id == *id))?;
+            first.branch.clone().map(Into::into)
+        })
+    }
+
+    /// The branch the open session works on in its first folder: its worktree's when it works
+    /// apart, or else whatever that folder has checked out now.
+    pub(crate) fn open_branch(&self) -> Option<SharedString> {
+        let session = self.open_session()?;
+        let branch = session.worktree_branch.or_else(|| {
+            let first = session.projects.first()?;
+            self.projects.with(|all| all.iter().find(|project| project.name == *first)?.branch.clone())
+        });
+        branch.map(Into::into)
+    }
+
     pub(crate) fn projects_used(&self) -> Vec<(Option<u64>, Project)> {
         let sessions = self.sessions.get();
         let last = |project: &Project| {
