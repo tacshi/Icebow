@@ -33,6 +33,11 @@ pub enum Frame {
         session: SessionId,
         text: String,
     },
+    Busy {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
     Settings(HostSettings),
     Reach {
         reach: Vec<String>,
@@ -165,6 +170,14 @@ pub enum Call {
     },
     #[serde(rename = "visuals.draw")]
     Draw { session: SessionId, title: String, svg: String },
+    #[serde(rename = "sessions.busy")]
+    Busy {
+        session: SessionId,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
+    },
     #[serde(rename = "files.find")]
     Find {
         #[serde(default)]
@@ -645,5 +658,18 @@ mod tests {
         let json = json!({ "frame": "reach", "reach": ["192.168.1.20:4433", "100.77.132.90:4433"] });
         assert_eq!(wire(&frame), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+
+    #[test]
+    fn what_a_session_is_busy_with_is_a_frame_and_none_leaves_the_words_out() {
+        let session = SessionId("w1".into());
+        let drawing = Frame::Busy { session: session.clone(), text: Some("Drawing\u{2026}".into()) };
+        let json = json!({ "frame": "busy", "session": "w1", "text": "Drawing\u{2026}" });
+        assert_eq!(wire(&drawing), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), drawing);
+        let done = Frame::Busy { session, text: None };
+        let json = json!({ "frame": "busy", "session": "w1" });
+        assert_eq!(wire(&done), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), done);
     }
 }

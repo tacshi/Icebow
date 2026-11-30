@@ -396,6 +396,7 @@ impl Keeper {
                     }
                 }
                 Frame::Saying { session, text } => (self.hear)(Update::Saying { session, text }),
+                Frame::Busy { session, text } => (self.hear)(Update::Busy { session, text }),
                 Frame::Res { id, answer } => self.answered(id, answer),
                 Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
                 Frame::Reach { reach } => self.moved(&reach),

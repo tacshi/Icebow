@@ -66,6 +66,7 @@ pub(crate) enum Ask {
     Answer { request: String, choice: String },
     StopTask(String),
     Rewind { turn: u64, cursor: String },
+    Ours { call: String, busy: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +90,7 @@ pub(crate) enum Did {
     Asked(Request),
     Next(Option<String>),
     Saying(String),
+    Busy(Option<String>),
     Steers(bool),
     Tasks(Vec<Listed>),
     Woke(String),

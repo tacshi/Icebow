@@ -52,6 +52,7 @@ pub enum Update {
     Steps { session: SessionId, steps: Vec<Step> },
     Message { session: SessionId, text: String, turn: u64 },
     Saying { session: SessionId, text: String },
+    Busy { session: SessionId, text: Option<String> },
     Started(SessionId),
     Sent { session: SessionId, turn: Option<u64>, held: Option<String> },
     Opened { session: SessionId, url: String, openers: Vec<Opener>, opener: Option<String> },

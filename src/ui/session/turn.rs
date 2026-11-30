@@ -395,7 +395,7 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         let from = stretch().from_ms;
         if from == 0 { SharedString::default() } else { lasted((now.get() as u64).saturating_sub(from)).into() }
     };
-    let doing = move || stretch().doing().unwrap_or_else(|| "Thinking\u{2026}".into());
+    let doing = move || stretch().doing().unwrap_or_else(|| "Working\u{2026}".into());
     view()
         .flex_row()
         .items_center()
@@ -531,7 +531,7 @@ pub fn history(
                 let shown = move || {
                     block.with(|(_, block)| match block {
                         Block::Work(work) => work.clone(),
-                        _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done },
+                        _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done, busy: None },
                     })
                 };
                 work(shown, on_ask, on_look, on_run).into_element()
@@ -982,7 +982,7 @@ mod tests {
 
     fn work(stands: Stands, from_ms: u64, to_ms: u64, steps: u32) -> Work {
         let entries = (0..steps).map(|at| Entry::Step { text: format!("Step {at}").into(), times: 1 }).collect();
-        Work { entries, from_ms, to_ms, stands }
+        Work { entries, from_ms, to_ms, stands, busy: None }
     }
 
     #[test]
@@ -1037,7 +1037,7 @@ mod tests {
             Entry::Note("And the Mac.".into()),
             Entry::Picture(picture("mac.png")),
         ];
-        let work = Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Done };
+        let work = Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Done, busy: None };
         let folded = gathered(work.shown(false));
         assert_eq!(
             folded,

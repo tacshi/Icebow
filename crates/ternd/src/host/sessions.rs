@@ -98,6 +98,19 @@ struct Live {
     turn: u64,
     steers: bool,
     outputs: HashMap<String, Option<PathBuf>>,
+    busy: Busy,
+}
+
+#[derive(Default)]
+struct Busy {
+    told: Option<String>,
+    tool: Option<String>,
+}
+
+impl Busy {
+    fn shown(&self) -> Option<String> {
+        self.tool.clone().or_else(|| self.told.clone())
+    }
 }
 
 pub(super) struct Sessions {
@@ -665,6 +678,7 @@ impl Sessions {
     }
 
     fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask) -> Result<()> {
+        self.busy(session, |busy| *busy = Busy::default());
         let taking = self.setup.taking_for(session);
         let agent = taking.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
         let mut live = self.live();
@@ -691,7 +705,10 @@ impl Sessions {
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(ask);
         let command = taking.map(|(_, command)| command);
-        live.insert(session.clone(), Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new() });
+        live.insert(
+            session.clone(),
+            Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new(), busy: Busy::default() },
+        );
         drop(live);
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
@@ -812,6 +829,9 @@ impl Sessions {
         if !self.live().get(session).is_some_and(|live| live.id == agent && live.turn == turn) {
             return;
         }
+        if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
+            self.busy(session, |busy| *busy = Busy::default());
+        }
         let _ = match did {
             Did::Step(text) => self.record(session, Item::Step { text: text.clone(), moment: false }, Some(&text)),
             Did::Said(text) => {
@@ -852,6 +872,10 @@ impl Sessions {
             }
             Did::Saying(text) => {
                 self.tell(Change::Saying { session: session.clone(), text });
+                Ok(())
+            }
+            Did::Busy(text) => {
+                self.busy(session, |busy| busy.told = text);
                 Ok(())
             }
             Did::Next(next) => self.store().predict(session, next.as_deref()).map(|predicted| {
@@ -896,6 +920,31 @@ impl Sessions {
             Did::Stopped => Ok(()),
             Did::Failed(why) => self.settle(session, SessionState::Stopped, &why).map(drop),
         };
+    }
+
+    fn busy(&self, session: &SessionId, change: impl FnOnce(&mut Busy)) {
+        let told = self.live().get_mut(session).and_then(|live| {
+            let before = live.busy.shown();
+            change(&mut live.busy);
+            let after = live.busy.shown();
+            (after != before).then_some(after)
+        });
+        if let Some(text) = told {
+            self.tell(Change::Busy { session: session.clone(), text });
+        }
+    }
+
+    pub(super) fn tool_busy(&self, session: &SessionId, text: Option<String>, call: Option<String>) {
+        if let (Some(busy), Some(call)) = (&text, call)
+            && let Some(live) = self.live().get(session)
+        {
+            let _ = live.asks.send(Ask::Ours { call, busy: busy.clone() });
+        }
+        self.busy(session, |busy| busy.tool = text);
+    }
+
+    pub(super) fn busy_now(&self, session: &SessionId) -> Option<String> {
+        self.live().get(session).and_then(|live| live.busy.shown())
     }
 
     fn rewinds(&self) -> MutexGuard<'_, HashMap<SessionId, oneshot::Sender<Result<(), String>>>> {
@@ -1181,6 +1230,7 @@ impl Sessions {
         if !self.settle(session, SessionState::Stopped, "Stopped by you.")? {
             bail!("That session is not running.")
         }
+        self.busy(session, |busy| *busy = Busy::default());
         if let Some(agent) = self.live().get(session) {
             let _ = agent.asks.send(Ask::Stop);
         }

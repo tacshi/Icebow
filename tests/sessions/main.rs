@@ -346,7 +346,7 @@ fn stop_ends_a_running_session() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Something long")?;
     app.wait_for(LIVE)?;
-    app.wait_for("text:Thinking…")?;
+    app.wait_for("text:Working…")?;
     app.press(STOP)?;
     app.wait_for("Stopped by you.")?;
     app.wait_for_gone(STOP, GONE)?;

@@ -133,6 +133,10 @@ impl Host {
             Call::Find { session, projects, query } => sessions.find(session.as_ref(), &projects, query).await,
             Call::Patch { session, turn } => sessions.patched(&session, turn).await,
             Call::Draw { session, title, svg } => sessions.draw(&session, &title, &svg),
+            Call::Busy { session, text, call } => {
+                sessions.tool_busy(&session, text, call);
+                Ok(Value::Null)
+            }
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
@@ -262,6 +266,10 @@ impl Host {
 
     pub(crate) fn snapshot(&self) -> Result<Event> {
         self.sessions.snapshot()
+    }
+
+    pub(crate) fn busy(&self, session: &SessionId) -> Option<String> {
+        self.sessions.busy_now(session)
     }
 
     pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<tern_proto::Seq>) -> Result<Vec<Timed>> {

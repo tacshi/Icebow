@@ -123,6 +123,7 @@ pub(crate) struct Work {
     pub from_ms: u64,
     pub to_ms: u64,
     pub stands: Stands,
+    pub busy: Option<SharedString>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +162,7 @@ pub(crate) struct Now {
     pub begun_ms: u64,
     pub since_ms: u64,
     pub saying: Option<String>,
+    pub busy: Option<String>,
     pub attached: Option<Attached>,
     pub idle: bool,
     pub forks: bool,
@@ -179,7 +181,12 @@ impl Work {
     }
 
     pub(crate) fn doing(&self) -> Option<SharedString> {
-        if self.stands != Stands::Live {
+        let busy = self.busy.clone().filter(|_| self.stands == Stands::Live);
+        busy.or_else(|| self.going())
+    }
+
+    fn going(&self) -> Option<SharedString> {
+        if self.stands != Stands::Live || self.busy.is_some() {
             return None;
         }
         match self.entries.last()? {
@@ -190,7 +197,7 @@ impl Work {
     }
 
     pub(crate) fn shown(&self, open: bool) -> Vec<(usize, Entry)> {
-        let going = usize::from(self.doing().is_some());
+        let going = usize::from(self.going().is_some());
         let behind = &self.entries[..self.entries.len() - going];
         let live = self.stands == Stands::Live;
         let kept = |entry: &Entry| match entry {
@@ -234,7 +241,7 @@ impl Building {
             return;
         }
         let entries = std::mem::take(&mut self.work);
-        self.blocks.push(Block::Work(Work { entries, from_ms: self.from_ms, to_ms: at, stands }));
+        self.blocks.push(Block::Work(Work { entries, from_ms: self.from_ms, to_ms: at, stands, busy: None }));
     }
 
     fn mark(&mut self, at: u64) {
@@ -387,7 +394,13 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
         }
         let from_ms = if built.from_ms > 0 { built.from_ms.max(now.since_ms) } else { now.since_ms };
         let entries = std::mem::take(&mut built.work);
-        built.blocks.push(Block::Work(Work { entries, from_ms, to_ms: 0, stands: Stands::Live }));
+        built.blocks.push(Block::Work(Work {
+            entries,
+            from_ms,
+            to_ms: 0,
+            stands: Stands::Live,
+            busy: now.busy.map(Into::into),
+        }));
     } else {
         let stands = if now.stopped { Stands::Stopped } else { Stands::Done };
         let at = built.last_ms;
@@ -587,6 +600,11 @@ mod tests {
         let blocks = build(&steps, now(1_000), first());
         let Block::Work(live) = &blocks[1] else { panic!("live work") };
         assert_eq!(live.doing().as_deref(), Some("Read tides.csv \u{00d7}2"));
+        let drawing = Now { busy: Some("Drawing\u{2026}".into()), ..now(1_000) };
+        let blocks = build(&steps, drawing, first());
+        let Block::Work(live) = &blocks[1] else { panic!("live work") };
+        assert_eq!(live.doing().as_deref(), Some("Drawing\u{2026}"));
+        assert_eq!(live.shown(true), [(0, Entry::Step { text: "Read tides.csv".into(), times: 2 })]);
     }
 
     #[test]
@@ -614,7 +632,7 @@ mod tests {
 
     #[test]
     fn the_step_under_way_is_not_also_in_the_open_list() {
-        let work = |entries: Vec<Entry>| Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Live };
+        let work = |entries: Vec<Entry>| Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Live, busy: None };
         let running = work(vec![entry("Read"), note("Now the tests."), entry("Run the tests")]);
         assert_eq!(running.shown(true), [(0, entry("Read")), (1, note("Now the tests."))]);
         let thinking = work(vec![entry("Read"), note("Now the tests.")]);
@@ -628,7 +646,7 @@ mod tests {
     fn what_the_agent_said_stays_in_sight_where_it_was_said_and_only_steps_fold() {
         let entries = vec![note("Resolved."), entry("Read"), note("Passes."), entry("Run")];
         for stands in [Stands::Live, Stands::Done, Stands::Stopped] {
-            let work = Work { entries: entries.clone(), from_ms: 0, to_ms: 0, stands };
+            let work = Work { entries: entries.clone(), from_ms: 0, to_ms: 0, stands, busy: None };
             assert_eq!(work.shown(false), [(0, note("Resolved.")), (2, note("Passes."))], "{stands:?}");
         }
     }

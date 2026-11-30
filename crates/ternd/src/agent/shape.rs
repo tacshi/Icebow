@@ -7,6 +7,9 @@ const STEP: usize = 140;
 const SENTENCE: usize = 240;
 const SUMS_UP: &str = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
 const SUMMED_UP: &str = "The agent summed up the work so far so that it could go on";
+const WRITING: &str = "Writing\u{2026}";
+const THINKING: &str = "Thinking\u{2026}";
+const WORKING: &str = "Working\u{2026}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
@@ -14,12 +17,13 @@ pub(super) enum Shown {
     Said(String),
     Picture(super::Picture),
     Plan(Vec<PlanItem>),
+    Busy(Option<String>),
 }
 
 #[derive(Default)]
 struct Call {
     title: String,
-    tool: String,
+    own: Option<String>,
     kind: String,
     purpose: Option<String>,
     shown: bool,
@@ -36,6 +40,8 @@ pub(super) struct Turn {
     summing: Option<String>,
     thought: String,
     thinking: String,
+    titled: bool,
+    busy: Option<String>,
 }
 
 const MOST_PICTURE: u64 = 16 * 1024 * 1024;
@@ -117,8 +123,7 @@ fn line(text: &str, most: usize) -> String {
 
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
-    let own = super::tool::is_named(title) || super::tool::is_named(&call.tool);
-    if title.is_empty() || title == "ToolSearch" || own {
+    if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
         return None;
     }
     let words = match (&call.purpose, call.kind.as_str()) {
@@ -151,7 +156,68 @@ impl Turn {
         let said = if went_on { self.said() } else { None };
         let planned = self.planned(update);
         let pictures = self.pictures(update);
-        said.into_iter().chain(planned).chain(step.map(Shown::Step)).chain(pictures).collect()
+        let busy = self.busy(update, step.is_some());
+        said.into_iter().chain(planned).chain(step.map(Shown::Step)).chain(pictures).chain(busy).collect()
+    }
+
+    fn busy(&mut self, update: &Value, stepped: bool) -> Option<Shown> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let words = update["content"]["text"].as_str().is_some_and(|text| !text.trim().is_empty());
+        let busy = match kind {
+            "agent_message_chunk" => {
+                self.titled = false;
+                self.saying()?;
+                Some(WRITING.to_owned())
+            }
+            "agent_thought_chunk" => {
+                self.titled |= stepped;
+                match (self.titled, words) {
+                    (true, _) => None,
+                    (false, true) => Some(THINKING.to_owned()),
+                    (false, false) => return None,
+                }
+            }
+            "tool_call" | "tool_call_update" => {
+                self.titled &= kind != "tool_call";
+                let call = update["toolCallId"].as_str().and_then(|id| self.calls.get(id));
+                let own = call.and_then(|call| call.own.clone());
+                let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+                match own {
+                    Some(own) if !ended => Some(own),
+                    Some(_) => Some(WORKING.to_owned()),
+                    None if stepped => None,
+                    None if kind == "tool_call" => Some(WORKING.to_owned()),
+                    None => return None,
+                }
+            }
+            _ if stepped => None,
+            _ => return None,
+        };
+        self.become_busy(busy)
+    }
+
+    pub(super) fn quiet(&mut self) -> Option<Shown> {
+        if !matches!(self.busy.as_deref(), Some(WRITING | THINKING)) {
+            return None;
+        }
+        self.become_busy(Some(WORKING.to_owned()))
+    }
+
+    fn become_busy(&mut self, busy: Option<String>) -> Option<Shown> {
+        (busy != self.busy).then(|| {
+            self.busy.clone_from(&busy);
+            Shown::Busy(busy)
+        })
+    }
+
+    pub(super) fn ours(&mut self, id: &str, busy: &str) -> Option<String> {
+        let announced = self.calls.contains_key(id);
+        let call = self.calls.entry(id.to_owned()).or_default();
+        if call.own.is_some() {
+            return None;
+        }
+        call.own = Some(busy.to_owned());
+        announced.then(|| call.title.clone())
     }
 
     fn planned(&mut self, update: &Value) -> Option<Shown> {
@@ -223,8 +289,8 @@ impl Turn {
             }
             kind @ ("tool_call" | "tool_call_update") => {
                 let call = self.calls.entry(update["toolCallId"].as_str()?.to_owned()).or_default();
-                if let Some(tool) = update["_meta"]["claudeCode"]["toolName"].as_str() {
-                    tool.clone_into(&mut call.tool);
+                if call.own.is_none() {
+                    call.own = super::tool::own(update).map(str::to_owned);
                 }
                 if let Some(of) = update["kind"].as_str() {
                     of.clone_into(&mut call.kind);
@@ -465,7 +531,12 @@ mod tests {
         }
         assert_eq!(
             shown,
-            vec![Shown::Step("Checking required guidance".to_owned()), Shown::Step("Reading the docs".to_owned())]
+            vec![
+                Shown::Busy(Some(THINKING.to_owned())),
+                Shown::Step("Checking required guidance".to_owned()),
+                Shown::Busy(None),
+                Shown::Step("Reading the docs".to_owned())
+            ]
         );
         assert!(turn.shown(&thought("I should read the file before I change it.")).is_empty());
         assert_eq!(turn.message(), "");
@@ -660,11 +731,15 @@ mod tests {
         let mut turn = Turn::default();
         let says =
             |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
-        assert_eq!(turn.shown(&says("I'll look at the tests first.")), []);
+        assert_eq!(turn.shown(&says("I'll look at the tests first.")), [Shown::Busy(Some(WRITING.into()))]);
         let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read cart.spec.ts", "kind": "read", "rawInput": { "path": "cart.spec.ts" } });
         assert_eq!(
             turn.shown(&read),
-            [Shown::Said("I'll look at the tests first.".into()), Shown::Step("Read cart.spec.ts".into())]
+            [
+                Shown::Said("I'll look at the tests first.".into()),
+                Shown::Step("Read cart.spec.ts".into()),
+                Shown::Busy(None)
+            ]
         );
         let run = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Run it", "kind": "other", "rawInput": { "n": 50 } });
         assert_eq!(turn.shown(&run), [Shown::Step("Run it".into())]);
@@ -677,10 +752,73 @@ mod tests {
     fn a_call_of_terns_own_tool_is_no_step_by_its_title_or_by_its_name() {
         let mut turn = Turn::default();
         let by_title = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "mcp__tern__start_session", "kind": "other", "rawInput": { "computer": "The studio PC" } });
-        assert_eq!(turn.shown(&by_title), []);
+        assert_eq!(turn.shown(&by_title), [Shown::Busy(Some("Working in another session\u{2026}".into()))]);
         let named = json!({ "claudeCode": { "toolName": "mcp__tern__list_computers" } });
         let by_name = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "List computers", "kind": "other", "rawInput": { "all": true }, "_meta": named });
-        assert_eq!(turn.shown(&by_name), []);
+        assert_eq!(turn.shown(&by_name), [Shown::Busy(Some("Looking at your computers\u{2026}".into()))]);
+    }
+
+    #[test]
+    fn what_the_agent_is_busy_with_between_steps_is_told_once_as_it_changes() {
+        let mut turn = Turn::default();
+        let says = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Here's the sketch:" } });
+        assert_eq!(turn.shown(&says), [Shown::Busy(Some("Writing\u{2026}".into()))]);
+        assert_eq!(turn.shown(&says), []);
+        let named = json!({ "claudeCode": { "toolName": "mcp__tern__draw" } });
+        let draw = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "mcp__tern__draw", "kind": "other", "rawInput": {}, "status": "pending", "_meta": named });
+        let drawing = Shown::Busy(Some("Drawing\u{2026}".into()));
+        assert_eq!(turn.shown(&draw), [Shown::Said("Here's the sketch:Here's the sketch:".into()), drawing]);
+        let titled = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "mcp__tern__draw", "rawInput": { "title": "The dialog" } });
+        assert_eq!(turn.shown(&titled), []);
+        let drawn = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
+        assert_eq!(turn.shown(&drawn), [Shown::Busy(Some(WORKING.into()))]);
+        let thinks =
+            json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Now the" } });
+        assert_eq!(turn.shown(&thinks), [Shown::Busy(Some(THINKING.into()))]);
+        turn.shown(&says);
+        let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Read", "kind": "read", "rawInput": {} });
+        assert_eq!(turn.shown(&read)[1..], [Shown::Busy(Some(WORKING.into()))]);
+    }
+
+    #[test]
+    fn a_call_of_terns_own_tool_as_codex_tells_it_is_no_step_and_is_what_the_agent_is_busy_with_until_it_ends() {
+        let mut turn = Turn::default();
+        let input = json!({ "server": "tern", "tool": "start_session", "arguments": { "request": "Build it" } });
+        let begun = json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "mcp.tern.start_session", "kind": "execute", "status": "in_progress", "rawInput": input });
+        assert_eq!(turn.shown(&begun), [Shown::Busy(Some("Working in another session\u{2026}".into()))]);
+        let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawInput": input });
+        assert_eq!(turn.shown(&done), [Shown::Busy(Some(WORKING.into()))]);
+    }
+
+    #[test]
+    fn writing_and_thinking_are_over_once_the_words_stop_but_a_tool_goes_on() {
+        let mut turn = Turn::default();
+        assert_eq!(turn.quiet(), None);
+        turn.shown(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Here:" } }));
+        assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+        assert_eq!(turn.quiet(), None);
+        let named = json!({ "claudeCode": { "toolName": "mcp__tern__draw" } });
+        turn.shown(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Draw", "rawInput": {}, "_meta": named }));
+        assert_eq!(turn.quiet(), None);
+        let thinks = json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Hmm" } });
+        assert_eq!(turn.shown(&thinks), [Shown::Busy(Some(THINKING.into()))]);
+        assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+    }
+
+    #[test]
+    fn a_call_terns_tool_owns_by_its_id_is_its_own_from_then_on_and_one_its_name_hid_is_told() {
+        let mut turn = Turn::default();
+        let drawing = "Drawing\u{2026}";
+        assert_eq!(turn.ours("early", drawing), None);
+        let call = |id: &str, title: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "other", "rawInput": { "title": "A circle" } });
+        assert_eq!(turn.shown(&call("early", "Draw a picture")), [Shown::Busy(Some(drawing.into()))]);
+        assert_eq!(
+            turn.shown(&call("late", "Draw a picture")),
+            [Shown::Step("Draw a picture".into()), Shown::Busy(None)]
+        );
+        assert_eq!(turn.ours("late", drawing).as_deref(), Some("Draw a picture"));
+        turn.shown(&call("named", "mcp__tern__draw"));
+        assert_eq!(turn.ours("named", drawing), None);
     }
 
     #[test]
@@ -715,7 +853,7 @@ mod tests {
             &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }),
         );
         let begun = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" });
-        assert_eq!(turn.shown(&begun), [Shown::Said("Before.".into()), Shown::Step(SUMS_UP.into())]);
+        assert_eq!(turn.shown(&begun), [Shown::Said("Before.".into()), Shown::Step(SUMS_UP.into()), Shown::Busy(None)]);
         let kept = json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "The person asked" } });
         assert_eq!(turn.step(&kept), None);
         let done = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed", "summary": [{ "type": "text", "text": "The person asked" }] });

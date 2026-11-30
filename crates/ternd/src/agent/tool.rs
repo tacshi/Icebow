@@ -17,8 +17,63 @@ const DRAW: &str = "draw";
 
 const MCP: &str = "2025-06-18";
 
-pub(super) fn is_named(title: &str) -> bool {
-    [LIST, START, MESSAGE, WAIT, ALLOW, DRAW].iter().any(|tool| title.trim() == format!("mcp__{SERVER}__{tool}"))
+const BUSY: [(&str, &str); 6] = [
+    (LIST, "Looking at your computers\u{2026}"),
+    (START, "Working in another session\u{2026}"),
+    (MESSAGE, "Talking to another session\u{2026}"),
+    (WAIT, "Waiting for another session\u{2026}"),
+    (ALLOW, "Asking you to allow it\u{2026}"),
+    (DRAW, "Drawing\u{2026}"),
+];
+
+fn busy(tool: &str) -> Option<&'static str> {
+    BUSY.iter().find(|(name, _)| *name == tool).map(|(_, busy)| *busy)
+}
+
+fn named(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    let served = ["mcp__", "mcp.", "mcp/"].into_iter().find_map(|mcp| name.strip_prefix(mcp)).unwrap_or(name);
+    let rest = served.strip_prefix(SERVER)?;
+    busy(["__", ".", "/", ": "].into_iter().find_map(|gap| rest.strip_prefix(gap))?)
+}
+
+pub(super) fn own(call: &Value) -> Option<&'static str> {
+    let pairs = [&call["_meta"]["jetbrains"]["air"]["mcp"], &call["rawInput"]];
+    let served = pairs.into_iter().find_map(|pair| pair["tool"].as_str().filter(|_| pair["server"] == SERVER));
+    let served = served.and_then(busy);
+    let names = [&call["name"], &call["_meta"]["claudeCode"]["toolName"], &call["title"]];
+    served.or_else(|| names.into_iter().filter_map(Value::as_str).find_map(named))
+}
+
+const CALL_IDS: [&str; 1] = ["claudecode/toolUseId"];
+
+fn call_id(meta: &Value) -> Option<String> {
+    CALL_IDS.iter().find_map(|key| meta[*key].as_str()).map(str::to_owned)
+}
+
+struct Telling<'a> {
+    home: &'a Path,
+    session: &'a SessionId,
+    call: Option<String>,
+}
+
+impl<'a> Telling<'a> {
+    fn busy(home: &'a Path, session: &'a SessionId, tool: &str, call: Option<String>) -> Option<Self> {
+        let telling = Self { home, session, call };
+        telling.tell(Some(busy(tool)?));
+        Some(telling)
+    }
+
+    fn tell(&self, text: Option<&str>) {
+        let call = Call::Busy { session: self.session.clone(), text: text.map(str::to_owned), call: self.call.clone() };
+        drop(tern_client::ask_once(self.home, call));
+    }
+}
+
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        self.tell(None);
+    }
 }
 
 fn tools() -> Value {
@@ -235,7 +290,9 @@ fn listed(computers: &[Described]) -> String {
     format!("{}{more}\n\nStart work with {START}, or say something to a session with {MESSAGE}.", all.join("\n\n"))
 }
 
-fn call(home: &Path, session: &SessionId, name: &str, given: &Value) -> Result<(String, Option<Errand>), String> {
+fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
+    let (name, given) = (params["name"].as_str().unwrap_or_default(), &params["arguments"]);
+    let _telling = Telling::busy(home, session, name, call_id(&params["_meta"]));
     let text =
         |key: &str| given[key].as_str().map(str::to_owned).ok_or_else(|| format!("{name} needs `{key}`, as text."));
     let maybe = |key: &str| given[key].as_str().map(str::to_owned).filter(|value| !value.trim().is_empty());
@@ -291,7 +348,7 @@ fn call(home: &Path, session: &SessionId, name: &str, given: &Value) -> Result<(
     }
 }
 
-fn answer(message: &Value, call: impl Fn(&str, &Value) -> Result<(String, Option<Errand>), String>) -> Option<Value> {
+fn answer(message: &Value, call: impl Fn(&Value) -> Result<(String, Option<Errand>), String>) -> Option<Value> {
     let method = message["method"].as_str()?;
     let id = message.get("id").filter(|id| !id.is_null())?;
     let result = match method {
@@ -303,9 +360,7 @@ fn answer(message: &Value, call: impl Fn(&str, &Value) -> Result<(String, Option
         "ping" => json!({}),
         "tools/list" => json!({ "tools": tools() }),
         "tools/call" => {
-            let (name, given) =
-                (message["params"]["name"].as_str().unwrap_or_default(), &message["params"]["arguments"]);
-            let (text, errand, failed) = match call(name, given) {
+            let (text, errand, failed) = match call(&message["params"]) {
                 Ok((text, errand)) => (text, errand, false),
                 Err(why) => (why, None, true),
             };
@@ -324,7 +379,7 @@ pub fn serve_tools(home: &Path, session: &str) {
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
-        if let Some(reply) = answer(&message, |name, given| call(home, &session, name, given)) {
+        if let Some(reply) = answer(&message, |params| call(home, &session, params)) {
             let mut out = std::io::stdout().lock();
             if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
                 return;
@@ -351,7 +406,7 @@ mod tests {
         }
     }
 
-    fn none(_: &str, _: &Value) -> Result<(String, Option<Errand>), String> {
+    fn none(_: &Value) -> Result<(String, Option<Errand>), String> {
         Err("no host in this test".into())
     }
 
@@ -378,7 +433,7 @@ mod tests {
         let failed = answer(&asked, none).unwrap();
         assert_eq!(failed["result"]["isError"], true);
         assert_eq!(failed["result"]["content"][0]["text"], "no host in this test");
-        let went = |_: &str, _: &Value| {
+        let went = |_: &Value| {
             let done = errand(ErrandState::Done, "Built.");
             Ok((told(&done), Some(done)))
         };
@@ -412,12 +467,54 @@ mod tests {
     }
 
     #[test]
-    fn the_tools_are_known_by_the_names_an_agent_gives_them() {
-        assert!(is_named("mcp__tern__start_session"));
-        assert!(is_named(" mcp__tern__list_computers "));
-        assert!(is_named("mcp__tern__message_session"));
-        assert!(!is_named("echo mcp__tern__start_session"));
-        assert!(!is_named("start_session"));
+    fn a_call_is_known_by_the_id_its_agent_gives_it() {
+        assert_eq!(call_id(&json!({ "claudecode/toolUseId": "toolu_01" })).as_deref(), Some("toolu_01"));
+        assert_eq!(call_id(&json!({ "progressToken": 3 })), None);
+        assert_eq!(call_id(&Value::Null), None);
+    }
+
+    #[test]
+    fn the_tools_are_known_by_the_names_each_agent_gives_them() {
+        let titled = |title: &str| own(&json!({ "title": title }));
+        assert_eq!(titled("mcp__tern__start_session"), Some("Working in another session\u{2026}"));
+        assert_eq!(titled(" mcp__tern__list_computers "), Some("Looking at your computers\u{2026}"));
+        assert_eq!(titled("mcp.tern.draw"), Some("Drawing\u{2026}"));
+        assert_eq!(titled("tern/wait_for_session"), Some("Waiting for another session\u{2026}"));
+        for not_ours in ["echo mcp__tern__start_session", "start_session", "mcp__terns__draw", "mcp__tern__drawing"] {
+            assert_eq!(titled(not_ours), None, "{not_ours}");
+        }
+        let claude = json!({ "title": "Draw", "name": "mcp__tern__draw" });
+        assert_eq!(own(&claude), Some("Drawing\u{2026}"));
+        let meta = json!({ "title": "Draw", "_meta": { "claudeCode": { "toolName": "mcp__tern__message_session" } } });
+        assert_eq!(own(&meta), Some("Talking to another session\u{2026}"));
+        let codex = json!({ "title": "", "rawInput": { "server": "tern", "tool": "ask_to_allow", "arguments": {} } });
+        assert_eq!(own(&codex), Some("Asking you to allow it\u{2026}"));
+        let elsewhere = json!({ "title": "", "rawInput": { "server": "github", "tool": "draw", "arguments": {} } });
+        assert_eq!(own(&elsewhere), None);
+    }
+
+    #[test]
+    fn the_draw_call_is_known_as_each_installed_adapter_told_it() {
+        let air = json!({ "version": 1, "mcp": { "server": "tern", "tool": "draw" } });
+        let claude_0_113 = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "toolu_01", "name": "mcp__tern__draw", "status": "pending",
+            "title": "tern: draw", "kind": "other", "content": [],
+            "_meta": { "claudeCode": { "toolName": "mcp__tern__draw" }, "jetbrains": { "air": air } }
+        });
+        let codex_2_12 = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "exec-d71a", "kind": "execute", "title": "mcp.tern.draw",
+            "status": "in_progress", "rawInput": { "server": "tern", "tool": "draw", "arguments": { "title": "A circle" } },
+            "_meta": { "is_mcp_tool_call": true }
+        });
+        let codex_review = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "guardian_assessment:7f93", "kind": "think",
+            "title": "Guardian Review", "rawInput": { "action": { "type": "mcpToolCall", "server": "tern", "toolName": "draw" } }
+        });
+        for told in [&claude_0_113, &codex_2_12] {
+            assert_eq!(own(told), Some("Drawing\u{2026}"), "{told}");
+        }
+        assert_eq!(own(&json!({ "title": "tern: draw" })), Some("Drawing\u{2026}"));
+        assert_eq!(own(&codex_review), None);
     }
 
     #[test]

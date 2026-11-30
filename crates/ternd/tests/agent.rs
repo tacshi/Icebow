@@ -267,15 +267,22 @@ fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole()
     device.send("ponder this", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     let mut heard: Vec<String> = Vec::new();
+    let mut busy: Vec<Option<String>> = Vec::new();
     let whole = until(&updates, |update| match update {
         Update::Saying { session: of, text } if *of == session => {
             heard.push(text.clone());
+            None
+        }
+        Update::Busy { session: of, text } if *of == session => {
+            busy.push(text.clone());
             None
         }
         Update::Message { session: of, text, .. } if *of == session => Some(text.clone()),
         _ => None,
     });
     assert_eq!(whole, "Thinking it over, one word at a time. Done pondering.");
+    assert!(busy.contains(&Some("Writing\u{2026}".to_owned())), "{busy:?}");
+    assert_eq!(busy.last(), Some(&None), "{busy:?}");
     assert!(heard.len() >= 2, "{heard:?}");
     assert!(heard.windows(2).all(|two| two[1].starts_with(&two[0]) && two[1].len() > two[0].len()), "{heard:?}");
     assert!(heard.iter().all(|so_far| whole.starts_with(so_far.as_str())), "{heard:?}");
@@ -293,6 +300,48 @@ fn an_agent_summing_up_a_long_agent_session_says_so_in_the_session() {
     assert_eq!(said, [sums_up, "I'll look around first.", "", "Look at the folder", "Read README.md", "Run ls"]);
     let done = ended(&updates, &session, SessionState::Done);
     assert!(done.says.starts_with("Looked."), "{}", done.says);
+}
+
+fn busy_of(updates: &Receiver<Update>, session: &SessionId) -> Option<String> {
+    until(updates, |update| match update {
+        Update::Busy { session: of, text } if of == session => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn what_terns_own_tool_is_busy_with_reaches_devices_watching_now_or_later_and_ends_with_the_turn() {
+    let (home, _host, device, updates, storefront) = bench("busy");
+    device.send("A slow one", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    steps_when(&updates, |steps| steps.iter().any(|step| step.text == "Run sleep 600"));
+    let working = "Working in another session\u{2026}".to_owned();
+    let tell = Call::Busy { session: session.clone(), text: Some(working.clone()), call: None };
+    tern_client::ask_once(&home, tell).unwrap();
+    until(&updates, |update| match update {
+        Update::Busy { session: of, text: Some(text) } if *of == session && *text == working => Some(()),
+        _ => None,
+    });
+    let (later, later_updates) = common::device(&home);
+    connected(&later_updates);
+    later.ask(Call::Watch { session: session.clone(), cursor: None });
+    assert_eq!(busy_of(&later_updates, &session), Some(working));
+    device.stop(&session);
+    let (mut stopped, mut idle) = (false, false);
+    until(&updates, |update| {
+        match update {
+            Update::Busy { session: of, text: None } if *of == session => idle = true,
+            Update::Sessions(all) => {
+                stopped |= all.iter().any(|known| known.id == session && known.state == SessionState::Stopped);
+            }
+            _ => {}
+        }
+        (stopped && idle).then_some(())
+    });
+    let (back, back_updates) = common::device(&home);
+    connected(&back_updates);
+    back.ask(Call::Watch { session: session.clone(), cursor: None });
+    assert_eq!(busy_of(&back_updates, &session), None);
 }
 
 #[test]

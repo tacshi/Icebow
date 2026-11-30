@@ -311,10 +311,11 @@ impl Connection {
                     last = timed.seq;
                     self.send(&timed.frame(session.clone())).await?;
                 }
+                self.send(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }).await?;
                 self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
             }
-            call @ Call::Draw { .. } => {
+            call @ (Call::Draw { .. } | Call::Busy { .. }) => {
                 self.errands()?;
                 self.host.answer(call, self.device.as_ref()).await
             }
@@ -422,6 +423,11 @@ impl Connection {
             Change::Saying { session, text } => {
                 if self.watching.contains_key(&session) {
                     self.send(&Frame::Saying { session, text }).await?;
+                }
+            }
+            Change::Busy { session, text } => {
+                if self.watching.contains_key(&session) {
+                    self.send(&Frame::Busy { session, text }).await?;
                 }
             }
             Change::Asking(asking) => {

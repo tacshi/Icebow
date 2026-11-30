@@ -599,7 +599,7 @@ fn sample_work(stands: Stands) -> Block {
         step("Read cart.spec.ts", 3),
         step("Run the cart suite 50 times", 1),
     ];
-    Block::Work(Work { entries, from_ms: 1_000, to_ms: 193_000, stands })
+    Block::Work(Work { entries, from_ms: 1_000, to_ms: 193_000, stands, busy: None })
 }
 
 fn sample_answer() -> Block {
@@ -668,7 +668,7 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
             SessionState::Stopped => Stands::Stopped,
             _ => Stands::Done,
         };
-        vec![Block::Work(Work { entries, from_ms: 0, to_ms: 0, stands })]
+        vec![Block::Work(Work { entries, from_ms: 0, to_ms: 0, stands, busy: None })]
     };
     unfolded(
         view()

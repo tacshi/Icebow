@@ -23,6 +23,8 @@ use super::{
 };
 
 const SAYING: Duration = Duration::from_millis(100);
+const WROTE: Duration = Duration::from_secs(2);
+const THOUGHT: Duration = Duration::from_secs(5);
 
 const HELLO: Duration = Duration::from_secs(60);
 const OPEN: Duration = Duration::from_secs(120);
@@ -347,11 +349,7 @@ async fn decline(wire: &mut Wire, id: Value, params: &Value) -> Result<()> {
 }
 
 fn own_tool(params: &Value) -> Option<&Value> {
-    let call = &params["toolCall"];
-    let named = |name: &Value| name.as_str().is_some_and(tool::is_named);
-    if !named(&call["title"]) && !named(&call["_meta"]["claudeCode"]["toolName"]) {
-        return None;
-    }
+    tool::own(&params["toolCall"])?;
     let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
     Some(&yes["optionId"])
 }
@@ -412,10 +410,21 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
+fn did_of(shown: shape::Shown) -> Did {
+    match shown {
+        shape::Shown::Step(step) => Did::Step(step),
+        shape::Shown::Said(words) => Did::Said(words),
+        shape::Shown::Picture(picture) => Did::Picture(picture),
+        shape::Shown::Plan(items) => Did::Plan(items),
+        shape::Shown::Busy(busy) => Did::Busy(busy),
+    }
+}
+
 #[derive(Default)]
 struct Speaking {
     seen: shape::Turn,
     passed: Option<std::time::Instant>,
+    quiet: Option<tokio::time::Instant>,
     pending: Option<(String, Value)>,
     asked_for: u32,
 }
@@ -423,17 +432,17 @@ struct Speaking {
 impl Speaking {
     fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
         for shown in self.seen.shown(update) {
-            did(
-                turn,
-                match shown {
-                    shape::Shown::Step(step) => Did::Step(step),
-                    shape::Shown::Said(words) => Did::Said(words),
-                    shape::Shown::Picture(picture) => Did::Picture(picture),
-                    shape::Shown::Plan(items) => Did::Plan(items),
-                },
-            );
+            did(turn, did_of(shown));
         }
         let writing = update["sessionUpdate"] == "agent_message_chunk";
+        let quiet = match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => Some(WROTE),
+            Some("agent_thought_chunk") => Some(THOUGHT),
+            _ => None,
+        };
+        if let Some(quiet) = quiet {
+            self.quiet = Some(tokio::time::Instant::now() + quiet);
+        }
         let due = self.passed.is_none_or(|passed| passed.elapsed() >= SAYING);
         if writing
             && due
@@ -441,6 +450,13 @@ impl Speaking {
         {
             did(turn, Did::Saying(words.to_owned()));
             self.passed = Some(std::time::Instant::now());
+        }
+    }
+
+    fn quieted(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        self.quiet = None;
+        if let Some(shown) = self.seen.quiet() {
+            did(turn, did_of(shown));
         }
     }
 }
@@ -520,6 +536,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Doing::Guessing { asked: None, at, .. } => Some(at),
                 _ => None,
             };
+            let stilled = match &self.doing {
+                Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet,
+                Doing::Idle | Doing::Guessing { .. } => None,
+            };
             tokio::select! {
                 heard = heard(&mut self.session) => match heard {
                     Ok(heard) => self.heard(heard).await?,
@@ -533,6 +553,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 },
                 () = tokio::time::sleep_until(guess.unwrap_or_else(tokio::time::Instant::now)), if guess.is_some() => {
                     self.guess().await;
+                }
+                () = tokio::time::sleep_until(stilled.unwrap_or_else(tokio::time::Instant::now)), if stilled.is_some() => {
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                        speaking.quieted(*turn, &self.did);
+                    }
                 }
             }
         }
@@ -827,6 +852,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Ask::Stop => self.stop().await,
+            Ask::Ours { call, busy } => {
+                if let Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } = &mut self.doing
+                    && let Some(named) = speaking.seen.ours(&call, &busy)
+                {
+                    eprintln!("ternd: the agent named a call of Tern's own tool {named:?}, a form Tern does not know");
+                }
+                Ok(())
+            }
             Ask::Answer { request, choice } => {
                 let (Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. }) = &mut self.doing else {
                     return Ok(());

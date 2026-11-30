@@ -371,6 +371,12 @@ fn awake_on_return(client: Stored<Client>) {
     });
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Fleeting {
+    saying: Option<String>,
+    busy: Option<String>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
@@ -384,7 +390,7 @@ pub(crate) struct Host {
     found: Signal<Option<Found>>,
     patched: Signal<Option<Patched>>,
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
-    saying: Signal<HashMap<SessionId, String>>,
+    fleeting: Signal<HashMap<SessionId, Fleeting>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
     background: Signal<Option<Background>>,
     pictures: Signal<Option<Pictures>>,
@@ -452,7 +458,7 @@ impl Host {
             found: signal(None),
             patched: signal(None),
             steps: signal(HashMap::new()),
-            saying: signal(HashMap::new()),
+            fleeting: signal(HashMap::new()),
             sent_along: signal(HashMap::new()),
             background: signal(None),
             pictures: shared.pictures,
@@ -599,8 +605,8 @@ impl Host {
                 let writing = |id: &SessionId| {
                     sessions.iter().any(|session| session.id == *id && session.state == SessionState::Running)
                 };
-                if self.saying.with_untracked(|all| all.keys().any(|id| !writing(id))) {
-                    self.saying.update(|all| all.retain(|id, _| writing(id)));
+                if self.fleeting.with_untracked(|all| all.keys().any(|id| !writing(id))) {
+                    self.fleeting.update(|all| all.retain(|id, _| writing(id)));
                 }
                 self.sessions.set(sessions);
                 if more {
@@ -609,10 +615,14 @@ impl Host {
             }
             Update::Projects(projects) => self.heard_projects(projects),
             Update::Steps { session, steps } => batch(|| {
-                self.saying.update(|all| drop(all.remove(&session)));
+                self.fleeting.update(|all| {
+                    if let Some(now) = all.get_mut(&session) {
+                        now.saying = None;
+                    }
+                });
                 self.steps.update(|all| drop(all.insert(session, steps)));
             }),
-            Update::Message { session, .. } => self.saying.update(|all| drop(all.remove(&session))),
+            Update::Message { session, .. } => self.fleeting.update(|all| drop(all.remove(&session))),
             Update::Printed(printed) => {
                 let shown = |open: &Option<Background>| {
                     open.as_ref().is_some_and(|open| {
@@ -627,7 +637,17 @@ impl Host {
                     });
                 }
             }
-            Update::Saying { session, text } => self.saying.update(|all| drop(all.insert(session, text))),
+            Update::Saying { session, text } => {
+                self.fleeting.update(|all| all.entry(session).or_default().saying = Some(text))
+            }
+            Update::Busy { session, text: Some(text) } => {
+                self.fleeting.update(|all| all.entry(session).or_default().busy = Some(text))
+            }
+            Update::Busy { session, text: None } => self.fleeting.update(|all| {
+                if let Some(now) = all.get_mut(&session) {
+                    now.busy = None;
+                }
+            }),
             Update::Started(session) => {
                 self.open_as(Some(session));
                 self.shared.fork_opened();
@@ -773,12 +793,14 @@ impl Host {
     }
 
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
+        let fleeting = self.fleeting.with(|all| all.get(&session.id).cloned()).unwrap_or_default();
         let now = Now {
             live: session.state == SessionState::Running,
             stopped: session.state == SessionState::Stopped,
             begun_ms: session.created_ms,
             since_ms: session.since_ms,
-            saying: self.saying.with(|all| all.get(&session.id).cloned()),
+            saying: fleeting.saying,
+            busy: fleeting.busy,
             attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
             idle: matches!(session.state, SessionState::Done | SessionState::Stopped),
             forks: session.forks,
