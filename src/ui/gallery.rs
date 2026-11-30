@@ -10,8 +10,8 @@ use super::{
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
     line::{
-        AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, LineField, Offer, Place, Shown,
-        WherePicker, along_row, offer_list,
+        AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, LineField, Offer, Place, Shown, Stop,
+        WherePicker, along_row, attach_button, offer_list,
     },
     session::turn::{history, in_background},
     session::{Face, SessionRow, request_card, unfolded},
@@ -157,6 +157,11 @@ impl Sample {
                 session.says = "Stopped. You said no to installing lru-cache.".into();
             }
         });
+    }
+
+    fn working(&self) -> Option<u32> {
+        let working = |session: &SampleWork| session.open && session.state == SessionState::Running;
+        self.sessions.with(|sessions| sessions.iter().find(|session| working(session)).map(|session| session.id))
     }
 
     fn stop(&self, id: u32) {
@@ -522,6 +527,7 @@ fn chips() -> impl IntoElement {
             || vec![sample_work(Stands::Done), sample_work(Stands::Live)],
             |_| {},
             |_, _| {},
+            |_| {},
         )))
         .child(
             view()
@@ -593,7 +599,6 @@ fn listed(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
 fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
     let id = session.get_untracked().id;
     let state = move || session.with(|session| session.state);
-    let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
     let request = when(
         move || session.with(|session| session.asked.is_some()),
         move || {
@@ -613,12 +618,6 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
             )
         },
     );
-    let tools = when(live, move || {
-        row([
-            icon_text_button(Variant::Default, Size::Sm, Icon::Terminal, "Terminal"),
-            icon_text_button(Variant::Default, Size::Sm, Icon::Stop, "Stop").on_press(move || sample.stop(id)),
-        ])
-    });
     let left = each(
         move || session.with(|session| session.left.clone()),
         |left: &Left| left.says.clone(),
@@ -643,9 +642,8 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
         view()
             .gap_3()
             .child(view().flex_row().flex_wrap().gap_2().child(left))
-            .child(history(blocks, |_| {}, |_, _| {}))
-            .child(request)
-            .child(tools),
+            .child(history(blocks, |_| {}, |_, _| {}, |_| {}))
+            .child(request),
     )
 }
 
@@ -689,7 +687,7 @@ fn content(sample: Sample) -> impl IntoElement {
                 .child(
                     Line {
                         draft: sample.draft,
-                        quote: signal(None),
+                        quotes: signal(Vec::new()),
                         predicts: || None,
                         asks: || "Say what you want…",
                         field: LineField::default(),
@@ -702,22 +700,22 @@ fn content(sample: Sample) -> impl IntoElement {
                         takes_return: None,
                     }
                     .build(
-                        None::<View>,
+                        Some(attach_button().on_press(move || said.set("You asked to attach files.".into()))),
                         Some(
                             where_chip(|| None, || vec![SharedString::from("storefront")])
                                 .on_press(move || said.set("You asked where to work.".into())),
                         ),
-                        Some(
-                            icon_button(Icon::Terminal, "Terminal")
-                                .on_press(move || said.set("You asked for the terminal.".into())),
-                        ),
+                        None::<View>,
                     ),
                 )
                 .child(label(said, Type::Meta))
                 .child(
                     Line {
                         draft: signal(String::new()),
-                        quote: signal(Some("went from about 310 ms to 1.9 s at 02:14".to_owned())),
+                        quotes: signal(vec![
+                            "went from about 310 ms to 1.9 s at 02:14".to_owned(),
+                            "the cache was cold after the deploy".to_owned(),
+                        ]),
                         predicts: || None,
                         asks: || "Ask about this…",
                         field: LineField::default(),
@@ -734,7 +732,7 @@ fn content(sample: Sample) -> impl IntoElement {
                 .child(
                     Line {
                         draft: signal(String::new()),
-                        quote: signal(None),
+                        quotes: signal(Vec::new()),
                         predicts: || Some("Add Thursday's times to the README".into()),
                         asks: || "Say more…",
                         field: LineField::default(),
@@ -742,6 +740,30 @@ fn content(sample: Sample) -> impl IntoElement {
                         on_send: |_: String| {},
                         on_talk: None,
                         stop: None,
+                        over: None,
+                        on_files: None,
+                        takes_return: None,
+                    }
+                    .build(None::<View>, None::<View>, None::<View>),
+                )
+                .child(
+                    Line {
+                        draft: signal(String::new()),
+                        quotes: signal(Vec::new()),
+                        predicts: || None,
+                        asks: || "Say what to do next\u{2026}",
+                        field: LineField::default(),
+                        ready: || true,
+                        on_send: |_: String| {},
+                        on_talk: None,
+                        stop: Some(Stop {
+                            going: Box::new(move || sample.working().is_some()),
+                            on_stop: Box::new(move || {
+                                if let Some(id) = sample.working() {
+                                    sample.stop(id);
+                                }
+                            }),
+                        }),
                         over: None,
                         on_files: None,
                         takes_return: None,

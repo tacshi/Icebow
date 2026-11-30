@@ -162,6 +162,31 @@ pub(crate) fn address(path: &Path) -> String {
     address
 }
 
+pub(crate) fn path_at(written: &str) -> Option<PathBuf> {
+    let Some(address) = written.strip_prefix("file://") else {
+        let path = PathBuf::from(written);
+        return path.is_absolute().then_some(path);
+    };
+    let (machine, path) = address.split_at(address.find('/')?);
+    let (mut bytes, mut rest) = (Vec::with_capacity(path.len()), path.as_bytes());
+    while let [first, more @ ..] = rest {
+        let escaped = (*first == b'%').then(|| more.get(..2)).flatten();
+        match escaped.and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()) {
+            Some(byte) => (bytes.push(byte), rest = &more[2..]),
+            None => (bytes.push(*first), rest = more),
+        };
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    let local = machine.is_empty() || machine.eq_ignore_ascii_case("localhost");
+    let path = match (cfg!(windows), local) {
+        (false, true) => path,
+        (false, false) => return None,
+        (true, true) => path.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':'))?.replace('/', "\\"),
+        (true, false) => format!(r"\\{machine}{}", path.replace('/', "\\")),
+    };
+    Some(PathBuf::from(path))
+}
+
 fn place(written: &str) -> (String, String) {
     if !cfg!(windows) {
         return (String::new(), written.to_owned());
@@ -316,6 +341,19 @@ mod tests {
     fn a_path_is_an_address_an_agent_can_follow() {
         assert_eq!(address(Path::new("/home/ada/shot one.png")), "file:///home/ada/shot%20one.png");
         assert_eq!(address(Path::new("/tmp/caf\u{e9}.txt")), "file:///tmp/caf%C3%A9.txt");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_address_or_a_whole_path_an_agent_gives_is_a_path_here_and_nothing_else_is() {
+        for path in ["/home/ada/shot one.png", "/tmp/caf\u{e9}.txt"] {
+            assert_eq!(path_at(&address(Path::new(path))), Some(PathBuf::from(path)));
+            assert_eq!(path_at(path), Some(PathBuf::from(path)));
+        }
+        assert_eq!(path_at("file://localhost/tmp/shot.png"), Some(PathBuf::from("/tmp/shot.png")));
+        assert_eq!(path_at("file://nas/tides/week.csv"), None);
+        assert_eq!(path_at("shots/one.png"), None);
+        assert_eq!(path_at("https://example.com/shot.png"), None);
     }
 
     #[cfg(windows)]

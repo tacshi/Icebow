@@ -16,9 +16,9 @@ use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 use self::composer::Composer;
 use super::{
     button::{commit_icon_button, small_icon_button},
-    icons::Icon,
+    icons::{Icon, icon},
     motion,
-    text::{Type, label, quoted},
+    text::{Type, label},
     tokens::{self, Corner},
 };
 
@@ -27,7 +27,7 @@ const PASTED_MOST: u64 = 64 << 20;
 
 pub struct Line<Predicts, Asks, Ready, Send> {
     pub draft: Signal<String>,
-    pub quote: Signal<Option<String>>,
+    pub quotes: Signal<Vec<String>>,
     pub predicts: Predicts,
     pub asks: Asks,
     pub field: LineField,
@@ -121,7 +121,7 @@ where
     ) -> View {
         let Self {
             draft,
-            quote,
+            quotes,
             predicts,
             asks,
             field: handle,
@@ -281,19 +281,40 @@ where
                 .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| theme().muted)),
             None => line,
         };
+        let one = move |words: ReadSignal<String>, _| {
+            let gone = words.get_untracked();
+            let said = move || {
+                SharedString::from(format!(
+                    "\u{201c}{}\u{201d}",
+                    words.get().split_whitespace().collect::<Vec<_>>().join(" ")
+                ))
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .pl_2p5()
+                .pr_0p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(|| theme().muted)
+                .accessible(true)
+                .label(move || SharedString::from(format!("Quoted: {}", words.get())))
+                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Quote, 13.0)))
+                .child(
+                    label(said, Type::Step)
+                        .number_of_lines(1)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    small_icon_button(Icon::Close, || "Ask without this".into())
+                        .on_press(move || quotes.update(|quotes| quotes.retain(|kept| *kept != gone))),
+                )
+        };
         let about = when(
-            move || quote.with(Option::is_some),
-            move || {
-                view()
-                    .flex_row()
-                    .items_start()
-                    .gap_1()
-                    .pl_3()
-                    .child(quoted(move || SharedString::from(quote.get().unwrap_or_default())).flex_1().min_w(px(0.0)))
-                    .child(
-                        small_icon_button(Icon::Close, || "Ask without this".into()).on_press(move || quote.set(None)),
-                    )
-            },
+            move || quotes.with(|quotes| !quotes.is_empty()),
+            move || view().gap_1().child(each(move || quotes.get(), |words: &String| words.clone(), one)),
         );
         let controls =
             view().flex_row().items_center().gap_1().child(adds).child(view().flex_1()).child(tools).child(commit);

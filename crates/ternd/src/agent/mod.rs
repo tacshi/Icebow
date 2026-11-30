@@ -9,7 +9,7 @@ mod tool;
 
 use std::{path::PathBuf, time::Duration};
 
-use tern_proto::{AgentCommand, AgentOption, Request};
+use tern_proto::{AgentCommand, AgentOption, Point, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use known::Agents;
@@ -32,6 +32,15 @@ pub(crate) async fn run(
     }
 }
 
+pub(crate) async fn fork(
+    command: &[String],
+    folder: &std::path::Path,
+    session: &str,
+    cursor: Option<&str>,
+) -> anyhow::Result<String> {
+    acp::fork(command, folder, session, cursor).await
+}
+
 pub(crate) async fn probe(
     command: &[String],
     folder: &std::path::Path,
@@ -51,11 +60,12 @@ pub(crate) struct Start {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
-    Turn { turn: u64, text: String, files: Vec<PathBuf>, chosen: Vec<(String, String)> },
+    Turn { turn: u64, of: Option<u64>, text: String, files: Vec<PathBuf>, chosen: Vec<(String, String)> },
     Steer { turn: u64, text: String, files: Vec<PathBuf> },
     Stop,
     Answer { request: String, choice: String },
     StopTask(String),
+    Rewind { turn: u64, cursor: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +93,10 @@ pub(crate) enum Did {
     Tasks(Vec<Listed>),
     Woke(String),
     Ran(String),
+    Point { of: u64, point: Point },
+    Replayed(Vec<(String, Point)>),
+    Forks(bool),
+    Rewound(Result<(), String>),
     Stopped,
     Failed(String),
 }

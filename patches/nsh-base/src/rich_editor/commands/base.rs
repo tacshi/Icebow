@@ -1423,9 +1423,37 @@ pub fn pc_base_keymap() -> Vec<(String, BoxCommand)> {
     ]
 }
 
+/// Deletes from the cursor to the end of its textblock, or joins the next
+/// textblock when the cursor is at the end already: Control-K in macOS's
+/// text fields. A selection is deleted instead.
+pub fn delete_to_textblock_end(state: &EditorState, mut dispatch: Dispatch<'_>) -> bool {
+    let selection = state.selection();
+    if !selection.empty() {
+        return delete_selection(state, dispatch);
+    }
+    let Some(cursor) = selection.cursor() else {
+        return false;
+    };
+    if !cursor.parent().is_textblock() {
+        return false;
+    }
+    let end = cursor.end(cursor.depth);
+    if cursor.pos >= end {
+        return join_forward(state, dispatch);
+    }
+    if dispatch.is_some() {
+        let mut tr = state.tr();
+        if tr.delete(cursor.pos, end).is_err() {
+            return false;
+        }
+        send(&mut dispatch, tr);
+    }
+    true
+}
+
 /// The base key bindings on Apple platforms: [`pc_base_keymap`]'s and the
 /// Emacs-style ones macOS text fields have (`Ctrl-h`, `Ctrl-d`, `Ctrl-a`,
-/// `Ctrl-e`, ...).
+/// `Ctrl-e`, `Ctrl-k`, ...).
 pub fn mac_base_keymap() -> Vec<(String, BoxCommand)> {
     let backspace = backspace();
     let delete = delete();
@@ -1439,6 +1467,7 @@ pub fn mac_base_keymap() -> Vec<(String, BoxCommand)> {
         ("Alt-d".into(), delete),
         ("Ctrl-a".into(), command(select_textblock_start)),
         ("Ctrl-e".into(), command(select_textblock_end)),
+        ("Ctrl-k".into(), command(delete_to_textblock_end)),
     ]);
     keymap
 }

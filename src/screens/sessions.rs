@@ -7,25 +7,26 @@ use tern_proto::{
 };
 
 use super::{
-    background, looking,
+    background,
+    history::{Go, History},
+    looking,
     settings::{self, Open},
 };
 use crate::{
     desk::{self, Desk, Folds, Listed, Offered},
-    history::{Go, History},
     host::{Host, Saved, this_device},
     scanner::scans,
-    timeline::{self, Block, is_picture},
+    timeline::{self, Block, Going, ago, is_picture},
     ui::{
-        Act, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon, Line,
-        LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker, Tone,
-        Updates, Variant, Waiting, WherePicker, agent_chip, along_row, attach_button, away_mark, bar, button,
+        Act, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon, LEAST_AGENT,
+        Line, LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker,
+        Tone, Updates, Variant, Waiting, WherePicker, agent_chip, along_row, attach_button, away_mark, bar, button,
         column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
         in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
-        open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, request_card,
-        result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack, stacked,
-        suggestion, tile_row, toast, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
-        where_chip,
+        open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, quoted,
+        request_card, result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack,
+        stacked, suggestion, tile_row, toast, unfolded, update_button, waiting, waiting_icon_button, waiting_list,
+        way_button, where_chip,
     },
 };
 
@@ -51,16 +52,6 @@ fn showing(host: Host) -> Showing {
         Link::Lost(_) => Showing::Lost,
         Link::Unpaired => Showing::Unpaired,
         Link::Unreachable => Showing::Unreachable,
-    }
-}
-
-fn ago(now_ms: f64, then_ms: u64) -> String {
-    let minutes = ((now_ms - then_ms as f64) / 60_000.0).max(0.0) as u64;
-    match minutes {
-        0 => "Just now".into(),
-        1..=59 => format!("{minutes} min ago"),
-        60..=1439 => format!("{} h ago", minutes / 60),
-        _ => format!("{} d ago", minutes / 1440),
     }
 }
 
@@ -339,6 +330,7 @@ fn gone(id: &SessionId) -> SessionSummary {
     SessionSummary {
         id: id.clone(),
         title: String::new(),
+        asked: None,
         projects: Vec::new(),
         state: SessionState::Stopped,
         says: String::new(),
@@ -358,6 +350,7 @@ fn gone(id: &SessionId) -> SessionSummary {
         created_ms: 0,
         tasks: Vec::new(),
         ci: None,
+        forks: false,
     }
 }
 
@@ -779,7 +772,7 @@ fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> A
     move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
 }
 
-fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
+fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoElement {
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
@@ -824,6 +817,13 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
             move || blocks.get(),
             move |words| host.ask_about(&id(), words),
             move |all, first| host.show_pictures(all, first),
+            move |going: Going| {
+                let edits = matches!(going, Going::Edit(..));
+                host.go_back(going);
+                if edits {
+                    field.focus();
+                }
+            },
         ))
         .child(stopped)
         .child(request())
@@ -1104,7 +1104,7 @@ fn column(desk: Desk, field: LineField) -> impl IntoElement {
         untracked(|| {
             open.map(|id| {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
-                stacked(key, move || back_to_list(host), opened(desk, host, id))
+                stacked(key, move || back_to_list(host), opened(desk, host, id, field))
             })
         })
     });
@@ -1119,7 +1119,7 @@ fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> imp
     let project = move |known: ReadSignal<(Host, tern_proto::Project)>, _| {
         let (there, known) = known.get_untracked();
         let name = SharedString::from(known.name.clone());
-        let path = path_line(SharedString::from(known.path));
+        let path = path_line(there.written(&known.path));
         let on =
             view().flex_shrink_0().child(on_computer(desk, there).map(|computer| note(computer).number_of_lines(1)));
         let row = tile_row(project_mark(&name, TILE), name.clone(), path, on)
@@ -1166,7 +1166,7 @@ fn pane(desk: Desk, field: LineField, cleared: Signal<bool>) -> impl IntoElement
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
         let clear = cleared.get();
         untracked(|| match (open, showing) {
-            (Some(id), _) => opened(desk, host, id).into_element(),
+            (Some(id), _) => opened(desk, host, id, field).into_element(),
             (None, Showing::Sessions | Showing::Nothing) if clear => view().flex_1().into_element(),
             (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field, cleared).into_element(),
             (None, other) => nothing(desk, host, field, other),
@@ -1206,7 +1206,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
             let place = |(project, ticked): (tern_proto::Project, bool)| Place {
                 key: project.id.0.into(),
                 name: project.name.into(),
-                path: project.path.into(),
+                path: host.written(&project.path),
                 repository: project.repository,
                 chosen: chosen && ticked,
             };
@@ -1254,6 +1254,9 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(picker.build(chip))
 }
 
+const CHIP_GAP: f32 = 4.0;
+const ROOMY: f32 = 10_000.0;
+
 fn scope(desk: Desk) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
@@ -1265,15 +1268,30 @@ fn scope(desk: Desk) -> impl IntoElement {
         Some((host, id)) => untracked(|| results(host, id)).into_element(),
         None => view().into_element(),
     });
+    let room = signal(ROOMY);
+    let place = view()
+        .flex_row()
+        .flex_shrink(0.0)
+        .min_w(px(0.0))
+        .max_w(move || px((room.get() - LEAST_AGENT - CHIP_GAP).max(0.0)))
+        .child(shown);
+    let chosen = view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .child(place)
+        .child(agent(desk));
     view()
         .flex_1()
         .flex_row()
         .flex_wrap()
         .min_w(px(0.0))
         .items_center()
-        .gap_1()
-        .child(shown)
-        .child(agent(desk))
+        .gap(px(CHIP_GAP))
+        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0))
+        .child(chosen)
         .child(view().flex_1())
         .child(made)
 }
@@ -1300,6 +1318,31 @@ fn along(thing: desk::Along, several: bool) -> Along {
         }
     };
     Along { key, name, under, shown }
+}
+
+fn editing(desk: Desk) -> impl IntoElement {
+    let editing = desk.editing();
+    when(
+        move || editing.with(Option::is_some),
+        move || {
+            let keep = small_icon_button(Icon::Close, || "Keep what you said".into()).on_press(move || {
+                editing.set(None);
+                desk.draft().set(String::new());
+            });
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .pl_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(quoted("Changing what you said. Sending takes its place, and all after it.")),
+                )
+                .child(keep)
+        },
+    )
 }
 
 fn goes_along(desk: Desk) -> impl IntoElement {
@@ -1519,9 +1562,15 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         move || {
             Line {
                 draft: desk.draft(),
-                quote: desk.quote(),
+                quotes: desk.quotes(),
                 predicts: move || host().prediction(),
-                asks: move || placeholder(desk.quote().with(Option::is_some), host().open_session().is_some(), going()),
+                asks: move || {
+                    placeholder(
+                        desk.quotes().with(|quotes| !quotes.is_empty()),
+                        host().open_session().is_some(),
+                        going(),
+                    )
+                },
                 field,
                 ready: move || host().can_send(),
                 on_send: move |text: String| host().send(text),
@@ -1535,7 +1584,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                         }
                     }),
                 }),
-                over: Some(goes_along(desk).into_element()),
+                over: Some(view().gap_1().child(editing(desk)).child(goes_along(desk)).into_element()),
                 on_files: Some(Box::new(move |given: Given| {
                     desk.attach(given.found);
                     desk.paste(given.made, given.too_large);
@@ -1625,19 +1674,6 @@ pub(crate) fn sessions() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_time_reads_as_how_long_ago() {
-        let now = 1_000_000_000.0;
-        let before = |minutes: f64| (now - minutes * 60_000.0) as u64;
-        assert_eq!(ago(now, before(0.5)), "Just now");
-        assert_eq!(ago(now, before(1.0)), "1 min ago");
-        assert_eq!(ago(now, before(59.9)), "59 min ago");
-        assert_eq!(ago(now, before(60.0)), "1 h ago");
-        assert_eq!(ago(now, before(23.0 * 60.0 + 59.0)), "23 h ago");
-        assert_eq!(ago(now, before(24.0 * 60.0)), "1 d ago");
-        assert_eq!(ago(now, before(9.0 * 24.0 * 60.0)), "9 d ago");
-    }
 
     #[test]
     fn a_running_session_says_how_long_its_turn_has_run() {

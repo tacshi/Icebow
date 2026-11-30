@@ -17,7 +17,7 @@ pub(crate) use button::{
     Size, TILE, Updates, Variant, button, foot_icon_button, glyph_tile, small_icon_button, tile_row, update_button,
     waiting_icon_button, way_button,
 };
-pub(crate) use chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip};
+pub(crate) use chip::{LEAST_AGENT, ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip};
 pub(crate) use devices::{Devices, Paired, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::{Icon, icon, icon_of};
@@ -40,6 +40,5 @@ pub(crate) use settings::{
     setting, settings_frame, swatches, ways,
 };
 pub(crate) use status::{Tone, away_mark, project_mark};
-pub(crate) use text::path_line;
-pub(crate) use text::{Type, label};
+pub(crate) use text::{Type, label, path_line, quoted};
 pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner};

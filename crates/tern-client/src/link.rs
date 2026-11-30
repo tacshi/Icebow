@@ -1,5 +1,5 @@
 use tern_proto::{
-    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Permissions, Project, SessionId,
+    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Permissions, Point, Project, SessionId,
     SessionSummary, Shell, TerminalId,
 };
 
@@ -17,12 +17,14 @@ pub enum Link {
 pub struct Step {
     pub text: String,
     pub by: By,
-    pub about: Option<String>,
+    pub about: Vec<String>,
     pub from: Option<String>,
     pub drawn: Option<String>,
     pub files: Vec<HandedFile>,
     pub plan: Vec<tern_proto::PlanItem>,
     pub at: u64,
+    pub seq: u64,
+    pub point: Option<Point>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub enum By {
 pub enum Update {
     Link(Link),
     Host(String),
+    Home(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     Steps { session: SessionId, steps: Vec<Step> },

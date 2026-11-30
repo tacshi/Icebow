@@ -23,6 +23,49 @@ struct Agent {
     compacts: bool,
     tasks: bool,
     terminals: bool,
+    cursors: bool,
+    rewinds: bool,
+    forks: u32,
+}
+
+fn kept(session: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join("tern-scripted").join(format!("{session}.json"))
+}
+
+fn remembered(session: &str) -> Vec<String> {
+    std::fs::read(kept(session)).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
+}
+
+fn remember(session: &str, said: &[String]) {
+    let path = kept(session);
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let _ = std::fs::write(path, serde_json::to_vec(said).unwrap_or_default());
+}
+
+fn base64_bytes(text: &str) -> Vec<u8> {
+    let value = |letter: u8| match letter {
+        b'A'..=b'Z' => Some(letter - b'A'),
+        b'a'..=b'z' => Some(letter - b'a' + 26),
+        b'0'..=b'9' => Some(letter - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let sixes: Vec<u8> = text.bytes().filter_map(value).collect();
+    sixes
+        .chunks(4)
+        .flat_map(|four| {
+            let whole = four.iter().fold(0u32, |all, six| (all << 6) | u32::from(*six)) << (6 * (4 - four.len()));
+            let bytes = [(whole >> 16) as u8, (whole >> 8) as u8, whole as u8];
+            bytes.into_iter().take(four.len().saturating_sub(1))
+        })
+        .collect()
+}
+
+fn cut_at(cursor: &str) -> Option<usize> {
+    cursor.strip_prefix("before:")?.parse().ok()
 }
 
 const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -172,6 +215,18 @@ impl Agent {
             return;
         }
         self.turns += 1;
+        let mut before = remembered(&self.session);
+        if self.cursors && !before.is_empty() {
+            let can = if self.rewinds { json!({ "fork": {}, "rewind": {} }) } else { json!({ "fork": {} }) };
+            let anchor = json!({ "type": "agent_message", "messageId": "a", "position": "after" });
+            let cursor = format!("before:{}", before.len());
+            self.update(
+                json!({ "sessionUpdate": "cursor_update", "cursorId": cursor, "capabilities": can, "anchor": anchor }),
+            );
+        }
+        let earlier = before.join(" / ");
+        before.push(asked.clone());
+        remember(&self.session, &before);
         let said = asked.rsplit("\n\n").next().unwrap_or_default();
         if let Some((_, name)) = said.split_once("call it ") {
             self.update(json!({ "sessionUpdate": "session_info_update", "title": name.trim() }));
@@ -322,11 +377,21 @@ test tides ... ok
                 json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": DOT } });
             self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-shot", "status": "completed", "content": [image] }));
         }
+        if asked.contains("view the image") {
+            let viewed = std::path::Path::new(&self.place).join("viewed.png");
+            let _ = std::fs::write(&viewed, base64_bytes(DOT));
+            let path = viewed.to_string_lossy().into_owned();
+            let link = json!({ "type": "content", "content": { "type": "resource_link", "name": path, "uri": path } });
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-view", "title": format!("View Image {path}"), "kind": "read", "status": "completed", "rawInput": { "path": path }, "content": [link] }));
+        }
         let from = if self.resumed { "a session picked up again" } else { "a new session" };
         self.says(&format!(
             "**Looked.** This is turn {} of {from}, in `{}` with {} more.",
             self.turns, self.folder, self.more
         ));
+        if asked.contains("remember") {
+            self.says(&format!("\n\nRemembered: {earlier}"));
+        }
         self.says(&format!("\n\nYou said: {asked}"));
         let links = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "resource_link");
         for link in links {
@@ -363,7 +428,7 @@ test tides ... ok
                 "protocolVersion": 1,
                 "agentCapabilities": {
                     "promptCapabilities": { "image": true },
-                    "sessionCapabilities": { "additionalDirectories": {}, "resume": {} }
+                    "sessionCapabilities": { "additionalDirectories": {}, "resume": {}, "fork": {} }
                 },
                 "agentInfo": { "name": "scripted", "version": "0" },
                 "_meta": { "steering": { "supported": true } }
@@ -437,6 +502,8 @@ test tides ... ok
                 let air = &params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"];
                 self.tasks = air.as_array().is_some_and(|all| all.iter().any(|said| said == "asyncTasks"));
                 self.terminals = params["clientCapabilities"]["_meta"]["terminal_output_delta"] == true;
+                self.rewinds = air.as_array().is_some_and(|all| all.iter().any(|said| said == "sessionRewind"));
+                self.cursors = params["clientCapabilities"]["session"]["cursors"].is_object();
                 self.hello(id);
             }
             Some("session/new") => {
@@ -468,6 +535,47 @@ test tides ... ok
                 self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 self.resumed = true;
                 answer(id, json!({}));
+            }
+            Some("session/load")
+                if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
+            {
+                self.place(params);
+                self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                self.resumed = true;
+                for (at, said) in remembered(&self.session).iter().enumerate() {
+                    let message = format!("m{at}");
+                    let content = json!({ "type": "text", "text": said });
+                    self.update(
+                        json!({ "sessionUpdate": "user_message_chunk", "messageId": message, "content": content }),
+                    );
+                    if at > 0 && self.cursors {
+                        let can =
+                            if self.rewinds { json!({ "fork": {}, "rewind": {} }) } else { json!({ "fork": {} }) };
+                        let anchor = json!({ "type": "user_message", "messageId": message, "position": "before" });
+                        self.update(json!({ "sessionUpdate": "cursor_update", "cursorId": format!("before:{at}"), "capabilities": can, "anchor": anchor }));
+                    }
+                }
+                answer(id, json!({}));
+            }
+            Some("session/fork") => {
+                let said = remembered(params["sessionId"].as_str().unwrap_or_default());
+                let cut = params["cursorId"].as_str().and_then(cut_at).unwrap_or(said.len()).min(said.len());
+                self.forks += 1;
+                let fork = format!("scripted-fork-{}-{}", std::process::id(), self.forks);
+                remember(&fork, &said[..cut]);
+                answer(id, json!({ "sessionId": fork }));
+            }
+            Some("_session/rewind") if params["sessionId"] == self.session.as_str() => {
+                let mut said = remembered(&self.session);
+                match params["cursorId"].as_str().and_then(cut_at) {
+                    Some(cut) if cut > 0 && cut < said.len() && self.waiting.is_none() => {
+                        said.truncate(cut);
+                        remember(&self.session, &said);
+                        answer(id, json!({ "rewound": true }));
+                    }
+                    _ if self.waiting.is_some() => answer(id, json!({ "rewound": false, "reason": "busy" })),
+                    _ => answer(id, json!({ "rewound": false, "reason": "no such point" })),
+                }
             }
             Some("session/prompt") => self.prompt(id, params),
             Some("_session/steering") => self.steer(id, params),
@@ -529,6 +637,9 @@ fn main() {
         compacts: false,
         tasks: false,
         terminals: false,
+        cursors: false,
+        rewinds: false,
+        forks: 0,
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };

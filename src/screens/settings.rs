@@ -12,8 +12,8 @@ use crate::{
     host::Host,
     scanner::scans,
     ui::{
-        Allowance, Devices, Icon, Paired, Part, Pick, Way, allowances, glyph_tile, group_of, kept_field, listed, note,
-        pairing, part_head, pick, row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
+        Allowance, Brand, Devices, Icon, Paired, Part, Pick, Way, allowances, glyph_tile, group_of, kept_field, listed,
+        note, pairing, part_head, pick, row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
     },
 };
 
@@ -104,9 +104,18 @@ fn appearance(desk: Desk) -> impl IntoElement {
         .child(app_icon::shown_on().map(|shown| app_icons(desk, shown)))
 }
 
+fn colours(icon: AppIcon) -> (Brand, Brand, Brand) {
+    match icon {
+        AppIcon::Ink => (Brand::Ink, Brand::Paper, Brand::Live),
+        AppIcon::Sea => (Brand::Sea, Brand::Paper, Brand::Sun),
+        AppIcon::Sun => (Brand::Sun, Brand::Ink, Brand::Sea),
+        AppIcon::Night => (Brand::Ink, Brand::Paper, Brand::Sun),
+    }
+}
+
 fn app_icons(desk: Desk, shown: &'static str) -> impl IntoElement {
     let prefs = desk.prefs();
-    let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), icon.colours())).to_vec();
+    let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), colours(icon))).to_vec();
     let choose = move |key: &str| prefs.set_icon(AppIcon::from_key(key).unwrap_or_default());
     group_of(
         "Icon",
@@ -433,7 +442,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             if host.elsewhere() {
                 host.host_name().unwrap_or_else(|| "A computer".into())
             } else {
-                "This computer".into()
+                crate::host::this_computer().into()
             }
         };
         let both = host.screen().is_some();

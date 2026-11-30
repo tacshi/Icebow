@@ -345,17 +345,14 @@ pub fn pictures(all: impl Fn() -> Vec<Shot> + Copy + 'static, first: usize, on_b
     let step = move |glyph: Icon, name: &'static str, to: fn(usize) -> Option<usize>| {
         let edge = view().absolute().top_0().bottom_0().justify_center().px_2().pointer_events(PointerEvents::BoxNone);
         let edge = if glyph == Icon::ChevronLeft { edge.left_0() } else { edge.right_0() };
-        edge.child(
-            icon_button(glyph, name)
-                .bg(|| theme().card)
-                .shadow_lg()
-                .disabled(move || to(at.get()).is_none_or(|to| to >= count()))
-                .on_press(move || {
-                    if let Some(to) = to(at.get_untracked()) {
-                        go(to);
-                    }
-                }),
-        )
+        let goes = move || to(at.get()).is_some_and(|to| to < count());
+        edge.child(when(goes, move || {
+            icon_button(glyph, name).bg(|| theme().card).shadow_lg().on_press(move || {
+                if let Some(to) = to(at.get_untracked()) {
+                    go(to);
+                }
+            })
+        }))
     };
     let chevrons = (!tokens::compact()).then(|| {
         view()

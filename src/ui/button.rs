@@ -298,6 +298,49 @@ pub fn update_button(stands: impl Fn() -> Updates + Copy + 'static, on_press: im
         .child(dot)
 }
 
+const MESSAGE_ACT: f32 = 26.0;
+
+fn told(name: &'static str, about: Option<&'static str>) -> impl IntoElement {
+    let says = view()
+        .max_w(px(260.0))
+        .px_2p5()
+        .py_1p5()
+        .gap_0p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().foreground)
+        .shadow_lg()
+        .child(label(name, Type::Step).font_weight(FontWeight::MEDIUM).text_color(|| theme().background))
+        .child(
+            about.map(|about| label(about, Type::Meta).text_pretty().text_color(|| theme().background.opacity(0.68))),
+        );
+    nsh_base::tooltip().placement(Placement::Top).offset(px(6.0)).child(says)
+}
+
+pub fn message_act(
+    glyph: impl Fn() -> Icon + 'static,
+    name: &'static str,
+    about: Option<&'static str>,
+) -> ButtonElement {
+    let scale = motion::press_scale(true);
+    let side = if tokens::fingers() { tokens::small() } else { MESSAGE_ACT };
+    nsh_base::button()
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(name)
+        .child(told(name, about))
+        .child(icon_of(glyph, 15.0))
+}
+
 fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
     let scale = motion::press_scale(true);
     nsh_base::button()
@@ -324,6 +367,7 @@ pub fn commit_icon_button(
     let side = if tokens::fingers() { tokens::control() } else { LINE_BUTTON };
     square(nsh_base::button())
         .size(px(side))
+        .rounded(move || px(side / 2.0))
         .accessibility_label(move || Some(SharedString::from(name())))
         .bg(|| theme().primary)
         .text_color(|| theme().primary_foreground)

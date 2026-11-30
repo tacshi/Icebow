@@ -10,12 +10,59 @@ pub(crate) fn in_background(session: &SessionSummary) -> usize {
     session.tasks.iter().filter(|task| live(task)).count()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     pub text: SharedString,
-    pub about: Option<SharedString>,
+    pub about: Vec<SharedString>,
     pub from: Option<SharedString>,
     pub pictures: Vec<Picture>,
+    pub at: u64,
+    pub back: Option<Back>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Back {
+    pub said: u64,
+    pub fork: bool,
+    pub rewind: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Going {
+    Fork { before: Option<u64>, words: Option<SharedString> },
+    Rewind(u64),
+    Edit(u64, SharedString),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fork {
+    Before(u64),
+    Latest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub text: SharedString,
+    pub reply: Option<Reply>,
+}
+
+impl From<String> for Answer {
+    fn from(text: String) -> Self {
+        Self { text: text.into(), reply: None }
+    }
+}
+
+impl From<&str> for Answer {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reply {
+    pub whole: SharedString,
+    pub at: u64,
+    pub fork: Option<Fork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +149,7 @@ impl Visual {
 pub(crate) enum Block {
     Said(Said),
     Work(Work),
-    Answer(SharedString),
+    Answer(Answer),
     Visual(Visual),
 }
 
@@ -114,6 +161,8 @@ pub(crate) struct Now {
     pub since_ms: u64,
     pub saying: Option<String>,
     pub attached: Option<Attached>,
+    pub idle: bool,
+    pub forks: bool,
 }
 
 impl Work {
@@ -149,6 +198,16 @@ impl Work {
             Entry::Step { .. } | Entry::Moment(_) => open,
         };
         behind.iter().enumerate().filter(|(_, entry)| kept(entry)).map(|(at, entry)| (at, entry.clone())).collect()
+    }
+}
+
+pub(crate) fn ago(now_ms: f64, then_ms: u64) -> String {
+    let minutes = ((now_ms - then_ms as f64) / 60_000.0).max(0.0) as u64;
+    match minutes {
+        0 => "Just now".into(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=1439 => format!("{} h ago", minutes / 60),
+        _ => format!("{} d ago", minutes / 1440),
     }
 }
 
@@ -268,14 +327,29 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
         match step.by {
             By::Person => {
                 built.close(step.at, Stands::Done);
-                let (about, from) = (step.about.clone().map(Into::into), step.from.clone().map(Into::into));
+                let about = step.about.iter().cloned().map(Into::into).collect();
+                let from = step.from.clone().map(Into::into);
                 let pictures = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
-                built.blocks.push(Block::Said(Said { text: step.text.clone().into(), about, from, pictures }));
+                let back = step.point.as_ref().map(|point| Back {
+                    said: step.seq,
+                    fork: point.fork,
+                    rewind: point.rewind && now.idle,
+                });
+                let text = step.text.clone().into();
+                built.blocks.push(Block::Said(Said { text, about, from, pictures, at: step.at, back }));
                 built.mark(step.at);
             }
             By::Answer => {
                 built.close(step.at, Stands::Done);
-                built.blocks.extend(answered(&step.text));
+                let mut blocks = answered(&step.text);
+                let last = blocks.iter_mut().rev().find_map(|block| match block {
+                    Block::Answer(answer) => Some(answer),
+                    _ => None,
+                });
+                if let Some(last) = last {
+                    last.reply = Some(Reply { whole: step.text.clone().into(), at: step.at, fork: None });
+                }
+                built.blocks.extend(blocks);
                 built.mark(step.at);
             }
             By::Visual => {
@@ -306,7 +380,19 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
         let at = built.last_ms;
         built.close(at, stands);
     }
+    aim_forks(&mut built.blocks, now.forks && now.idle);
     built.blocks
+}
+
+fn aim_forks(blocks: &mut [Block], latest: bool) {
+    let mut next = latest.then_some(Fork::Latest);
+    for block in blocks.iter_mut().rev() {
+        match block {
+            Block::Said(said) => next = said.back.filter(|back| back.fork).map(|back| Fork::Before(back.said)),
+            Block::Answer(Answer { reply: Some(reply), .. }) => reply.fork = next,
+            Block::Answer(_) | Block::Work(_) | Block::Visual(_) => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -316,7 +402,64 @@ mod tests {
     use super::*;
 
     fn step(by: By, text: &str, at: u64) -> Step {
-        Step { text: text.into(), by, about: None, from: None, drawn: None, files: Vec::new(), plan: Vec::new(), at }
+        Step {
+            text: text.into(),
+            by,
+            about: Vec::new(),
+            from: None,
+            drawn: None,
+            files: Vec::new(),
+            plan: Vec::new(),
+            at,
+            seq: 0,
+            point: None,
+        }
+    }
+
+    #[test]
+    fn a_time_reads_as_how_long_ago() {
+        let now = 1_000_000_000.0;
+        let before = |minutes: f64| (now - minutes * 60_000.0) as u64;
+        assert_eq!(ago(now, before(0.5)), "Just now");
+        assert_eq!(ago(now, before(1.0)), "1 min ago");
+        assert_eq!(ago(now, before(59.9)), "59 min ago");
+        assert_eq!(ago(now, before(60.0)), "1 h ago");
+        assert_eq!(ago(now, before(23.0 * 60.0 + 59.0)), "23 h ago");
+        assert_eq!(ago(now, before(24.0 * 60.0)), "1 d ago");
+        assert_eq!(ago(now, before(9.0 * 24.0 * 60.0)), "9 d ago");
+    }
+
+    #[test]
+    fn a_reply_forks_from_before_the_next_message_or_from_the_end_and_a_message_goes_back_only_once_still() {
+        let point = Some(tern_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
+        let second = Step { seq: 4, point, ..step(By::Person, "Second", 20) };
+        let steps = [step(By::Answer, "One", 10), second, step(By::Answer, "Two", 30)];
+        let looks = |now: Now| {
+            let blocks = build(&steps, now, first());
+            let forks: Vec<Option<Fork>> = blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Answer(Answer { reply: Some(reply), .. }) => Some(reply.fork),
+                    _ => None,
+                })
+                .collect();
+            let backs: Vec<Option<Back>> = blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Said(said) => Some(said.back),
+                    _ => None,
+                })
+                .collect();
+            (forks, backs)
+        };
+        let (forks, backs) = looks(Now { idle: true, forks: true, ..Now::default() });
+        assert_eq!(forks, [Some(Fork::Before(4)), Some(Fork::Latest)]);
+        assert_eq!(backs, [None, Some(Back { said: 4, fork: true, rewind: true })]);
+        let (forks, backs) = looks(Now { live: true, forks: true, ..Now::default() });
+        assert_eq!(forks, [Some(Fork::Before(4)), None], "not from the end while it works");
+        assert_eq!(backs[1], Some(Back { said: 4, fork: true, rewind: false }), "nor back while it works");
+        let (forks, _) = looks(Now { idle: true, ..Now::default() });
+        assert_eq!(forks[1], None, "an agent that cannot fork offers no fork from the end");
     }
 
     #[test]
@@ -372,7 +515,7 @@ mod tests {
     }
 
     fn first() -> Option<Said> {
-        Some(Said { text: "Fix the tides".into(), about: None, from: None, pictures: Vec::new() })
+        Some(Said { text: "Fix the tides".into(), ..Said::default() })
     }
 
     #[test]

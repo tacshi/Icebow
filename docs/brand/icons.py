@@ -1,3 +1,4 @@
+import math
 import os
 import subprocess
 
@@ -35,20 +36,40 @@ def full_bleed(tile, line, dot):
 MAC_INSET = 100
 WINDOWS_INSET = 0
 
+# macOS draws its own apps' tiles with corners that ease out of the straight edges, each a
+# quarter superellipse a third of the tile wide. These two numbers, and the shadow, were
+# measured from the icons the Dock shows beside Tern's, so its tile reads as one of them.
+MAC_CORNER = 1 / 3
+MAC_CORNER_POWER = 2.7
+MAC_SHADOW = '<feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#000" flood-opacity="0.24"/>'
+
+
+def mac_tile(inset, side, fill, steps=64):
+    body = side - 2 * inset
+    reach = body * MAC_CORNER
+    near, far = inset + reach, inset + body - reach
+    points = []
+    for cx, cy, sx, sy in [(far, near, 1, -1), (far, far, 1, 1), (near, far, -1, 1), (near, near, -1, -1)]:
+        quarter = [(i / steps) * math.pi / 2 for i in range(steps + 1)]
+        if sx != sy:
+            quarter.reverse()
+        for t in quarter:
+            x = reach * math.cos(t) ** (2 / MAC_CORNER_POWER)
+            y = reach * math.sin(t) ** (2 / MAC_CORNER_POWER)
+            points.append(f"{cx + sx * x:.2f} {cy + sy * y:.2f}")
+    return f'<path d="M {" L ".join(points)} Z" fill="{fill}" filter="url(#s)"/>'
+
 
 def desktop(tile, line, dot, inset):
     side = 1024
     body = side - 2 * inset
-    shadow, cast = "", ""
     if inset:
-        shadow = (
-            '<defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%">'
-            '<feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.3"/></filter></defs>'
-        )
-        cast = ' filter="url(#s)"'
+        defs = f'<defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%">{MAC_SHADOW}</filter></defs>'
+        shape = defs + mac_tile(inset, side, tile)
+    else:
+        shape = f'<rect width="{side}" height="{side}" rx="{side * 0.2237:.1f}" fill="{tile}"/>'
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">{shadow}'
-        f'<rect x="{inset}" y="{inset}" width="{body}" height="{body}" rx="{body * 0.2237:.1f}" fill="{tile}"{cast}/>'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">{shape}'
         f'<g transform="translate({inset} {inset}) scale({body / 64})">{mark(line, dot)}</g></svg>'
     )
 

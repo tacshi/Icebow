@@ -1,6 +1,5 @@
 mod app_icon;
 mod desk;
-mod history;
 mod host;
 mod looking;
 mod notices;

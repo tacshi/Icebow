@@ -24,6 +24,10 @@ fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
+pub(crate) fn canonical_home() -> Option<PathBuf> {
+    home_dir().and_then(|home| home.canonicalize().ok()).map(plain)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
     pub path: PathBuf,
@@ -110,7 +114,7 @@ pub(crate) fn places(projects: &[String]) -> FolderListing {
             places.push(entry(name, path, projects));
         }
     };
-    if let Some(home) = home_dir().and_then(|home| home.canonicalize().ok()).map(plain) {
+    if let Some(home) = canonical_home() {
         add("Home".to_owned(), &home);
         let mut in_home: Vec<String> = std::fs::read_dir(&home)
             .into_iter()

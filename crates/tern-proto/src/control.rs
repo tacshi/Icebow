@@ -95,6 +95,19 @@ pub enum Call {
     OpenIn { session: SessionId, opener: String },
     #[serde(rename = "sessions.stop")]
     Stop { session: SessionId },
+    #[serde(rename = "sessions.fork")]
+    Fork {
+        session: SessionId,
+        #[serde(default)]
+        before: Option<u64>,
+    },
+    #[serde(rename = "sessions.rewind")]
+    Rewind {
+        session: SessionId,
+        to: u64,
+        #[serde(default)]
+        then: Option<Saying>,
+    },
     #[serde(rename = "projects.add")]
     AddProject { path: String },
     #[serde(rename = "projects.remove")]
@@ -234,6 +247,33 @@ pub enum Call {
     CloseTerminal { terminal: TerminalId },
 }
 
+mod quotes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(quotes: &[String], to: S) -> Result<S::Ok, S::Error> {
+        match quotes {
+            [] => to.serialize_none(),
+            [one] => to.serialize_str(one),
+            many => many.serialize(to),
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Quoted {
+        One(String),
+        Many(Vec<String>),
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+        Ok(match Option::<Quoted>::deserialize(from)? {
+            None => Vec::new(),
+            Some(Quoted::One(one)) => vec![one],
+            Some(Quoted::Many(many)) => many,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saying {
     pub text: String,
@@ -241,8 +281,8 @@ pub struct Saying {
     pub projects: Vec<ProjectId>,
     #[serde(default)]
     pub session: Option<SessionId>,
-    #[serde(default)]
-    pub about: Option<String>,
+    #[serde(default, with = "quotes")]
+    pub about: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -300,8 +340,8 @@ pub enum Item {
     },
     Said {
         text: String,
-        #[serde(default)]
-        about: Option<String>,
+        #[serde(default, with = "quotes")]
+        about: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -325,8 +365,25 @@ pub enum Item {
     Plan {
         items: Vec<PlanItem>,
     },
+    Point {
+        of: u64,
+        #[serde(flatten)]
+        point: Point,
+    },
+    Rewound {
+        to: u64,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    pub cursor: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fork: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rewind: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +462,48 @@ mod tests {
         let later = json!({ "frame": "item", "session": "w1", "seq": 3, "item": "terminal_mark", "at": 12 });
         let Frame::Item { item, .. } = serde_json::from_value::<Frame>(later).unwrap() else { panic!("an item") };
         assert_eq!(item, Item::Unknown);
+    }
+
+    #[test]
+    fn a_point_names_the_message_it_goes_back_before_and_a_rewind_the_message_it_took_out() {
+        let point = Item::Point { of: 4, point: Point { cursor: "before:a1".into(), fork: true, rewind: false } };
+        let json = json!({ "item": "point", "of": 4, "cursor": "before:a1", "fork": true });
+        assert_eq!(serde_json::to_value(&point).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Item>(json).unwrap(), point);
+        let rewound = Item::Rewound { to: 4 };
+        assert_eq!(serde_json::to_value(&rewound).unwrap(), json!({ "item": "rewound", "to": 4 }));
+        let instead = Saying { text: "Use rust".into(), session: Some(SessionId("w1".into())), ..Saying::default() };
+        let edit =
+            Frame::Req { id: 3, call: Call::Rewind { session: SessionId("w1".into()), to: 4, then: Some(instead) } };
+        let json = wire(&edit);
+        assert_eq!((&json["method"], &json["params"]["to"]), (&json!("sessions.rewind"), &json!(4)));
+        assert_eq!(json["params"]["then"]["text"], "Use rust");
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), edit);
+        let fork = json!({ "frame": "req", "id": 4, "method": "sessions.fork", "params": { "session": "w1" } });
+        let Frame::Req { call, .. } = serde_json::from_value::<Frame>(fork).unwrap() else { panic!("a request") };
+        assert_eq!(call, Call::Fork { session: SessionId("w1".into()), before: None });
+    }
+
+    #[test]
+    fn one_quote_goes_as_words_as_it_always_did_and_several_as_a_list() {
+        let quoted = |about: &[&str]| {
+            let said = Saying {
+                text: "Why?".into(),
+                about: about.iter().map(|&words| words.into()).collect(),
+                ..Saying::default()
+            };
+            serde_json::to_value(&said).unwrap()["about"].clone()
+        };
+        assert_eq!(quoted(&[]), Value::Null);
+        assert_eq!(quoted(&["at 02:14"]), json!("at 02:14"));
+        assert_eq!(quoted(&["at 02:14", "1.9 s"]), json!(["at 02:14", "1.9 s"]));
+        let read =
+            |about: Value| serde_json::from_value::<Saying>(json!({ "text": "Why?", "about": about })).unwrap().about;
+        assert_eq!(read(json!("at 02:14")), ["at 02:14"]);
+        assert_eq!(read(json!(["at 02:14", "1.9 s"])), ["at 02:14", "1.9 s"]);
+        assert!(read(Value::Null).is_empty());
+        let older = serde_json::from_value::<Item>(json!({ "item": "said", "text": "Why?" })).unwrap();
+        assert_eq!(older, Item::Said { text: "Why?".into(), about: Vec::new(), from: None, files: Vec::new() });
     }
 
     #[test]

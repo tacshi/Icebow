@@ -3527,8 +3527,6 @@ dependencies = [
 [[package]]
 name = "nsh-platform-apple"
 version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81ebb253f024dc99d749fc2d7b9283d771b8e65613e5f6ed5585ed4fd91fba67"
 dependencies = [
  "block2",
  "cc",
@@ -5715,6 +5713,7 @@ dependencies = [
  "nsh-core",
  "nsh-engine",
  "nsh-platform-android",
+ "nsh-platform-apple",
  "nsh-platform-ios",
  "nsh-platform-linux",
  "nsh-platform-macos",
@@ -5733,6 +5732,7 @@ dependencies = [
  "tern-proto",
  "ternd",
  "tokio",
+ "windows",
 ]
 
 [[package]]

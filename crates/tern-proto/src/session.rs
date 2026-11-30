@@ -48,6 +48,8 @@ pub struct Chosen {
 pub struct SessionSummary {
     pub id: SessionId,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
     #[serde(default)]
     pub projects: Vec<String>,
     pub state: SessionState,
@@ -84,6 +86,8 @@ pub struct SessionSummary {
     pub tasks: Vec<Task>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<Ci>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

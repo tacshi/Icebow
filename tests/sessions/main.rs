@@ -8,7 +8,16 @@ use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 use ternd::{Config, Running};
 
+mod pictures;
+
 const GONE: Duration = Duration::from_secs(3);
+const HERE: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else if cfg!(windows) {
+    "This PC"
+} else {
+    "This computer"
+};
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -1436,10 +1445,10 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Pairing code")?;
     app.type_text("label:Pairing code", &digits)?;
     app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s sessions\\.$/")?;
-    app.wait_for("label:Where: No folder, on This computer")?;
+    app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
     assert_eq!(tern_link::others(&pc_home).len(), 1);
-    app.press("label:Where: No folder, on This computer")?;
-    app.wait_for("label:This computer, chosen")?;
+    app.press(&format!("label:Where: No folder, on {HERE}"))?;
+    app.wait_for(&format!("label:{HERE}, chosen"))?;
     app.wait_for("label:The studio PC")?;
     app.press("label:windows-build")?;
     app.wait_for("label:windows-build, chosen")?;
@@ -1458,14 +1467,14 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:New session")?;
     app.wait_for("label:Where: windows-build, on The studio PC")?;
     app.press("label:Where: windows-build, on The studio PC")?;
-    app.press("label:This computer")?;
-    app.wait_for("label:Where: No folder, on This computer")?;
+    app.press(&format!("label:{HERE}"))?;
+    app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
     say(&mut app, "Tidy the notes")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
     app.wait_for("text:/^Done$/")?;
     app.wait_for("id:inbox >> label:/^The studio PC \u{00b7} windows-build \u{00b7} scripted_agent$/")?;
-    app.wait_for("id:inbox >> label:/^This computer \u{00b7} No folder$/")?;
+    app.wait_for(&format!("id:inbox >> label:/^{HERE} \u{00b7} No folder$/"))?;
     app.type_text(LINE, "And the notes for @Build")?;
     app.wait_for("label:Point at Build the Windows version and deliver it")?;
     app.press("label:Point at Build the Windows version and deliver it")?;
@@ -1524,7 +1533,7 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let (_, long) = invited(&pc_own, &pc_heard)?;
     tern_client::join(&bench.home, &long, "This Mac", true)?;
     let mut app = bench.app(PANES);
-    app.wait_for("label:Where: No folder, on This computer")?;
+    app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
     app.wait_for("Ask The studio PC to do this?")?;
     app.wait_for("text:/^On this computer, in no folder$/")?;
@@ -1538,7 +1547,7 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;
     app.wait_for("text:/^Brought a file back from The studio PC$/")?;
     app.wait_for("id:inbox >> label:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
-    app.wait_for("id:inbox >> label:/^This computer \u{00b7} No folder \u{00b7} scripted_agent$/")?;
+    app.wait_for(&format!("id:inbox >> label:/^{HERE} \u{00b7} No folder \u{00b7} scripted_agent$/"))?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
     app.wait_for("text:/^Agents on this computer ask it to do work without asking you first\\.$/")?;
@@ -1591,89 +1600,6 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     assert_eq!(app.screen().count("label:/^Picture: /")?, 1);
     app.wait_for("text:/desk[/\\\\]photos$/")?;
     assert_eq!(app.screen().count("label:Save photos")?, 0);
-    Ok(())
-}
-
-#[test]
-fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), String> {
-    let bench = Bench::new("paste");
-    let _host = bench.host_with_agent();
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    app.wait_for("label:Attach files")?;
-    let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
-    let mut shot = nsh_core::PasteEvent::new("");
-    shot.files = vec![nsh_core::PastedFile::image(chart.clone())];
-    app.paste(LINE, &shot)?;
-    app.wait_for("label:Attached: Pasted image.png")?;
-    app.paste(LINE, &shot)?;
-    app.wait_for("label:Attached: Pasted image 2.png")?;
-    app.press("label:Take off Pasted image 2.png")?;
-    app.wait_for_gone("label:Attached: Pasted image 2.png", GONE)?;
-    let kept = std::fs::read_dir(bench.home.join("pasted")).map_err(|why| why.to_string())?;
-    assert_eq!(kept.count(), 1);
-    let desk = bench.home.join("desk");
-    std::fs::create_dir_all(&desk).unwrap();
-    std::fs::write(desk.join("tide notes.txt"), "High water at 04:12.\n").unwrap();
-    let mut copied = nsh_core::PasteEvent::new("tide notes.txt");
-    copied.uris = vec![file_address(&desk.join("tide notes.txt"))];
-    app.paste(LINE, &copied)?;
-    app.wait_for("label:Attached: tide notes.txt")?;
-    let mut sheet = nsh_core::PasteEvent::new("Low water at 10:31. ");
-    sheet.files = vec![nsh_core::PastedFile::image(chart)];
-    app.paste(LINE, &sheet)?;
-    say(&mut app, "Read what I pasted")?;
-    app.wait_for("text:/^Low water at 10:31\\. Read what I pasted/")?;
-    app.wait_for(FOLDED)?;
-    app.press(FOLDED)?;
-    app.wait_for("text:/^Attached Pasted image\\.png and tide notes\\.txt$/")?;
-    app.wait_for("label:Attached, 2 attached")?;
-    app.press("label:Attached, 2 attached")?;
-    app.wait_for("label:Picture: Pasted image.png")?;
-    app.wait_for("label:Save tide notes.txt")?;
-    app.press("id:result >> label:Look at Pasted image.png")?;
-    app.wait_for("text:/^1 of 1$/")?;
-    app.press(BACK)?;
-    app.wait_for_gone("id:pictures", GONE)?;
-    app.wait_for("label:Save tide notes.txt")?;
-    Ok(())
-}
-
-#[test]
-fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Result<(), String> {
-    let bench = Bench::new("pictures");
-    let _host = bench.host(5);
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
-    let mut shot = nsh_core::PasteEvent::new("");
-    shot.files = vec![nsh_core::PastedFile::image(chart)];
-    app.paste(LINE, &shot)?;
-    app.wait_for("label:Attached: Pasted image.png")?;
-    app.paste(LINE, &shot)?;
-    app.wait_for("label:Attached: Pasted image 2.png")?;
-    app.press("label:Look at Pasted image 2.png")?;
-    app.wait_for("id:pictures")?;
-    app.wait_for("text:/^2 of 2$/")?;
-    assert!(!app.screen().enabled("label:Next picture")?);
-    app.press("label:Previous picture")?;
-    app.wait_for("text:/^1 of 2$/")?;
-    assert!(!app.screen().enabled("label:Previous picture")?);
-    app.press_key("right")?;
-    app.wait_for("text:/^2 of 2$/")?;
-    app.press(BACK)?;
-    app.wait_for_gone("id:pictures", GONE)?;
-    app.wait_for("label:Attached: Pasted image 2.png")?;
-    let mut phone = bench.app(390.0);
-    phone.wait_for("label:Send")?;
-    phone.paste(LINE, &shot)?;
-    phone.wait_for("label:Attached: Pasted image.png")?;
-    phone.press("label:Look at Pasted image.png")?;
-    phone.wait_for("text:/^1 of 1$/")?;
-    assert_eq!(phone.screen().count("label:Next picture")?, 0, "a phone turns its pictures by a swipe");
-    phone.press("label:Back to sessions")?;
-    phone.wait_for_gone("id:pictures", GONE)?;
-    phone.wait_for("label:Attached: Pasted image.png")?;
     Ok(())
 }
 
@@ -1793,21 +1719,6 @@ fn what_is_typed_stays_with_its_session_and_a_new_session_starts_empty() -> Resu
     app.press("label:New session")?;
     app.wait_for("Something new")?;
     assert_eq!(app.screen().count("Half a thought")?, 0);
-    Ok(())
-}
-
-#[test]
-fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() -> Result<(), String> {
-    let bench = Bench::new("shot");
-    let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Take a screenshot")?;
-    app.wait_for("text:/^Looked\\./")?;
-    app.wait_for("label:Look at shot.png")?;
-    assert_eq!(app.screen().count("text:/^Read shot\\.png$/")?, 0, "the step folds, the picture stays");
-    app.press("label:Look at shot.png")?;
-    app.wait_for("text:/^1 of 1$/")?;
     Ok(())
 }
 

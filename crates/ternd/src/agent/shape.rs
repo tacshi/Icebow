@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use tern_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, PlanItem, PlanState, Request};
+use tern_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, PlanItem, PlanState, Point, Request};
 
 const STEP: usize = 140;
 const SENTENCE: usize = 240;
@@ -36,6 +36,57 @@ pub(super) struct Turn {
     summing: Option<String>,
     thought: String,
     thinking: String,
+}
+
+const MOST_PICTURE: u64 = 16 * 1024 * 1024;
+
+fn picture_kind(said: Option<&str>, path: Option<&std::path::Path>) -> Option<&'static str> {
+    let named = |kind: &str| match kind {
+        "image/png" | "png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" | "jpeg" | "jpg" => Some("image/jpeg"),
+        "image/gif" | "gif" => Some("image/gif"),
+        "image/webp" | "webp" => Some("image/webp"),
+        _ => None,
+    };
+    let ending = path.and_then(|path| path.extension()).map(|ending| ending.to_string_lossy().to_lowercase());
+    said.and_then(named).or_else(|| named(ending.as_deref()?))
+}
+
+fn linked_picture(block: &Value) -> Option<(&'static str, std::path::PathBuf)> {
+    let path = crate::attached::path_at(block["uri"].as_str()?)?;
+    Some((picture_kind(block["mimeType"].as_str(), Some(&path))?, path))
+}
+
+fn bytes_of(data: &Value) -> Option<Vec<u8>> {
+    serde_json::from_value::<tern_proto::Bytes>(data.clone()).ok().map(|bytes| bytes.0)
+}
+
+fn inline_picture(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("image") => true,
+        Some("resource") => picture_kind(block["resource"]["mimeType"].as_str(), None).is_some(),
+        _ => false,
+    }
+}
+
+fn picture(block: &Value, read: Option<&String>) -> Option<super::Picture> {
+    let (kind, bytes, read) = match block["type"].as_str()? {
+        "image" => (block["mimeType"].as_str()?.to_owned(), bytes_of(&block["data"])?, read.cloned()),
+        "resource" => {
+            let resource = &block["resource"];
+            let kind = picture_kind(resource["mimeType"].as_str(), None)?;
+            let named = resource["uri"].as_str().and_then(crate::attached::path_at);
+            let read = named.map(|path| path.to_string_lossy().into_owned()).or_else(|| read.cloned());
+            (kind.to_owned(), bytes_of(&resource["blob"])?, read)
+        }
+        "resource_link" => {
+            let (kind, path) = linked_picture(block)?;
+            std::fs::metadata(&path).ok().filter(|about| about.is_file() && about.len() <= MOST_PICTURE)?;
+            (kind.to_owned(), std::fs::read(&path).ok()?, Some(path.to_string_lossy().into_owned()))
+        }
+        _ => return None,
+    };
+    (!bytes.is_empty()).then_some(super::Picture { kind, bytes, read })
 }
 
 fn named(thought: &str) -> Option<(String, usize)> {
@@ -127,17 +178,18 @@ impl Turn {
         let Some(call) = update["toolCallId"].as_str().and_then(|id| self.calls.get_mut(id)) else {
             return Vec::new();
         };
-        let blocks = update["content"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let images: Vec<&Value> =
-            blocks.iter().map(|part| &part["content"]).filter(|block| block["type"] == "image").collect();
+        let blocks: Vec<&Value> =
+            update["content"].as_array().into_iter().flatten().map(|part| &part["content"]).collect();
+        let inline = blocks.iter().any(|block| inline_picture(block));
+        let shows = |block: &&Value| match inline {
+            true => inline_picture(block),
+            false => block["type"] == "resource_link" && linked_picture(block).is_some(),
+        };
+        let pictures: Vec<&Value> = blocks.into_iter().filter(shows).collect();
         let read = call.read.clone();
-        let fresh = images.iter().skip(call.pictured).filter_map(|block| {
-            let kind = block["mimeType"].as_str()?.to_owned();
-            let tern_proto::Bytes(bytes) = serde_json::from_value(block["data"].clone()).ok()?;
-            (!bytes.is_empty()).then(|| Shown::Picture(super::Picture { kind, bytes, read: read.clone() }))
-        });
-        let fresh = fresh.collect();
-        call.pictured = call.pictured.max(images.len());
+        let fresh = pictures.iter().skip(call.pictured).filter_map(|block| picture(block, read.as_ref()));
+        let fresh = fresh.map(Shown::Picture).collect();
+        call.pictured = call.pictured.max(pictures.len());
         fresh
     }
 
@@ -314,6 +366,48 @@ pub(super) fn session_name(update: &Value) -> Option<String> {
     }
 }
 
+pub(super) fn point(update: &Value) -> Option<Point> {
+    if update["sessionUpdate"] != "cursor_update" {
+        return None;
+    }
+    let cursor = update["cursorId"].as_str().filter(|cursor| !cursor.is_empty())?;
+    let can = &update["capabilities"];
+    let point = Point { cursor: cursor.to_owned(), fork: can["fork"].is_object(), rewind: can["rewind"].is_object() };
+    (point.fork || point.rewind).then_some(point)
+}
+
+fn before_said(update: &Value) -> Option<&str> {
+    let anchor = &update["anchor"];
+    (anchor["type"] == "user_message" && anchor["position"] == "before").then(|| anchor["messageId"].as_str())?
+}
+
+#[derive(Default)]
+pub(super) struct Replay {
+    said: Vec<(String, String)>,
+    points: HashMap<String, Point>,
+}
+
+impl Replay {
+    pub(super) fn hear(&mut self, update: &Value) {
+        if update["sessionUpdate"] == "user_message_chunk"
+            && let (Some(id), Some(text)) = (update["messageId"].as_str(), update["content"]["text"].as_str())
+        {
+            match self.said.iter_mut().find(|(known, _)| known == id) {
+                Some((_, said)) => said.push_str(text),
+                None => self.said.push((id.to_owned(), text.to_owned())),
+            }
+        }
+        if let (Some(point), Some(id)) = (point(update), before_said(update)) {
+            self.points.insert(id.to_owned(), point);
+        }
+    }
+
+    pub(super) fn points(mut self, unsaid: &str) -> Vec<(String, Point)> {
+        let said = self.said.into_iter().filter(|(_, text)| text.trim() != unsaid);
+        said.filter_map(|(id, text)| Some((text, self.points.remove(&id)?))).collect()
+    }
+}
+
 pub(super) fn predicted(update: &Value) -> Option<Option<String>> {
     if update["sessionUpdate"] != "prompt_suggestions_update" {
         return None;
@@ -328,6 +422,31 @@ pub(super) fn predicted(update: &Value) -> Option<Option<String>> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn a_replay_gives_each_message_it_can_go_back_before_with_its_words_and_skips_tern_s_own_questions() {
+        let said = |id: &str, text: &str| json!({ "sessionUpdate": "user_message_chunk", "messageId": id, "content": { "type": "text", "text": text } });
+        let point = |id: &str| {
+            json!({ "sessionUpdate": "cursor_update", "cursorId": format!("before:{id}"),
+                "capabilities": { "fork": {}, "rewind": {} },
+                "anchor": { "type": "user_message", "messageId": id, "position": "before" } })
+        };
+        let mut replay = super::Replay::default();
+        for update in [
+            said("a", "Fix the tides"),
+            said("b", "Guess what they say next"),
+            point("b"),
+            said("c", "Now the "),
+            said("c", "moon"),
+            point("c"),
+        ] {
+            replay.hear(&update);
+        }
+        let points = replay.points("Guess what they say next");
+        assert_eq!(points.len(), 1);
+        assert_eq!((points[0].0.as_str(), points[0].1.cursor.as_str()), ("Now the moon", "before:c"));
+        assert!(points[0].1.fork && points[0].1.rewind);
+    }
 
     use super::*;
 
@@ -428,6 +547,58 @@ mod tests {
         };
         assert_eq!(turn.shown(&done), [Shown::Picture(picture)]);
         assert_eq!(turn.shown(&done), [], "a picture is not shown again");
+    }
+
+    #[test]
+    fn a_picture_codex_views_by_its_path_is_taken_from_the_file_at_once_and_a_link_to_other_files_is_not() {
+        let folder = std::env::temp_dir().join(format!("tern-viewed-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let shot = folder.join("screen shot.png");
+        std::fs::write(&shot, [0x89, b'P', b'N', b'G']).unwrap();
+        let notes = folder.join("notes.txt");
+        std::fs::write(&notes, "tides").unwrap();
+        let path = shot.to_string_lossy().into_owned();
+        let viewed = |id: &str, uri: &str| {
+            let link = json!({ "type": "content", "content": { "type": "resource_link", "name": uri, "uri": uri } });
+            json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": format!("View Image {uri}"), "kind": "read",
+                "status": "completed", "rawInput": { "path": uri }, "content": [link] })
+        };
+        let picture = super::super::Picture {
+            kind: "image/png".to_owned(),
+            bytes: vec![0x89, b'P', b'N', b'G'],
+            read: Some(path.clone()),
+        };
+        let mut turn = Turn::default();
+        let shown = turn.shown(&viewed("v1", &path));
+        assert_eq!(shown.last(), Some(&Shown::Picture(picture.clone())), "{shown:?}");
+        let address = crate::attached::address(&shot);
+        assert!(turn.shown(&viewed("v2", &address)).contains(&Shown::Picture(picture)));
+        let other = turn.shown(&viewed("v3", &notes.to_string_lossy()));
+        assert!(!other.iter().any(|shown| matches!(shown, Shown::Picture(_))), "{other:?}");
+        let gone = turn.shown(&viewed("v4", &folder.join("gone.png").to_string_lossy()));
+        assert!(!gone.iter().any(|shown| matches!(shown, Shown::Picture(_))), "{gone:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_picture_given_whole_is_not_shown_again_from_the_file_it_names() {
+        let mut turn = Turn::default();
+        let image =
+            json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
+        let link = json!({ "type": "content", "content": { "type": "resource_link", "name": "/tmp/x.png", "uri": "/tmp/x.png" } });
+        let embedded = json!({ "type": "content", "content": { "type": "resource",
+            "resource": { "uri": "file:///code/out/plot.png", "mimeType": "image/png", "blob": "iVBORw==" } } });
+        let done = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Plot", "kind": "other",
+            "status": "completed", "content": [image, link, embedded] });
+        let pictures: Vec<Option<String>> = turn
+            .shown(&done)
+            .into_iter()
+            .filter_map(|shown| match shown {
+                Shown::Picture(picture) => Some(picture.read),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures, [None, Some("/code/out/plot.png".to_owned())]);
     }
 
     #[test]

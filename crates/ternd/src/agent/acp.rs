@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tern_proto::{AgentCommand, AgentOption};
+use tern_proto::{AgentCommand, AgentOption, Point};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -141,12 +141,23 @@ impl Wire {
     }
 
     async fn call(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value> {
+        self.call_hearing(method, params, limit, |_| {}).await
+    }
+
+    async fn call_hearing(
+        &mut self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+        mut told: impl FnMut(&Value),
+    ) -> Result<Value> {
         let asked = self.request(method, params).await?;
         let answer = async {
             loop {
                 match self.hear().await? {
                     Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::msg),
                     Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
+                    Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
                     Heard::Answer { .. } | Heard::Told { .. } => {}
                 }
             }
@@ -162,6 +173,8 @@ struct Opened {
     id: String,
     options: Vec<AgentOption>,
     over: Option<String>,
+    forks: bool,
+    replayed: Vec<(String, Point)>,
 }
 
 fn hello() -> Value {
@@ -170,9 +183,9 @@ fn hello() -> Value {
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
-            "session": { "promptSuggestions": {}, "compaction": {} },
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {} },
             "_meta": {
-                "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks"] } },
+                "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
                 "terminal_output": true,
                 "terminal_output_delta": true
             }
@@ -225,13 +238,16 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
     if !can["additionalDirectories"].is_null() {
         place["additionalDirectories"] = json!(more);
     }
+    let forks = !can["fork"].is_null();
     let mut over = None;
     if let Some(session) = &start.agent_session {
-        let method = if can["resume"].is_null() { "session/load" } else { "session/resume" };
+        let method = if forks || can["resume"].is_null() { "session/load" } else { "session/resume" };
         let mut again = place.clone();
         again["sessionId"] = json!(session);
-        if let Ok(resumed) = wire.call(method, again, OPEN).await {
-            return Ok(Opened { wire, id: session.clone(), options: shape::options(&resumed), over: None });
+        let mut replay = shape::Replay::default();
+        if let Ok(resumed) = wire.call_hearing(method, again, OPEN, |update| replay.hear(update)).await {
+            let (options, replayed) = (shape::options(&resumed), replay.points(PREDICT));
+            return Ok(Opened { wire, id: session.clone(), options, over: None, forks, replayed });
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
@@ -248,7 +264,30 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
     if let Ok(mode) = std::env::var("TERN_MODE") {
         let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
     }
-    Ok(Opened { wire, id, options: shape::options(&session), over })
+    Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
+}
+
+pub(super) async fn fork(command: &[String], folder: &Path, session: &str, cursor: Option<&str>) -> Result<String> {
+    let mut wire = Wire::start(command, Some(folder))?;
+    wire.greet(hello()).await?;
+    let mut asked = json!({ "sessionId": session, "cwd": folder, "mcpServers": [] });
+    if let Some(cursor) = cursor {
+        asked["cursorId"] = json!(cursor);
+    }
+    let forked = wire.call("session/fork", asked, OPEN).await.context("The agent could not fork its session")?;
+    let id = forked["sessionId"].as_str().context("The agent forked its session and gave the fork no id.")?;
+    Ok(id.to_owned())
+}
+
+fn refused(reason: &str) -> String {
+    match reason {
+        "busy" => "It is still working. Wait for it to finish, then try again.".to_owned(),
+        "backgroundWork" => "Something it started still runs in the background. Stop that first.".to_owned(),
+        "clearedContext" => "It cleared what it remembers since then, so it cannot go back that far.".to_owned(),
+        "beforeCompaction" => "It summed up the conversation since then, so it cannot go back that far.".to_owned(),
+        "" => "It could not go back.".to_owned(),
+        other => format!("It could not go back: {other}."),
+    }
 }
 
 async fn settle(wire: &mut Wire, session: &str, options: &mut Vec<AgentOption>, chosen: &[(String, String)]) -> bool {
@@ -298,6 +337,7 @@ fn own_tool(params: &Value) -> Option<&Value> {
 
 struct Said {
     turn: u64,
+    of: Option<u64>,
     text: String,
     files: Vec<std::path::PathBuf>,
     chosen: Vec<(String, String)>,
@@ -339,6 +379,8 @@ write the request this person is most likely to send you next, in their own word
 only that line. Use no tools.";
 
 const STEER: &str = "_session/steering";
+const REWIND: &str = "_session/rewind";
+const AGAIN: Duration = Duration::from_millis(500);
 const STOP_TASK: &str = "_session/async_task/stop";
 
 fn asks_for_predictions() -> bool {
@@ -436,6 +478,7 @@ struct Runner<F> {
     follow: VecDeque<Said>,
     doing: Doing,
     last: u64,
+    answering: Option<u64>,
     open: bool,
 }
 
@@ -501,19 +544,60 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
+    async fn opened(&mut self) -> Result<bool> {
+        if self.session.is_some() {
+            return Ok(true);
+        }
+        let opened = open(&self.command, &self.start).await?;
+        let turn = self.last;
+        (self.did)(turn, Did::AgentSession(opened.id.clone()));
+        let kept = opened.over.is_none();
+        if let Some(over) = opened.over {
+            (self.did)(turn, Did::Step(over));
+        }
+        (self.did)(turn, Did::Forks(opened.forks));
+        if !opened.replayed.is_empty() {
+            (self.did)(turn, Did::Replayed(opened.replayed));
+        }
+        self.options = opened.options;
+        (self.did)(turn, Did::Offers(self.options.clone()));
+        (self.did)(turn, Did::Steers(opened.wire.steers));
+        self.session = Some(Session { wire: opened.wire, id: opened.id });
+        Ok(kept)
+    }
+
+    async fn rewind(&mut self, cursor: &str) -> Result<(), String> {
+        if self.working() {
+            return Err(refused("busy"));
+        }
+        if let Doing::Guessing { asked: Some(_), .. } = self.doing
+            && let Some(session) = self.session.as_mut()
+        {
+            let _ = session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await;
+        }
+        self.doing = Doing::Idle;
+        if !self.opened().await.map_err(|why| format!("{why:#}"))? {
+            return Err("The agent could not pick up this session, so it cannot go back in it.".to_owned());
+        }
+        let session = self.session.as_mut().ok_or_else(|| refused(""))?;
+        let asked = json!({ "sessionId": session.id, "cursorId": cursor });
+        for tries in 1..=3 {
+            let said = session.wire.call(REWIND, asked.clone(), HELLO).await.map_err(|why| format!("{why:#}"))?;
+            if said["rewound"] == true {
+                return Ok(());
+            }
+            let reason = said["reason"].as_str().unwrap_or_default();
+            if reason != "busy" || tries == 3 {
+                return Err(refused(reason));
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+        Err(refused("busy"))
+    }
+
     async fn begin(&mut self, said: Said) -> Result<()> {
         self.last = said.turn;
-        if self.session.is_none() {
-            let opened = open(&self.command, &self.start).await?;
-            (self.did)(said.turn, Did::AgentSession(opened.id.clone()));
-            if let Some(over) = opened.over {
-                (self.did)(said.turn, Did::Step(over));
-            }
-            self.options = opened.options;
-            (self.did)(said.turn, Did::Offers(self.options.clone()));
-            (self.did)(said.turn, Did::Steers(opened.wire.steers));
-            self.session = Some(Session { wire: opened.wire, id: opened.id });
-        }
+        self.opened().await?;
         let session = self.session.as_mut().context("an agent session was just opened")?;
         if settle(&mut session.wire, &session.id, &mut self.options, &said.chosen).await {
             (self.did)(said.turn, Did::Offers(self.options.clone()));
@@ -522,6 +606,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(said.turn, Did::Woke(String::new()));
         }
         let asked = session.wire.say(&session.id, &said).await?;
+        self.answering = said.of;
         self.doing = Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::default() };
         Ok(())
     }
@@ -531,6 +616,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if let Some(said) = self.follow.pop_front() {
             let session = self.session.as_mut().context("a turn goes on in an open agent")?;
             *asked = Some(session.wire.say(&session.id, &said).await?);
+            self.answering = said.of;
             return Ok(());
         }
         if self.steering.is_empty() {
@@ -586,6 +672,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         if let Some(name) = shape::session_name(update) {
             did(self.last, Did::Named(name));
+        }
+        if let Some(point) = shape::point(update)
+            && matches!(self.doing, Doing::Prompted { .. })
+            && self.steering.is_empty()
+            && let Some(of) = self.answering.take()
+        {
+            did(self.last, Did::Point { of, point });
         }
         match &mut self.doing {
             Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
@@ -686,11 +779,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
-            Ask::Turn { turn, text, files, chosen } => {
-                self.queue(Said { turn, text, files, chosen, wakes: false }).await
+            Ask::Turn { turn, of, text, files, chosen } => {
+                self.queue(Said { turn, of, text, files, chosen, wakes: false }).await
+            }
+            Ask::Rewind { turn, cursor } => {
+                self.last = turn;
+                let outcome = self.rewind(&cursor).await;
+                (self.did)(turn, Did::Rewound(outcome));
+                Ok(())
             }
             Ask::Steer { turn, text, files } => {
-                let said = Said { turn, text, files, chosen: Vec::new(), wakes: true };
+                let said = Said { turn, of: None, text, files, chosen: Vec::new(), wakes: true };
                 match (&self.doing, self.session.as_mut()) {
                     (Doing::Prompted { .. }, Some(session)) if session.wire.steers => {
                         let steering = json!({ "idleBehavior": "promptRequired" });
@@ -777,6 +876,7 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
         follow: VecDeque::new(),
         doing: Doing::Idle,
         last: 0,
+        answering: None,
         open: true,
     };
     if let Err(why) = runner.go(&mut asks).await {

@@ -272,7 +272,12 @@ impl Keeper {
         out.write.write_all(&encode(&hello)).map_err(gone)?;
         let mut reader = Reader::default();
         match next(&mut stream, &mut reader)? {
-            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => self.named(theirs.name),
+            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
+                self.named(theirs.name);
+                if let Some(home) = theirs.home {
+                    (self.hear)(Update::Home(home));
+                }
+            }
             Frame::Bye { reason } => return Err(reason),
             _ => return Err(VERSIONS.into()),
         }
@@ -313,12 +318,14 @@ impl Keeper {
                         let step = |text: String, by: By| Step {
                             text,
                             by,
-                            about: None,
+                            about: Vec::new(),
                             from: None,
                             drawn: None,
                             files: Vec::new(),
                             plan: Vec::new(),
                             at,
+                            seq: seq.0,
+                            point: None,
                         };
                         match item {
                             Item::Step { text, moment } => {
@@ -341,6 +348,13 @@ impl Keeper {
                                 timeline.steps.push(step(text.clone(), By::Answer));
                                 (self.hear)(Update::Message { session: session.clone(), text, turn });
                             }
+                            Item::Point { of, point } => {
+                                let said =
+                                    timeline.steps.iter_mut().find(|step| step.seq == of && step.by == By::Person);
+                                let Some(said) = said else { continue };
+                                said.point = Some(point);
+                            }
+                            Item::Rewound { to } => timeline.steps.retain(|step| step.seq < to),
                             Item::Unknown => continue,
                         }
                         (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });

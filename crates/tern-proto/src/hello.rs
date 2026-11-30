@@ -9,15 +9,21 @@ pub struct Hello {
     pub features: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
-        Self { lowest: 2, highest: 2, build: build.into(), features: Vec::new(), name: None }
+        Self { lowest: 2, highest: 2, build: build.into(), features: Vec::new(), name: None, home: None }
     }
 
     pub fn named(self, name: Option<String>) -> Self {
         Self { name, ..self }
+    }
+
+    pub fn at_home(self, home: Option<String>) -> Self {
+        Self { home, ..self }
     }
 }
 
@@ -32,7 +38,7 @@ mod tests {
     use super::*;
 
     fn speaks(lowest: u16, highest: u16) -> Hello {
-        Hello { lowest, highest, build: "test".into(), features: Vec::new(), name: None }
+        Hello { lowest, highest, build: "test".into(), features: Vec::new(), name: None, home: None }
     }
 
     #[test]
@@ -48,6 +54,16 @@ mod tests {
         assert_eq!(wire["name"], "Ada's Mac");
         assert_eq!(serde_json::from_value::<Hello>(wire).unwrap(), named);
         assert!(serde_json::to_value(Hello::ours("0.1.0")).unwrap().get("name").is_none());
+    }
+
+    #[test]
+    fn a_host_says_the_home_its_paths_are_written_under_and_an_older_one_reads_without_it() {
+        let homed = Hello::ours("0.1.0").at_home(Some("/Users/ada".into()));
+        let wire = serde_json::to_value(&homed).unwrap();
+        assert_eq!(wire["home"], "/Users/ada");
+        assert_eq!(serde_json::from_value::<Hello>(wire).unwrap(), homed);
+        let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
+        assert_eq!(older.home, None);
     }
 
     #[test]

@@ -7,9 +7,9 @@ use nsh_base::{
 use nsh_core::{ResizeMode, color::Rgba, element::ImageSrc, prelude::*, time::unix_ms};
 
 use crate::{
-    timeline::{Block, Entry, Picture, Stands, Visual, Work, lasted},
+    timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Stands, Visual, Work, ago, lasted},
     ui::{
-        button::focus_ring,
+        button::{focus_ring, message_act},
         icons::{Icon, data_url, icon_of},
         motion,
         status::breathing_dot,
@@ -20,16 +20,112 @@ use crate::{
 
 const DOT_SLOT: f32 = 14.0;
 const TICKS: Duration = Duration::from_secs(1);
+const MINUTES: Duration = Duration::from_secs(30);
+const COPIED: Duration = Duration::from_millis(1500);
+
+const FORK_SAID: &str = "A new session goes on from just before this. This one stays as it is.";
+const FORK_REPLY: &str = "A new session goes on from here. This one stays as it is.";
+const REWIND: &str = "Takes this message, and all that came after it, out of the conversation.";
+const EDIT: &str = "Change it and send. It takes the place of this message and all after it.";
 
 fn clock() -> ReadSignal<f64> {
+    every(TICKS)
+}
+
+fn every(tick: Duration) -> ReadSignal<f64> {
     let now = signal(unix_ms());
     spawn(async move {
         loop {
-            timer(TICKS).await;
+            timer(tick).await;
             now.set(unix_ms());
         }
     });
     now.read_only()
+}
+
+fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
+    let copied = signal(false);
+    message_act(move || if copied.get() { Icon::Check } else { Icon::Copy }, "Copy", None).on_press(move || {
+        drop(set_clipboard(words().to_string()));
+        copied.set(true);
+        spawn(async move {
+            timer(COPIED).await;
+            copied.set(false);
+        });
+    })
+}
+
+fn when_said(at: impl Fn() -> u64 + 'static, now: ReadSignal<f64>) -> impl IntoElement {
+    let says = move || match at() {
+        0 => SharedString::default(),
+        at => ago(now.get(), at).into(),
+    };
+    label(says, Type::Meta).px_1().number_of_lines(1).text_color(|| theme().muted_foreground)
+}
+
+fn acts(row: View, shown: Signal<bool>) -> View {
+    row.flex_row()
+        .items_center()
+        .gap_0p5()
+        .opacity(0.0)
+        .pointer_events(PointerEvents::None)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+        .focus_within(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+        .style_when(move || shown.get(), |s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+}
+
+fn said_acts(
+    words: impl Fn() -> SharedString + Copy + 'static,
+    at: impl Fn() -> u64 + Copy + 'static,
+    back: impl Fn() -> Option<Back> + Copy + 'static,
+    now: ReadSignal<f64>,
+    shown: Signal<bool>,
+    on_go: impl Fn(Going) + Copy + 'static,
+) -> View {
+    let said = move || back().map(|back| back.said).unwrap_or_default();
+    let fork = when(
+        move || back().is_some_and(|back| back.fork),
+        move || {
+            message_act(|| Icon::Fork, "Fork from here", Some(FORK_SAID))
+                .on_press(move || on_go(Going::Fork { before: Some(said()), words: Some(words()) }))
+        },
+    );
+    let rewinds = move || back().is_some_and(|back| back.rewind);
+    let rewind = when(rewinds, move || {
+        message_act(|| Icon::Rewind, "Rewind to here", Some(REWIND)).on_press(move || on_go(Going::Rewind(said())))
+    });
+    let edit = when(rewinds, move || {
+        message_act(|| Icon::Edit, "Edit", Some(EDIT)).on_press(move || on_go(Going::Edit(said(), words())))
+    });
+    let row = view().child(when_said(at, now)).child(fork).child(rewind).child(edit).child(copy_act(words));
+    acts(row, shown)
+}
+
+fn reply_acts(
+    reply: impl Fn() -> Option<Reply> + Copy + 'static,
+    now: ReadSignal<f64>,
+    shown: Signal<bool>,
+    on_go: impl Fn(Going) + Copy + 'static,
+) -> View {
+    let fork = move || reply().and_then(|reply| reply.fork);
+    let forks = when(
+        move || fork().is_some(),
+        move || {
+            let before = move || match fork() {
+                Some(Fork::Before(said)) => Some(said),
+                Some(Fork::Latest) | None => None,
+            };
+            message_act(|| Icon::Fork, "Fork from here", Some(FORK_REPLY))
+                .on_press(move || on_go(Going::Fork { before: before(), words: None }))
+        },
+    );
+    let whole = move || reply().map(|reply| reply.whole).unwrap_or_default();
+    let row =
+        view().child(copy_act(whole)).child(forks).child(when_said(move || reply().map_or(0, |reply| reply.at), now));
+    acts(row, shown)
 }
 
 fn note(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
@@ -274,11 +370,36 @@ fn shape(block: &Block) -> Shape {
     }
 }
 
+fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
+    let mut all = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Said(said) => all.extend(said.pictures.iter().cloned()),
+            Block::Work(work) => all.extend(work.entries.iter().filter_map(|entry| match entry {
+                Entry::Picture(picture) => Some(picture.clone()),
+                _ => None,
+            })),
+            Block::Answer(_) | Block::Visual(_) => {}
+        }
+    }
+    all.into_iter().map(|picture| (picture.name, picture.address)).collect()
+}
+
 pub fn history(
     blocks: impl Fn() -> Vec<Block> + Copy + 'static,
     on_ask: impl Fn(SharedString) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    on_go: impl Fn(Going) + Copy + 'static,
 ) -> impl IntoElement {
+    let now = every(MINUTES);
+    let on_look = move |shown: Vec<(SharedString, SharedString)>, at: usize| {
+        let all = pictures_in(&untracked(blocks));
+        let pressed = shown.get(at).map(|(_, address)| address.clone());
+        match pressed.and_then(|pressed| all.iter().position(|(_, address)| *address == pressed)) {
+            Some(at) => on_look(all, at),
+            None => on_look(shown, at),
+        }
+    };
     provide_context(
         TextViewParts::new().part(TextViewPart::ListMarker, |s| s.tabular_nums()).part(TextViewPart::Link, |s| {
             s.text_color(|| tokens::ink(Ink::Link)).text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
@@ -292,19 +413,30 @@ pub fn history(
         match block.with_untracked(|((_, shape), _)| *shape) {
             Shape::Said => {
                 let text = move || said_of().map(|said| said.text).unwrap_or_default();
-                let about = move || said_of().and_then(|said| said.about);
+                let about = move || said_of().map(|said| said.about).unwrap_or_default();
                 let from = move || said_of().and_then(|said| said.from);
                 let pictures = move || said_of().map(|said| said.pictures).unwrap_or_default();
-                said(text, about, from, on_ask, sent_pictures(pictures, on_look)).into_element()
+                let shown = signal(false);
+                let at = move || said_of().map_or(0, |said| said.at);
+                let back = move || said_of().and_then(|said| said.back);
+                let acts = said_acts(text, at, back, now, shown, on_go);
+                said(text, about, from, on_ask, sent_pictures(pictures, on_look), acts, shown).into_element()
             }
             Shape::Answer => {
-                let words =
-                    move || {
-                        block.with(|(_, block)| {
-                            if let Block::Answer(words) = block { words.clone() } else { SharedString::default() }
-                        })
-                    };
-                answer(words, on_ask).into_element()
+                let answer_of = move || {
+                    block.with(|(_, block)| if let Block::Answer(answer) = block { Some(answer.clone()) } else { None })
+                };
+                let words = move || answer_of().map(|answer: Answer| answer.text).unwrap_or_default();
+                let reply = move || answer_of().and_then(|answer| answer.reply);
+                let shown = signal(false);
+                let acts = when(move || reply().is_some(), move || reply_acts(reply, now, shown, on_go));
+                view()
+                    .group()
+                    .gap_1()
+                    .on_long_press(move || shown.update(|shown| *shown = !*shown))
+                    .child(answer(words, on_ask))
+                    .child(acts)
+                    .into_element()
             }
             Shape::Visual => {
                 let shown = move || {
@@ -367,13 +499,14 @@ pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
 }
 
 fn said(
-    text: impl IntoReactive<SharedString>,
-    about: impl Fn() -> Option<SharedString> + Copy + 'static,
+    words: impl Fn() -> SharedString + Copy + 'static,
+    about: impl Fn() -> Vec<SharedString> + Copy + 'static,
     from: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_ask: impl Fn(SharedString) + Copy + 'static,
     pictures: impl IntoElement + 'static,
+    acts: View,
+    shown: Signal<bool>,
 ) -> impl IntoElement {
-    let words = text.into_reactive();
     let bubble = view()
         .max_w(relative(BUBBLE))
         .px_4()
@@ -381,10 +514,14 @@ fn said(
         .gap_2()
         .rounded(|| tokens::corner(Corner::Largest))
         .bg(|| theme().muted)
-        .child(when(move || about().is_some(), move || quoted(move || about().unwrap_or_default())))
+        .child(each(
+            about,
+            |words: &SharedString| words.clone(),
+            |words: ReadSignal<SharedString>, _| quoted(move || words.get()),
+        ))
         .child(quotable(
             text_view()
-                .markdown(move || Some(words.get()))
+                .markdown(move || Some(kept_lines(&words()).into()))
                 .gap_1p5()
                 .text_size(px(tokens::prose()))
                 .line_height(px(tokens::prose_line()))
@@ -392,9 +529,11 @@ fn said(
             on_ask,
         ));
     view()
+        .group()
         .items_end()
         .gap_1p5()
         .pt_1()
+        .on_long_press(move || shown.update(|shown| *shown = !*shown))
         .child(when(
             move || from().is_some(),
             move || {
@@ -407,9 +546,31 @@ fn said(
         ))
         .child(pictures)
         .child(bubble)
+        .child(acts)
 }
 
 const BUBBLE: f32 = 0.8;
+const FENCES: [&str; 2] = ["```", "~~~"];
+
+fn kept_lines(words: &str) -> String {
+    let mut fenced = None;
+    let mut kept = String::with_capacity(words.len() + 16);
+    let mut lines = words.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        kept.push_str(line);
+        let Some(next) = lines.peek() else { break };
+        if let Some(fence) = FENCES.into_iter().find(|fence| line.trim_start().starts_with(fence)) {
+            fenced = match fenced {
+                None => Some(fence),
+                Some(open) if open == fence => None,
+                open => open,
+            };
+        }
+        let flows_on = fenced.is_none() && !line.trim().is_empty() && !next.trim().is_empty();
+        kept.push_str(if flows_on { "  \n" } else { "\n" });
+    }
+    kept
+}
 const THUMBNAIL: f32 = 64.0;
 
 fn sent_pictures(
@@ -612,6 +773,14 @@ mod tests {
     fn work(stands: Stands, from_ms: u64, to_ms: u64, steps: u32) -> Work {
         let entries = (0..steps).map(|at| Entry::Step { text: format!("Step {at}").into(), times: 1 }).collect();
         Work { entries, from_ms, to_ms, stands }
+    }
+
+    #[test]
+    fn what_the_person_said_keeps_each_line_they_broke_but_not_inside_code() {
+        assert_eq!(kept_lines("this default state.\nWhat do you think?"), "this default state.  \nWhat do you think?");
+        assert_eq!(kept_lines("one\n\ntwo"), "one\n\ntwo");
+        assert_eq!(kept_lines("run\n```\nmake a\nmake b\n```\nthen"), "run  \n```\nmake a\nmake b\n```  \nthen");
+        assert_eq!(kept_lines("only"), "only");
     }
 
     #[test]

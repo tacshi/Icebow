@@ -167,13 +167,23 @@ pub(crate) struct Move {
     pub(crate) extend: bool,
 }
 
-/// The movement a key makes when no plugin took it.
+/// The movement a key makes when no plugin took it. On Apple keyboards
+/// Control with B, F, P and N moves as macOS's text fields do: back and
+/// forward a character, up and down a line.
 pub(crate) fn movement(e: &KeyEvent) -> Option<Move> {
     let apple = apple_keys();
     let extend = e.shift;
-    let (unit, dir) = match e.key.as_str() {
+    let emacs = apple && e.ctrl && !e.meta && !e.alt;
+    let key = match e.key.as_str() {
+        "b" | "B" if emacs => "ArrowLeft",
+        "f" | "F" if emacs => "ArrowRight",
+        "p" | "P" if emacs => "ArrowUp",
+        "n" | "N" if emacs => "ArrowDown",
+        key => key,
+    };
+    let (unit, dir) = match key {
         "ArrowLeft" | "ArrowRight" => {
-            let dir = if e.key == "ArrowLeft" { -1 } else { 1 };
+            let dir = if key == "ArrowLeft" { -1 } else { 1 };
             let unit = if apple && e.meta {
                 Unit::LineEdge
             } else if (apple && e.alt) || (!apple && e.ctrl) {
@@ -184,7 +194,7 @@ pub(crate) fn movement(e: &KeyEvent) -> Option<Move> {
             (unit, dir)
         }
         "ArrowUp" | "ArrowDown" => {
-            let dir = if e.key == "ArrowUp" { -1 } else { 1 };
+            let dir = if key == "ArrowUp" { -1 } else { 1 };
             (
                 if apple && e.meta {
                     Unit::Doc
@@ -195,7 +205,7 @@ pub(crate) fn movement(e: &KeyEvent) -> Option<Move> {
             )
         }
         "Home" | "End" => {
-            let dir = if e.key == "Home" { -1 } else { 1 };
+            let dir = if key == "Home" { -1 } else { 1 };
             (
                 if e.ctrl || e.meta {
                     Unit::Doc

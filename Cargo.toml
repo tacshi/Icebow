@@ -44,16 +44,29 @@ nsh-platform-linux = { version = "0.7.2", default-features = false, features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.7.2", default-features = false, features = ["term", "svg", "websocket", "updater"] }
+block2 = "0.6"
 dispatch2 = "0.3"
+nsh-platform-apple = { version = "0.7.2" }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSSet",
+    "NSString",
+] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 nsh-platform-ios = { version = "0.7.2", default-features = false }
+nsh-platform-apple = { version = "0.7.2" }
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
@@ -73,7 +86,16 @@ objc2-av-foundation = { version = "0.3.2", default-features = false, features = 
     "objc2-quartz-core",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSObject", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSSet",
+    "NSString",
+] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",

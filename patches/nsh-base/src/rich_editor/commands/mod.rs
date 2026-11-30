@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 pub use base::{
     SplitAs, ToggleMarkOptions, auto_join, base_keymap, create_paragraph_near, delete_selection,
+    delete_to_textblock_end,
     exit_code, join_backward, join_down, join_forward, join_text_backward, join_text_forward,
     join_textblock_backward, join_textblock_forward, join_up, lift, lift_empty_block,
     mac_base_keymap, newline_in_code, pc_base_keymap, select_all, select_node_backward,

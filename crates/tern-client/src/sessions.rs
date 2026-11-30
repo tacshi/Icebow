@@ -79,6 +79,7 @@ mod tests {
         SessionSummary {
             id: SessionId(id.into()),
             title: format!("Session {id}"),
+            asked: None,
             projects: vec!["storefront".into()],
             state: SessionState::Running,
             says: says.into(),
@@ -98,6 +99,7 @@ mod tests {
             created_ms: 0,
             tasks: Vec::new(),
             ci: None,
+            forks: false,
         }
     }
 

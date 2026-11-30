@@ -1,5 +1,6 @@
 [patch.crates-io]
 nsh-base = { path = "patches/nsh-base" }
+nsh-platform-apple = { path = "patches/nsh-platform-apple" }
 
 [env]
 GHOSTTY_VT_PREBUILT_MSVC = "1"

@@ -4,8 +4,8 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use tern_proto::{
-    Changes, Choice, Chosen, Ci, CiState, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Project, ProjectId,
-    Request, Seq, SessionId, SessionState, SessionSummary, Task,
+    Changes, Choice, Chosen, Ci, CiState, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Point, Project,
+    ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
 };
 
 const SCHEMA: &str = "
@@ -206,7 +206,7 @@ const BETWEEN: char = '\u{1f}';
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
     settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
-    created_ms, tasks, ci
+    created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks
     FROM sessions";
 
 fn attached_summary(files: &[HandedFile]) -> Option<Handed> {
@@ -223,6 +223,8 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     Ok(SessionSummary {
         id: SessionId(format!("w{}", row.get::<_, i64>(0)?)),
         title: row.get(1)?,
+        asked: row.get(21)?,
+        forks: row.get(22)?,
         projects: projects.map(|names| names.split(BETWEEN).map(str::to_owned).collect()).unwrap_or_default(),
         state: state_named(&row.get::<_, String>(2)?),
         says: row.get(3)?,
@@ -251,6 +253,25 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         tasks: row.get::<_, Option<String>>(19)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         ci: ci_from(row.get(20)?),
     })
+}
+
+fn as_it_stands(items: Vec<Timed>) -> Vec<Timed> {
+    let mut kept: Vec<Timed> = Vec::new();
+    for timed in items {
+        match timed.item {
+            Item::Rewound { to } => kept.retain(|earlier| earlier.seq.0 < to),
+            Item::Point { .. } => {}
+            _ => kept.push(timed),
+        }
+    }
+    kept
+}
+
+fn add(tx: &Transaction<'_>, id: i64, item: &Item) -> Result<(Timed, Event)> {
+    let place =
+        tx.query_row("UPDATE sessions SET items = items + 1 WHERE id = ?1 RETURNING items", params![id], seq)?;
+    let timed = put(tx, id, place, item)?;
+    Ok((timed, changed(tx, id)?))
 }
 
 fn ci_from(kept: Option<String>) -> Option<Ci> {
@@ -331,6 +352,8 @@ impl Store {
             ("ci", "TEXT"),
             ("ci_folder", "TEXT"),
             ("ci_told", "INTEGER NOT NULL DEFAULT 0"),
+            ("asked", "TEXT"),
+            ("forks", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             add_column(&db, "sessions", column, kind)?;
         }
@@ -385,8 +408,8 @@ impl Store {
         let tx = self.db.transaction()?;
         let now = now_ms();
         tx.execute(
-            "INSERT INTO sessions (title, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops, created_ms)
-             VALUES (?1, 'running', ?2, ?3, 1, ?4, ?3, ?5, ?6, ?3)",
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops, created_ms)
+             VALUES (?1, ?1, 'running', ?2, ?3, 1, ?4, ?3, ?5, ?6, ?3)",
             params![title, says, now, taken.agent, taken.choice, taken.hops],
         )?;
         let id = tx.last_insert_rowid();
@@ -750,6 +773,106 @@ impl Store {
     pub(crate) fn keep_agent_session(&mut self, session: &SessionId, id: &str) -> Result<()> {
         self.db.execute("UPDATE sessions SET agent_session = ?2 WHERE id = ?1", params![row(session)?, id])?;
         Ok(())
+    }
+
+    pub(crate) fn keep_forks(&mut self, session: &SessionId, forks: bool) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        if tx.execute("UPDATE sessions SET forks = ?2 WHERE id = ?1 AND forks IS NOT ?2", params![id, forks])? == 0 {
+            return Ok(None);
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    pub(crate) fn conversation(&self, session: &SessionId) -> Result<Vec<Timed>> {
+        Ok(as_it_stands(self.items_after(session, None)?))
+    }
+
+    pub(crate) fn point(&self, session: &SessionId, of: u64) -> Result<Option<Point>> {
+        let said = self.conversation(session)?.into_iter().any(|timed| timed.seq.0 == of);
+        let point = self.items_after(session, None)?.into_iter().rev().find_map(|timed| match timed.item {
+            Item::Point { of: at, point } if at == of => Some(point),
+            _ => None,
+        });
+        Ok(point.filter(|_| said))
+    }
+
+    pub(crate) fn mark_point(&mut self, session: &SessionId, of: u64, point: &Point) -> Result<Option<(Timed, Event)>> {
+        let known = self.point(session, of)?;
+        if known.is_some_and(|known| known.cursor == point.cursor) {
+            return Ok(None);
+        }
+        let item = Item::Point { of, point: point.clone() };
+        let tx = self.db.transaction()?;
+        let added = add(&tx, row(session)?, &item)?;
+        tx.commit()?;
+        Ok(Some(added))
+    }
+
+    pub(crate) fn rewind(&mut self, session: &SessionId, to: u64) -> Result<(Timed, Event)> {
+        let said = self
+            .conversation(session)?
+            .into_iter()
+            .any(|timed| timed.seq.0 == to && matches!(timed.item, Item::Said { .. }));
+        if !said {
+            bail!("That message is no longer in the conversation.")
+        }
+        let tx = self.db.transaction()?;
+        let added = add(&tx, row(session)?, &Item::Rewound { to })?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    pub(crate) fn fork(
+        &mut self,
+        from: &SessionId,
+        before: Option<u64>,
+        agent_session: &str,
+        says: &str,
+    ) -> Result<Event> {
+        let kept: Vec<Timed> = self
+            .conversation(from)?
+            .into_iter()
+            .filter(|timed| before.is_none_or(|before| timed.seq.0 < before))
+            .collect();
+        let turns = kept
+            .iter()
+            .filter_map(|timed| match timed.item {
+                Item::Message { turn, .. } => Some(turn),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(1);
+        let source = row(from)?;
+        let tx = self.db.transaction()?;
+        let now = now_ms();
+        let made = tx.execute(
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops,
+                 created_ms, agent_session, forks, items)
+             SELECT title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, ?3, agent_choice, 0, ?3, ?5, forks, ?6
+             FROM sessions WHERE id = ?1",
+            params![source, says, now, turns as i64, agent_session, kept.len() as i64],
+        )?;
+        if made == 0 {
+            bail!("That session is no longer on this host.")
+        }
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO session_projects (session_id, position, name, path)
+             SELECT ?2, position, name, path FROM session_projects WHERE session_id = ?1",
+            params![source, id],
+        )?;
+        for (place, timed) in kept.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![id, place as i64 + 1, serde_json::to_string(&timed.item)?, timed.at as i64],
+            )?;
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
     }
 
     pub(crate) fn append(
@@ -1122,6 +1245,19 @@ mod tests {
             panic!("a session that starts says so")
         };
         *session
+    }
+
+    #[test]
+    fn a_session_named_later_still_says_what_the_person_first_asked() {
+        let (folder, mut store) = fresh("asked");
+        let session = begun(&mut store, "Make the floating terminal feel like part of the page");
+        assert_eq!(session.asked, None, "the title is still what they asked");
+        let Some(Event::Session { session, .. }) = store.name(&session.id, "Floating terminal UX").unwrap() else {
+            panic!("a session named anew says so")
+        };
+        assert_eq!(session.title, "Floating terminal UX");
+        assert_eq!(session.asked.as_deref(), Some("Make the floating terminal feel like part of the page"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

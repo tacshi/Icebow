@@ -580,8 +580,12 @@ impl Desk {
         self.shared.draft()
     }
 
-    pub(crate) fn quote(&self) -> Signal<Option<String>> {
-        self.shared.quote()
+    pub(crate) fn quotes(&self) -> Signal<Vec<String>> {
+        self.shared.quotes()
+    }
+
+    pub(crate) fn editing(&self) -> Signal<Option<u64>> {
+        self.shared.editing()
     }
 
     pub(crate) fn trouble(&self) -> Option<SharedString> {

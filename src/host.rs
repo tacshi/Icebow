@@ -12,7 +12,7 @@ use tern_proto::{
 use crate::{
     looking::Looking,
     terminal::{Shells, Start},
-    timeline::{self, Block, Now},
+    timeline::{self, Block, Going, Now},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,16 @@ pub(crate) fn device_name() -> String {
         };
         kind.to_owned()
     })
+}
+
+pub(crate) fn this_computer() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "This Mac"
+    } else if cfg!(windows) {
+        "This PC"
+    } else {
+        "This computer"
+    }
 }
 
 pub(crate) fn this_device() -> &'static str {
@@ -64,6 +74,15 @@ pub(crate) async fn off_thread<T: Send + 'static>(session: impl FnOnce() -> T + 
     let (done, made) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || drop(done.send(session())));
     made.await.ok()
+}
+
+fn from_home(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    match path.strip_prefix(home).filter(|_| !home.is_empty()) {
+        Some("") => "~".to_owned(),
+        Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
+        _ => path.to_owned(),
+    }
 }
 
 fn folder_name(file: &std::path::Path) -> String {
@@ -164,7 +183,8 @@ pub(crate) struct Pictures {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Unsent {
     draft: String,
-    quote: Option<String>,
+    quotes: Vec<String>,
+    editing: Option<u64>,
     attached: Vec<PathBuf>,
     pointed: Vec<Pointed>,
     preferred: Vec<Chosen>,
@@ -176,7 +196,8 @@ pub(crate) type LineOf = (PathBuf, Option<SessionId>);
 pub(crate) struct Shared {
     pictures: Signal<Option<Pictures>>,
     draft: Signal<String>,
-    quote: Signal<Option<String>>,
+    quotes: Signal<Vec<String>>,
+    editing: Signal<Option<u64>>,
     trouble: Signal<Option<SharedString>>,
     attached: Signal<Vec<PathBuf>>,
     pointed: Signal<Vec<Pointed>>,
@@ -185,6 +206,7 @@ pub(crate) struct Shared {
     side_by_side: Signal<Option<bool>>,
     unsent: Stored<HashMap<LineOf, Unsent>>,
     line_of: Stored<Option<LineOf>>,
+    forked: Stored<Option<String>>,
 }
 
 impl Shared {
@@ -192,7 +214,8 @@ impl Shared {
         Self {
             pictures: signal(None),
             draft: signal(String::new()),
-            quote: signal(None),
+            quotes: signal(Vec::new()),
+            editing: signal(None),
             trouble: signal(None),
             attached: signal(Vec::new()),
             pointed: signal(Vec::new()),
@@ -201,6 +224,7 @@ impl Shared {
             side_by_side: signal(None),
             unsent: stored(HashMap::new()),
             line_of: stored(None),
+            forked: stored(None),
         }
     }
 
@@ -212,7 +236,8 @@ impl Shared {
         batch(|| {
             let now = Unsent {
                 draft: self.draft.get_untracked(),
-                quote: self.quote.get_untracked(),
+                quotes: self.quotes.get_untracked(),
+                editing: self.editing.get_untracked(),
                 attached: self.attached.get_untracked(),
                 pointed: self.pointed.get_untracked(),
                 preferred: self.preferred.get_untracked(),
@@ -224,7 +249,8 @@ impl Shared {
                 all.remove(&to).unwrap_or_default()
             });
             self.draft.set(next.draft);
-            self.quote.set(next.quote);
+            self.quotes.set(next.quotes);
+            self.editing.set(next.editing);
             self.attached.set(next.attached);
             self.pointed.set(next.pointed);
             self.preferred.set(next.preferred);
@@ -277,8 +303,40 @@ impl Shared {
         self.draft
     }
 
-    pub(crate) fn quote(&self) -> Signal<Option<String>> {
-        self.quote
+    pub(crate) fn quotes(&self) -> Signal<Vec<String>> {
+        self.quotes
+    }
+
+    pub(crate) fn editing(&self) -> Signal<Option<u64>> {
+        self.editing
+    }
+
+    fn edit(&self, said: u64, words: &str) {
+        batch(|| {
+            self.quotes.set(Vec::new());
+            self.editing.set(Some(said));
+            self.draft.set(words.to_owned());
+        });
+    }
+
+    fn take_editing(&self) -> Option<u64> {
+        let editing = self.editing.get_untracked();
+        self.editing.set(None);
+        editing
+    }
+
+    fn edit_again(&self, said: Option<u64>) {
+        self.editing.set(said);
+    }
+
+    fn hold_for_fork(&self, words: Option<String>) {
+        self.forked.replace(words);
+    }
+
+    fn fork_opened(&self) {
+        if let Some(words) = self.forked.replace(None) {
+            self.draft.set(words);
+        }
     }
 
     pub(crate) fn trouble(&self) -> Option<SharedString> {
@@ -311,7 +369,7 @@ pub(crate) struct Host {
     pictures: Signal<Option<Pictures>>,
     open: Signal<Option<SessionId>>,
     shared: Shared,
-    quote: Signal<Option<String>>,
+    quotes: Signal<Vec<String>>,
     trouble: Signal<Option<SharedString>>,
     attached: Signal<Vec<PathBuf>>,
     pointed: Signal<Vec<Pointed>>,
@@ -329,6 +387,7 @@ pub(crate) struct Host {
     looking: Signal<Option<Looking>>,
     asking: Signal<bool>,
     host_name: Signal<Option<SharedString>>,
+    home: Signal<Option<String>>,
     devices: Signal<Vec<Device>>,
     computers: Signal<Vec<Computer>>,
     invited: Signal<Option<Invitation>>,
@@ -374,7 +433,7 @@ impl Host {
             pictures: shared.pictures,
             shared,
             open: signal(None),
-            quote: shared.quote,
+            quotes: shared.quotes,
             trouble: shared.trouble,
             attached: shared.attached,
             pointed: shared.pointed,
@@ -392,6 +451,7 @@ impl Host {
             looking: signal(None),
             asking: signal(false),
             host_name: signal(None),
+            home: signal(None),
             devices: signal(Vec::new()),
             computers: signal(Vec::new()),
             invited: signal(None),
@@ -494,6 +554,7 @@ impl Host {
                 }
             }
             Update::Host(name) => self.host_name.set(Some(name.into())),
+            Update::Home(home) => self.home.set(Some(home)),
             Update::Sessions(sessions) => {
                 self.now_ms.set(unix_ms());
                 let ended = |sessions: &Vec<SessionSummary>| {
@@ -535,7 +596,10 @@ impl Host {
                 }
             }
             Update::Saying { session, text } => self.saying.update(|all| drop(all.insert(session, text))),
-            Update::Started(session) => self.open_as(Some(session)),
+            Update::Started(session) => {
+                self.open_as(Some(session));
+                self.shared.fork_opened();
+            }
             Update::Sent { .. } => {}
             Update::Folders(listing) => self.listing.set(Some(listing)),
             Update::Found(found) => self.found.set(Some(found)),
@@ -682,9 +746,11 @@ impl Host {
             since_ms: session.since_ms,
             saying: self.saying.with(|all| all.get(&session.id).cloned()),
             attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
+            idle: matches!(session.state, SessionState::Done | SessionState::Stopped),
+            forks: session.forks,
         };
-        let first =
-            timeline::Said { text: session.title.clone().into(), about: None, from: None, pictures: Vec::new() };
+        let asked = session.asked.as_ref().unwrap_or(&session.title);
+        let first = timeline::Said { text: asked.clone().into(), at: session.created_ms, ..timeline::Said::default() };
         self.steps
             .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
     }
@@ -938,7 +1004,7 @@ impl Host {
     }
 
     pub(crate) fn computer_name(&self) -> SharedString {
-        if self.elsewhere { self.host_name().unwrap_or_else(|| "Your host".into()) } else { "This computer".into() }
+        if self.elsewhere { self.host_name().unwrap_or_else(|| "Your host".into()) } else { this_computer().into() }
     }
 
     pub(crate) fn key(&self) -> SharedString {
@@ -1141,6 +1207,10 @@ impl Host {
         self.projects.with(|all| all.iter().map(|project| (last(project), project.clone())).collect())
     }
 
+    pub(crate) fn written(&self, path: &str) -> SharedString {
+        self.home.with(|home| home.as_deref().map_or_else(|| path.to_owned(), |home| from_home(path, home))).into()
+    }
+
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.chosen.set(vec![project.clone()]);
     }
@@ -1248,21 +1318,43 @@ impl Host {
         if !self.is_open(session) {
             self.toggle(session);
         }
-        self.quote.set(Some(words.to_string()));
+        let words = words.to_string();
+        self.quotes.update(|quotes| {
+            if !quotes.contains(&words) {
+                quotes.push(words);
+            }
+        });
     }
 
     pub(crate) fn prediction(&self) -> Option<SharedString> {
-        if self.quote.with(Option::is_some) {
+        if self.quotes.with(|quotes| !quotes.is_empty()) {
             return None;
         }
         let open = self.open_session()?;
         (open.state == SessionState::Done).then_some(open.next).flatten().map(Into::into)
     }
 
+    pub(crate) fn go_back(&self, going: Going) {
+        let Some(session) = self.open.get_untracked() else { return };
+        let asked = match going {
+            Going::Fork { before, words } => {
+                self.shared.hold_for_fork(words.map(|words| words.to_string()));
+                self.say("Forking\u{2026}");
+                Call::Fork { session, before }
+            }
+            Going::Rewind(to) => Call::Rewind { session, to, then: None },
+            Going::Edit(to, words) => return self.shared.edit(to, &words),
+        };
+        if !self.ask(asked) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn send(&self, text: String) {
         let (open, chosen) = (self.open.get_untracked(), self.chosen.get_untracked());
+        let editing = self.shared.take_editing();
         let projects = if open.is_some() { Vec::new() } else { chosen };
-        let about = self.quote.get_untracked();
+        let about = self.quotes.get_untracked();
         let (files, pointed) = (self.attached.get_untracked(), self.pointed.get_untracked());
         let home = self.place().home().clone();
         let (here, there): (Vec<&Pointed>, Vec<&Pointed>) = pointed.iter().partition(|at| at.home == home);
@@ -1270,15 +1362,17 @@ impl Host {
         let there: Vec<(tern_client::Host, SessionId, String)> =
             there.into_iter().map(|at| (at.place.host(), at.session.clone(), at.on.to_string())).collect();
         let preferred = if open.is_none() { self.preferred.get_untracked() } else { Vec::new() };
-        self.quote.set(None);
+        self.quotes.set(Vec::new());
         self.attached.set(Vec::new());
         self.pointed.set(Vec::new());
         self.preferred.set(Vec::new());
         let host = *self;
         let back = {
-            let (text, files, preferred) = (text.clone(), files.clone(), preferred.clone());
+            let (text, files, preferred, quotes) = (text.clone(), files.clone(), preferred.clone(), about.clone());
             move |why: SharedString| {
                 host.draft.set(text);
+                host.quotes.set(quotes);
+                host.shared.edit_again(editing);
                 host.attached.set(files);
                 host.pointed.set(pointed);
                 host.preferred.set(preferred);
@@ -1287,10 +1381,10 @@ impl Host {
         };
         let agent = if open.is_none() { self.agent.get_untracked() } else { None };
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
-            Call::Send(Saying {
+            let saying = Saying {
                 text,
                 projects,
-                session: open,
+                session: open.clone(),
                 about,
                 files,
                 mentions,
@@ -1298,7 +1392,11 @@ impl Host {
                 chosen: preferred,
                 agent,
                 ..Saying::default()
-            })
+            };
+            match (editing, open) {
+                (Some(to), Some(session)) => Call::Rewind { session, to, then: Some(saying) },
+                _ => Call::Send(saying),
+            }
         };
         let crosses = self.elsewhere && !files.is_empty();
         if !crosses && there.is_empty() {
@@ -1458,6 +1556,17 @@ mod tests {
             version: version.to_owned(),
             ..AgentOffer::default()
         }
+    }
+
+    #[test]
+    fn a_path_under_the_hosts_home_is_written_from_a_tilde_and_any_other_as_it_is() {
+        assert_eq!(from_home("/Users/ada/Code/tern", "/Users/ada"), "~/Code/tern");
+        assert_eq!(from_home("/Users/ada", "/Users/ada/"), "~");
+        assert_eq!(from_home("/Users/adam/Code", "/Users/ada"), "/Users/adam/Code");
+        assert_eq!(from_home("/opt/work", "/Users/ada"), "/opt/work");
+        assert_eq!(from_home(r"C:\Users\Ada\code\tern", r"C:\Users\Ada"), r"~\code\tern");
+        assert_eq!(from_home(r"E:\projects\tern", r"C:\Users\Ada"), r"E:\projects\tern");
+        assert_eq!(from_home("/srv/x", "/"), "/srv/x");
     }
 
     #[test]

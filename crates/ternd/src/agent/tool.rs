@@ -425,6 +425,7 @@ mod tests {
         let session = SessionSummary {
             id: SessionId("w2".into()),
             title: "Fix the\ntax totals".into(),
+            asked: None,
             projects: Vec::new(),
             state: SessionState::Done,
             says: "Fixed them.".into(),
@@ -444,6 +445,7 @@ mod tests {
             created_ms: 0,
             tasks: Vec::new(),
             ci: None,
+            forks: false,
         };
         let mac = Described {
             name: "The Mac".into(),

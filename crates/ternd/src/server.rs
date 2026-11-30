@@ -23,7 +23,7 @@ use crate::{
         permissions,
         screen::{self, Act},
     },
-    permit,
+    permit, projects,
 };
 
 const SENT_AT_ONCE: usize = 256 * 1024;
@@ -208,7 +208,8 @@ impl Connection {
     }
 
     async fn run(mut self) -> Result<()> {
-        let ours = Hello::ours(env!("CARGO_PKG_VERSION")).named(self.host.name());
+        let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
+        let ours = Hello::ours(env!("CARGO_PKG_VERSION")).named(self.host.name()).at_home(home);
         let Incoming::Hello(theirs) = Self::next(&mut self.read, &mut self.reader).await? else {
             return self.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
         };
@@ -338,6 +339,8 @@ impl Connection {
                 Ok(Value::Null)
             }
             Call::Stop { session } => self.host.stop(&session).map(|()| Value::Null),
+            Call::Fork { session, before } => self.host.fork(&session, before).await,
+            Call::Rewind { session, to, then } => self.host.rewind(&session, to, then, self.screen()).await,
             Call::TaskOutput { session, task } => self.host.task_output(&session, &task),
             Call::Find { session, projects, query } => self.host.find(session.as_ref(), &projects, query).await,
             Call::Patch { session, turn } => self.host.patched(&session, turn).await,

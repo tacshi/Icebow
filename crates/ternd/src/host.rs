@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use tern_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Call, Changes, ChoiceKind, Ci, CiState, Computer,
     Device, DeviceId, Event, FolderListing, Found, Handed, HandedFile, HostId, HostSettings, Item, Opener, Patched,
-    PatchedProject, PatchedTurn, Project, ProjectId, Request, Saying, Seq, SessionId, SessionState, SessionSummary,
-    THIS_COMPUTER, Task,
+    PatchedProject, PatchedTurn, Point, Project, ProjectId, Request, Saying, Seq, SessionId, SessionState,
+    SessionSummary, THIS_COMPUTER, Task,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -31,6 +31,7 @@ use crate::{
 };
 
 const FOUND: usize = 6;
+const REWINDING: Duration = Duration::from_secs(120);
 const MOST_DRAWN: usize = 256 * 1024;
 const MOST_OPENED: usize = 12;
 const OPEN_IN: &str = "open_in";
@@ -178,6 +179,7 @@ pub(crate) struct Host {
     asking: AtomicBool,
     remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
     terminals: Arc<Terminals>,
+    rewinds: Mutex<HashMap<SessionId, oneshot::Sender<Result<(), String>>>>,
 }
 
 impl Host {
@@ -213,6 +215,7 @@ impl Host {
             asking: AtomicBool::new(false),
             remotes: Mutex::new(HashMap::new()),
             terminals,
+            rewinds: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -924,7 +927,7 @@ impl Host {
         let known = sessions.into_iter().find(|known| known.id == *session);
         let known = known.context("A session that was pointed at is not on this host.")?;
         let (mut more, mut last) = (Vec::new(), None);
-        for timed in store.items_after(session, None)? {
+        for timed in store.conversation(session)? {
             match timed.item {
                 Item::Said { text, .. } => more.push(text),
                 Item::Message { text, .. } => last = Some(text),
@@ -933,6 +936,8 @@ impl Host {
                 | Item::Visual { .. }
                 | Item::Picture { .. }
                 | Item::Plan { .. }
+                | Item::Point { .. }
+                | Item::Rewound { .. }
                 | Item::Unknown => {}
             }
         }
@@ -964,7 +969,8 @@ impl Host {
         if said.session.is_some() && !said.folders.is_empty() {
             bail!("A session goes on in the folders it began in: other folders need a new session.")
         }
-        let about = said.about.as_deref().map(str::trim).filter(|words| !words.is_empty());
+        let about: Vec<String> =
+            said.about.iter().map(|words| words.trim()).filter(|words| !words.is_empty()).map(str::to_owned).collect();
         let choice = match (&said.session, &said.agent) {
             (Some(_), Some(_)) => bail!("A session keeps the agent it began with: another agent needs a new session."),
             (Some(_), None) => None,
@@ -990,14 +996,14 @@ impl Host {
         let kept: Vec<HandedFile> = files.iter().filter_map(|file| attached::listed_file(&self.home, file)).collect();
         let asker =
             said.from.as_ref().map(|asker| format!("\u{201c}{}\u{201d} on {}", asker.title.trim(), asker.on.trim()));
-        let session = match (&said.session, &choice) {
+        let (session, of) = match (&said.session, &choice) {
             (Some(session), _) => {
                 let sent = kept.iter().filter(|file| file.place.is_empty()).cloned().collect();
-                let (about, from) = (about.map(str::to_owned), asker.clone());
+                let (about, from) = (about.clone(), asker.clone());
                 let said = Item::Said { text: text.to_owned(), about, from, files: sent };
                 match steering {
-                    Some(_) => self.steered(session, said, hops).map(|()| session.clone())?,
-                    None => self.again(session, said, hops)?,
+                    Some(_) => self.steered(session, said, hops).map(|()| (session.clone(), None))?,
+                    None => (session.clone(), Some(self.again(session, said, hops)?)),
                 }
             }
             (None, choice) => {
@@ -1010,7 +1016,7 @@ impl Host {
                 if let Some(asker) = &asker {
                     self.moment(&session, &format!("Asked by the agent of {asker}"));
                 }
-                session
+                (session, None)
             }
         };
         for chosen in &said.chosen {
@@ -1034,9 +1040,13 @@ impl Host {
             self.moment(&session, &format!("Pointed at {}", attached::listed(&titles)));
         }
         let quoted = |words: &str| words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
-        let mut asked = match about {
-            Some(words) => format!("About this, from what you showed me:\n\n{}\n\n{text}", quoted(words)),
-            None => text.to_owned(),
+        let mut asked = match about.as_slice() {
+            [] => text.to_owned(),
+            [one] => format!("About this, from what you showed me:\n\n{}\n\n{text}", quoted(one)),
+            many => {
+                let all: Vec<String> = many.iter().map(|words| quoted(words)).collect();
+                format!("About these, from what you showed me:\n\n{}\n\n{text}", all.join("\n\n"))
+            }
         };
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
@@ -1061,7 +1071,7 @@ impl Host {
             }
         }
         let turn = self.store().turn(&session)?;
-        self.ask(&session, &asked, files)?;
+        self.ask(&session, &asked, files, of)?;
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
@@ -1177,16 +1187,17 @@ impl Host {
         Ok(id)
     }
 
-    fn again(&self, session: &SessionId, said: Item, hops: u32) -> Result<SessionId> {
+    fn again(&self, session: &SessionId, said: Item, hops: u32) -> Result<u64> {
         let live = self.live().get(session).map(|agent| agent.name.clone());
         let agent = live.or_else(|| self.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
         let Some((timed, event)) = self.store().again(session, said, "Starting", taken)? else {
             bail!("That session is still going. Stop it first, or wait for it to finish.")
         };
+        let place = timed.seq.0;
         self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
-        Ok(session.clone())
+        Ok(place)
     }
 
     fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
@@ -1199,10 +1210,9 @@ impl Host {
         Ok(vec![own])
     }
 
-    fn ask(self: &Arc<Self>, session: &SessionId, text: &str, files: Vec<PathBuf>) -> Result<()> {
+    fn ask(self: &Arc<Self>, session: &SessionId, text: &str, files: Vec<PathBuf>, of: Option<u64>) -> Result<()> {
         let turn = self.store().turn(session)?;
-        let taking = self.taking_for(session);
-        let agent = taking.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
+        let agent = self.taking_for(session).map(|(name, _)| name).unwrap_or_default();
         let own = self.store().preferred(session)?;
         let chosen: Vec<(String, String)> = self
             .options_of(&agent)
@@ -1214,11 +1224,16 @@ impl Host {
                 Some((option.id, value))
             })
             .collect();
+        self.hand(session, turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen })
+    }
+
+    fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask) -> Result<()> {
+        let taking = self.taking_for(session);
+        let agent = taking.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
         let mut live = self.live();
         if let Some(agent) = live.get_mut(session) {
             agent.turn = turn;
-            let ask = Ask::Turn { turn, text: text.to_owned(), files: files.clone(), chosen: chosen.clone() };
-            if agent.asks.send(ask).is_ok() {
+            if agent.asks.send(ask.clone()).is_ok() {
                 return Ok(());
             }
         }
@@ -1237,7 +1252,7 @@ impl Host {
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
-        let _ = asks.send(Ask::Turn { turn, text: text.to_owned(), files, chosen });
+        let _ = asks.send(ask);
         let command = taking.map(|(_, command)| command);
         live.insert(session.clone(), Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new() });
         drop(live);
@@ -1272,9 +1287,9 @@ impl Host {
             tokio::select! {
                 () = &mut agent, if there => there = false,
                 ask = asked.recv(), if there && open => match ask {
-                    Some(Ask::Turn { turn, text, files, chosen }) => {
+                    Some(Ask::Turn { turn, of, text, files, chosen }) => {
                         self.keep_before(session, turn).await;
-                        let _ = to_agent.send(Ask::Turn { turn, text, files, chosen });
+                        let _ = to_agent.send(Ask::Turn { turn, of, text, files, chosen });
                     }
                     Some(other) => drop(to_agent.send(other)),
                     None => open = false,
@@ -1614,9 +1629,115 @@ impl Host {
             Did::Ran(shown) => self.folders(session).map(|mut folders| {
                 self.terminals.agent_ran(session, &folders.swap_remove(0), &shown);
             }),
+            Did::Point { of, point } => self.mark(session, of, &point),
+            Did::Replayed(said) => self.replayed(session, &said),
+            Did::Forks(forks) => self
+                .store()
+                .keep_forks(session, forks)
+                .map(|kept| kept.into_iter().for_each(|event| self.tell(Change::Shell(event)))),
+            Did::Rewound(outcome) => {
+                if let Some(waiting) = self.rewinds().remove(session) {
+                    let _ = waiting.send(outcome);
+                }
+                Ok(())
+            }
             Did::Stopped => Ok(()),
             Did::Failed(why) => self.settle(session, SessionState::Stopped, &why).map(drop),
         };
+    }
+
+    fn rewinds(&self) -> MutexGuard<'_, HashMap<SessionId, oneshot::Sender<Result<(), String>>>> {
+        self.rewinds.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn mark(&self, session: &SessionId, of: u64, point: &Point) -> Result<()> {
+        if let Some((timed, event)) = self.store().mark_point(session, of, point)? {
+            self.tell(Change::Item { session: session.clone(), timed });
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    fn replayed(&self, session: &SessionId, said: &[(String, Point)]) -> Result<()> {
+        let people: Vec<(u64, String)> = self
+            .store()
+            .conversation(session)?
+            .into_iter()
+            .filter_map(|timed| match timed.item {
+                Item::Said { text, .. } => Some((timed.seq.0, text.trim().to_owned())),
+                _ => None,
+            })
+            .collect();
+        let mut from = 0;
+        for (words, point) in said {
+            let found = people[from..].iter().position(|(_, text)| !text.is_empty() && words.contains(text.as_str()));
+            if let Some(found) = found {
+                self.mark(session, people[from + found].0, point)?;
+                from += found + 1;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn fork(self: &Arc<Self>, session: &SessionId, before: Option<u64>) -> Result<Value> {
+        let known = self.store().summary(session)?.context("That session is no longer on this host.")?;
+        if !known.forks {
+            bail!("Its agent cannot fork a session.")
+        }
+        let cursor = match before {
+            Some(before) => {
+                let point = self.store().point(session, before)?.filter(|point| point.fork);
+                Some(point.context("Its agent cannot go back to that message.")?.cursor)
+            }
+            None if matches!(known.state, SessionState::Running | SessionState::Waiting) => {
+                bail!("It is still working. Fork from an earlier message, or wait for it to finish.")
+            }
+            None => None,
+        };
+        let agent_session = self.store().agent_session(session)?;
+        let agent_session = agent_session.context("Its agent has not begun, so there is nothing to fork yet.")?;
+        let (_, command) = self.taking_for(session).context("The agent of that session is no longer on this host.")?;
+        let folder = self.folders(session)?.into_iter().next().context("a session has a folder to work in")?;
+        let forked = agent::fork(&command, &folder, &agent_session, cursor.as_deref()).await?;
+        let says = format!("Forked from \u{201c}{}\u{201d}", known.title);
+        let made = self.store().fork(session, before, &forked, &says)?;
+        let Event::Session { session: fork, .. } = &made else { bail!("a fork is a session") };
+        let fork = fork.id.clone();
+        self.tell(Change::Shell(made));
+        Ok(json!({ "session": fork }))
+    }
+
+    pub(crate) async fn rewind(
+        self: &Arc<Self>,
+        session: &SessionId,
+        to: u64,
+        then: Option<Saying>,
+        screen: Screen,
+    ) -> Result<Value> {
+        let known = self.store().summary(session)?.context("That session is no longer on this host.")?;
+        if matches!(known.state, SessionState::Running | SessionState::Waiting) {
+            bail!("It is still working. Stop it first, or wait for it to finish.")
+        }
+        let point = self.store().point(session, to)?.filter(|point| point.rewind);
+        let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
+        let (done, outcome) = oneshot::channel();
+        self.rewinds().insert(session.clone(), done);
+        let turn = self.store().turn(session)?;
+        self.hand(session, turn, Ask::Rewind { turn, cursor })?;
+        let outcome = tokio::time::timeout(REWINDING, outcome).await;
+        self.rewinds().remove(session);
+        match outcome {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(why))) => bail!(why),
+            Ok(Err(_)) | Err(_) => bail!("The agent did not say whether it went back. Try again."),
+        }
+        let (timed, event) = self.store().rewind(session, to)?;
+        self.tell(Change::Item { session: session.clone(), timed });
+        self.tell(Change::Shell(event));
+        match then {
+            Some(said) => Ok(self.send(&Saying { session: Some(session.clone()), ..said }, screen)?.answer()),
+            None => Ok(Value::Null),
+        }
     }
 
     fn keep_tasks(&self, session: &SessionId, tasks: &[Task]) -> Result<()> {

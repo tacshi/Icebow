@@ -50,14 +50,19 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
                     move || face.kept.get() && !looking().locked(),
                     move || button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()),
                 ));
-            let picture = screen_picture(
-                move || looking().sources(),
-                move || looking().size(),
-                move |x, y| host.press_screen(x, y),
-            );
-            let typing = secret_field("Type on the computer", "Its password, then Return", move |text| {
-                face.typed(&text, untracked(looking).locked());
-                host.type_on_screen(text);
+            let sees = move || looking().refused().is_none();
+            let picture = when(sees, move || {
+                screen_picture(
+                    move || looking().sources(),
+                    move || looking().size(),
+                    move |x, y| host.press_screen(x, y),
+                )
+            });
+            let typing = when(sees, move || {
+                secret_field("Type on the computer", "Its password, then Return", move |text| {
+                    face.typed(&text, untracked(looking).locked());
+                    host.type_on_screen(text);
+                })
             });
             let unlocking = when(
                 move || face.kept.get() && looking().locked(),

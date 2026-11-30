@@ -1,5 +1,3 @@
-use crate::ui::Brand;
-
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "macos")]
@@ -36,15 +34,6 @@ impl AppIcon {
             AppIcon::Sea => "Sea",
             AppIcon::Sun => "Sun",
             AppIcon::Night => "Night",
-        }
-    }
-
-    pub(crate) fn colours(self) -> (Brand, Brand, Brand) {
-        match self {
-            AppIcon::Ink => (Brand::Ink, Brand::Paper, Brand::Live),
-            AppIcon::Sea => (Brand::Sea, Brand::Paper, Brand::Sun),
-            AppIcon::Sun => (Brand::Sun, Brand::Ink, Brand::Sea),
-            AppIcon::Night => (Brand::Ink, Brand::Paper, Brand::Sun),
         }
     }
 }

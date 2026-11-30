@@ -31,7 +31,7 @@ pub trait Person {
             text: text.to_owned(),
             projects: projects.to_vec(),
             session: session.cloned(),
-            about: about.map(str::to_owned),
+            about: about.into_iter().map(str::to_owned).collect(),
             ..Saying::default()
         }))
     }

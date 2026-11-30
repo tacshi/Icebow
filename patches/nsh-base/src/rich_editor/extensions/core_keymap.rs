@@ -12,6 +12,7 @@ use super::{
 use crate::rich_editor::{
     commands::{
         BoxCommand, Dispatch, chain_commands, command, create_paragraph_near, delete_selection,
+        delete_to_textblock_end,
         exit_code, join_backward, join_forward, lift_empty_block, newline_in_code, select_all,
         select_node_backward, select_node_forward, select_textblock_end, select_textblock_start,
         split_block_keep_marks,
@@ -112,7 +113,7 @@ pub fn pc_core_keymap() -> Vec<(String, BoxCommand)> {
 
 /// The core bindings on Apple platforms: [`pc_core_keymap`]'s and `Ctrl-h`,
 /// `Alt-Backspace`, `Ctrl-d`, `Ctrl-Alt-Backspace`, `Alt-Delete`, `Alt-d`,
-/// `Ctrl-a`, `Ctrl-e`.
+/// `Ctrl-a`, `Ctrl-e`, `Ctrl-k`.
 pub fn mac_core_keymap() -> Vec<(String, BoxCommand)> {
     let backspace = backspace();
     let delete = delete();
@@ -126,6 +127,7 @@ pub fn mac_core_keymap() -> Vec<(String, BoxCommand)> {
         ("Alt-d".into(), delete),
         ("Ctrl-a".into(), command(select_textblock_start)),
         ("Ctrl-e".into(), command(select_textblock_end)),
+        ("Ctrl-k".into(), command(delete_to_textblock_end)),
     ]);
     keymap
 }

@@ -84,7 +84,7 @@ fn stop_stops_the_session_it_belongs_to() -> Result<(), String> {
     let mut app = computer();
     let working = "id:live-work >> text:storefront-web: updating the API types and the address form";
     app.wait_for(working)?;
-    app.press("text:Stop >> nth=2")?;
+    app.press("label:Stop")?;
     app.wait_for("text:/^Stopped \u{00b7} 3 steps$/")?;
     app.wait_for_gone(working, GONE)?;
     app.wait_for("Needs you")?;
@@ -121,12 +121,50 @@ fn the_line_starts_a_session_and_empties() -> Result<(), String> {
 }
 
 #[test]
+fn the_line_moves_and_cuts_with_the_control_keys_of_a_mac() -> Result<(), String> {
+    let mut app = computer();
+    let field = "label:Say what you want >> nth=0";
+    app.type_text(field, "tide tables")?;
+    app.press_key("ctrl+a")?;
+    app.type_text(field, "<")?;
+    app.press_key("ctrl+e")?;
+    app.type_text(field, ">")?;
+    app.wait_for("text:<tide tables>")?;
+    for _ in 0..8 {
+        app.press_key("ctrl+b")?;
+    }
+    app.press_key("ctrl+f")?;
+    app.type_text(field, "_")?;
+    app.wait_for("text:<tide _tables>")?;
+    app.press_key("ctrl+k")?;
+    app.wait_for("text:<tide _")?;
+    app.press_key("shift+enter")?;
+    app.type_text(field, "moon")?;
+    app.press_key("ctrl+p")?;
+    app.press_key("ctrl+a")?;
+    app.type_text(field, "1 ")?;
+    app.press_key("ctrl+n")?;
+    app.press_key("ctrl+e")?;
+    app.type_text(field, " 2")?;
+    app.wait_for("text:1 <tide _")?;
+    app.wait_for("text:moon 2")?;
+    Ok(())
+}
+
+#[test]
 fn a_line_with_nothing_under_it_is_a_line_of_its_own() -> Result<(), String> {
     let mut app = computer();
     assert_eq!(app.screen().count("label:Send")?, 3);
-    app.wait_for("went from about 310 ms to 1.9 s at 02:14")?;
+    let (first, second) =
+        ("label:Quoted: went from about 310 ms to 1.9 s at 02:14", "label:Quoted: the cache was cold after the deploy");
+    app.wait_for(first)?;
+    app.wait_for(second)?;
+    app.wait_for("text:\u{201c}went from about 310 ms to 1.9 s at 02:14\u{201d}")?;
+    app.press("label:Ask without this >> nth=0")?;
+    app.wait_for_gone(first, GONE)?;
+    app.wait_for(second)?;
     app.press("label:Ask without this")?;
-    app.wait_for_gone("went from about 310 ms to 1.9 s at 02:14", GONE)?;
+    app.wait_for_gone(second, GONE)?;
     app.type_text("label:Say what you want >> nth=1", "Only here")?;
     assert!(app.screen().enabled("label:Send >> nth=1")?);
     assert!(!app.screen().enabled("label:Send >> nth=0")?);

@@ -38,20 +38,34 @@ pub fn where_chip(
     line_chip(Some(icon(Icon::Folder, 14.0)), move || on(computer(), folders()), spoken)
 }
 
+fn unpraised(model: &str) -> &str {
+    const PRAISE: &str = "(recommended)";
+    let bare = model.trim_end();
+    let cut = bare.len().checked_sub(PRAISE.len()).filter(|&cut| bare.is_char_boundary(cut));
+    match cut {
+        Some(cut) if bare[cut..].eq_ignore_ascii_case(PRAISE) && !bare[..cut].trim().is_empty() => {
+            bare[..cut].trim_end()
+        }
+        _ => model,
+    }
+}
+
 pub fn agent_chip(
     agent: impl Fn() -> SharedString + Copy + 'static,
     model: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
     let says = move || match model() {
         model if model.is_empty() => agent(),
-        model => model,
+        model => SharedString::from(unpraised(&model).to_owned()),
     };
     let spoken = move || match (agent(), model()) {
         (agent, model) if model.is_empty() => format!("Agent: {agent}").into(),
         (agent, model) => format!("Agent: {agent} \u{00b7} {model}").into(),
     };
-    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), says, spoken)
+    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), says, spoken).min_w(px(LEAST_AGENT))
 }
+
+pub const LEAST_AGENT: f32 = 92.0;
 
 const BACKED: f32 = 0.88;
 
@@ -218,4 +232,18 @@ pub fn suggestion(content: impl IntoReactive<SharedString>) -> ButtonElement {
         .active(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
         .child(label(content, Type::Step))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_the_agent_recommends_is_named_on_the_chip_without_saying_so() {
+        assert_eq!(unpraised("Default (recommended)"), "Default");
+        assert_eq!(unpraised("Sonnet (Recommended)"), "Sonnet");
+        assert_eq!(unpraised("Opus 4.5 (1M context)"), "Opus 4.5 (1M context)");
+        assert_eq!(unpraised("(recommended)"), "(recommended)");
+        assert_eq!(unpraised("Haiku"), "Haiku");
+    }
 }

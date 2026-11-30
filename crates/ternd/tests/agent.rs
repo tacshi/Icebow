@@ -88,6 +88,71 @@ fn bench(name: &str) -> (PathBuf, ternd::Running, Client, Receiver<Update>, Proj
     (home, host, device, updates, project)
 }
 
+fn steps_of(updates: &Receiver<Update>, session: &SessionId, done: impl Fn(&[Step]) -> bool) -> Vec<Step> {
+    until(updates, |update| match update {
+        Update::Steps { session: of, steps } if of == session && done(steps) => Some(steps.clone()),
+        _ => None,
+    })
+}
+
+fn answer_of(updates: &Receiver<Update>, session: &SessionId, says: &str) -> String {
+    until(updates, |update| match update {
+        Update::Message { session: of, text, .. } if of == session && text.contains(says) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forgets_what_was_taken_out() {
+    let (_home, _host, device, updates, storefront) = bench("back");
+    device.send("First", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    assert!(ended(&updates, &session, SessionState::Done).forks);
+    assert!(device.send("Second", &[], Some(&session), None));
+    let pointed = |steps: &[Step]| steps.iter().any(|step| step.by == By::Person && step.point.is_some());
+    let steps = steps_of(&updates, &session, pointed);
+    let second = steps.iter().find(|step| step.by == By::Person).unwrap();
+    let point = second.point.clone().unwrap();
+    assert_eq!(second.text, "Second");
+    assert!(point.fork && point.rewind, "{point:?}");
+    let said = second.seq;
+    ended(&updates, &session, SessionState::Done);
+
+    assert!(device.ask(Call::Fork { session: session.clone(), before: Some(said) }));
+    let fork = until(&updates, |update| match update {
+        Update::Started(fork) => Some(fork.clone()),
+        Update::Refused(why) => panic!("the fork was refused: {why}"),
+        _ => None,
+    });
+    let both = sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == fork));
+    let forked = both.iter().find(|known| known.id == fork).unwrap();
+    assert_eq!((forked.title.as_str(), forked.state, forked.forks), ("First", SessionState::Done, true));
+    let copied = steps_of(&updates, &fork, |steps| steps.iter().any(|step| step.by == By::Answer));
+    assert!(copied.iter().all(|step| step.by != By::Person), "only what came before Second: {copied:?}");
+    assert!(device.send("What do you remember?", &[], Some(&fork), None));
+    let full = answer_of(&updates, &fork, "You said: What do you remember?");
+    assert!(full.contains("Remembered: First\n"), "{full}");
+
+    let instead = tern_proto::Saying { text: "What do you remember now?".into(), ..tern_proto::Saying::default() };
+    assert!(device.ask(Call::Rewind { session: session.clone(), to: said, then: Some(instead) }));
+    let full = answer_of(&updates, &session, "You said: What do you remember now?");
+    assert!(full.contains("Remembered: First\n"), "Second was taken out: {full}");
+    let now = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.text == "What do you remember now?"));
+    assert!(now.iter().all(|step| step.text != "Second"), "{now:?}");
+}
+
+#[test]
+fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
+    let (_home, _host, device, updates, storefront) = bench("viewed");
+    device.send("Please view the image", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let pictured = |steps: &[Step]| steps.iter().any(|step| step.by == By::Picture);
+    let steps = steps_of(&updates, &session, pictured);
+    let picture = steps.iter().find(|step| step.by == By::Picture).unwrap();
+    assert_eq!(picture.text, "viewed.png");
+    assert_eq!(picture.files.first().map(|file| file.bytes), Some(68), "kept whole, as the agent saw it");
+}
+
 #[test]
 fn a_folder_becomes_a_project_and_can_be_forgotten() {
     let home = home("projects");
@@ -468,8 +533,8 @@ fn a_question_about_selected_words_carries_them_to_the_agent() {
     let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.by == By::Person));
     let said = steps.last().unwrap();
     assert_eq!(
-        (said.text.as_str(), said.about.as_deref()),
-        ("How was that measured?", Some("turn 1 of a new session"))
+        (said.text.as_str(), said.about.as_slice()),
+        ("How was that measured?", ["turn 1 of a new session".to_owned()].as_slice())
     );
     let full = until(&updates, |update| match update {
         Update::Message { text, .. } if text.contains("turn 2") => Some(text.clone()),
@@ -481,6 +546,19 @@ fn a_question_about_selected_words_carries_them_to_the_agent() {
         ),
         "{full}"
     );
+    let both = vec!["turn 1".to_owned(), "a new session".to_owned()];
+    let said = tern_proto::Saying {
+        text: "And these?".into(),
+        session: Some(session.clone()),
+        about: both.clone(),
+        ..tern_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(said)));
+    let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.text == "And these?"));
+    assert_eq!(steps.iter().find(|step| step.text == "And these?").unwrap().about, both);
+    let full = answer_of(&updates, &session, "And these?");
+    let asked = "You said: About these, from what you showed me:\n\n> turn 1\n\n> a new session\n\nAnd these?";
+    assert!(full.ends_with(asked), "{full}");
 }
 
 #[test]
