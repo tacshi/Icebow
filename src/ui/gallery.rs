@@ -1,5 +1,5 @@
 use nsh_core::prelude::*;
-use tern_proto::{Quote, SessionState};
+use tern_proto::{Bytes, Quote, SessionState};
 
 use crate::timeline::{Block, Entry, Stands, Work};
 
@@ -313,9 +313,12 @@ fn notices() -> impl IntoElement {
 fn screen() -> impl IntoElement {
     let pressed = signal(SharedString::from("Press the screen."));
     let sent = signal(false);
+    let desktop = "<svg xmlns='http://www.w3.org/2000/svg' width='1600' height='1000'>\
+                   <rect width='1600' height='1000' fill='#2f3b52'/>\
+                   <rect x='560' y='330' width='480' height='300' rx='24' fill='#3a3a3c'/></svg>";
+    let source = signal(SharedString::from(format!("data:image/svg+xml;base64,{}", Bytes(desktop.into()).base64())));
     let picture = screen_picture(
-        || (SharedString::default(), SharedString::default()),
-        || Some((1600.0, 1000.0)),
+        move || source.get(),
         move |x, y| pressed.set(format!("Pressed at {x:.2} across and {y:.2} down.").into()),
     );
     view()

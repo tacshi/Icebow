@@ -51,13 +51,8 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
                     move || button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()),
                 ));
             let sees = move || looking().refused().is_none();
-            let picture = when(sees, move || {
-                screen_picture(
-                    move || looking().sources(),
-                    move || looking().size(),
-                    move |x, y| host.press_screen(x, y),
-                )
-            });
+            let picture =
+                when(sees, move || screen_picture(move || looking().source(), move |x, y| host.press_screen(x, y)));
             let typing = when(sees, move || {
                 secret_field("Type on the computer", "Its password, then Return", move |text| {
                     face.typed(&text, untracked(looking).locked());

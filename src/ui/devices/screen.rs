@@ -6,15 +6,23 @@ use crate::ui::{
     tokens::{self, Corner},
 };
 
+/// The computer's screen, pressed where it shows. Each new picture loads out of
+/// sight and takes the place of the one shown once it has loaded, so the screen
+/// never goes blank between two pictures, whatever the platform keeps of the
+/// one before.
 pub fn screen_picture(
-    sources: impl Fn() -> (SharedString, SharedString) + Copy + 'static,
-    size: impl Fn() -> Option<(f64, f64)> + Copy + 'static,
+    source: impl Fn() -> SharedString + Copy + 'static,
     on_press: impl Fn(f64, f64) + Copy + 'static,
 ) -> View {
     let room = signal(Size::<Points>::default());
+    let pictures = signal(Pictures::default());
+    let newest = computed(source);
+    effect(move || {
+        let newest = newest.get();
+        pictures.update(|pictures| pictures.arrived(newest));
+    });
     let pressed = move |press: &PressEvent| {
-        let Some((width, height)) = size() else { return };
-        let natural = Size::new(Points(width as f32), Points(height as f32));
+        let Some(natural) = pictures.with_untracked(Pictures::shown_size) else { return };
         let shown = ResizeMode::Contain.fit(natural, room.get_untracked(), ObjectPosition::CENTER);
         if shown.size.width.0 <= 0.0 || shown.size.height.0 <= 0.0 {
             return;
@@ -23,20 +31,23 @@ pub fn screen_picture(
         let y = f64::from((press.position.y.0 - shown.origin.y.0) / shown.size.height.0);
         on_press(x, y);
     };
-    let picture = when(
-        move || !sources().0.is_empty(),
-        move || {
-            let before = move || {
-                let (now, before) = sources();
-                ImageSrc::from(if before.is_empty() { now } else { before })
-            };
-            image(move || ImageSrc::from(sources().0))
-                .placeholder(before)
-                .object_fit(ResizeMode::Contain)
-                .w_full()
-                .h_full()
-        },
-    );
+    let place = move |at: usize| {
+        let source = computed(move || pictures.with(|pictures| pictures.source(at)));
+        when(
+            move || source.with(|source| !source.is_empty()),
+            move || {
+                image(move || ImageSrc::from(source.get()))
+                    .object_fit(ResizeMode::Contain)
+                    .absolute()
+                    .inset(px(0.0))
+                    .style_when(move || !pictures.with(|pictures| pictures.shows(at)), |s| s.opacity(0.0))
+                    .on_load(move |size: &Size<DevicePixels>| {
+                        let size = Size::new(Points(size.width.0 as f32), Points(size.height.0 as f32));
+                        pictures.update(|pictures| pictures.loaded(at, size));
+                    })
+            },
+        )
+    };
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -46,7 +57,55 @@ pub fn screen_picture(
         .label("The computer\u{2019}s screen")
         .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
         .on_press(pressed)
-        .child(picture)
+        .child(place(0))
+        .child(place(1))
+}
+
+/// Two places for pictures: the one shown, and the other, where the newest
+/// picture loads out of sight until it takes over.
+#[derive(Clone, Default, PartialEq)]
+struct Pictures {
+    sources: [SharedString; 2],
+    sizes: [Option<Size<Points>>; 2],
+    shown: usize,
+    newest: usize,
+}
+
+impl Pictures {
+    fn arrived(&mut self, source: SharedString) {
+        if self.sources[self.shown] == source {
+            self.newest = self.shown;
+            return;
+        }
+        let hidden = 1 - self.shown;
+        if self.sources[hidden] != source {
+            self.sources[hidden] = source;
+            self.sizes[hidden] = None;
+        }
+        self.newest = hidden;
+        if self.sizes[hidden].is_some() {
+            self.shown = hidden;
+        }
+    }
+
+    fn loaded(&mut self, at: usize, size: Size<Points>) {
+        self.sizes[at] = Some(size);
+        if at == self.newest {
+            self.shown = at;
+        }
+    }
+
+    fn source(&self, at: usize) -> SharedString {
+        self.sources[at].clone()
+    }
+
+    fn shows(&self, at: usize) -> bool {
+        self.shown == at && self.sizes[at].is_some()
+    }
+
+    fn shown_size(&self) -> Option<Size<Points>> {
+        self.sizes[self.shown]
+    }
 }
 
 pub fn secret_field(
@@ -86,4 +145,74 @@ pub fn secret_field(
     let sending =
         button(Variant::Primary, Sized::Md, "Send").disabled(move || typed.with(String::is_empty)).on_press(send);
     view().flex_row().items_center().gap_2().child(field).child(sending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(width: f32) -> Size<Points> {
+        Size::new(Points(width), Points(100.0))
+    }
+
+    fn arrived(pictures: &mut Pictures, source: &str) -> usize {
+        pictures.arrived(SharedString::from(source.to_owned()));
+        (0..2).find(|&at| pictures.source(at) == source).expect("the picture has a place")
+    }
+
+    fn showing(pictures: &Pictures) -> Option<SharedString> {
+        (0..2).find(|&at| pictures.shows(at)).map(|at| pictures.source(at))
+    }
+
+    #[test]
+    fn a_picture_shows_once_it_has_loaded_and_the_one_before_stays_until_then() {
+        let mut pictures = Pictures::default();
+        let first = arrived(&mut pictures, "first");
+        assert_eq!(showing(&pictures), None);
+        pictures.loaded(first, size(160.0));
+        assert_eq!(showing(&pictures).as_deref(), Some("first"));
+        let second = arrived(&mut pictures, "second");
+        assert_ne!(second, first);
+        assert_eq!(showing(&pictures).as_deref(), Some("first"));
+        assert_eq!(pictures.shown_size(), Some(size(160.0)));
+        pictures.loaded(second, size(120.0));
+        assert_eq!(showing(&pictures).as_deref(), Some("second"));
+        assert_eq!(pictures.shown_size(), Some(size(120.0)));
+    }
+
+    #[test]
+    fn a_newer_picture_takes_the_place_of_one_still_loading() {
+        let mut pictures = Pictures::default();
+        let first = arrived(&mut pictures, "first");
+        pictures.loaded(first, size(160.0));
+        let second = arrived(&mut pictures, "second");
+        let third = arrived(&mut pictures, "third");
+        assert_eq!(third, second);
+        pictures.loaded(third, size(160.0));
+        assert_eq!(showing(&pictures).as_deref(), Some("third"));
+    }
+
+    #[test]
+    fn the_picture_shown_loading_again_does_not_bring_back_an_older_one() {
+        let mut pictures = Pictures::default();
+        let first = arrived(&mut pictures, "first");
+        pictures.loaded(first, size(160.0));
+        let second = arrived(&mut pictures, "second");
+        pictures.loaded(second, size(160.0));
+        pictures.loaded(first, size(160.0));
+        assert_eq!(showing(&pictures).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn a_picture_back_again_shows_at_once_where_it_had_loaded() {
+        let mut pictures = Pictures::default();
+        let first = arrived(&mut pictures, "first");
+        pictures.loaded(first, size(160.0));
+        let second = arrived(&mut pictures, "second");
+        assert_eq!(arrived(&mut pictures, "first"), first);
+        pictures.loaded(second, size(160.0));
+        assert_eq!(showing(&pictures).as_deref(), Some("first"));
+        arrived(&mut pictures, "second");
+        assert_eq!(showing(&pictures).as_deref(), Some("second"));
+    }
 }

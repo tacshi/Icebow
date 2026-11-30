@@ -9,7 +9,6 @@ const SHARP: f64 = 2.0;
 pub(crate) struct Looking {
     picture: Option<Picture>,
     source: SharedString,
-    before: SharedString,
     whole: bool,
     waiting: bool,
     refused: Option<SharedString>,
@@ -41,8 +40,8 @@ impl Looking {
         Some(Call::Click { display: picture.display, x: view.x + x * view.width, y: view.y + y * view.height })
     }
 
-    pub(crate) fn sources(&self) -> (SharedString, SharedString) {
-        (self.source.clone(), self.before.clone())
+    pub(crate) fn source(&self) -> SharedString {
+        self.source.clone()
     }
 
     pub(crate) fn size(&self) -> Option<(f64, f64)> {
@@ -82,8 +81,7 @@ impl Looking {
     }
 
     pub(crate) fn shown(&mut self, picture: Picture) {
-        self.before =
-            std::mem::replace(&mut self.source, format!("data:image/jpeg;base64,{}", picture.jpeg.base64()).into());
+        self.source = format!("data:image/jpeg;base64,{}", picture.jpeg.base64()).into();
         self.picture = Some(picture);
         self.waiting = false;
         self.refused = None;
@@ -157,14 +155,11 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_is_shown_over_the_one_before_it_until_it_has_loaded() {
+    fn a_picture_shown_ends_the_wait_and_is_shown_as_a_jpeg() {
         let mut looking = Looking::default();
         looking.asking();
         looking.shown(picture(None));
-        let first = looking.sources().0;
-        assert!(first.starts_with("data:image/jpeg;base64,/9g"));
+        assert!(looking.source().starts_with("data:image/jpeg;base64,/9g"));
         assert!(!looking.waiting());
-        looking.shown(picture(None));
-        assert_eq!(looking.sources().1, first);
     }
 }
