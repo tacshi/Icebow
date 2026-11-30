@@ -586,8 +586,13 @@ mod tests {
         let image =
             json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
         let link = json!({ "type": "content", "content": { "type": "resource_link", "name": "/tmp/x.png", "uri": "/tmp/x.png" } });
+        let (uri, path) = if cfg!(windows) {
+            ("file:///C:/code/out/plot.png", r"C:\code\out\plot.png")
+        } else {
+            ("file:///code/out/plot.png", "/code/out/plot.png")
+        };
         let embedded = json!({ "type": "content", "content": { "type": "resource",
-            "resource": { "uri": "file:///code/out/plot.png", "mimeType": "image/png", "blob": "iVBORw==" } } });
+            "resource": { "uri": uri, "mimeType": "image/png", "blob": "iVBORw==" } } });
         let done = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Plot", "kind": "other",
             "status": "completed", "content": [image, link, embedded] });
         let pictures: Vec<Option<String>> = turn
@@ -598,7 +603,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(pictures, [None, Some("/code/out/plot.png".to_owned())]);
+        assert_eq!(pictures, [None, Some(path.to_owned())]);
     }
 
     #[test]
