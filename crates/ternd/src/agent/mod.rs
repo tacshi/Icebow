@@ -16,7 +16,7 @@ pub(crate) use known::Agents;
 pub(crate) use known::command_line;
 pub use known::{KnownAgent, Listing};
 pub(crate) use shape::opening;
-pub(crate) use tasks::{Listed, live};
+pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 
 pub(crate) async fn run(

@@ -614,6 +614,64 @@ fn get(address: &str, path: &str, headers: &[(&str, &str)]) -> String {
 }
 
 #[test]
+fn a_session_in_a_worktree_leaves_the_folder_alone_and_its_worktree_goes_once_settled() {
+    let home = home("worktree");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(
+        repo.join("tides.csv"),
+        "day,high
+mon,04:12
+tue,05:03
+",
+    )
+    .unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = tern_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..tern_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    assert_eq!(ended(&updates, &session, SessionState::Done).projects, ["tide-tables"]);
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
+    let branch = format!("tern/{}", session.0);
+    git(&tree, &["add", "--all"]);
+    git(&tree, &["commit", "--quiet", "-m", "note it"]);
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &branch]), branch, "work not yet in main keeps its branch");
+    let patched = common::eventually(|| {
+        assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+        let patched = until(&updates, |update| match update {
+            Update::Patched(patched) if patched.session == session => Some(patched.clone()),
+            _ => None,
+        });
+        patched.projects.into_iter().next()
+    });
+    assert!(patched.text.contains("+++ b/notes.txt"), "the changes are still there to read: {}", patched.text);
+
+    assert!(device.send("What is in here?", &[], Some(&session), None));
+    ended(&updates, &session, SessionState::Running);
+    ended(&updates, &session, SessionState::Done);
+    assert!(tree.join("notes.txt").is_file(), "going on brings the worktree back on its branch");
+}
+
+#[test]
 fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     let home = home("changes");
     let _host = host_with_agent(&home);

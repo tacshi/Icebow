@@ -356,6 +356,8 @@ pub struct Saying {
     pub from: Option<Asker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<Ran>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub worktree: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

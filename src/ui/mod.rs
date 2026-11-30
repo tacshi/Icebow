@@ -17,7 +17,9 @@ pub(crate) use button::{
     Size, TILE, Updates, Variant, button, foot_icon_button, glyph_tile, line_tool_button, small_icon_button, tile_row,
     update_button, waiting_icon_button, way_button,
 };
-pub(crate) use chip::{LEAST_AGENT, ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip};
+pub(crate) use chip::{
+    LEAST_AGENT, ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip, worktree_check,
+};
 pub(crate) use devices::{Devices, Paired, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::{Icon, icon_of};

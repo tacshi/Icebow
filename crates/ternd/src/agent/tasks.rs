@@ -1,9 +1,14 @@
-use std::path::PathBuf;
+use std::{
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
 
+use anyhow::{Context, Result};
 use serde_json::Value;
 use tern_proto::{Task, TaskState};
 
 const KEPT: usize = 8;
+const PRINTED: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listed {
@@ -23,6 +28,23 @@ pub(super) enum Noticed {
 pub(super) struct Tasks {
     all: Vec<Listed>,
     own_turn: Option<String>,
+}
+
+pub(crate) fn printed(file: &Path) -> Result<(String, bool)> {
+    let mut opened = std::fs::File::open(file).with_context(|| format!("could not open {}", file.display()))?;
+    let length = opened.metadata()?.len();
+    let cut = length > PRINTED;
+    if cut {
+        opened.seek(SeekFrom::Start(length - PRINTED))?;
+    }
+    let mut kept = Vec::new();
+    opened.take(PRINTED).read_to_end(&mut kept)?;
+    let text = String::from_utf8_lossy(&kept).into_owned();
+    let text = match text.split_once('\n') {
+        Some((_, whole)) if cut => whole.to_owned(),
+        _ => text,
+    };
+    Ok((text, cut))
 }
 
 pub(crate) fn live(state: TaskState) -> bool {

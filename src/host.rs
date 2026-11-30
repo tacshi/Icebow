@@ -358,6 +358,7 @@ pub(crate) struct Host {
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
     agent: Signal<Option<String>>,
+    worktree: Signal<Option<bool>>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
     found: Signal<Option<Found>>,
@@ -423,6 +424,7 @@ impl Host {
             projects: signal(Vec::new()),
             chosen: signal(Vec::new()),
             agent: signal(None),
+            worktree: signal(None),
             adding: signal(false),
             listing: signal(None),
             found: signal(None),
@@ -1198,6 +1200,37 @@ impl Host {
         self.projects.with(|all| all.iter().map(|project| (project.clone(), chosen.contains(&project.id))).collect())
     }
 
+    pub(crate) fn can_work_apart(&self) -> bool {
+        self.open.get().is_none() && !self.chosen_repositories().is_empty()
+    }
+
+    pub(crate) fn works_apart(&self) -> bool {
+        self.worktree.get().unwrap_or_else(|| self.others_there())
+    }
+
+    pub(crate) fn work_apart(&self, apart: bool) {
+        self.worktree.set(Some(apart));
+    }
+
+    fn others_there(&self) -> bool {
+        let there = self.chosen_repositories();
+        let busy = |session: &SessionSummary| matches!(session.state, SessionState::Running | SessionState::Waiting);
+        self.sessions.with(|sessions| {
+            sessions
+                .iter()
+                .filter(|session| busy(session))
+                .any(|session| session.projects.iter().any(|name| there.contains(name)))
+        })
+    }
+
+    fn chosen_repositories(&self) -> Vec<String> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| {
+            let repository = |project: &&Project| project.repository && chosen.contains(&project.id);
+            all.iter().filter(repository).map(|project| project.name.clone()).collect()
+        })
+    }
+
     pub(crate) fn chosen_names(&self) -> Vec<SharedString> {
         let chosen = self.chosen.get();
         self.projects.with(|all| {
@@ -1391,6 +1424,8 @@ impl Host {
             }
         };
         let agent = if open.is_none() { self.agent.get_untracked() } else { None };
+        let worktree = untracked(|| self.can_work_apart() && self.works_apart());
+        self.worktree.set(None);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
                 text,
@@ -1402,6 +1437,7 @@ impl Host {
                 brought,
                 chosen: preferred,
                 agent,
+                worktree,
                 ..Saying::default()
             };
             match (editing, open) {

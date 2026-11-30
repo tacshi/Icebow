@@ -27,7 +27,7 @@ use crate::{
         open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, quoted,
         request_card, result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack,
         stacked, suggestion, tile_row, toast, unfolded, update_button, waiting, waiting_icon_button, waiting_list,
-        way_button, where_chip,
+        way_button, where_chip, worktree_check,
     },
 };
 
@@ -1268,6 +1268,13 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
 const CHIP_GAP: f32 = 4.0;
 const ROOMY: f32 = 10_000.0;
 
+fn worktree(desk: Desk) -> impl IntoElement {
+    when(
+        move || desk.current().can_work_apart(),
+        move || worktree_check(move || desk.current().works_apart(), move |apart| desk.current().work_apart(apart)),
+    )
+}
+
 fn scope(desk: Desk) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
@@ -1293,7 +1300,8 @@ fn scope(desk: Desk) -> impl IntoElement {
         .items_center()
         .gap(px(CHIP_GAP))
         .child(place)
-        .child(agent(desk));
+        .child(agent(desk))
+        .child(worktree(desk));
     view()
         .flex_1()
         .flex_row()

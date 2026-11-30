@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::{
     agent::{self, Agents, Ask, Did, KnownAgent, Start},
     attached::{self, Pointed},
-    files::{self, How, Line, ci},
+    files::{self, How, Line, Worktree, ci},
     machine::{
         editors::Editor,
         screen,
@@ -79,8 +79,6 @@ pub(crate) enum Change {
     Asking(bool),
 }
 
-const OUTPUT_TAIL: u64 = 64 * 1024;
-
 const LANDINGS: Duration = Duration::from_secs(60);
 const GITHUB_EVERY: Duration = Duration::from_secs(10 * 60);
 
@@ -92,24 +90,6 @@ async fn landed(landings: &[Landing], github: bool) -> bool {
         }
     }
     !landings.is_empty()
-}
-
-fn tail(file: &Path, most: u64) -> Result<(String, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut opened = std::fs::File::open(file).with_context(|| format!("could not open {}", file.display()))?;
-    let length = opened.metadata()?.len();
-    let cut = length > most;
-    if cut {
-        opened.seek(SeekFrom::Start(length - most))?;
-    }
-    let mut kept = Vec::new();
-    opened.take(most).read_to_end(&mut kept)?;
-    let text = String::from_utf8_lossy(&kept).into_owned();
-    let text = match text.split_once('\n') {
-        Some((_, whole)) if cut => whole.to_owned(),
-        _ => text,
-    };
-    Ok((text, cut))
 }
 
 fn first_repository(mut folders: Vec<PathBuf>, is_repository: impl Fn(&Path) -> bool) -> PathBuf {
@@ -1022,6 +1002,9 @@ impl Host {
                 }
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
                 let session = self.begin(text, &projects, choice, hops)?;
+                if said.worktree {
+                    self.work_apart(&session)?;
+                }
                 if let Some(asker) = &asker {
                     self.moment(&session, &format!("Asked by the agent of {asker}"));
                 }
@@ -1175,11 +1158,46 @@ impl Host {
         waiting.filter_map(landings).filter(|(_, landings)| !landings.is_empty()).collect()
     }
 
-    pub(crate) fn settle_seen(&self, session: &SessionId) -> Result<()> {
-        if let Some(event) = self.store().settled(session)? {
+    pub(crate) fn settle_seen(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        let settled = self.store().settled(session)?;
+        if let Some(event) = settled {
             self.tell(Change::Shell(event));
+            self.clear_worktrees(session);
         }
         Ok(())
+    }
+
+    fn work_apart(&self, session: &SessionId) -> Result<()> {
+        let places = self.store().places(session)?;
+        let mut branch = None;
+        for place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
+            let worktree = Worktree::of(&self.home, &session.0, &place.name, place.path);
+            if let Err(why) = worktree.make() {
+                self.settle(session, SessionState::Stopped, &format!("{why:#}"))?;
+                return Err(why);
+            }
+            self.store().work_apart(session, place.position, &worktree)?;
+            branch = Some(worktree.branch);
+        }
+        if let Some(branch) = branch {
+            self.moment(session, &format!("Works in a worktree of its own, on {branch}"));
+        }
+        Ok(())
+    }
+
+    fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {
+        let left = self.store().worktrees_left(session).unwrap_or_default();
+        if left.is_empty() || self.live().remove(session).is_some() {
+            return;
+        }
+        let host = Arc::downgrade(self);
+        tokio::task::spawn_blocking(move || {
+            for worktree in left.iter().filter(|worktree| worktree.remove()) {
+                let Some(host) = host.upgrade() else { return };
+                let _ = host.store().cleared(worktree);
+                worktree.forget_branch();
+            }
+        });
     }
 
     pub(crate) fn archive(&self, session: &SessionId, archived: bool) -> Result<()> {
@@ -1228,6 +1246,9 @@ impl Host {
     }
 
     fn again(&self, session: &SessionId, said: Item, hops: u32) -> Result<u64> {
+        for worktree in self.store().worktrees(session)? {
+            worktree.make()?;
+        }
         let live = self.live().get(session).map(|agent| agent.name.clone());
         let agent = live.or_else(|| self.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
@@ -1299,12 +1320,14 @@ impl Host {
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
             host.attend(&session, id, command, start, asked).await;
-            let mut live = host.live();
-            if live.get(&session).is_some_and(|agent| agent.id == id) {
-                live.remove(&session);
-                drop(live);
+            let own = {
+                let mut live = host.live();
+                live.get(&session).is_some_and(|agent| agent.id == id) && live.remove(&session).is_some()
+            };
+            if own {
                 let _ = host.keep_tasks(&session, &[]);
             }
+            host.clear_worktrees(&session);
         });
         Ok(())
     }
@@ -1318,6 +1341,7 @@ impl Host {
         mut asked: mpsc::UnboundedReceiver<Ask>,
     ) {
         let (to_agent, asks) = mpsc::unbounded_channel();
+        let mut to_agent = Some(to_agent);
         let (reports, mut reported) = mpsc::unbounded_channel();
         let report = move |turn: u64, did: Did| drop(reports.send((turn, did)));
         let agent = agent::run(command, self.pace, start, asks, report);
@@ -1329,10 +1353,10 @@ impl Host {
                 ask = asked.recv(), if there && open => match ask {
                     Some(Ask::Turn { turn, of, text, files, chosen }) => {
                         self.keep_before(session, turn).await;
-                        let _ = to_agent.send(Ask::Turn { turn, of, text, files, chosen });
+                        let _ = to_agent.as_ref().map(|to| to.send(Ask::Turn { turn, of, text, files, chosen }));
                     }
-                    Some(other) => drop(to_agent.send(other)),
-                    None => open = false,
+                    Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
+                    None => (open, to_agent) = (false, None),
                 },
                 report = reported.recv() => match report {
                     Some((turn, did)) => {
@@ -1871,7 +1895,7 @@ impl Host {
         let Some(kept) = kept.context("That task is no longer listed.")? else {
             return Ok(json!({ "printed": { "session": session, "task": task, "text": "", "unseen": true } }));
         };
-        let (text, cut) = tail(&kept, OUTPUT_TAIL)?;
+        let (text, cut) = agent::printed(&kept)?;
         Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }))
     }
 

@@ -99,6 +99,43 @@ fn line_chip(
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 12.0)))
 }
 
+pub fn worktree_check(
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_change: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    nsh_base::checkbox()
+        .checked(checked)
+        .on_change(move |apart: &bool| on_change(*apart))
+        .h(px(tokens::small()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .pl_2()
+        .pr_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().background.opacity(BACKED))
+        .backdrop_blur(px(8.0))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .accessibility_hint(|| Some(SharedString::from("Works on a branch in a folder of its own")))
+        .indicator_style(|s| {
+            s.size(px(14.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(|| theme().muted_foreground)
+                .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
+        })
+        .indicator(when(checked, || view().text_color(|| theme().primary_foreground).child(icon(Icon::Check, 10.0))))
+        .child(label("Worktree", Type::Step).number_of_lines(1))
+}
+
 pub fn place_mark(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,

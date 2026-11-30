@@ -8,6 +8,8 @@ use tern_proto::{
     ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
 };
 
+use crate::files::Worktree;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -67,6 +69,8 @@ CREATE TABLE IF NOT EXISTS session_projects (
     position INTEGER NOT NULL,
     name TEXT NOT NULL,
     path TEXT NOT NULL,
+    origin TEXT,
+    branch TEXT,
     PRIMARY KEY (session_id, position)
 );
 CREATE TABLE IF NOT EXISTS items (
@@ -360,6 +364,9 @@ impl Store {
         for (column, kind) in [("branch", "TEXT"), ("head", "TEXT")] {
             add_column(&db, "turns", column, kind)?;
         }
+        for column in ["origin", "branch"] {
+            add_column(&db, "session_projects", column, "TEXT")?;
+        }
         db.execute_batch(
             "UPDATE sessions SET created_ms = coalesce(
                  (SELECT min(at_ms) FROM items WHERE items.session_id = sessions.id), since_ms, updated_ms)
@@ -505,6 +512,58 @@ impl Store {
         let mut of = self.db.prepare("SELECT path FROM session_projects WHERE session_id = ?1 ORDER BY position")?;
         let paths = of.query_map([row(session)?], |row| row.get::<_, String>(0))?;
         Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
+    }
+
+    pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<()> {
+        self.db.execute(
+            "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5
+             WHERE session_id = ?1 AND position = ?2 AND origin IS NULL",
+            params![
+                row(session)?,
+                position,
+                worktree.at.to_string_lossy(),
+                worktree.origin.to_string_lossy(),
+                worktree.branch
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn worktrees(&self, session: &SessionId) -> Result<Vec<Worktree>> {
+        self.worktrees_where(session, "")
+    }
+
+    pub(crate) fn worktrees_left(&self, session: &SessionId) -> Result<Vec<Worktree>> {
+        self.worktrees_where(
+            session,
+            "AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = mine.session_id AND sessions.settled = 1)
+             AND NOT EXISTS (SELECT 1 FROM session_projects AS other JOIN sessions ON sessions.id = other.session_id
+                 WHERE other.path = mine.path AND other.session_id != mine.session_id
+                   AND sessions.settled = 0 AND sessions.archived = 0)",
+        )
+    }
+
+    fn worktrees_where(&self, session: &SessionId, unless: &str) -> Result<Vec<Worktree>> {
+        let mut of = self.db.prepare(&format!(
+            "SELECT path, origin, branch FROM session_projects AS mine
+             WHERE session_id = ?1 AND origin IS NOT NULL AND branch IS NOT NULL {unless} ORDER BY position"
+        ))?;
+        let found = of.query_map([row(session)?], |row| {
+            Ok(Worktree {
+                at: PathBuf::from(row.get::<_, String>(0)?),
+                origin: PathBuf::from(row.get::<_, String>(1)?),
+                branch: row.get(2)?,
+            })
+        })?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn cleared(&mut self, worktree: &Worktree) -> Result<()> {
+        self.db.execute(
+            "UPDATE turns SET path = ?2 WHERE path = ?1",
+            params![worktree.at.to_string_lossy(), worktree.origin.to_string_lossy()],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn devices(&self) -> Result<Vec<Device>> {
@@ -860,8 +919,8 @@ impl Store {
         }
         let id = tx.last_insert_rowid();
         tx.execute(
-            "INSERT INTO session_projects (session_id, position, name, path)
-             SELECT ?2, position, name, path FROM session_projects WHERE session_id = ?1",
+            "INSERT INTO session_projects (session_id, position, name, path, origin, branch)
+             SELECT ?2, position, name, path, origin, branch FROM session_projects WHERE session_id = ?1",
             params![source, id],
         )?;
         for (place, timed) in kept.iter().enumerate() {
