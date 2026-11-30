@@ -278,7 +278,6 @@ where
             .border_1()
             .border_color(|| theme().border)
             .bg(|| theme().card)
-            .shadow_lg()
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
