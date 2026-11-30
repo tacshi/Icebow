@@ -454,7 +454,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
     view().gap_2().child(view().child(each(seen, |host: &Host| host.place().home().clone(), row))).child(add)
 }
 
-pub(crate) fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElement {
+fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElement {
     let own = desk.own().is_some();
     let adding = signal(false);
     let code = signal(String::new());

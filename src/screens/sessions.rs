@@ -2,8 +2,8 @@ use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
 use tern_client::Link;
 use tern_proto::{
-    AgentCommand, Changes, Choice, ChoiceKind, Device, DeviceId, Handed, HandedFile, PatchedTurn, ProjectId, Request,
-    SessionId, SessionState, SessionSummary,
+    AgentCommand, Changes, Choice, ChoiceKind, Handed, HandedFile, PatchedTurn, ProjectId, Request, SessionId,
+    SessionState, SessionSummary,
 };
 
 use super::{
@@ -17,15 +17,14 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, is_picture},
     ui::{
-        Act, Adding, AgentMenu, Along, Choosable, Choosing, Computer, ComputerPicker, Devices, Face, Folder,
-        FolderBrowser, Given, Icon, Line, Listing, Offer, Paired, Pick, Place, ResultKind, SessionRow, Shot, Shown,
-        Size, Stop, TILE, Taker, Tone, Updates, Variant, Waiting, WherePicker, agent_chip, along_row, attach_button,
-        bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history,
-        home, in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
-        open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, project_mark, request_card,
-        result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack, stacked,
-        suggestion, tile_row, toast, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
-        where_chip,
+        Act, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon, Line, Listing,
+        Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker, Tone, Updates, Variant,
+        Waiting, WherePicker, agent_chip, along_row, attach_button, bar, button, column_list, compact, feed, fold,
+        following, foot_icon_button, for_form, frame, group, history, home, in_background, leave_room_underneath,
+        listed as named_row, listing, note, notice, offer_list, offering, open_in, pairing, panes, path_line, pick,
+        picture, pictures, place_mark, project_mark, request_card, result_chip, result_frame, row, row_button,
+        segmented, side_list, small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button,
+        waiting, waiting_icon_button, waiting_list, way_button, where_chip,
     },
 };
 
@@ -152,64 +151,12 @@ fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     format!("On {computer}, in {folders}").into()
 }
 
-fn computer_name(host: Host) -> SharedString {
-    host.host_name().unwrap_or_else(|| host_name(host))
+fn home_key(host: Host) -> SharedString {
+    SharedString::from(host.place().home().to_string_lossy().into_owned())
 }
 
-fn computer_picker(desk: Desk) -> impl IntoElement {
-    let shown = signal(false);
-    let key = |host: Host| SharedString::from(host.place().home().to_string_lossy().into_owned());
-    let computers = move || {
-        let current = desk.current();
-        let seen = |host: Host| {
-            let says: SharedString = match link_note(desk, &host.link()) {
-                "" if !host.elsewhere() => "This computer".into(),
-                note => note.into(),
-            };
-            let beside = if host.link() == Link::Unreachable { SharedString::default() } else { says.clone() };
-            Computer {
-                key: key(host),
-                name: computer_name(host),
-                here: host.connected(),
-                says,
-                beside,
-                chosen: host == current,
-            }
-        };
-        desk.hosts().into_iter().map(seen).collect::<Vec<_>>()
-    };
-    let on_choose = move |chosen: &SharedString| {
-        let Some(host) = desk.hosts().into_iter().find(|host| key(*host) == *chosen) else { return };
-        let current = desk.current();
-        if host != current {
-            current.close_session();
-            desk.show(&host);
-        }
-    };
-    let devices = desk.own().map(|own| {
-        move || {
-            Devices {
-                devices: move || {
-                    let paired = |device: Device| Paired {
-                        key: device.id.0.into(),
-                        name: device.name.into(),
-                        here: device.here,
-                    };
-                    desk.devices().into_iter().map(paired).collect::<Vec<_>>()
-                },
-                code: move || own.invited(),
-                on_invite: move || own.invite(),
-                on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
-                on_name: move |device: &SharedString, name: String| {
-                    own.name_device(&DeviceId(device.to_string()), name);
-                },
-                on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
-            }
-            .rows()
-        }
-    });
-    let add = move || settings::add_computer(desk, move || shown.set(false));
-    ComputerPicker { computers, on_choose }.build(shown, add, devices)
+fn on_computer(desk: Desk, host: Host) -> Option<SharedString> {
+    desk.several().then(|| host_name(host))
 }
 
 #[derive(Clone, Copy)]
@@ -272,7 +219,7 @@ impl Ways {
     }
 }
 
-fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElement {
+fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways, cleared: Signal<bool>) -> impl IntoElement {
     let host = move || desk.current();
     let title = move || match host().open_session() {
         _ if !host().connected() => SharedString::default(),
@@ -312,11 +259,11 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
         move || {
             small_icon_button(Icon::Plus, || "New session".into()).on_press(move || {
                 host().close_session();
+                cleared.set(false);
                 field.focus();
             })
         },
     );
-    let computer = when(move || host().has_host(), move || computer_picker(desk));
     let screen = when(
         move || host().elsewhere() && host().connected(),
         move || {
@@ -328,7 +275,7 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways) -> impl IntoElemen
     let gear = (!panes()).then(|| {
         small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
     });
-    let lead = view().flex_row().items_center().child(toggle).child(arrows).child(back).child(computer);
+    let lead = view().flex_row().items_center().child(toggle).child(arrows).child(back);
     let trail = view().flex_row().items_center().gap_0p5().child(new).child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }
@@ -1121,38 +1068,42 @@ fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
 const RECENT_PROJECTS: usize = 3;
 const RECENT_SESSIONS: usize = 4;
 
-fn start(desk: Desk, host: Host, field: ElementRef) -> impl IntoElement {
-    let projects = move || host.recent_projects(RECENT_PROJECTS);
-    let project = move |project: ReadSignal<tern_proto::Project>, _| {
-        let known = project.get_untracked();
+fn start(desk: Desk, host: Host, field: ElementRef, cleared: Signal<bool>) -> impl IntoElement {
+    let projects = move || desk.recent_projects(RECENT_PROJECTS);
+    let project = move |known: ReadSignal<(Host, tern_proto::Project)>, _| {
+        let (there, known) = known.get_untracked();
         let name = SharedString::from(known.name.clone());
-        let row = tile_row(project_mark(&name, TILE), name.clone(), path_line(SharedString::from(known.path)), view())
+        let path = path_line(SharedString::from(known.path));
+        let on =
+            view().flex_shrink_0().child(on_computer(desk, there).map(|computer| note(computer).number_of_lines(1)));
+        let row = tile_row(project_mark(&name, TILE), name.clone(), path, on)
             .accessibility_label(SharedString::from(format!("Work in {name}")))
             .on_press(move || {
-                host.close_session();
-                host.work_in(&known.id);
+                there.close_session();
+                desk.work_on(&there);
+                there.work_in(&known.id);
+                cleared.set(true);
                 field.focus();
             });
         view().px_1().child(row)
     };
+    let key = |(host, project): &(Host, tern_proto::Project)| (home_key(*host), project.id.clone());
     let sessions = move || desk.recent_sessions(RECENT_SESSIONS);
     let recent = view()
         .gap_5()
-        .child(when(
-            move || !projects().is_empty(),
-            move || listing("Projects", each(projects, |project: &tern_proto::Project| project.id.clone(), project)),
-        ))
+        .child(when(move || !projects().is_empty(), move || listing("Projects", each(projects, key, project))))
         .child(when(
             move || !sessions().is_empty(),
             move || listing("Recent", each(sessions, Listed::key, listed_row(desk))),
         ));
     let words = move || {
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        let leaves = if phone { "when you put this down" } else { "when this window is closed" };
         let on = match host.elsewhere() {
+            _ if desk.several() => "the computer whose folder you choose".into(),
             true => host.host_name().unwrap_or_else(|| "your host".into()),
             false => "this computer".into(),
         };
-        let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let leaves = if phone { "when you put this down" } else { "when this window is closed" };
         SharedString::from(format!(
             "It runs on {on} and keeps going {leaves}. A session that needs you comes to the top of the list."
         ))
@@ -1160,16 +1111,18 @@ fn start(desk: Desk, host: Host, field: ElementRef) -> impl IntoElement {
     home("Say what you want", words, recent)
 }
 
-fn pane(desk: Desk, field: ElementRef) -> impl IntoElement {
+fn pane(desk: Desk, field: ElementRef, cleared: Signal<bool>) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
-    let offers = computed(move || desk.has_sessions() || !desk.current().recent_projects(1).is_empty());
+    let offers = computed(move || desk.has_sessions() || !desk.recent_projects(1).is_empty());
     dynamic(move || {
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
+        let clear = cleared.get();
         untracked(|| match (open, showing) {
             (Some(id), _) => opened(desk, host, id).into_element(),
-            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field).into_element(),
+            (None, Showing::Sessions | Showing::Nothing) if clear => view().flex_1().into_element(),
+            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field, cleared).into_element(),
             (None, other) => nothing(desk, host, field, other),
         })
     })
@@ -1180,7 +1133,7 @@ fn runs(desk: Desk) -> impl IntoElement {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    place_mark(names)
+    place_mark(move || on_computer(desk, desk.current()), names)
 }
 
 fn folder_listing(host: Host) -> Option<Listing> {
@@ -1199,45 +1152,67 @@ fn folder_listing(host: Host) -> Option<Listing> {
     })
 }
 
-fn place(desk: Desk, host: Host) -> impl IntoElement {
-    let places = move || {
-        let place = |(project, chosen): (tern_proto::Project, bool)| Place {
-            key: project.id.0.into(),
-            name: project.name.into(),
-            path: project.path.into(),
-            repository: project.repository,
-            chosen,
+fn where_to_work(desk: Desk) -> impl IntoElement {
+    let computers = move || {
+        let current = desk.current();
+        let computer = |host: Host| {
+            let chosen = host == current;
+            let place = |(project, ticked): (tern_proto::Project, bool)| Place {
+                key: project.id.0.into(),
+                name: project.name.into(),
+                path: project.path.into(),
+                repository: project.repository,
+                chosen: chosen && ticked,
+            };
+            Computer {
+                key: home_key(host),
+                name: host_name(host),
+                here: host.connected(),
+                says: link_note(desk, &host.link()).into(),
+                chosen,
+                browsed: desk.own() != Some(host),
+                places: host.projects().into_iter().map(place).collect(),
+            }
         };
-        host.projects().into_iter().map(place).collect::<Vec<_>>()
+        let reached = desk.hosts().into_iter().filter(|host| host.has_host() || *host == current);
+        reached.map(computer).collect::<Vec<_>>()
     };
+    let host_of = move |key: &SharedString| desk.hosts().into_iter().find(|host| home_key(*host) == *key);
+    let project = |place: &SharedString| ProjectId(place.to_string());
     let picker = WherePicker {
-        places,
-        on_toggle: move |place: &SharedString| host.toggle_project(&ProjectId(place.to_string())),
-        on_remove: move |place: &SharedString| host.remove_project(&ProjectId(place.to_string())),
-        adding: match desk.own().filter(|own| *own == host) {
-            Some(own) => Adding::Here(move || own.add_project()),
-            None => Adding::There(FolderBrowser {
-                listing: move || folder_listing(host),
-                on_open: move |path: Option<SharedString>| host.browse(path.map(|path| path.to_string())),
-                on_take: move |path: SharedString| host.add_folder(path.to_string()),
-            }),
+        computers,
+        on_choose: move |computer: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                desk.work_on(&host);
+            }
+        },
+        on_toggle: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                desk.work_on(&host);
+                host.toggle_project(&project(place));
+            }
+        },
+        on_remove: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                host.remove_project(&project(place));
+            }
+        },
+        on_add: move || desk.current().add_project(),
+        browser: FolderBrowser {
+            listing: move || folder_listing(desk.current()),
+            on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
+            on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
         },
     };
-    view()
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .items_center()
-        .gap_1()
-        .child(picker.build(where_chip(move || host.chosen_names())))
+    let chip = where_chip(move || on_computer(desk, desk.current()), move || desk.current().chosen_names());
+    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(picker.build(chip))
 }
 
 fn scope(desk: Desk) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
-    let speaks_to = computed(move || desk.current());
     let shown = dynamic(move || {
-        let (continuing, host) = (continuing.get(), speaks_to.get());
-        untracked(|| if continuing { runs(desk).into_element() } else { place(desk, host).into_element() })
+        let continuing = continuing.get();
+        untracked(|| if continuing { runs(desk).into_element() } else { where_to_work(desk).into_element() })
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
@@ -1454,6 +1429,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     leave_room_underneath();
     let field = element_ref();
     let host = move || desk.current();
+    let cleared = signal(false);
+    effect(move || {
+        if host().open_session().is_some() {
+            cleared.set(false);
+        }
+    });
     let trouble = when(move || desk.trouble().is_some(), move || toast(move || desk.trouble().unwrap_or_default()));
     let going = move || {
         host()
@@ -1514,7 +1495,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     if panes() {
-        let (bar, pane) = (top(desk, field, open, ways), pane(desk, field));
+        let (bar, pane) = (top(desk, field, open, ways, cleared), pane(desk, field, cleared));
         let (groups, folds) = inbox(desk);
         let side = side_list(groups, folds, side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
@@ -1524,7 +1505,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             on_key_with("escape", escape, move |_| ways.leave());
         }
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let bar = top(desk, field, open, ways);
+        let bar = top(desk, field, open, ways, cleared);
         frame(bar, column(desk, field), None::<View>, || true, trouble, line, cover, phone)
     }
 }

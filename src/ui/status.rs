@@ -55,20 +55,6 @@ pub fn computer_glyph(reach: impl Fn() -> Reach + 'static, size: f32) -> View {
     })
 }
 
-pub fn host_mark(
-    name: impl IntoReactive<SharedString>,
-    reach: impl Fn() -> Reach + Copy + 'static,
-    note: impl IntoReactive<SharedString>,
-) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2p5()
-        .child(view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().child(computer_glyph(reach, 16.0)))
-        .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
-        .child(label(note, Type::Step).number_of_lines(1).text_color(|| theme().muted_foreground))
-}
-
 fn spoken(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "Running",

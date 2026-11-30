@@ -1,4 +1,3 @@
-mod computers;
 mod finder;
 mod qr;
 mod screen;
@@ -7,7 +6,6 @@ use nsh_base::{ButtonElement, OtpInputCompleteEvent, input, otp_input, theme};
 use nsh_core::prelude::*;
 use tern_link::{Invitation, Ticket};
 
-pub use computers::{Computer, ComputerPicker};
 use finder::viewfinder;
 use qr::qr_code;
 pub use screen::{screen_picture, secret_field};

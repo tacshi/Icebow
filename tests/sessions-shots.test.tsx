@@ -38,7 +38,7 @@ for (const size of sizes) {
 
     test(`a host, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("label:/, choose a computer$/");
+      await app.waitFor("label:New session");
       if (app.texts().includes("Nothing here yet")) {
         await app.screenshot(`out/sessions-${name}-nothing.png`);
         await app.press("label:Where: No folder");
@@ -74,7 +74,7 @@ for (const size of sizes) {
 
     test(`a host, what is pasted, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("label:/, choose a computer$/");
+      await app.waitFor("label:New session");
       await app.paste(line, { files: ["/tmp/tern-shots/tide chart.png"] });
       await app.waitFor("label:Attached: Pasted image.png");
       await app.paste(line, { text: "tide notes.txt", uris: ["file:///tmp/tern-shots/tide%20notes.txt"] });
@@ -94,7 +94,7 @@ for (const size of sizes) {
     if (name !== "computer-light" && name !== "phone-dark") continue;
     test(`an agent, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("label:/, choose a computer$/");
+      await app.waitFor("label:New session");
       await app.press("label:Where: No folder");
       await app.waitFor("label:tide-tables");
       await app.press("label:tide-tables");
@@ -110,7 +110,7 @@ for (const size of sizes) {
 
     test(`an agent, asked more, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("label:/, choose a computer$/");
+      await app.waitFor("label:New session");
       await app.press("text:/^Which town are these tide tables for/ >> nth=0");
       await eventually(app, size.name === "phone" ? "text:Use" : "text:Tab");
       await app.type(line, "And the low water that day?");
@@ -125,7 +125,7 @@ for (const size of sizes) {
   test(`the history, ${size.name}`, async () => {
     const app = await open("..", { width: size.width, height: size.height + 60, colorScheme: "light" });
     const said = "label:/^Say /";
-    await app.waitFor("label:/, choose a computer$/");
+    await app.waitFor("label:New session");
     await app.type(line, "Look around the tide tables");
     await app.press("label:Send");
     await eventually(app, "text:/^Worked for /");
@@ -152,8 +152,9 @@ for (const size of sizes) {
 for (const colorScheme of schemes) {
   test(`the devices, computer, ${colorScheme}`, async () => {
     const app = await open("..", { width: 900, height: 700, colorScheme });
-    await app.waitFor("label:/, choose a computer$/");
-    await app.press("label:/, choose a computer$/");
+    await app.waitFor("label:New session");
+    await app.press("label:Settings");
+    await app.press("text:/^Devices$/ >> nth=0");
     await app.waitFor("text:/^No other devices yet/");
     await app.press("text:/^Add a device/");
     await app.waitFor("label:Pairing code, to scan");
@@ -169,7 +170,7 @@ for (const shot of [
 ] as const) {
   test(`the changes, ${shot.name}`, async () => {
     const app = await open("..", { width: shot.width, height: shot.height, colorScheme: shot.colorScheme });
-    await app.waitFor("label:/, choose a computer$/");
+    await app.waitFor("label:New session");
     if (shot.width >= 820) {
       await app.waitFor("label:session in tide-tables");
       await app.screenshot(`out/sessions-${shot.name}-start.png`);
@@ -196,7 +197,7 @@ for (const shot of [
 for (const size of sizes) {
   test(`the choices, ${size.name}, light`, async () => {
     const app = await open("..", { width: size.width, height: size.height, colorScheme: "light" });
-    await app.waitFor("label:/, choose a computer$/");
+    await app.waitFor("label:New session");
     await app.type(line, "Please allow it");
     await app.press("label:Send");
     await app.waitFor("text:/^Yes, always$/");
@@ -207,7 +208,7 @@ for (const size of sizes) {
 
 test("a request, computer, light", async () => {
   const app = await open("..", { width: 900, height: 700, colorScheme: "light" });
-  await app.waitFor("label:/, choose a computer$/");
+  await app.waitFor("label:New session");
   await app.press("label:Where: No folder");
   await app.waitFor("label:tide-tables");
   await app.press("label:tide-tables");

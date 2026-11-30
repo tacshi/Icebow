@@ -1043,7 +1043,7 @@ impl Host {
         })
     }
 
-    pub(crate) fn recent_projects(&self, most: usize) -> Vec<Project> {
+    pub(crate) fn projects_used(&self) -> Vec<(Option<u64>, Project)> {
         let sessions = self.sessions.get();
         let last = |project: &Project| {
             sessions
@@ -1052,14 +1052,15 @@ impl Host {
                 .map(|session| session.updated_ms)
                 .max()
         };
-        let mut all: Vec<(Option<u64>, usize, Project)> =
-            self.projects.with(|all| all.iter().cloned().enumerate().map(|(at, p)| (last(&p), at, p)).collect());
-        all.sort_by_key(|(last, at, _)| std::cmp::Reverse((*last, *at)));
-        all.into_iter().take(most).map(|(_, _, project)| project).collect()
+        self.projects.with(|all| all.iter().map(|project| (last(project), project.clone())).collect())
     }
 
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.chosen.set(vec![project.clone()]);
+    }
+
+    pub(crate) fn work_in_no_folder(&self) {
+        self.chosen.set(Vec::new());
     }
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {

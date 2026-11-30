@@ -170,6 +170,9 @@ impl Agent {
         }
         self.turns += 1;
         let said = asked.rsplit("\n\n").next().unwrap_or_default();
+        if let Some((_, name)) = said.split_once("call it ") {
+            self.update(json!({ "sessionUpdate": "session_info_update", "title": name.trim() }));
+        }
         let delegated =
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
                 ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))

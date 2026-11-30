@@ -4,10 +4,12 @@ use nsh_core::prelude::*;
 use crate::ui::{
     button::{Size, TILE, Variant, button, glyph_tile, small_icon_button, tile_row},
     icons::{Icon, icon},
-    status::project_mark,
+    status::{Reach, computer_glyph, project_mark},
     text::{Type, label, path_line},
     tokens::{self, Corner, Ink},
 };
+
+const SECTIONS: f32 = 420.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
@@ -127,112 +129,162 @@ pub struct Place {
     pub chosen: bool,
 }
 
-pub enum Adding<Add, Said, Open, Take> {
-    Here(Add),
-    There(FolderBrowser<Said, Open, Take>),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Computer {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub here: bool,
+    pub says: SharedString,
+    pub chosen: bool,
+    pub browsed: bool,
+    pub places: Vec<Place>,
 }
 
-pub struct WherePicker<Places, Toggle, Remove, Add, Said, Open, Take> {
-    pub places: Places,
+pub struct WherePicker<Computers, Choose, Toggle, Remove, Add, Said, Open, Take> {
+    pub computers: Computers,
+    pub on_choose: Choose,
     pub on_toggle: Toggle,
     pub on_remove: Remove,
-    pub adding: Adding<Add, Said, Open, Take>,
+    pub on_add: Add,
+    pub browser: FolderBrowser<Said, Open, Take>,
 }
 
-impl<Places, Toggle, Remove, Add, Said, Open, Take> WherePicker<Places, Toggle, Remove, Add, Said, Open, Take>
+fn tick(ticked: impl Fn() -> bool + 'static) -> View {
+    view()
+        .size(px(18.0))
+        .text_color(|| tokens::ink(Ink::Live))
+        .style_when(move || !ticked(), |s| s.opacity(0.0))
+        .child(icon(Icon::Check, 18.0))
+}
+
+fn muted(says: impl IntoReactive<SharedString>, kind: Type) -> Text {
+    label(says, kind).text_color(|| theme().muted_foreground)
+}
+
+fn rule() -> View {
+    view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border)
+}
+
+fn spoken(name: SharedString, chosen: bool) -> Option<SharedString> {
+    Some(if chosen { format!("{name}, chosen").into() } else { name })
+}
+
+fn computer_row(computer: ReadSignal<Computer>, on_choose: impl Fn(&SharedString) + Copy + 'static) -> ButtonElement {
+    let key = computer.with_untracked(|computer| computer.key.clone());
+    let ticked = move || computer.with(|computer| computer.chosen);
+    let name = move || computer.with(|computer| computer.name.clone());
+    let reach = move || if computer.with(|computer| computer.here) { Reach::Here } else { Reach::Away };
+    let glyph =
+        view().size(px(TILE)).flex_shrink_0().items_center().justify_center().child(computer_glyph(reach, 18.0));
+    let says = when(
+        move || computer.with(|computer| !computer.says.is_empty()),
+        move || muted(move || computer.with(|computer| computer.says.clone()), Type::Micro),
+    );
+    tile_row(glyph, name, says, tick(ticked))
+        .accessibility_label(move || spoken(name(), ticked()))
+        .on_press(move || on_choose(&key))
+}
+
+fn place_row(
+    computer: SharedString,
+    place: ReadSignal<Place>,
+    on_toggle: impl Fn(&SharedString, &SharedString) + Copy + 'static,
+    on_remove: impl Fn(&SharedString, &SharedString) + Copy + 'static,
+) -> View {
+    let key = place.with_untracked(|place| place.key.clone());
+    let (pressed, removed, from) = (key.clone(), key, computer.clone());
+    let name = move || place.with(|place| place.name.clone());
+    let ticked = move || place.with(|place| place.chosen);
+    let mark = project_mark(&place.with_untracked(|place| place.name.clone()), TILE);
+    let path = path_line(move || place.with(|place| place.path.clone()));
+    let remove = small_icon_button(Icon::Close, move || SharedString::from(format!("Remove {}", name())))
+        .on_press(move || on_remove(&from, &removed));
+    view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .child(
+            tile_row(mark, name, path, tick(ticked))
+                .accessibility_label(move || spoken(name(), ticked()))
+                .on_press(move || on_toggle(&computer, &pressed)),
+        )
+        .child(remove)
+}
+
+impl<Computers, Choose, Toggle, Remove, Add, Said, Open, Take>
+    WherePicker<Computers, Choose, Toggle, Remove, Add, Said, Open, Take>
 where
-    Places: Fn() -> Vec<Place> + Copy + 'static,
-    Toggle: Fn(&SharedString) + Copy + 'static,
-    Remove: Fn(&SharedString) + Copy + 'static,
+    Computers: Fn() -> Vec<Computer> + Copy + 'static,
+    Choose: Fn(&SharedString) + Copy + 'static,
+    Toggle: Fn(&SharedString, &SharedString) + Copy + 'static,
+    Remove: Fn(&SharedString, &SharedString) + Copy + 'static,
     Add: Fn() + Copy + 'static,
     Said: Fn() -> Option<Listing> + Copy + 'static,
     Open: Fn(Option<SharedString>) + Copy + 'static,
     Take: Fn(SharedString) + Copy + 'static,
 {
     pub fn build(self, button: ButtonElement) -> impl IntoElement {
-        let Self { places, on_toggle, on_remove, adding } = self;
+        let Self { computers, on_choose, on_toggle, on_remove, on_add, browser } = self;
         let listed = signal(false);
         let browsing = signal(false);
-        let (on_add, browser) = match adding {
-            Adding::Here(add) => (Some(add), None),
-            Adding::There(browser) => (None, Some(browser)),
-        };
-        let on_add = move || match (on_add, browser) {
-            (Some(add), _) => add(),
-            (None, Some(browser)) => {
+        let several = move || computers().len() > 1;
+        let chosen = move || computers().into_iter().find(|computer| computer.chosen);
+        let add = move || match chosen() {
+            Some(computer) if computer.browsed => {
                 (browser.on_open)(None);
                 browsing.set(true);
             }
-            (None, None) => {}
+            Some(_) => on_add(),
+            None => {}
         };
         let checklist = move || {
-            let project = move |place: ReadSignal<Place>, _| {
-                let key = place.with_untracked(|place| place.key.clone());
-                let (pressed, removed) = (key.clone(), key);
-                let mark = project_mark(&place.with_untracked(|place| place.name.clone()), TILE);
-                let ticked = move || place.with(|place| place.chosen);
-                let tick = view()
-                    .size(px(18.0))
-                    .text_color(|| tokens::ink(Ink::Live))
-                    .style_when(move || !ticked(), |s| s.opacity(0.0))
-                    .child(icon(Icon::Check, 18.0));
-                let path = path_line(move || place.with(|place| place.path.clone()));
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_0p5()
-                    .child(
-                        tile_row(mark, move || place.with(|place| place.name.clone()), path, tick)
-                            .accessibility_label(move || {
-                                let name = place.with(|place| place.name.clone());
-                                Some(SharedString::from(if ticked() {
-                                    format!("{name}, chosen")
-                                } else {
-                                    name.to_string()
-                                }))
-                            })
-                            .on_press(move || on_toggle(&pressed)),
-                    )
-                    .child(
-                        small_icon_button(Icon::Close, move || {
-                            SharedString::from(format!("Remove {}", place.with(|place| place.name.clone())))
-                        })
-                        .on_press(move || on_remove(&removed)),
-                    )
+            let section = move |computer: ReadSignal<Computer>, at: ReadSignal<usize>| {
+                let key = computer.with_untracked(|computer| computer.key.clone());
+                let places = move || computer.with(|computer| computer.places.clone());
+                let place = move |place: ReadSignal<Place>, _| place_row(key.clone(), place, on_toggle, on_remove);
+                let head = when(several, move || {
+                    view().child(when(move || at.get() > 0, rule)).child(computer_row(computer, on_choose))
+                });
+                let listed = view().gap_0p5().style_when(several, |s| s.pl_3()).child(each(
+                    places,
+                    |place: &Place| place.key.clone(),
+                    place,
+                ));
+                view().gap_0p5().child(head).child(listed)
             };
             let none = when(
-                move || places().is_empty(),
+                move || computers().iter().all(|computer| computer.places.is_empty()),
                 || {
-                    label(
+                    muted(
                         "No projects yet. A project is a folder you already have. Tern works in it where it is.",
                         Type::Step,
                     )
                     .px_1p5()
                     .pb_1p5()
                     .text_pretty()
-                    .text_color(|| theme().muted_foreground)
                 },
             );
-            let add = view()
-                .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
-                .child(tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", None::<View>, view()).on_press(on_add));
+            let on = when(several, move || {
+                muted(move || chosen().map(|computer| computer.name).unwrap_or_default(), Type::Meta)
+            });
+            let adding = view()
+                .child(rule())
+                .child(tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", on, view()).on_press(add));
             view()
                 .gap_0p5()
-                .child(
-                    label("Where to work", Type::Meta)
-                        .px_1p5()
-                        .py_1p5()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(|| theme().muted_foreground),
-                )
+                .child(muted("Where to work", Type::Meta).px_1p5().py_1p5().font_weight(FontWeight::SEMIBOLD))
                 .child(none)
-                .child(view().gap_0p5().child(each(places, |place: &Place| place.key.clone(), project)))
-                .child(add)
+                .child(scroll().max_h(px(SECTIONS)).child(view().gap_0p5().child(each(
+                    computers,
+                    |computer: &Computer| computer.key.clone(),
+                    section,
+                ))))
+                .child(adding)
         };
         let list = move || {
-            let shown = dynamic(move || match (browser, browsing.get()) {
-                (Some(browser), true) => browser.build(move || browsing.set(false)).into_element(),
-                _ => checklist().into_element(),
+            let shown = dynamic(move || match browsing.get() {
+                true => browser.build(move || browsing.set(false)).into_element(),
+                false => checklist().into_element(),
             });
             view()
                 .w(px(tokens::floating(320.0)))

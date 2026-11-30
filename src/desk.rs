@@ -6,7 +6,7 @@ use std::{
 
 use nsh_core::prelude::*;
 use tern_client::Link;
-use tern_proto::{AgentCommand, Computer, FoundFile, HostId, SessionId, SessionSummary};
+use tern_proto::{AgentCommand, Computer, FoundFile, HostId, Project, SessionId, SessionSummary};
 
 use crate::{
     host::{Host, Place, Pointed, Shared, device_name, off_thread},
@@ -336,6 +336,29 @@ impl Desk {
 
     pub(crate) fn show(&self, host: &Host) {
         self.shown.set(host.place().home().clone());
+    }
+
+    pub(crate) fn work_on(&self, host: &Host) {
+        if untracked(|| self.current()) != *host {
+            batch(|| {
+                host.work_in_no_folder();
+                self.show(host);
+            });
+        }
+    }
+
+    pub(crate) fn recent_projects(&self, most: usize) -> Vec<(Host, Project)> {
+        let used = |host: Host| host.projects_used().into_iter().map(move |(last, project)| (last, host, project));
+        let mut all: Vec<(Option<u64>, usize, Host, Project)> = self
+            .hosts
+            .get()
+            .into_iter()
+            .flat_map(used)
+            .enumerate()
+            .map(|(at, (last, host, project))| (last, at, host, project))
+            .collect();
+        all.sort_by_key(|(last, at, ..)| std::cmp::Reverse((*last, *at)));
+        all.into_iter().take(most).map(|(_, _, host, project)| (host, project)).collect()
     }
 
     pub(crate) fn along(&self) -> Vec<Along> {

@@ -4,21 +4,22 @@ use tern_proto::SessionState;
 use crate::timeline::{Block, Entry, Stands, Work};
 
 use super::{
-    button::{
-        Size, Variant, button, glyph_tile, icon_button, icon_text_button, tile_row, waiting_icon_button, way_button,
-    },
+    button::{Size, Variant, button, icon_button, icon_text_button, waiting_icon_button, way_button},
     chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip},
-    devices::{Computer, ComputerPicker, screen_picture, secret_field},
+    devices::{screen_picture, secret_field},
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
-    line::{AgentMenu, Along, Choosable, Choosing, Line, Offer, Shown, along_row, offer_list},
+    line::{
+        AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, Offer, Place, Shown, WherePicker,
+        along_row, offer_list,
+    },
     session::turn::{history, in_background},
     session::{Face, SessionRow, request_card, unfolded},
     settings::{
         Allowance, Pick, Way, allowances, group_of, kept_field, listed as named_row, note, pick, row_button, segmented,
         setting, swatches, ways,
     },
-    status::{Reach, Tone, host_mark, pill, status_glyph},
+    status::{Tone, pill, status_glyph},
     text::{Type, heading, label, mono},
     tokens::Brand,
 };
@@ -246,33 +247,56 @@ fn marks() -> impl IntoElement {
             named(SessionState::Stopped, "Stopped"),
         ]))
         .child(row([pill("Running", Tone::Live), pill("Gone quiet", Tone::Attention), pill("Finished", Tone::Neutral)]))
-        .child(row([
-            host_mark("This computer", || Reach::Here, "").pr_3(),
-            host_mark("Studio Mac", || Reach::Away, "Disconnected"),
-        ]))
-        .child(row([ComputerPicker {
-            computers: || {
-                let computer = |key: &str, name: &str, here: bool, says: &str, chosen: bool| Computer {
-                    key: key.to_owned().into(),
-                    name: name.to_owned().into(),
-                    here,
-                    says: says.to_owned().into(),
-                    beside: says.to_owned().into(),
-                    chosen,
-                };
-                vec![
-                    computer("mac", "Studio Mac", true, "This computer", true),
-                    computer("pc", "The studio PC", false, "Out of reach", false),
-                ]
-            },
-            on_choose: |_: &SharedString| {},
+}
+
+fn where_to_work() -> impl IntoElement {
+    fn place(key: &str, name: &str, path: &str, chosen: bool) -> Place {
+        Place {
+            key: key.to_owned().into(),
+            name: name.to_owned().into(),
+            path: path.to_owned().into(),
+            repository: true,
+            chosen,
         }
-        .build(
-            signal(false),
-            || tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view()),
-            None::<fn() -> View>,
-        )
-        .into_element()]))
+    }
+    let computers = || {
+        vec![
+            Computer {
+                key: "mac".into(),
+                name: "This computer".into(),
+                here: true,
+                says: SharedString::default(),
+                chosen: true,
+                browsed: false,
+                places: vec![
+                    place("p1", "storefront", "/Users/ada/code/storefront", true),
+                    place("p2", "storefront-web", "/Users/ada/code/storefront-web", false),
+                ],
+            },
+            Computer {
+                key: "pc".into(),
+                name: "The studio PC".into(),
+                here: false,
+                says: "Out of reach".into(),
+                chosen: false,
+                browsed: true,
+                places: vec![place("p1", "windows-build", "C:\\Users\\ada\\windows-build", false)],
+            },
+        ]
+    };
+    let picker = WherePicker {
+        computers,
+        on_choose: |_: &SharedString| {},
+        on_toggle: |_: &SharedString, _: &SharedString| {},
+        on_remove: |_: &SharedString, _: &SharedString| {},
+        on_add: || {},
+        browser: FolderBrowser {
+            listing: || None,
+            on_open: |_: Option<SharedString>| {},
+            on_take: |_: SharedString| {},
+        },
+    };
+    row([picker.build(where_chip(|| Some("This computer".into()), || vec!["storefront".into()])).into_element()])
 }
 
 fn notices() -> impl IntoElement {
@@ -414,14 +438,19 @@ fn choices() -> impl IntoElement {
 
 fn chips() -> impl IntoElement {
     let chosen = |names: &'static [&'static str]| {
-        where_chip(move || names.iter().map(|name| SharedString::from(*name)).collect())
+        where_chip(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
     let said = |names: &'static [&'static str]| {
-        place_mark(move || names.iter().map(|name| SharedString::from(*name)).collect())
+        place_mark(|| None, move || names.iter().map(|name| SharedString::from(*name)).collect())
     };
+    let elsewhere = || Some(SharedString::from("The studio PC"));
     view()
         .gap_3()
         .child(row([chosen(&[]), chosen(&["storefront"]), chosen(&["storefront", "storefront-web", "storefront-ios"])]))
+        .child(row([
+            where_chip(elsewhere, || vec!["windows-build".into()]).into_element(),
+            place_mark(elsewhere, || vec!["windows-build".into()]).into_element(),
+        ]))
         .child(row([said(&[]), said(&["storefront"]), said(&["storefront", "storefront-web", "storefront-ios"])]))
         .child(row([
             agent_chip(|| "Claude Code".into(), || "Default (recommended)".into()),
@@ -631,6 +660,7 @@ fn content(sample: Sample) -> impl IntoElement {
         .child(section("Buttons", buttons()))
         .child(section("Marks", marks()))
         .child(section("Chips", chips()))
+        .child(section("Where to work", where_to_work()))
         .child(section("Notices", notices()))
         .child(section("Settings", choices()))
         .child(section("Another computer\u{2019}s screen", screen()))
@@ -672,7 +702,7 @@ fn content(sample: Sample) -> impl IntoElement {
                     .build(
                         None::<View>,
                         Some(
-                            where_chip(|| vec![SharedString::from("storefront")])
+                            where_chip(|| None, || vec![SharedString::from("storefront")])
                                 .on_press(move || said.set("You asked where to work.".into())),
                         ),
                         Some(

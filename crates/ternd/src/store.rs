@@ -824,6 +824,18 @@ impl Store {
         Ok(Some((chosen, event)))
     }
 
+    pub(crate) fn name(&mut self, session: &SessionId, name: &str) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let now = tx.execute("UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NOT ?2", params![id, name])?;
+        if now == 0 {
+            return Ok(None);
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
     pub(crate) fn predict(&mut self, session: &SessionId, next: Option<&str>) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;

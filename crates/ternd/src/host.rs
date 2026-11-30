@@ -1456,6 +1456,11 @@ impl Host {
                 self.record(session, Item::Note { text }, says.as_deref())
             }
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
+            Did::Named(name) => self.store().name(session, &name).map(|named| {
+                if let Some(event) = named {
+                    self.tell(Change::Shell(event));
+                }
+            }),
             Did::Offers(options) => self.speaking(session).map_or(Ok(()), |agent| self.keep_options(&agent, &options)),
             Did::Commands(commands) => {
                 self.speaking(session).map_or(Ok(()), |agent| self.keep_commands(&agent, &commands))

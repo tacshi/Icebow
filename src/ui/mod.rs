@@ -18,7 +18,7 @@ pub(crate) use button::{
     waiting_icon_button, way_button,
 };
 pub(crate) use chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip};
-pub(crate) use devices::{Computer, ComputerPicker, Devices, Paired, pairing, screen_picture, secret_field};
+pub(crate) use devices::{Devices, Paired, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::Icon;
 pub(crate) use layout::{
@@ -26,7 +26,7 @@ pub(crate) use layout::{
     notice, panes, pictures, result_frame, row, side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Adding, AgentMenu, Along, Choosable, Choosing, Folder, FolderBrowser, Given, Line, Listing, Offer, Place, Shown,
+    AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, Listing, Offer, Place, Shown,
     Stop, Taker, WherePicker, along_row, attach_button, offer_list,
 };
 pub(crate) use open::open_in;

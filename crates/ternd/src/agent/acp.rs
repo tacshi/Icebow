@@ -572,6 +572,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if kind == "available_commands_update" {
             did(self.last, Did::Commands(shape::commands(update)));
         }
+        if let Some(name) = shape::session_name(update) {
+            did(self.last, Did::Named(name));
+        }
         match &mut self.doing {
             Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
                 speaking.heard(*turn, update, did);

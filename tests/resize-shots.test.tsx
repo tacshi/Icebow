@@ -2,7 +2,7 @@ import { open, test } from "nsh/test";
 
 test("a window made narrow and wide again", async () => {
   const app = await open("..", { width: 900, height: 700, colorScheme: "dark" });
-  await app.waitFor("label:/, choose a computer$/");
+  await app.waitFor("label:New session");
   await app.type("label:Say what you want", "Look around");
   await app.press("label:Send");
   await app.waitFor("text:/^Nothing was done/");
@@ -16,11 +16,11 @@ test("a window made narrow and wide again", async () => {
   await drag(900, 660);
   await drag(660, 900);
   await drag(900, 660);
-  await app.waitFor("label:/, choose a computer$/");
+  await app.waitFor("label:New session");
   await new Promise((soon) => setTimeout(soon, 400));
   await app.screenshot("out/resize-2-narrow.png");
   await drag(660, 900);
-  await app.waitFor("label:/, choose a computer$/");
+  await app.waitFor("label:New session");
   await new Promise((soon) => setTimeout(soon, 400));
   await app.screenshot("out/resize-3-wide-again.png");
 });

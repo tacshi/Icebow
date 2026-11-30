@@ -250,6 +250,22 @@ pub(super) fn options(said: &Value) -> Vec<AgentOption> {
     said["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(option).collect()
 }
 
+const LONGEST_NAME: usize = 80;
+
+pub(super) fn session_name(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "session_info_update" {
+        return None;
+    }
+    let words: Vec<&str> = update["title"].as_str()?.split_whitespace().collect();
+    let name = words.join(" ");
+    let name = name.trim_matches(|letter: char| matches!(letter, '"' | '\u{201c}' | '\u{201d}' | '.')).trim();
+    match name.char_indices().nth(LONGEST_NAME) {
+        _ if name.is_empty() => None,
+        Some((cut, _)) => Some(format!("{}\u{2026}", name[..cut].trim_end())),
+        None => Some(name.to_owned()),
+    }
+}
+
 pub(super) fn predicted(update: &Value) -> Option<Option<String>> {
     if update["sessionUpdate"] != "prompt_suggestions_update" {
         return None;
@@ -286,6 +302,22 @@ mod tests {
         );
         assert!(turn.shown(&thought("I should read the file before I change it.")).is_empty());
         assert_eq!(turn.message(), "");
+    }
+
+    #[test]
+    fn the_name_an_agent_gives_its_session_is_one_plain_line() {
+        let info = |title: Value| json!({ "sessionUpdate": "session_info_update", "title": title });
+        assert_eq!(session_name(&info(json!("Fix the tax totals"))).as_deref(), Some("Fix the tax totals"));
+        assert_eq!(
+            session_name(&info(json!("  \u{201c}Fix the\n tax totals.\u{201d} "))).as_deref(),
+            Some("Fix the tax totals")
+        );
+        assert_eq!(session_name(&info(json!("   "))), None);
+        assert_eq!(session_name(&info(Value::Null)), None);
+        assert_eq!(session_name(&json!({ "sessionUpdate": "session_info_update", "_meta": {} })), None);
+        assert_eq!(session_name(&json!({ "sessionUpdate": "plan", "title": "Fix the tax totals" })), None);
+        let long = session_name(&info(json!("word ".repeat(40)))).unwrap();
+        assert!(long.ends_with('\u{2026}') && long.chars().count() <= LONGEST_NAME + 1, "{long}");
     }
 
     #[test]

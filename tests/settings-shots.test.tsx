@@ -22,7 +22,7 @@ for (const size of sizes) {
 
     test(`settings, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("label:/, choose a computer$/");
+      await app.waitFor("label:New session");
       await app.hover("label:Settings");
       await app.wait(900);
       await app.screenshot(`out/settings-${name}-hint.png`);
@@ -44,18 +44,14 @@ for (const size of sizes) {
       }
       await app.press("label:Close Settings");
       await app.screenshot(`out/settings-${name}-list.png`);
-      await app.press("label:/, choose a computer$/");
+      await app.press("label:/^Where: No folder/");
       await app.waitFor("label:The studio PC");
-      await app.wait(250);
-      await app.screenshot(`out/settings-${name}-computers.png`);
-      await app.press("label:The studio PC");
-      await app.waitFor("label:The studio PC, choose a computer");
-      await app.press("label:Where: No folder");
       await app.waitFor("label:windows-build");
+      await app.wait(250);
       await app.screenshot(`out/settings-${name}-where.png`);
       await app.press("label:windows-build");
-      await app.waitFor("label:Where: windows-build");
-      await app.press("label:Where: windows-build");
+      await app.waitFor("label:Where: windows-build, on The studio PC");
+      await app.press("label:Where: windows-build, on The studio PC");
       await app.wait(300);
       await app.type(line, `Build the Windows version and deliver it (${name})`);
       await app.press("label:Send");
@@ -90,7 +86,7 @@ for (const size of sizes) {
 
     test(`going along, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("label:/, choose a computer$/");
+      await app.waitFor("label:New session");
       const leave = async (title: string) => {
         if (size.name === "computer") await app.press(`id:inbox >> text:/^${title}/ >> nth=0`);
         else await app.back();
@@ -105,7 +101,7 @@ for (const size of sizes) {
       await app.wait(800);
       await app.screenshot(`out/settings-${name}-asked.png`);
       await leave(`delegate to The studio PC: .*\\(${name}\\)`);
-      await app.waitFor("label:/, choose a computer$/");
+      await app.waitFor("label:New session");
       await app.type(line, "Do the same as @deliver");
       await app.waitFor("label:/^Point at /");
       await app.wait(300);

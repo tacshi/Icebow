@@ -17,9 +17,24 @@ fn chosen(names: &[SharedString]) -> SharedString {
     }
 }
 
-pub fn where_chip(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> ButtonElement {
-    let says = move || chosen(&names());
-    line_chip(Some(icon(Icon::Folder, 14.0)), says, move || format!("Where: {}", says()).into())
+fn on(computer: Option<SharedString>, folders: SharedString) -> SharedString {
+    match computer {
+        Some(computer) => format!("{computer} \u{00b7} {folders}").into(),
+        None => folders,
+    }
+}
+
+fn spoken_on(computer: Option<SharedString>) -> String {
+    computer.map(|computer| format!(", on {computer}")).unwrap_or_default()
+}
+
+pub fn where_chip(
+    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+) -> ButtonElement {
+    let folders = move || chosen(&names());
+    let spoken = move || format!("Where: {}{}", folders(), spoken_on(computer())).into();
+    line_chip(Some(icon(Icon::Folder, 14.0)), move || on(computer(), folders()), spoken)
 }
 
 pub fn agent_chip(
@@ -69,10 +84,16 @@ fn line_chip(
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 12.0)))
 }
 
-pub fn place_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> View {
-    let says = move || match names().as_slice() {
-        [] => SharedString::from("Runs in no folder"),
-        several => format!("Runs in {}", chosen(several)).into(),
+pub fn place_mark(
+    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+) -> View {
+    let says = move || {
+        let folders = match names().as_slice() {
+            [] => "Runs in no folder".to_owned(),
+            several => format!("Runs in {}", chosen(several)),
+        };
+        SharedString::from(format!("{folders}{}", spoken_on(computer())))
     };
     view()
         .h(px(tokens::small()))
@@ -90,7 +111,12 @@ pub fn place_mark(names: impl Fn() -> Vec<SharedString> + Copy + 'static) -> Vie
         .accessible(true)
         .label(says)
         .child(icon(Icon::Folder, 14.0))
-        .child(label(move || chosen(&names()), Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+        .child(
+            label(move || on(computer(), chosen(&names())), Type::Step)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

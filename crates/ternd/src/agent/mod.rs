@@ -62,6 +62,7 @@ pub(crate) enum Did {
     Step(String),
     Said(String),
     AgentSession(String),
+    Named(String),
     Finished(String),
     Offers(Vec<AgentOption>),
     Commands(Vec<AgentCommand>),

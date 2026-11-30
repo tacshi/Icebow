@@ -4,7 +4,7 @@ mod picker;
 
 pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Along, Choosing, Offer, Shown, along_row, attach_button, offer_list};
-pub use picker::{Adding, Folder, FolderBrowser, Listing, Place, WherePicker};
+pub use picker::{Computer, Folder, FolderBrowser, Listing, Place, WherePicker};
 
 use std::{path::PathBuf, rc::Rc};
 
