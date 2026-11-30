@@ -66,8 +66,13 @@ pub fn corner(which: Corner) -> Length {
 
 pub const COLUMN: f32 = 660.0;
 
+fn across() -> f32 {
+    let edges = safe_area();
+    window().width.0 - edges.left.0 - edges.right.0
+}
+
 pub fn compact() -> bool {
-    window().width.0 < 520.0
+    across() < 520.0
 }
 
 pub fn fingers() -> bool {
@@ -75,7 +80,7 @@ pub fn fingers() -> bool {
 }
 
 pub fn panes() -> bool {
-    window().width.0 >= 820.0
+    across() >= 820.0
 }
 
 pub fn control() -> f32 {
@@ -89,8 +94,7 @@ pub fn small() -> f32 {
 pub const MARGIN: f32 = 8.0;
 
 pub fn floating(width: f32) -> f32 {
-    let edges = safe_area();
-    width.min(window().width.0 - edges.left.0 - edges.right.0 - 2.0 * MARGIN)
+    width.min(across() - 2.0 * MARGIN)
 }
 
 pub fn inset() -> f32 {

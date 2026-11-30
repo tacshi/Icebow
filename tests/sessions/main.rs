@@ -1841,3 +1841,34 @@ fn a_device_paired_with_one_computer_comes_to_see_the_computer_that_one_is_paire
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }
+
+fn on_its_side(width: f32, height: f32) -> Headless {
+    let mut config = EngineConfig::new(Root::of::<tern::App>().links_json(include_str!("../../nsh.json")));
+    config.viewport = Size::new(Points(width), Points(height));
+    let (side, foot) = (Points(62.0), Points(21.0));
+    config.environment.safe_area = nsh_core::Edges { top: Points(0.0), right: side, bottom: foot, left: side };
+    Headless::start(config).unwrap()
+}
+
+#[test]
+fn a_phone_on_its_side_has_panes_only_where_they_fit_and_its_bar_steps_aside_for_the_keyboard() -> Result<(), String> {
+    let bench = Bench::new("on-its-side");
+    let _host = bench.host(5);
+    let mut phone = on_its_side(874.0, 402.0);
+    phone.wait_for("Nothing here yet")?;
+    say(&mut phone, "The first thing")?;
+    phone.wait_for(FOLDED)?;
+    assert_eq!(phone.screen().count("id:inbox")?, 0);
+    phone.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(196.0))?;
+    phone.wait_for_gone("label:New session", GONE)?;
+    let line = phone.screen().layout(LINE)?.ok_or("the Line is not there")?;
+    assert!(line.bounds.origin.y.0 >= 0.0 && !line.clipped);
+    phone.set_environment("the keyboard goes", |e| e.keyboard_height = Points(0.0))?;
+    phone.wait_for("label:New session")?;
+    let mut larger = on_its_side(956.0, 440.0);
+    larger.wait_for("id:inbox")?;
+    larger.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(196.0))?;
+    larger.settle();
+    larger.wait_for("label:New session")?;
+    Ok(())
+}

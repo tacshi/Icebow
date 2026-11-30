@@ -165,15 +165,22 @@ pub fn frame<T, I, P, O, F, C>(
 ) -> View {
     let inset = tokens::inset();
     let room = use_context::<Underneath>();
+    let tall = signal(0.0_f32);
     let over =
         column(view().relative().child(view().absolute().left_0().right_0().bottom(px(0.0)).child(over))).h(px(0.0));
     let foot = column(foot).pt_2().pb(px(inset)).pointer_events(PointerEvents::BoxNone).on_layout(
         move |bounds: &Bounds<Points>| {
+            tall.set(bounds.size.height.0);
             if let Some(room) = room {
                 room.0.set(bounds.size.height.0);
             }
         },
     );
+    let squeezed = move || {
+        let typing = keyboard_height().0;
+        typing > 0.0 && window().height.0 - safe_area().top.0 - typing < BAR + tall.get()
+    };
+    let bar = view().flex_shrink_0().style_when(squeezed, |s| s.hidden()).child(bar);
     let below =
         view().absolute().left_0().right_0().bottom_0().pointer_events(PointerEvents::BoxNone).child(over).child(foot);
     let body = if tokens::panes() {
