@@ -60,6 +60,22 @@ if [[ " $parts " == *" resize "* ]]; then
   gone
 fi
 
+if [[ " $parts " == *" simulator "* ]]; then
+  cargo build -p ternd --examples
+  ports="$(mktemp)"
+  target/debug/examples/fake_adb > "$ports" &
+  adb=$!
+  until [ -s "$ports" ]; do perl -e 'select(undef, undef, undef, 0.05)'; done
+  export ANDROID_ADB_SERVER_PORT="$(cat "$ports")"
+  TERN_AGENT="" host
+  nsh test --target macos tests/simulator-shots.test.tsx || status=$?
+  gone
+  kill "$adb" 2>/dev/null || true; wait "$adb" 2>/dev/null || true
+  unset ANDROID_ADB_SERVER_PORT
+  rm "$ports"
+  [ -z "${status:-}" ] || exit "$status"
+fi
+
 if [[ " $parts " == *" devices "* ]]; then
   TERN_AGENT="" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the devices"

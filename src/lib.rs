@@ -5,6 +5,7 @@ mod looking;
 mod prefs;
 mod scanner;
 mod screens;
+mod simulator;
 mod terminal;
 mod timeline;
 mod ui;

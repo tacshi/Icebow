@@ -1,0 +1,279 @@
+use std::time::Duration;
+
+use nsh_core::prelude::*;
+use tern_client::{Client, Update};
+use tern_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
+
+const AGAIN: Duration = Duration::from_millis(400);
+const AFTER: Duration = Duration::from_millis(150);
+const MOVED: f64 = 0.02;
+const FIRST_WIDTH: u32 = 640;
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Seen {
+    simulator: Option<SimulatorId>,
+    size: Option<(f64, f64)>,
+    source: SharedString,
+    waiting: bool,
+    refused: Option<SharedString>,
+}
+
+impl Seen {
+    fn shown(&mut self, picture: SimulatorPicture) {
+        self.source = format!("data:image/jpeg;base64,{}", picture.jpeg.base64()).into();
+        self.size = Some((f64::from(picture.width), f64::from(picture.height)));
+        self.simulator = Some(picture.simulator);
+        self.waiting = false;
+        self.refused = None;
+    }
+
+    fn asking(&mut self) {
+        self.waiting = true;
+    }
+
+    fn lost(&mut self) {
+        self.waiting = false;
+    }
+
+    fn refuse(&mut self, why: SharedString) {
+        self.waiting = false;
+        self.refused = Some(why);
+    }
+
+    fn of(&self, simulator: &SimulatorId) -> bool {
+        self.simulator.as_ref() == Some(simulator)
+    }
+}
+
+pub(crate) fn touch((x, y): (f64, f64), (to_x, to_y): (f64, f64)) -> Option<Touch> {
+    let inside = |share: f64| (0.0..=1.0).contains(&share);
+    if !inside(x) || !inside(y) {
+        return None;
+    }
+    let at = Spot { x, y };
+    match (to_x - x).hypot(to_y - y) < MOVED {
+        true => Some(Touch::Tap { at }),
+        false => Some(Touch::Swipe { from: at, to: Spot { x: to_x.clamp(0.0, 1.0), y: to_y.clamp(0.0, 1.0) } }),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Closed,
+    Float,
+    Full,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Simulators {
+    client: Stored<Client>,
+    running: Signal<Vec<Simulator>>,
+    seen: Signal<Seen>,
+    mode: Signal<Mode>,
+    opens_as: Signal<Mode>,
+    float: Signal<Option<f32>>,
+    width: Stored<u32>,
+}
+
+impl Simulators {
+    pub(crate) fn new(client: Stored<Client>) -> Self {
+        Self {
+            client,
+            running: signal(Vec::new()),
+            seen: signal(Seen::default()),
+            mode: signal(Mode::Closed),
+            opens_as: signal(Mode::Float),
+            float: signal(None),
+            width: stored(FIRST_WIDTH),
+        }
+    }
+
+    fn ask(&self, call: Call) -> bool {
+        self.client.with(|client| client.ask(call))
+    }
+
+    pub(crate) fn hear(&self, update: Update) {
+        match update {
+            Update::Simulators(running) => {
+                self.running.set(running);
+                if self.current_untracked().is_none() {
+                    self.close();
+                }
+            }
+            Update::SimulatorPicture(picture) => {
+                let wanted = self.current_untracked().is_some_and(|current| current.id == picture.simulator);
+                if wanted && self.mode.get_untracked() != Mode::Closed {
+                    self.seen.update(|seen| seen.shown(*picture));
+                    self.look_in(AGAIN);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn connected(&self) {
+        self.seen.update(Seen::lost);
+        self.look();
+    }
+
+    pub(crate) fn refused(&self, why: &str) {
+        if self.seen.with_untracked(|seen| seen.waiting) {
+            let why = SharedString::from(why.to_owned());
+            self.seen.update(|seen| seen.refuse(why));
+        }
+    }
+
+    fn current_untracked(&self) -> Option<Simulator> {
+        untracked(|| self.current())
+    }
+
+    pub(crate) fn current(&self) -> Option<Simulator> {
+        self.running.with(|running| running.first().cloned())
+    }
+
+    pub(crate) fn source(&self) -> SharedString {
+        let current = self.current().map(|current| current.id);
+        self.seen.with(|seen| match current.is_some_and(|current| seen.of(&current)) {
+            true => seen.source.clone(),
+            false => SharedString::default(),
+        })
+    }
+
+    pub(crate) fn size(&self) -> Option<(f64, f64)> {
+        self.seen.with(|seen| seen.size)
+    }
+
+    pub(crate) fn refusal(&self) -> Option<SharedString> {
+        self.seen.with(|seen| seen.refused.clone())
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.mode.get() != Mode::Closed
+    }
+
+    pub(crate) fn full(&self) -> bool {
+        self.opens_as.get() == Mode::Full
+    }
+
+    pub(crate) fn float_height(&self) -> Option<f32> {
+        self.float.get()
+    }
+
+    pub(crate) fn size_float(&self, height: f32) {
+        self.float.set(Some(height));
+    }
+
+    pub(crate) fn sharpen(&self, width: u32) {
+        self.width.replace(width.max(1));
+    }
+
+    pub(crate) fn toggle(&self) {
+        match self.mode.get_untracked() {
+            Mode::Closed => self.open(),
+            Mode::Float | Mode::Full => self.close(),
+        }
+    }
+
+    fn open(&self) {
+        if self.current_untracked().is_none() {
+            return;
+        }
+        self.mode.set(self.opens_as.get_untracked());
+        self.seen.update(Seen::lost);
+        self.look();
+    }
+
+    pub(crate) fn close(&self) {
+        self.mode.set(Mode::Closed);
+    }
+
+    pub(crate) fn toggle_full(&self) {
+        let next = if self.mode.get_untracked() == Mode::Full { Mode::Float } else { Mode::Full };
+        self.opens_as.set(next);
+        self.mode.set(next);
+    }
+
+    pub(crate) fn try_again(&self) {
+        self.seen.update(|seen| seen.refused = None);
+        self.look();
+    }
+
+    pub(crate) fn touched(&self, from: (f64, f64), to: (f64, f64)) {
+        let (Some(current), Some(touch)) = (self.current_untracked(), touch(from, to)) else { return };
+        if self.ask(Call::TouchSimulator { simulator: current.id, touch }) {
+            self.look_in(AFTER);
+        }
+    }
+
+    pub(crate) fn press(&self, button: SimulatorButton) {
+        let Some(current) = self.current_untracked() else { return };
+        if self.ask(Call::TouchSimulator { simulator: current.id, touch: Touch::Button { button } }) {
+            self.look_in(AFTER);
+        }
+    }
+
+    fn look(&self) {
+        if self.mode.get_untracked() == Mode::Closed {
+            return;
+        }
+        let ready = self.seen.with_untracked(|seen| !seen.waiting && seen.refused.is_none());
+        let Some(current) = self.current_untracked().filter(|_| ready) else { return };
+        let width = self.width.get();
+        if self.ask(Call::LookAtSimulator { simulator: current.id, width }) {
+            self.seen.update(Seen::asking);
+        }
+    }
+
+    fn look_in(&self, wait: Duration) {
+        let simulators = *self;
+        spawn(async move {
+            timer(wait).await;
+            simulators.look();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tern_proto::{Bytes, System};
+
+    use super::*;
+
+    fn simulator(serial: &str) -> Simulator {
+        Simulator { id: SimulatorId(format!("android:{serial}")), name: serial.into(), system: System::Android }
+    }
+
+    fn picture(of: &Simulator) -> SimulatorPicture {
+        SimulatorPicture { simulator: of.id.clone(), jpeg: Bytes(vec![0xff, 0xd8]), width: 320, height: 712 }
+    }
+
+    #[test]
+    fn a_press_that_barely_moves_is_a_tap_and_one_that_moves_is_a_swipe_kept_on_the_screen() {
+        assert_eq!(touch((0.5, 0.5), (0.505, 0.51)), Some(Touch::Tap { at: Spot { x: 0.5, y: 0.5 } }));
+        let swipe = Touch::Swipe { from: Spot { x: 0.5, y: 0.8 }, to: Spot { x: 0.5, y: 0.0 } };
+        assert_eq!(touch((0.5, 0.8), (0.5, -0.3)), Some(swipe));
+        assert_eq!(touch((1.2, 0.5), (1.2, 0.5)), None);
+    }
+
+    #[test]
+    fn a_picture_is_kept_with_the_simulator_it_shows_and_the_size_it_has() {
+        let (first, second) = (simulator("emulator-5554"), simulator("emulator-5556"));
+        let mut seen = Seen::default();
+        seen.asking();
+        seen.shown(picture(&first));
+        assert!(seen.of(&first.id) && !seen.waiting);
+        assert!(seen.source.starts_with("data:image/jpeg;base64,/9g"));
+        assert_eq!(seen.size, Some((320.0, 712.0)));
+        seen.shown(picture(&second));
+        assert!(seen.of(&second.id) && !seen.of(&first.id));
+    }
+
+    #[test]
+    fn a_refusal_stops_the_looking_until_it_is_tried_again() {
+        let mut seen = Seen::default();
+        seen.asking();
+        seen.refuse("That simulator is no longer running.".into());
+        assert!(!seen.waiting);
+        assert_eq!(seen.refused.as_deref(), Some("That simulator is no longer running."));
+    }
+}

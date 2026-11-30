@@ -2,4 +2,5 @@ pub(crate) mod editors;
 pub(crate) mod permissions;
 pub(crate) mod screen;
 pub(crate) mod service;
+pub(crate) mod simulators;
 pub(crate) mod terminals;

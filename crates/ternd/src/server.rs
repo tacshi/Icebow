@@ -229,6 +229,7 @@ impl Connection {
         if device.is_some() && host.asking() {
             self.send(&Frame::Asking { asking: true }).await?;
         }
+        self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
         let (tell, mut told) = tokio::sync::oneshot::channel();
         let mut telling = false;
         if device.is_some()
@@ -425,6 +426,10 @@ impl Connection {
                 if self.device.is_some() {
                     self.send(&Frame::Asking { asking }).await?;
                 }
+            }
+            Change::Simulators => {
+                let simulators = self.host.simulators();
+                self.send(&Frame::Simulators { simulators }).await?;
             }
         }
         Ok(())

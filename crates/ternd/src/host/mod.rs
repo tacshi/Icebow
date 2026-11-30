@@ -9,6 +9,7 @@ mod results;
 mod sessions;
 mod setup;
 mod shared;
+mod simulators;
 
 use std::{
     path::{Path, PathBuf},
@@ -23,10 +24,14 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
     Call, Cells, Computer, DeviceId, Event, HostId, HostSettings, ProjectId, Request, SessionId, SessionSummary, Shell,
+    Simulator,
 };
 use tokio::sync::{broadcast, oneshot};
 
-use self::{ci_watch::CiWatch, pairing::Pairing, results::Results, sessions::Sessions, setup::Setup, shared::Shared};
+use self::{
+    ci_watch::CiWatch, pairing::Pairing, results::Results, sessions::Sessions, setup::Setup, shared::Shared,
+    simulators::Simulators,
+};
 pub(crate) use self::{
     sessions::MOST_HOPS,
     shared::{Change, Screen},
@@ -44,6 +49,7 @@ pub(crate) struct Host {
     setup: Arc<Setup>,
     results: Arc<Results>,
     ci: Arc<CiWatch>,
+    simulators: Arc<Simulators>,
     asking: AtomicBool,
 }
 
@@ -69,9 +75,10 @@ impl Host {
         let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents));
         let results = Results::new(shared.clone(), editors);
         let ci = CiWatch::new(shared.clone());
+        let simulators = Simulators::new(shared.clone());
         let sessions =
             Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
-        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, asking: AtomicBool::new(false) }))
+        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, simulators, asking: AtomicBool::new(false) }))
     }
 
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
@@ -84,6 +91,7 @@ impl Host {
         self.sessions.watch_landings();
         self.ci.watch();
         branches::watch(&self.shared);
+        self.simulators.watch();
     }
 
     fn watch_prompts(self: &Arc<Self>) {
@@ -129,6 +137,10 @@ impl Host {
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
+            Call::LookAtSimulator { simulator, width } => {
+                Ok(json!({ "simulator_picture": self.simulators.look(&simulator, width).await? }))
+            }
+            Call::TouchSimulator { simulator, touch } => self.simulators.touch(&simulator, touch).await.map(done),
             Call::Attached { session } => {
                 let base = results.open_attached(&session)?;
                 Ok(json!({ "attached": results.attached_files(&session), "from": base, "by": session }))
@@ -242,6 +254,10 @@ impl Host {
 
     pub(crate) fn asking(&self) -> bool {
         self.asking.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn simulators(&self) -> Vec<Simulator> {
+        self.simulators.running()
     }
 
     pub(crate) fn snapshot(&self) -> Result<Event> {

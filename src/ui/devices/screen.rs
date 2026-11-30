@@ -6,31 +6,17 @@ use crate::ui::{
     tokens::{self, Corner},
 };
 
-/// The computer's screen, pressed where it shows. Each new picture loads out of
-/// sight and takes the place of the one shown once it has loaded, so the screen
-/// never goes blank between two pictures, whatever the platform keeps of the
-/// one before.
-pub fn screen_picture(
-    source: impl Fn() -> SharedString + Copy + 'static,
-    on_press: impl Fn(f64, f64) + Copy + 'static,
-) -> View {
-    let room = signal(Size::<Points>::default());
+fn pictures_of(source: impl Fn() -> SharedString + Copy + 'static) -> Signal<Pictures> {
     let pictures = signal(Pictures::default());
     let newest = computed(source);
     effect(move || {
         let newest = newest.get();
         pictures.update(|pictures| pictures.arrived(newest));
     });
-    let pressed = move |press: &PressEvent| {
-        let Some(natural) = pictures.with_untracked(Pictures::shown_size) else { return };
-        let shown = ResizeMode::Contain.fit(natural, room.get_untracked(), ObjectPosition::CENTER);
-        if shown.size.width.0 <= 0.0 || shown.size.height.0 <= 0.0 {
-            return;
-        }
-        let x = f64::from((press.position.x.0 - shown.origin.x.0) / shown.size.width.0);
-        let y = f64::from((press.position.y.0 - shown.origin.y.0) / shown.size.height.0);
-        on_press(x, y);
-    };
+    pictures
+}
+
+fn places(pictures: Signal<Pictures>) -> View {
     let place = move |at: usize| {
         let source = computed(move || pictures.with(|pictures| pictures.source(at)));
         when(
@@ -48,6 +34,35 @@ pub fn screen_picture(
             },
         )
     };
+    view().absolute().inset(px(0.0)).child(place(0)).child(place(1))
+}
+
+fn share(pictures: Signal<Pictures>, room: Size<Points>, at: Point<Points>) -> Option<(f64, f64)> {
+    let natural = pictures.with_untracked(Pictures::shown_size)?;
+    let shown = ResizeMode::Contain.fit(natural, room, ObjectPosition::CENTER);
+    if shown.size.width.0 <= 0.0 || shown.size.height.0 <= 0.0 {
+        return None;
+    }
+    let x = f64::from((at.x.0 - shown.origin.x.0) / shown.size.width.0);
+    let y = f64::from((at.y.0 - shown.origin.y.0) / shown.size.height.0);
+    Some((x, y))
+}
+
+/// The computer's screen, pressed where it shows. Each new picture loads out of
+/// sight and takes the place of the one shown once it has loaded, so the screen
+/// never goes blank between two pictures, whatever the platform keeps of the
+/// one before.
+pub fn screen_picture(
+    source: impl Fn() -> SharedString + Copy + 'static,
+    on_press: impl Fn(f64, f64) + Copy + 'static,
+) -> View {
+    let room = signal(Size::<Points>::default());
+    let pictures = pictures_of(source);
+    let pressed = move |press: &PressEvent| {
+        if let Some((x, y)) = share(pictures, room.get_untracked(), press.position) {
+            on_press(x, y);
+        }
+    };
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -57,8 +72,52 @@ pub fn screen_picture(
         .label("The computer\u{2019}s screen")
         .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
         .on_press(pressed)
-        .child(place(0))
-        .child(place(1))
+        .child(places(pictures))
+}
+
+pub fn glance(
+    name: &'static str,
+    source: impl Fn() -> SharedString + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::button()
+        .flex_1()
+        .min_h(px(0.0))
+        .accessibility_label(move || Some(name.into()))
+        .on_press(on_press)
+        .child(places(pictures_of(source)))
+}
+
+pub fn device_picture(
+    source: impl Fn() -> SharedString + Copy + 'static,
+    on_touch: impl Fn((f64, f64), (f64, f64)) + Copy + 'static,
+) -> View {
+    let room = signal(Size::<Points>::default());
+    let pictures = pictures_of(source);
+    let began = signal(None::<Point<Points>>);
+    let lifted = move |event: &ResponderEvent| {
+        let Some(from) = began.get_untracked() else { return };
+        began.set(None);
+        let moved = event.gesture.delta;
+        let to = Point { x: Points(from.x.0 + moved.x.0), y: Points(from.y.0 + moved.y.0) };
+        let room = room.get_untracked();
+        if let (Some(from), Some(to)) = (share(pictures, room, from), share(pictures, room, to)) {
+            on_touch(from, to);
+        }
+    };
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .accessible(true)
+        .role(AccessibilityRole::Button)
+        .label("The simulator\u{2019}s screen")
+        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
+        .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
+        .keep_touches(true)
+        .on_responder_grant(move |event: &ResponderEvent| began.set(Some(event.location)))
+        .on_responder_release(lifted)
+        .on_responder_terminate(move |_: &ResponderEvent| began.set(None))
+        .child(places(pictures))
 }
 
 /// Two places for pictures: the one shown, and the other, where the newest

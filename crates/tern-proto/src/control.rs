@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use crate::{
     Area, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId, Ran, Seq,
-    SessionId, Shell, TerminalId,
+    SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,6 +48,9 @@ pub enum Frame {
     },
     Terminals {
         terminals: Vec<Shell>,
+    },
+    Simulators {
+        simulators: Vec<Simulator>,
     },
     Bye {
         reason: String,
@@ -223,6 +226,10 @@ pub enum Call {
     Type { text: String },
     #[serde(rename = "screen.press")]
     Press { key: Key },
+    #[serde(rename = "simulators.look")]
+    LookAtSimulator { simulator: SimulatorId, width: u32 },
+    #[serde(rename = "simulators.touch")]
+    TouchSimulator { simulator: SimulatorId, touch: Touch },
     #[serde(rename = "terminals.list")]
     Terminals {},
     #[serde(rename = "terminals.open")]

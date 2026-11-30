@@ -370,6 +370,7 @@ impl Keeper {
                     (self.hear)(Update::Output { terminal, data: data.0, fresh })
                 }
                 Frame::Terminals { terminals } => (self.hear)(Update::Terminals(terminals)),
+                Frame::Simulators { simulators } => (self.hear)(Update::Simulators(simulators)),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }
@@ -462,6 +463,9 @@ impl Keeper {
                 }
                 if let Ok(picture) = serde_json::from_value(value["picture"].clone()) {
                     (self.hear)(Update::Picture(Box::new(picture)));
+                }
+                if let Ok(picture) = serde_json::from_value(value["simulator_picture"].clone()) {
+                    (self.hear)(Update::SimulatorPicture(Box::new(picture)));
                 }
                 let printed = &value["printed"];
                 if let (Some(session), Some(task), Some(text)) =

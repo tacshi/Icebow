@@ -29,6 +29,7 @@ pub(crate) enum Change {
     Settings,
     Saying { session: SessionId, text: String },
     Asking(bool),
+    Simulators,
 }
 
 pub(super) struct Shared {

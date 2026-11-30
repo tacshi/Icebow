@@ -9,6 +9,7 @@ mod permission;
 mod screen;
 mod session;
 mod settings;
+mod simulator;
 mod terminal;
 
 pub use base64::Bytes;
@@ -27,6 +28,7 @@ pub use session::{
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,
 };
+pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 
 pub use terminal::{Cells, Ran, Shell, TerminalId};
 

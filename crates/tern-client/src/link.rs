@@ -1,6 +1,6 @@
 use tern_proto::{
     Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Permissions, Point, Project, SessionId,
-    SessionSummary, Shell, TerminalId,
+    SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +73,8 @@ pub enum Update {
     Terminals(Vec<Shell>),
     TerminalOpened { shell: Shell, tag: Option<String> },
     Output { terminal: TerminalId, data: Vec<u8>, fresh: bool },
+    Simulators(Vec<Simulator>),
+    SimulatorPicture(Box<SimulatorPicture>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -445,6 +445,30 @@ fn hand_back(window: ElementRef, shells: Shells, field: LineField) {
     });
 }
 
+fn float_size(shells: Shells, below: f32) -> (f32, f32) {
+    let widest = window().width.0 - 4.0 * MARGIN;
+    let tallest = window().height.0 - below - 2.0 * HEAD - 2.0 * MARGIN;
+    let first = || ((window().width.0 * 0.6).clamp(360.0, WIDEST), (window().height.0 * 0.55).clamp(240.0, TALLEST));
+    let (width, height) = shells.float_size().unwrap_or_else(first);
+    (width.clamp(NARROWEST, widest.max(NARROWEST)), height.clamp(LOWEST, tallest.max(LOWEST)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stands {
+    Away,
+    Floating(f32),
+    Filling,
+}
+
+pub(crate) fn stands(shells: Shells) -> impl Fn() -> Stands + Copy + 'static {
+    let below = room_below();
+    move || match (shells.is_open(), shells.full() || compact()) {
+        (false, _) => Stands::Away,
+        (true, true) => Stands::Filling,
+        (true, false) => Stands::Floating(float_size(shells, below()).0),
+    }
+}
+
 fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: LineField) -> impl IntoElement {
     let shells = host.shells();
     let whole = element_ref();
@@ -453,14 +477,7 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
     let full = move || shells.full();
     let filled = move || full() || compact();
     let (lift, shown) = rising(move || shells.is_open());
-    let widest = move || window().width.0 - 4.0 * MARGIN;
-    let tallest = move || window().height.0 - below() - 2.0 * HEAD - 2.0 * MARGIN;
-    let first =
-        move || ((window().width.0 * 0.6).clamp(360.0, WIDEST), (window().height.0 * 0.55).clamp(240.0, TALLEST));
-    let size = move || {
-        let (width, height) = shells.float_size().unwrap_or_else(first);
-        (width.clamp(NARROWEST, widest().max(NARROWEST)), height.clamp(LOWEST, tallest().max(LOWEST)))
-    };
+    let size = move || float_size(shells, below());
     let wide = move || size().0;
     let tall = move || size().1;
     let edge = move |across: bool, down: bool| {

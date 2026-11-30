@@ -11,6 +11,7 @@ use tern_proto::{
 
 use crate::{
     looking::Looking,
+    simulator::Simulators,
     terminal::{Shells, Start},
     timeline::{self, Block, Going, Now},
 };
@@ -400,6 +401,7 @@ pub(crate) struct Host {
     draft: Signal<String>,
     client: Stored<Client>,
     shells: Shells,
+    simulators: Simulators,
     owner: Owner,
 }
 
@@ -419,6 +421,7 @@ impl Host {
         let client = stored(client);
         let host = Self {
             shells: Shells::new(client),
+            simulators: Simulators::new(client),
             link: signal(Link::Connecting),
             sessions: signal(Vec::new()),
             projects: signal(Vec::new()),
@@ -529,6 +532,7 @@ impl Host {
                 let back = link == Link::Connected;
                 if back {
                     self.shells.connected();
+                    self.simulators.connected();
                 }
                 let known = link != Link::Connecting;
                 let let_go = link == Link::Unpaired;
@@ -650,6 +654,7 @@ impl Host {
             }
             Update::Asking(asking) => self.asking.set(asking),
             Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } => self.shells.hear(update),
+            Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
             Update::Reach { .. } | Update::Joined { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => {
@@ -662,6 +667,7 @@ impl Host {
             }
             Update::Refused(why) => {
                 self.trying.set(false);
+                self.simulators.refused(&why);
                 if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting)) {
                     let why = SharedString::from(why.clone());
                     self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(why.clone())));
@@ -815,6 +821,10 @@ impl Host {
 
     pub(crate) fn shells(&self) -> Shells {
         self.shells
+    }
+
+    pub(crate) fn simulators(&self) -> Simulators {
+        self.simulators
     }
 
     pub(crate) fn run(&self, session: &SessionId, command: SharedString) {

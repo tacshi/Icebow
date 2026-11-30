@@ -20,7 +20,7 @@ pub(crate) use button::{
 pub(crate) use chip::{
     LEAST_AGENT, ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip, worktree_check,
 };
-pub(crate) use devices::{Devices, Paired, pairing, screen_picture, secret_field};
+pub(crate) use devices::{Devices, Paired, device_picture, glance, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{

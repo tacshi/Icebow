@@ -11,7 +11,7 @@ use super::{
     history::{Go, History},
     looking, notices,
     settings::{self, Open},
-    terminal,
+    simulator, terminal,
 };
 use crate::{
     desk::{self, Desk, Folds, Listed, Offered},
@@ -1623,6 +1623,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             untracked(|| terminal::button(host.shells(), move || host.shell_start(), field).into_element())
         })
     };
+    let simulator_button = move || {
+        dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| simulator::button(host.simulators()).into_element())
+        })
+    };
+    let tools = move || view().flex_row().items_center().child(simulator_button()).child(terminal_button());
     let line = when(
         move || host().has_host(),
         move || {
@@ -1661,7 +1668,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .build(
                 Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
                 Some(scope(desk)),
-                Some(terminal_button()),
+                Some(tools()),
             )
         },
     );
@@ -1686,6 +1693,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             let visit = move |session: &SessionId| desk.open(host.place().home(), session);
             untracked(|| terminal::panel(host, visit, field).into_element())
         }))
+        .child(over(|host| simulator::panel(host.simulators(), terminal::stands(host.shells())).into_element()))
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
