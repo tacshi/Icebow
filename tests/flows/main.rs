@@ -213,17 +213,43 @@ fn it_starts_in_the_dark_and_without_motion() -> Result<(), String> {
 }
 
 #[test]
-fn a_prediction_shows_in_the_line_while_what_is_typed_begins_it() -> Result<(), String> {
+fn a_prediction_shows_in_an_empty_line_and_goes_at_the_first_letter() -> Result<(), String> {
     let mut app = computer();
+    let field = "label:Say what you want >> nth=2";
     app.wait_for("text:\u{21e5} Tab")?;
     app.wait_for("text:Add Thursday's times to the README")?;
-    app.type_text("label:Say what you want >> nth=2", "Add Th")?;
-    app.wait_for("text:ursday's times to the README")?;
+    app.compose(field, "ni")?;
+    app.wait_for_gone("text:\u{21e5} Tab", GONE)?;
+    app.compose(field, "")?;
     app.wait_for("text:\u{21e5} Tab")?;
-    let mut other = computer();
-    other.wait_for("text:\u{21e5} Tab")?;
-    other.type_text("label:Say what you want >> nth=2", "Something else")?;
-    other.wait_for_gone("text:\u{21e5} Tab", GONE)?;
+    app.type_text(field, "Add Th")?;
+    app.wait_for_gone("text:\u{21e5} Tab", GONE)?;
+    app.wait_for_gone("text:Add Thursday's times to the README", GONE)?;
+    Ok(())
+}
+
+#[test]
+fn the_line_keeps_quotes_and_dashes_as_typed() -> Result<(), String> {
+    let mut app = computer();
+    let curly = "text:/\u{2018}Send\u{2019}|\u{2014} or|or\u{2026}|\u{201c}Stop\u{201d}/";
+    app.type_text("label:Say what you want >> nth=0", "close to the 'Send'/'Stop' -- or... \"Stop\"")?;
+    assert_eq!(app.screen().count(curly)?, 0);
+    Ok(())
+}
+
+#[test]
+fn the_line_drops_its_placeholder_whatever_is_typed() -> Result<(), String> {
+    let asks = "text:/Say what you want\u{2026}$/";
+    for keys in [&["# "][..], &["---"], &["shift+enter"]] {
+        let mut app = computer();
+        let field = "label:Say what you want >> nth=0";
+        let shown = app.screen().count(asks)?;
+        app.clear(field)?;
+        for key in keys {
+            if key.contains('+') { app.press_key(key)? } else { app.type_text(field, key)? }
+        }
+        assert_eq!(app.screen().count(asks)?, shown - 1, "the placeholder stays after {keys:?}");
+    }
     Ok(())
 }
 

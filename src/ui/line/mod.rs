@@ -148,18 +148,10 @@ where
                 on_send(text);
             }
         };
-        let ghost = move || {
-            let whole = predicts()?;
-            let typed = draft.get();
-            let begins = whole.len() > typed.len()
-                && whole.is_char_boundary(typed.len())
-                && whole[..typed.len()].eq_ignore_ascii_case(&typed);
-            begins.then(|| {
-                (SharedString::from(typed.clone()), SharedString::from(whole[typed.len()..].to_owned()), whole)
-            })
-        };
+        let blank = signal(true);
+        let ghost = move || predicts().filter(|_| blank.get());
         let take = move || {
-            if let Some((_, _, whole)) = ghost() {
+            if let Some(whole) = ghost() {
                 draft.set(whole.to_string());
                 handle.focus();
             }
@@ -184,19 +176,19 @@ where
             }
         });
         let placeholder = move || if ghost().is_some() { String::new() } else { asks().to_owned() };
-        let field =
-            Composer { draft, returned, chose_files, handle, label: "Say what you want", on_files: on_files.clone() }
-                .build(placeholder, size, LINE, least);
+        let field = Composer {
+            draft,
+            returned,
+            chose_files,
+            blank,
+            handle,
+            label: "Say what you want",
+            on_files: on_files.clone(),
+        }
+        .build(placeholder, size, LINE, least);
         let behind = when(
             move || ghost().is_some(),
             move || {
-                let part = move |rest: bool| {
-                    text(move || {
-                        ghost().map(|(typed, rest_of, _)| if rest { rest_of } else { typed }).unwrap_or_default()
-                    })
-                    .text_size(px(size))
-                    .number_of_lines(1_u32)
-                };
                 view()
                     .absolute()
                     .left_0()
@@ -208,8 +200,14 @@ where
                     .items_center()
                     .overflow_hidden()
                     .pointer_events(PointerEvents::None)
-                    .child(part(false).flex_shrink_0().opacity(0.0))
-                    .child(part(true).flex_shrink(1.0).min_w(px(0.0)).text_color(|| theme().muted_foreground))
+                    .child(
+                        text(move || ghost().unwrap_or_default())
+                            .text_size(px(size))
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(|| theme().muted_foreground),
+                    )
                     .child((!fingers).then(|| {
                         label("\u{21e5} Tab", Type::Micro)
                             .ml_2()

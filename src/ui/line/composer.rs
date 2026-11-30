@@ -1,11 +1,17 @@
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
 
 use nsh_base::rich_editor::{
     commands::{BoxCommand, chain_commands},
     extensions::{
+        ExtensionManager,
         keymap::keymap,
+        kit,
         markdown::{MarkdownOptions, markdown},
-        starter,
     },
     formats::{DocFormat, MarkdownFormat, MarkdownNames},
     model::{Fragment, Mark, Node, Schema},
@@ -20,6 +26,7 @@ pub(super) struct Composer {
     pub draft: Signal<String>,
     pub returned: Signal<u64>,
     pub chose_files: Signal<u64>,
+    pub blank: Signal<bool>,
     pub handle: LineField,
     pub label: &'static str,
     pub on_files: Option<Rc<dyn Fn(Given)>>,
@@ -69,20 +76,35 @@ fn counts(times: Signal<u64>) -> BoxCommand {
     })
 }
 
+fn as_typed() -> &'static ExtensionManager {
+    static KIT: OnceLock<ExtensionManager> = OnceLock::new();
+    KIT.get_or_init(|| {
+        let kit = kit::starter_kit_extensions().into_iter().filter(|(name, _)| *name != "typography");
+        ExtensionManager::with_core(kit.map(|(_, extension)| extension).collect())
+            .expect("the starter kit makes an editor")
+    })
+}
+
 fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
-    let schema = starter::schema();
+    let kit = as_typed();
+    let schema = kit.schema().clone();
     let enters: Vec<BoxCommand> =
-        starter::keymap(&schema).into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
+        kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
     let mut plugins = vec![keymap(vec![
         ("Enter".to_owned(), counts(returned)),
         ("Shift-Enter".to_owned(), chain_commands(enters)),
         ("Mod-u".to_owned(), counts(chose_files)),
     ])];
     plugins.extend(markdown(MarkdownOptions::default()));
-    plugins.extend(starter::plugins(&schema));
+    plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
         .expect("the starter schema makes an editor");
     EditorSession::new(state, Default::default())
+}
+
+fn untouched(doc: &Node) -> bool {
+    let line = doc.first_child().filter(|_| doc.child_count() == 1);
+    line.is_some_and(|line| line.ty().name() == MarkdownNames::default().paragraph && line.content().size() == 0)
 }
 
 fn blocks_of(schema: &Schema, text: &str) -> Option<Fragment> {
@@ -145,26 +167,34 @@ impl Composer {
         line: f32,
         least: f32,
     ) -> impl IntoElement {
-        let Self { draft, returned, chose_files, handle, label, on_files } = self;
+        let Self { draft, returned, chose_files, blank, handle, label, on_files } = self;
         let session = session(returned, chose_files);
         let session_of = session.clone();
+        let looked = session.clone();
+        let look = move || blank.set(untouched(looked.state().doc()) && !looked.composing());
         let written = Rc::new(RefCell::new(String::new()));
         let wanted = written.clone();
         let into = session.clone();
+        let after_put = look.clone();
         effect(move || {
             let text = draft.get();
             if *wanted.borrow() != text {
                 *wanted.borrow_mut() = text.clone();
-                untracked(|| put(&into, handle, &text));
+                untracked(|| {
+                    put(&into, handle, &text);
+                    after_put();
+                });
             }
         });
         let from = session.clone();
+        let after_change = look.clone();
         let changed = move |_: &_| {
             let text = markdown_of(from.state().doc());
             *written.borrow_mut() = text.clone();
             if draft.get_untracked() != text {
                 draft.set(text);
             }
+            after_change();
         };
         let classes = move || {
             let mut classes = RichEditorClasses::default();
@@ -195,7 +225,8 @@ impl Composer {
             .component_ref(&handle.editor)
             .on_focus(move || handle.focused.set(true))
             .on_blur(move || handle.focused.set(false))
-            .placeholder(move || Some(SharedString::from(placeholder())))
+            .on_composition_change(move |_: &_| look())
+            .placeholder(move || blank.get().then(|| SharedString::from(placeholder())))
             .accessibility_label(label)
             .classes(classes)
             .on_change(changed)
@@ -404,7 +435,7 @@ mod tests {
     use super::*;
 
     fn round(text: &str) -> String {
-        let schema = starter::schema();
+        let schema = as_typed().schema().clone();
         let doc = MarkdownFormat::new(MarkdownNames::default()).parse(&schema, text).unwrap();
         markdown_of(&doc)
     }
@@ -423,7 +454,7 @@ mod tests {
 
     #[test]
     fn what_the_app_puts_in_keeps_its_spaces_and_its_formatting() {
-        let schema = starter::schema();
+        let schema = as_typed().schema().clone();
         let back = |text: &str| {
             let blocks = blocks_of(&schema, text).unwrap();
             let doc = schema.node("doc", None, blocks, Vec::new()).unwrap();
