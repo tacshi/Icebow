@@ -675,6 +675,43 @@ tue,05:03
 }
 
 #[test]
+fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itself() {
+    let home = home("in-place");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = tern_proto::Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..tern_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let branch = format!("tern/{}", session.0);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some(branch.as_str()));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(tree.is_dir());
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", &branch]).is_empty().then_some(()));
+    assert!(device.send("What is in here?", &[], Some(&session), None));
+    ended(&updates, &session, SessionState::Running);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch, None);
+    assert!(!tree.exists(), "going on makes no worktree again");
+    assert_eq!(git(&repo, &["branch", "--list", &branch]), "", "nor its branch");
+}
+
+#[test]
 fn a_branch_switched_in_a_project_is_told_to_every_device() {
     let home = home("switched");
     let _host = host(&home, 5);

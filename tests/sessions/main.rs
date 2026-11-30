@@ -125,9 +125,17 @@ impl Bench {
     }
 
     fn mac(&self, width: f32) -> Headless {
+        self.on(nsh_core::platform::Os::MacOs, width)
+    }
+
+    fn touch(&self, width: f32) -> Headless {
+        self.on(nsh_core::platform::Os::Ios, width)
+    }
+
+    fn on(&self, os: nsh_core::platform::Os, width: f32) -> Headless {
         let mut config = EngineConfig::new(Root::of::<tern::App>().links_json(include_str!("../../nsh.json")));
         config.viewport = Size::new(Points(width), Points(800.0));
-        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.os = os;
         Headless::start(config).unwrap()
     }
 }
@@ -532,6 +540,21 @@ fn on_a_phone_search_leaves_the_open_session_for_the_list_and_back_ends_it() -> 
 
 const BACK: &str = "label:Back";
 const FORWARD: &str = "label:Forward";
+
+#[test]
+fn on_a_touch_screen_a_code_blocks_buttons_have_a_row_above_its_code() -> Result<(), String> {
+    let bench = Bench::new("code-row");
+    let _host = bench.host_with_agent();
+    let mut app = bench.touch(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Please show the command")?;
+    app.wait_for("label:Run")?;
+    let code = app.screen().layout("text:/^git -C/")?.ok_or("the code is not shown")?;
+    let run = app.screen().layout("label:Run")?.ok_or("Run is not shown")?;
+    assert!(!run.bounds.intersects(&code.bounds), "Run {:?} is over the code {:?}", run.bounds, code.bounds);
+    assert!(run.bounds.origin.y < code.bounds.origin.y, "Run is above the code");
+    Ok(())
+}
 
 fn open_is(app: &mut Headless, title: &'static str) -> Result<(), String> {
     app.wait_until(title, GONE, |screen| screen.count(title).unwrap_or(0) == 3)

@@ -1228,10 +1228,12 @@ impl Cx {
         if is_terminal() {
             return self.terminal_code_block(code, tail);
         }
-        // The app's actions float over the top right corner, so the code
-        // keeps its first line (no row is kept for them). Where a pointer
+        // The app's actions sit in the top right corner. Where a pointer
         // hovers (desktops, desktop browsers) they show while it is over the
-        // block; touch screens have no hover, so there they always show.
+        // block, floating on the block's color over the end of its first
+        // line, which keeps its place. Touch screens have no hover, so there
+        // they always show, in a row of their own above the code, never over
+        // it.
         let hover = is_desktop();
         let actions: Vec<&TextViewCodeAction> = self
             .code_block_actions
@@ -1241,17 +1243,24 @@ impl Cx {
         let header = (!actions.is_empty()).then(|| {
             let header = self
                 .chrome(view())
-                .absolute()
-                .top(px(6.0))
-                .right(px(6.0))
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
                 .when(hover, |h| {
-                    h.opacity(0.0)
+                    h.absolute()
+                        .top(px(CODE_ACTIONS_INSET))
+                        .right(px(CODE_ACTIONS_INSET))
+                        .rounded(px(6.0))
+                        .bg(move || theme().muted)
+                        .opacity(0.0)
                         .group_hover(|s| s.opacity(1.0))
                         .transition_opacity()
                         .duration(150.0)
+                })
+                .when(!hover, |h| {
+                    h.justify_end()
+                        .pt(px(CODE_ACTIONS_INSET))
+                        .px(px(CODE_ACTIONS_INSET))
                 });
             self.part(header, Part::CodeBlockHeader).children(
                 actions
@@ -1273,6 +1282,7 @@ impl Cx {
                 },
             },
         };
+        let (above, over) = if hover { (None, header) } else { (header, None) };
         // The padding is the code's, inside the scroll view: the code
         // scrolls to the edges, and the scroll bar sits in the bottom
         // padding rather than over the last line.
@@ -1280,6 +1290,7 @@ impl Cx {
             body.font_family(mono_font)
                 .px(px(16.0))
                 .py(px(14.0))
+                .when(above.is_some(), |t| t.pt(px(4.0)))
                 .when(self.selectable, |t| t.select_text()),
             tail,
         );
@@ -1303,10 +1314,11 @@ impl Cx {
             .child(body)
             .into_element()
         };
-        // The actions last, so they are drawn over the code.
+        // Floating actions last, so they are drawn over the code.
         self.part(block, Part::CodeBlock)
+            .child(above)
             .child(content)
-            .child(header)
+            .child(over)
             .into_element()
     }
 
@@ -1504,8 +1516,8 @@ impl Cx {
         let hovered = theme().foreground.opacity(0.08);
         let pressed = theme().foreground.opacity(0.14);
         view()
-            .min_w(px(24.0))
-            .h(px(24.0))
+            .min_w(px(CODE_ACTION_SIZE))
+            .h(px(CODE_ACTION_SIZE))
             .px(px(5.0))
             .rounded(px(6.0))
             .items_center()
@@ -2287,6 +2299,10 @@ const BODY_SIZE: f32 = 15.0;
 const BODY_LINE: f32 = 1.7;
 /// The size of code.
 const CODE_SIZE: f32 = 13.0;
+/// How far a code block's actions sit from its top and right edges.
+const CODE_ACTIONS_INSET: f32 = 6.0;
+/// The height (and least width) of a code block's action.
+const CODE_ACTION_SIZE: f32 = 24.0;
 /// The line height of code blocks, a multiple of [`CODE_SIZE`].
 const CODE_LINE: f32 = 1.6;
 /// How many Cells each of `table`'s columns takes in a terminal: its

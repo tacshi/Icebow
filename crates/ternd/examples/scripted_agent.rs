@@ -214,6 +214,14 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        if asked.contains("show the command") {
+            self.says(
+                "Run this from any terminal:\n\n```sh\ngit -C ~/Code/storefront worktree remove \
+                 ~/.tern/worktrees/w24/storefront && git -C ~/Code/storefront branch -d tern/w24\n```\n",
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         self.turns += 1;
         let mut before = remembered(&self.session);
         if self.cursors && !before.is_empty() {

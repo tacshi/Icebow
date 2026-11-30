@@ -518,10 +518,20 @@ impl Sessions {
         }
         let host = Arc::downgrade(self);
         tokio::task::spawn_blocking(move || {
-            for worktree in left.iter().filter(|worktree| worktree.remove()) {
+            for worktree in &left {
                 let Some(host) = host.upgrade() else { return };
-                let _ = host.store().cleared(worktree);
-                worktree.forget_branch();
+                // The store is held while the worktree goes, so a session going on meanwhile finds
+                // it still there, or gone with its folders already told, never half-way.
+                let mut store = host.store();
+                if !worktree.remove() {
+                    continue;
+                }
+                let gone = worktree.forget_branch();
+                let told = store.cleared(worktree, gone).unwrap_or_default();
+                drop(store);
+                for told in told {
+                    host.tell(Change::Shell(told));
+                }
             }
         });
     }

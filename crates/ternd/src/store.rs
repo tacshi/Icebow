@@ -584,12 +584,29 @@ impl Store {
         Ok(found.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(crate) fn cleared(&mut self, worktree: &Worktree) -> Result<()> {
-        self.db.execute(
-            "UPDATE turns SET path = ?2 WHERE path = ?1",
-            params![worktree.at.to_string_lossy(), worktree.origin.to_string_lossy()],
-        )?;
-        Ok(())
+    /// A worktree removed: its turns are read in the folder it was made from. When its branch went
+    /// too, its sessions work in that folder from then on, and are told again without the branch.
+    pub(crate) fn cleared(&mut self, worktree: &Worktree, branch_gone: bool) -> Result<Vec<Event>> {
+        let (at, origin) = (worktree.at.to_string_lossy(), worktree.origin.to_string_lossy());
+        let tx = self.db.transaction()?;
+        tx.execute("UPDATE turns SET path = ?2 WHERE path = ?1", params![at, origin])?;
+        let mut told = Vec::new();
+        if branch_gone {
+            let mut of =
+                tx.prepare("SELECT DISTINCT session_id FROM session_projects WHERE path = ?1 AND origin = ?2")?;
+            let sessions = of.query_map(params![at, origin], |row| row.get::<_, i64>(0))?;
+            let sessions = sessions.collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(of);
+            tx.execute(
+                "UPDATE session_projects SET path = origin, origin = NULL, branch = NULL WHERE path = ?1 AND origin = ?2",
+                params![at, origin],
+            )?;
+            for id in sessions {
+                told.push(changed(&tx, id)?);
+            }
+        }
+        tx.commit()?;
+        Ok(told)
     }
 
     pub(crate) fn devices(&self) -> Result<Vec<Device>> {

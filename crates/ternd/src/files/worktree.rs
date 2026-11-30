@@ -39,10 +39,13 @@ impl Worktree {
         !self.at.is_dir() || out(git(&self.origin).args(["worktree", "remove", &self.at.to_string_lossy()])).is_ok()
     }
 
-    pub(crate) fn forget_branch(&self) {
+    /// Deletes the branch when all of it is in the trunk, and says whether it is gone.
+    pub(crate) fn forget_branch(&self) -> bool {
         let _ = out(git(&self.origin).args(["branch", "--delete", &self.branch]));
         if let Some(parent) = self.at.parent() {
             let _ = std::fs::remove_dir(parent);
         }
+        let kept = format!("refs/heads/{}", self.branch);
+        out(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).is_err()
     }
 }
