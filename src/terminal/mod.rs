@@ -8,7 +8,7 @@ use tern_client::{Client, Update};
 use tern_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 
 pub(crate) use self::layout::{Across, Divider, Rect, Slot, TabHead, Way};
-use self::layout::{PaneId, Tabs};
+use self::layout::{PaneId, Tabs, in_scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -57,6 +57,7 @@ impl Feed {
 pub(crate) struct Shells {
     client: Stored<Client>,
     listed: Signal<Vec<Shell>>,
+    scope: Signal<Option<SessionId>>,
     tabs: Signal<Tabs>,
     mode: Signal<Mode>,
     opens_as: Signal<Mode>,
@@ -79,6 +80,7 @@ impl Shells {
         Self {
             client,
             listed: signal(Vec::new()),
+            scope: signal(None),
             tabs: signal(Tabs::default()),
             mode: signal(Mode::Closed),
             opens_as: signal(Mode::Float),
@@ -104,32 +106,57 @@ impl Shells {
         match update {
             Update::Terminals(shells) => {
                 self.feeds.with(|feeds| feeds.retain(|id, _| shells.iter().any(|shell| &shell.id == id)));
-                let mut tabs = self.tabs.get_untracked();
-                if tabs.known(&shells) {
-                    self.tabs.set(tabs);
-                }
+                self.adopt(&shells);
                 self.listed.set(shells);
             }
             Update::TerminalOpened { shell, tag } => {
                 if !self.listed.with_untracked(|all| all.iter().any(|known| known.id == shell.id)) {
                     self.listed.update(|all| all.push(shell.clone()));
                 }
-                let mut tabs = self.tabs.get_untracked();
                 if let Some(pane) = tag.as_deref().and_then(PaneId::of_tag) {
                     self.pending.with(|pending| pending.remove(&pane));
-                    if !tabs.opened(pane, shell.id.clone()) {
+                    if !self.change(|tabs| tabs.opened(pane, shell.id.clone())) {
                         self.ask(Call::CloseTerminal { terminal: shell.id });
                         return;
                     }
                 }
-                tabs.known(&self.listed.get_untracked());
-                self.tabs.set(tabs);
+                self.adopt(&self.listed.get_untracked());
             }
             Update::Output { terminal, data, fresh } => {
                 self.feeds.with(|feeds| feeds.entry(terminal).or_default().take(&data, fresh));
             }
             _ => {}
         }
+    }
+
+    /// Gives the shells their tabs, the agent's of the session in view among them, and puts the
+    /// terminal away once none is left.
+    fn adopt(&self, shells: &[Shell]) {
+        let mut tabs = self.tabs.get_untracked();
+        if tabs.known(shells, self.scope.get_untracked().as_ref()) {
+            self.tabs.set(tabs);
+        }
+        if self.tabs.with_untracked(Tabs::is_empty) && self.mode.get_untracked() != Mode::Closed {
+            self.close();
+        }
+    }
+
+    /// The session in view changed: its agent has a tab, and no other session's does.
+    pub(crate) fn scope(&self, session: Option<SessionId>) {
+        if self.scope.get_untracked() != session {
+            self.scope.set(session);
+            self.adopt(&self.listed.get_untracked());
+        }
+    }
+
+    /// The agents of other sessions that ran something here, each kept out of the tabs.
+    pub(crate) fn elsewhere(&self) -> Vec<Shell> {
+        let scope = self.scope.get();
+        self.listed.with(|all| all.iter().filter(|shell| !in_scope(shell, scope.as_ref())).cloned().collect())
+    }
+
+    pub(crate) fn show_agent(&self) {
+        self.tabs.update(Tabs::show_agent);
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -170,7 +197,9 @@ impl Shells {
     }
 
     pub(crate) fn count(&self) -> usize {
-        self.listed.with(|all| all.iter().filter(|shell| shell.ended.is_none()).count())
+        let scope = self.scope.get();
+        self.listed
+            .with(|all| all.iter().filter(|shell| shell.ended.is_none() && in_scope(shell, scope.as_ref())).count())
     }
 
     /// Opens it, or puts it away when it is open; says whether it is open now.

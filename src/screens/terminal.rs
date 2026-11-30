@@ -1,14 +1,17 @@
-use nsh_base::{TerminalEvent, theme};
+use nsh_base::{PopoverEvent, TerminalEvent, popover, theme};
 use nsh_core::{keymap::When, platform::Os, prelude::*};
-use tern_proto::{Cells, Shell, TerminalId};
+use tern_proto::{Cells, SessionId, Shell, TerminalId};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
 
-use crate::terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way};
-use crate::ui::{
-    Corner, Icon, LineField, MARGIN, Tone, Type, compact, corner, foot_icon_button, icon_of, label, line_tool_button,
-    rising, room_below,
+use crate::{
+    host::Host,
+    terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
+    ui::{
+        Corner, Icon, LineField, MARGIN, Tone, Type, compact, corner, foot_icon_button, icon_of, label,
+        line_tool_button, rising, room_below,
+    },
 };
 
 pub(crate) fn emulators() {
@@ -158,7 +161,88 @@ fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Co
         .child(when(move || !pinned(), close))
 }
 
-fn head(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
+/// The agents of other sessions, kept out of the tabs: choosing one opens its session, and with it
+/// the agent's tab.
+fn elsewhere(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
+    let shells = host.shells();
+    let listed = signal(false);
+    let agents = move || shells.elsewhere();
+    let row = move |agent: ReadSignal<Shell>, _| {
+        let Shell { session, folder, .. } = agent.get_untracked();
+        let (session, folder) = (stored(session), stored(folder_name(&folder)));
+        let name = move || -> SharedString {
+            let known = session.with(|session| session.as_ref().and_then(|session| host.session(session)));
+            let title = known.map(|known| known.title).filter(|title| !title.is_empty());
+            title.unwrap_or_else(|| folder.with(|folder| folder.clone())).into()
+        };
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(HEAD - 4.0))
+            .rounded(|| corner(Corner::Small))
+            .hover(|s| s.bg(|| theme().muted))
+            .accessibility_label(move || Some(name()))
+            .on_press(move || {
+                listed.set(false);
+                if let Some(session) = session.with(|session| session.clone()) {
+                    visit(&session);
+                    shells.show_agent();
+                }
+            })
+            .child(icon_of(|| Icon::Agent, 12.0))
+            .child(label(name, Type::Step).flex_1().number_of_lines(1))
+    };
+    let list = move || {
+        view()
+            .w(px(240.0))
+            .p_1p5()
+            .gap_0p5()
+            .rounded(|| corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .child(
+                label("Agents of other sessions", Type::Meta).px_2().py_1p5().text_color(|| theme().muted_foreground),
+            )
+            .child(each(agents, |agent: &Shell| agent.id.clone(), row))
+    };
+    let count = move || -> SharedString { agents().len().to_string().into() };
+    let more = move || {
+        let trigger = nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(HEAD - 8.0))
+            .px_2()
+            .rounded(|| corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .hover(|s| s.text_color(|| theme().foreground).bg(|| theme().muted))
+            .accessibility_label(|| Some("Agents of other sessions".into()))
+            .child(icon_of(|| Icon::Agent, 12.0))
+            .child(label(count, Type::Meta));
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::End)
+            .offset(px(6.0))
+            .margin(px(8.0))
+            .trigger(trigger)
+            .child(dynamic(list))
+    };
+    when(move || !agents().is_empty(), more)
+}
+
+fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
+    let shells = host.shells();
+    let start = move || host.shell_start();
     let heads = move || shells.heads();
     let shown = move || shells.shown_tab();
     let full = move || shells.full();
@@ -184,6 +268,7 @@ fn head(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl Into
         .border_b(px(1.0))
         .border_color(|| theme().border)
         .child(tabs)
+        .child(elsewhere(host, visit))
         .child(tool(Icon::SideBySide, "Split right").on_press(move || shells.split(Across::Right, start())))
         .child(tool(Icon::Stacked, "Split down").on_press(move || shells.split(Across::Down, start())))
         .child(resize)
@@ -343,7 +428,8 @@ fn body(shells: Shells) -> impl IntoElement {
         .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)))
 }
 
-fn window_of(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
+fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
+    let shells = host.shells();
     let below = room_below();
     let full = move || shells.full();
     let filled = move || full() || compact();
@@ -426,13 +512,13 @@ fn window_of(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl
         .h(move || if filled() { auto() } else { Length::from(px(tall())) })
         .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
         .test_id("terminal")
-        .child(head(shells, start))
+        .child(head(host, visit))
         .child(body(shells))
         .child(when(move || !filled(), edges))
 }
 
-pub(crate) fn panel(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
-    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(shells, start))
+pub(crate) fn panel(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
+    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(host, visit))
 }
 
 #[cfg(test)]

@@ -1640,7 +1640,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
         .child(over(|host| looked_at(host).into_element()))
-        .child(over(|host| terminal::panel(host.shells(), move || host.shell_start()).into_element()))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| terminal::panel(host, move |session| desk.open(host.place().home(), session)).into_element())
+        }))
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);

@@ -164,7 +164,7 @@ fn a_command_run_from_the_agent_s_words_shows_in_a_terminal_and_the_agent_hears_
 }
 
 #[test]
-fn what_the_agent_runs_shows_in_a_terminal_of_its_session_that_takes_no_typing() {
+fn what_the_agent_runs_shows_in_a_terminal_of_its_session_that_takes_no_typing_and_goes_once_it_settles() {
     let home = home("terminals-agent");
     let _host = common::host_with_agent(&home);
     let (device, heard) = device(&home);
@@ -187,6 +187,10 @@ fn what_the_agent_runs_shows_in_a_terminal_of_its_session_that_takes_no_typing()
         _ => None,
     });
     assert!(refused.contains("what the agent ran"), "{refused}");
-    device.ask(Call::Archive { session, archived: true });
+    let (_watcher, seen) = common::device(&home);
+    common::sessions_when(&seen, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == tern_proto::SessionState::Done)
+    });
+    device.ask(Call::Settle { session });
     listed(&heard, |shells| shells.iter().all(|shell| !shell.agent));
 }

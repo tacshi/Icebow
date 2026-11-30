@@ -1,4 +1,4 @@
-use tern_proto::{Shell, TerminalId};
+use tern_proto::{SessionId, Shell, TerminalId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PaneId(pub u64);
@@ -165,6 +165,12 @@ pub(crate) enum Way {
 
 const LEAST_SHARE: f32 = 0.15;
 
+/// Whether a shell has a tab while this session is in view: the person's own always, an agent's
+/// only in its own session.
+pub(crate) fn in_scope(shell: &Shell, scope: Option<&SessionId>) -> bool {
+    !shell.agent || shell.session.as_ref().is_some_and(|session| Some(session) == scope)
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Tabs {
     tabs: Vec<Tab>,
@@ -229,12 +235,16 @@ impl Tabs {
         self.slots().iter().any(|slot| slot.shell.is_none())
     }
 
-    pub(crate) fn known(&mut self, shells: &[Shell]) -> bool {
+    /// Takes in the shells the host lists, and the agent's of the session in view only: an agent
+    /// shown in its tab is followed there by the next session's.
+    pub(crate) fn known(&mut self, shells: &[Shell], scope: Option<&SessionId>) -> bool {
         let before = self.clone();
+        let on_agent = self.tabs.get(self.shown).is_some_and(|tab| tab.pinned);
+        let here: Vec<&Shell> = shells.iter().filter(|shell| in_scope(shell, scope)).collect();
         let gone: Vec<PaneId> = self
             .slots()
             .into_iter()
-            .filter(|slot| slot.shell.as_ref().is_some_and(|held| shells.iter().all(|shell| &shell.id != held)))
+            .filter(|slot| slot.shell.as_ref().is_some_and(|held| here.iter().all(|shell| &shell.id != held)))
             .map(|slot| slot.pane)
             .collect();
         for pane in gone {
@@ -242,7 +252,7 @@ impl Tabs {
         }
         let waiting = self.waiting();
         let new: Vec<&Shell> =
-            shells.iter().filter(|shell| !self.holds(&shell.id) && (shell.agent || !waiting)).collect();
+            here.into_iter().filter(|shell| !self.holds(&shell.id) && (shell.agent || !waiting)).collect();
         for shell in new {
             let id = self.fresh();
             let root = Node::Pane { id, shell: Some(shell.id.clone()) };
@@ -256,8 +266,17 @@ impl Tabs {
                 self.tabs.push(Tab { root, focus: id, pinned: false });
             }
         }
+        if on_agent {
+            self.show_agent();
+        }
         self.shown = self.shown.min(self.tabs.len().saturating_sub(1));
         *self != before
+    }
+
+    pub(crate) fn show_agent(&mut self) {
+        if self.tabs.first().is_some_and(|tab| tab.pinned) {
+            self.shown = 0;
+        }
     }
 
     pub(crate) fn close(&mut self, pane: PaneId) -> Option<TerminalId> {
@@ -399,6 +418,10 @@ mod tests {
         }
     }
 
+    fn agent_of(session: &str) -> Shell {
+        Shell { agent: true, session: Some(SessionId(session.into())), ..shell(&format!("agent-{session}")) }
+    }
+
     fn rects(tabs: &Tabs) -> Vec<(u64, Rect)> {
         tabs.slots().into_iter().filter(|slot| slot.shown).map(|slot| (slot.pane.0, slot.rect)).collect()
     }
@@ -454,13 +477,13 @@ mod tests {
     fn a_shell_opened_elsewhere_becomes_a_tab_and_one_closed_elsewhere_leaves() {
         let mut tabs = Tabs::default();
         let mine = tabs.new_tab();
-        assert!(!tabs.known(&[shell("t9")]), "a shell is not adopted while a pane waits for its own");
+        assert!(!tabs.known(&[shell("t9")], None), "a shell is not adopted while a pane waits for its own");
         tabs.opened(mine, TerminalId("t1".into()));
-        assert!(tabs.known(&[shell("t1"), shell("t9")]));
+        assert!(tabs.known(&[shell("t1"), shell("t9")], None));
         assert_eq!(tabs.heads().len(), 2);
         assert_eq!(tabs.shown(), 0);
         assert!(!tabs.opened(PaneId(99), TerminalId("t9".into())));
-        assert!(tabs.known(&[shell("t9")]));
+        assert!(tabs.known(&[shell("t9")], None));
         assert_eq!(tabs.heads().len(), 1);
         assert_eq!(tabs.heads()[0].shell, Some(TerminalId("t9".into())));
     }
@@ -469,16 +492,42 @@ mod tests {
     fn what_the_agent_ran_is_a_pinned_tab_before_the_shells_that_cannot_be_closed_as_a_tab() {
         let mut tabs = Tabs::default();
         let mine = tabs.new_tab();
-        let agent = Shell { agent: true, ..shell("agent-w1") };
-        assert!(tabs.known(&[agent]), "an agent's terminal comes in even while a shell is starting");
+        let w1 = SessionId("w1".into());
+        let agent = agent_of("w1");
+        assert!(tabs.known(&[agent], Some(&w1)), "an agent's terminal comes in even while a shell is starting");
         assert_eq!(tabs.shown(), 1, "the tab shown stays shown");
         tabs.opened(mine, TerminalId("t1".into()));
         let heads = tabs.heads();
         assert_eq!(heads.iter().map(|head| head.pinned).collect::<Vec<_>>(), [true, false]);
         assert!(tabs.close_tab(0).is_empty());
         assert_eq!(tabs.heads().len(), 2);
-        assert!(tabs.known(&[shell("t1")]), "it goes when the host lets it go");
+        assert!(tabs.known(&[shell("t1")], Some(&w1)), "it goes when the host lets it go");
         assert_eq!(tabs.heads().len(), 1);
+    }
+
+    #[test]
+    fn only_the_agent_of_the_session_in_view_has_a_tab_and_the_next_one_takes_its_place() {
+        let mut tabs = Tabs::default();
+        let mine = tabs.new_tab();
+        tabs.opened(mine, TerminalId("t1".into()));
+        let all = [shell("t1"), agent_of("w1"), agent_of("w2")];
+        let (w1, w2, w3) = (SessionId("w1".into()), SessionId("w2".into()), SessionId("w3".into()));
+        let shells = |tabs: &Tabs| tabs.heads().into_iter().map(|head| head.shell.unwrap().0).collect::<Vec<_>>();
+        tabs.known(&all, None);
+        assert_eq!(shells(&tabs), ["t1"], "away from any session, only the person's own shells");
+        tabs.known(&all, Some(&w1));
+        assert_eq!(shells(&tabs), ["agent-w1", "t1"]);
+        assert_eq!(tabs.shown(), 1, "the person's shell stays shown");
+        tabs.show(0);
+        tabs.known(&all, Some(&w2));
+        assert_eq!(shells(&tabs), ["agent-w2", "t1"]);
+        assert_eq!(tabs.shown(), 0, "the agent shown is followed by the next session's");
+        tabs.known(&all, Some(&w3));
+        assert_eq!((shells(&tabs), tabs.shown()), (vec!["t1".to_owned()], 0));
+        tabs.known(&all, Some(&w1));
+        tabs.show(1);
+        tabs.show_agent();
+        assert_eq!(tabs.shown(), 0);
     }
 
     #[test]

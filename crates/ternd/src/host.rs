@@ -1161,6 +1161,7 @@ impl Host {
     pub(crate) fn settle_seen(self: &Arc<Self>, session: &SessionId) -> Result<()> {
         let settled = self.store().settled(session)?;
         if let Some(event) = settled {
+            self.terminals.forget(session);
             self.tell(Change::Shell(event));
             self.clear_worktrees(session);
         }

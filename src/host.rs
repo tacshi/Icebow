@@ -1344,6 +1344,7 @@ impl Host {
 
     fn open_as(&self, to: Option<SessionId>) {
         self.shared.follow(self.place().home(), to.clone());
+        self.shells.scope(to.clone());
         self.open.set(to);
     }
 
@@ -1352,12 +1353,11 @@ impl Host {
     }
 
     pub(crate) fn toggle(&self, session: &SessionId) {
-        let was_open = self.open.with_untracked(|open| open.as_ref() == Some(session));
-        self.leave();
-        if !was_open {
-            self.ask(Call::Watch { session: session.clone(), cursor: None });
-            self.open_as(Some(session.clone()));
+        if self.open.with_untracked(|open| open.as_ref() == Some(session)) {
+            return self.leave();
         }
+        self.ask(Call::Watch { session: session.clone(), cursor: None });
+        self.open_as(Some(session.clone()));
     }
 
     pub(crate) fn ask_about(&self, session: &SessionId, quote: Quote) {
