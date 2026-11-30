@@ -1,7 +1,4 @@
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
-mod ghostty;
 mod layout;
-mod view;
 
 use std::collections::HashMap;
 
@@ -10,9 +7,8 @@ use nsh_core::prelude::*;
 use tern_client::{Client, Update};
 use tern_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 
-pub(crate) use self::layout::Across;
-use self::layout::{Divider, PaneId, Slot, TabHead, Tabs, Way};
-pub(crate) use self::view::{panel, toggle_keys};
+pub(crate) use self::layout::{Across, Divider, Rect, Slot, TabHead, Way};
+use self::layout::{PaneId, Tabs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -55,11 +51,6 @@ impl Feed {
             api.write_bytes(&std::mem::take(&mut self.waiting));
         }
     }
-}
-
-pub(crate) fn emulators() {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
-    provide_context(ghostty::factory());
 }
 
 #[derive(Clone, Copy)]
@@ -137,27 +128,27 @@ impl Shells {
         self.mode.get()
     }
 
-    fn float_size(&self) -> Option<(f32, f32)> {
+    pub(crate) fn float_size(&self) -> Option<(f32, f32)> {
         self.float.get()
     }
 
-    fn size_float(&self, width: f32, height: f32) {
+    pub(crate) fn size_float(&self, width: f32, height: f32) {
         self.float.set(Some((width, height)));
     }
 
-    fn heads(&self) -> Vec<TabHead> {
+    pub(crate) fn heads(&self) -> Vec<TabHead> {
         self.tabs.with(Tabs::heads)
     }
 
-    fn shown_tab(&self) -> usize {
+    pub(crate) fn shown_tab(&self) -> usize {
         self.tabs.with(Tabs::shown)
     }
 
-    fn slots(&self) -> Vec<Slot> {
+    pub(crate) fn slots(&self) -> Vec<Slot> {
         self.tabs.with(Tabs::slots)
     }
 
-    fn dividers(&self) -> Vec<Divider> {
+    pub(crate) fn dividers(&self) -> Vec<Divider> {
         self.tabs.with(Tabs::dividers)
     }
 
@@ -259,20 +250,20 @@ impl Shells {
         self.tabs.update(|tabs| tabs.resize(path, at));
     }
 
-    fn shell(&self, id: &TerminalId) -> Option<Shell> {
+    pub(crate) fn shell(&self, id: &TerminalId) -> Option<Shell> {
         self.listed.with(|all| all.iter().find(|shell| &shell.id == id).cloned())
     }
 
-    fn mounted(&self, id: &TerminalId, view: ComponentRef<Terminal>) {
+    pub(crate) fn mounted(&self, id: &TerminalId, view: ComponentRef<Terminal>) {
         self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().view = Some(view));
         self.ask(Call::AttachTerminal { terminal: id.clone() });
     }
 
-    fn laid_out(&self, id: &TerminalId) {
+    pub(crate) fn laid_out(&self, id: &TerminalId) {
         self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().flush());
     }
 
-    fn unmounted(&self, id: &TerminalId) {
+    pub(crate) fn unmounted(&self, id: &TerminalId) {
         self.feeds.with(|feeds| {
             if let Some(feed) = feeds.get_mut(id) {
                 feed.view = None;
@@ -283,17 +274,17 @@ impl Shells {
         }
     }
 
-    fn typed(&self, id: &TerminalId, data: &str) {
+    pub(crate) fn typed(&self, id: &TerminalId, data: &str) {
         self.ask(Call::Input { terminal: id.clone(), data: Bytes(data.as_bytes().to_vec()) });
     }
 
-    fn sized(&self, id: &TerminalId, size: Cells) {
+    pub(crate) fn sized(&self, id: &TerminalId, size: Cells) {
         if size.usable() {
             self.ask(Call::Resize { terminal: id.clone(), size });
         }
     }
 
-    fn bell(&self) {
+    pub(crate) fn bell(&self) {
         if self.mode.get_untracked() == Mode::Closed {
             self.rang.set(true);
         }

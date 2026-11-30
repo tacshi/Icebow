@@ -2,13 +2,18 @@ use nsh_base::{TerminalEvent, theme};
 use nsh_core::{keymap::When, platform::Os, prelude::*};
 use tern_proto::{Cells, Shell, TerminalId};
 
-use super::{
-    Mode, Shells, Start,
-    layout::{Across, Divider, Rect, Slot, TabHead, Way},
-};
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+mod ghostty;
+
+use crate::terminal::{Across, Divider, Mode, Rect, Shells, Slot, Start, TabHead, Way};
 use crate::ui::{
     Corner, Icon, LineField, MARGIN, Type, compact, corner, foot_icon_button, icon, icon_of, label, room_below,
 };
+
+pub(crate) fn emulators() {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+    provide_context(ghostty::factory());
+}
 
 const WIDEST: f32 = 760.0;
 const TALLEST: f32 = 480.0;
