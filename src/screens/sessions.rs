@@ -19,10 +19,10 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, Going, ago, is_picture},
     ui::{
-        Act, Adding, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon,
-        LEAST_AGENT, Line, LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop,
-        TILE, Taker, Tone, Updates, Variant, Waiting, WherePicker, add_menu, agent_chip, along_row, away_mark, bar,
-        button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
+        Act, Adding, AgentMenu, Along, Choosable, Choosing, Computer, Face, FolderBrowser, Given, Icon, LEAST_AGENT,
+        Line, LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker,
+        Tone, Updates, Variant, Waiting, WherePicker, add_menu, agent_chip, along_row, away_mark, bar, button,
+        column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
         in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
         open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, quoted,
         request_card, result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack,
@@ -1182,22 +1182,6 @@ fn runs(desk: Desk) -> impl IntoElement {
     place_mark(move || on_computer(desk, desk.current()), names)
 }
 
-fn folder_listing(host: Host) -> Option<Listing> {
-    let said = host.listing()?;
-    let folder = |entry: tern_proto::FolderEntry| Folder {
-        name: entry.name.into(),
-        path: entry.path.into(),
-        repository: entry.repository,
-        project: entry.project,
-    };
-    Some(Listing {
-        at: said.at.map(Into::into),
-        up: said.up.map(Into::into),
-        folders: said.folders.into_iter().map(folder).collect(),
-        unreadable: said.unreadable.map(Into::into),
-    })
-}
-
 fn where_to_work(desk: Desk) -> impl IntoElement {
     let computers = move || {
         let current = desk.current();
@@ -1238,14 +1222,9 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 host.toggle_project(&project(place));
             }
         },
-        on_remove: move |computer: &SharedString, place: &SharedString| {
-            if let Some(host) = host_of(computer) {
-                host.remove_project(&project(place));
-            }
-        },
         on_add: move || desk.current().add_project(),
         browser: FolderBrowser {
-            listing: move || folder_listing(desk.current()),
+            listing: move || desk.current().listing().map(Listing::from),
             on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
             on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
         },

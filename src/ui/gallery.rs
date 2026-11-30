@@ -10,14 +10,14 @@ use super::{
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
     line::{
-        Adding, AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, LineField, Offer, Place, Shown,
-        Stop, WherePicker, add_menu, along_row, offer_list,
+        Adding, AgentMenu, Along, Choosable, Choosing, Computer, Line, LineField, Offer, Place, Shown, Stop,
+        WherePicker, add_menu, along_row, offer_list,
     },
     session::turn::{history, in_background},
     session::{Face, SessionRow, request_card, unfolded},
     settings::{
-        Allowance, Pick, Way, allowances, group_of, kept_field, listed as named_row, note, pick, row_button, segmented,
-        setting, swatches, ways,
+        Allowance, FolderBrowser, Kept, Pick, Projects, Way, allowances, group_of, kept_field, listed as named_row,
+        note, pick, row_button, segmented, setting, swatches, ways,
     },
     status::{Tone, pill, status_glyph},
     text::{Type, heading, label, mono},
@@ -288,7 +288,6 @@ fn where_to_work() -> impl IntoElement {
         computers,
         on_choose: |_: &SharedString| {},
         on_toggle: |_: &SharedString, _: &SharedString| {},
-        on_remove: |_: &SharedString, _: &SharedString| {},
         on_add: || {},
         browser: FolderBrowser {
             listing: || None,
@@ -380,6 +379,31 @@ fn choices() -> impl IntoElement {
             "Computers",
             named_row(Icon::Computer, "The studio PC", "Here now", || true, row_button("Remove")),
         ))
+        .child(group_of("The studio PC", {
+            let kept = |key: &str, name: &str, path: &str| Kept {
+                key: key.to_owned().into(),
+                name: name.to_owned().into(),
+                path: path.to_owned().into(),
+            };
+            Projects {
+                projects: move || {
+                    vec![
+                        kept("p1", "windows-build", "C:\\Users\\ada\\windows-build"),
+                        kept("p2", "storefront", "C:\\Users\\ada\\storefront"),
+                    ]
+                },
+                here: || true,
+                browsed: true,
+                on_remove: |_: &SharedString| {},
+                on_add: || {},
+                browser: FolderBrowser {
+                    listing: || None,
+                    on_open: |_: Option<SharedString>| {},
+                    on_take: |_: SharedString| {},
+                },
+            }
+            .rows()
+        }))
         .child(group_of("What agents may do", {
             let allowed = signal(false);
             let rows = move || {

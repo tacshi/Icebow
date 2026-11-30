@@ -9,6 +9,7 @@ use nsh_testing::Headless;
 use ternd::{Config, Running};
 
 mod pictures;
+mod projects;
 
 const GONE: Duration = Duration::from_secs(3);
 const HERE: &str = if cfg!(target_os = "macos") {
@@ -429,42 +430,6 @@ fn saying_more_continues_the_open_session() -> Result<(), String> {
     assert_eq!(app.screen().count("Shorter, please")?, 1);
     assert_eq!(app.screen().count("Draft the notes")?, 2);
     assert_eq!(app.screen().count(FOLDED)?, 2, "each turn keeps its work, folded");
-    Ok(())
-}
-
-#[test]
-fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), String> {
-    let bench = Bench::new("place");
-    let _host = bench.host(5);
-    let mut app = bench.app(COLUMN);
-    app.wait_for("Nothing here yet")?;
-    app.wait_for("label:Where: No folder")?;
-    bench.project("storefront");
-    app.press("label:Where: No folder")?;
-    app.wait_for("Where to work")?;
-    app.press("label:storefront")?;
-    app.wait_for("label:storefront, chosen")?;
-    app.wait_for("label:Where: storefront")?;
-    say(&mut app, "Look around")?;
-    app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:Runs in storefront")?;
-    assert_eq!(app.screen().count("text:No folder")?, 0);
-    Ok(())
-}
-
-#[test]
-fn a_project_is_forgotten_from_the_picker() -> Result<(), String> {
-    let bench = Bench::new("forget");
-    let _host = bench.host(5);
-    let mut app = bench.app(COLUMN);
-    app.wait_for("Nothing here yet")?;
-    bench.project("storefront");
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:storefront")?;
-    app.press("label:Remove storefront")?;
-    app.wait_for_gone("label:storefront", GONE)?;
-    app.wait_for("text:/^No projects yet/")?;
-    assert!(bench.home.join("code/storefront/.git").is_dir());
     Ok(())
 }
 
@@ -1198,42 +1163,6 @@ fn a_pairing_code_that_opens_the_app_pairs_a_device_with_no_host() -> Result<(),
     app.open_with_url(&invited(&own, &heard)?.1)?;
     app.wait_for("text:/^This device already has a host/")?;
     app.wait_for("Look around")?;
-    Ok(())
-}
-
-#[test]
-fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists() -> Result<(), String> {
-    let bench = Bench::new("browse");
-    let _elsewhere = Elsewhere::new();
-    let host_home = bench.home.join("host");
-    let _host = linked_host(&host_home);
-    let (own, heard) = device(&host_home, None);
-    let code = host_home.join("code");
-    std::fs::create_dir_all(code.join("tide-tables/.git")).unwrap();
-    std::fs::create_dir_all(code.join("notes")).unwrap();
-    let digits = invited(&own, &heard)?.0;
-    assert!(own.ask(tern_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
-    let mut app = bench.app(COLUMN);
-    app.wait_for("Pair with your computer")?;
-    app.open_with_url(&format!("tern1:{digits}"))?;
-    app.wait_for("Nothing here yet")?;
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:notes")?;
-    app.press("text:/^Add a folder/")?;
-    app.wait_for("Choose a folder")?;
-    app.wait_for("text:/^Home$/")?;
-    app.press("text:/^code$/")?;
-    app.wait_for("text:/^tide-tables$/")?;
-    app.wait_for("A project already")?;
-    app.press("text:/^tide-tables$/")?;
-    app.wait_for("No folders in here.")?;
-    app.press("label:Back")?;
-    app.wait_for("text:/^notes$/")?;
-    app.press("text:/^tide-tables$/")?;
-    app.wait_for("text:/^Add tide-tables$/")?;
-    app.press("text:/^Add tide-tables$/")?;
-    app.wait_for("label:tide-tables, chosen")?;
-    app.wait_for("label:Where: tide-tables")?;
     Ok(())
 }
 

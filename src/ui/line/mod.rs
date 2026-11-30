@@ -6,7 +6,7 @@ mod picker;
 pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, offer_list};
 pub use composer::LineField;
-pub use picker::{Computer, Folder, FolderBrowser, Listing, Place, WherePicker};
+pub use picker::{Computer, Place, WherePicker};
 
 use std::{path::PathBuf, rc::Rc};
 

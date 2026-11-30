@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use nsh_core::prelude::*;
 use tern_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, Permissions,
-    THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, Permissions, Project,
+    ProjectId, THIS_COMPUTER,
 };
 
 use crate::{
@@ -12,8 +12,9 @@ use crate::{
     host::Host,
     scanner::scans,
     ui::{
-        Allowance, Brand, Devices, Icon, Paired, Part, Pick, Way, allowances, glyph_tile, group_of, kept_field, listed,
-        note, pairing, part_head, pick, row_button, segmented, setting, settings_frame, swatches, tile_row, ways,
+        Allowance, Brand, Devices, FolderBrowser, Icon, Kept, Listing, Paired, Part, Pick, Projects, Way, allowances,
+        glyph_tile, group_of, kept_field, listed, note, pairing, part_head, pick, row_button, segmented, setting,
+        settings_frame, swatches, tile_row, ways,
     },
 };
 
@@ -23,6 +24,7 @@ const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 const AGENT: &str = "agent";
 const PERMISSIONS: &str = "permissions";
+const PROJECTS: &str = "projects";
 pub(crate) const PAIRED: &str = "paired";
 const ABOUT: &str = "about";
 
@@ -40,6 +42,7 @@ fn parts(desk: Desk) -> Vec<Part> {
     parts.push(part(APPEARANCE, "Appearance", Icon::Contrast));
     parts.push(part(AGENT, "Agent", Icon::Agent));
     parts.push(part(PERMISSIONS, "Permissions", Icon::Shield));
+    parts.push(part(PROJECTS, "Projects", Icon::Folder));
     parts.push(part(PAIRED, if own { "Devices" } else { "Computers" }, if own { Icon::Phone } else { Icon::Computer }));
     parts.push(part(ABOUT, "About", Icon::About));
     parts
@@ -393,6 +396,38 @@ fn permissions(host: Host) -> impl IntoElement {
     ))
 }
 
+fn projects(desk: Desk) -> impl IntoElement {
+    let computers = move || desk.hosts().into_iter().filter(Host::has_host).collect::<Vec<_>>();
+    let computer = move |host: ReadSignal<Host>, _| {
+        let host = host.get_untracked();
+        let kept = move |(project, _): (Project, bool)| Kept {
+            key: project.id.0.into(),
+            name: project.name.into(),
+            path: host.written(&project.path),
+        };
+        let listed = Projects {
+            projects: move || host.projects().into_iter().map(kept).collect(),
+            here: move || host.connected(),
+            browsed: desk.own() != Some(host),
+            on_remove: move |project: &SharedString| host.remove_project(&ProjectId(project.to_string())),
+            on_add: move || host.add_project(),
+            browser: FolderBrowser {
+                listing: move || host.listing().map(Listing::from),
+                on_open: move |path: Option<SharedString>| host.browse(path.map(|path| path.to_string())),
+                on_take: move |path: SharedString| host.add_folder(path.to_string()),
+            },
+        };
+        group_of(move || host.computer_name(), listed.rows())
+    };
+    view()
+        .child(part_head(
+            "Projects",
+            "The folders Tern works in, on each computer. Removing a project only takes it off Tern\u{2019}s list: \
+             the folder, and the sessions that worked in it, stay as they are.",
+        ))
+        .child(each(computers, |host: &Host| host.place().home().clone(), computer))
+}
+
 fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
     let way = |key: &str, name: &str, about: &str| Way {
         key: key.to_owned().into(),
@@ -675,6 +710,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> impl IntoElement {
                     (GENERAL, Some(own)) => general(own).into_element(),
                     (AGENT, _) => agent(desk).into_element(),
                     (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
+                    (PROJECTS, _) => projects(desk).into_element(),
                     (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
                     (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
                     (ABOUT, _) => about(desk).into_element(),

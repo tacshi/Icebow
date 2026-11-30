@@ -28,8 +28,8 @@ pub(crate) use layout::{
     notice, panes, pictures, result_frame, rising, room_below, row, side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Adding, AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, LineField, Listing,
-    Offer, Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, offer_list,
+    Adding, AgentMenu, Along, Choosable, Choosing, Computer, Given, Line, LineField, Offer, Place, Shown, Stop, Taker,
+    WherePicker, add_menu, along_row, offer_list,
 };
 pub(crate) use open::open_in;
 pub(crate) use session::{Act, Face, SessionRow, Waiting, offering, picture, request_card, unfolded, waiting_list};
@@ -38,8 +38,8 @@ pub(crate) use session::{
     turn::{history, in_background, printout},
 };
 pub(crate) use settings::{
-    Allowance, Part, Pick, Way, allowances, group_of, kept_field, listed, note, part_head, pick, row_button, segmented,
-    setting, settings_frame, swatches, ways,
+    Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, allowances, group_of, kept_field, listed, note,
+    part_head, pick, row_button, segmented, setting, settings_frame, swatches, ways,
 };
 pub(crate) use status::{Tone, away_mark, project_mark};
 pub(crate) use text::{Type, label, path_line, quoted};
