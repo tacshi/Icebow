@@ -422,8 +422,31 @@ fn body(shells: Shells) -> impl IntoElement {
         .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)))
 }
 
-fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
+/// Gives the keyboard to the Line when the terminal goes away with the keyboard in it: after `exit`
+/// in its last shell, its last tab closed, or Hide. The keyboard typing elsewhere stays there.
+fn hand_back(window: ElementRef, shells: Shells, field: LineField) {
+    if !is_desktop() {
+        return;
+    }
+    let inside = signal(false);
+    window.on_focus_in(move || inside.set(true));
+    window.on_focus_out(move || {
+        if untracked(|| shells.is_open()) {
+            inside.set(false);
+        }
+    });
+    effect(move || {
+        if !shells.is_open() && inside.get_untracked() {
+            inside.set(false);
+            field.focus();
+        }
+    });
+}
+
+fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: LineField) -> impl IntoElement {
     let shells = host.shells();
+    let whole = element_ref();
+    hand_back(whole, shells, field);
     let below = room_below();
     let full = move || shells.full();
     let filled = move || full() || compact();
@@ -489,6 +512,7 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl In
         (false, false) => below() + MARGIN,
     };
     view()
+        .element_ref(&whole)
         .absolute()
         .bg(|| theme().background)
         .border_1()
@@ -511,8 +535,8 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl In
         .child(when(move || !filled(), edges))
 }
 
-pub(crate) fn panel(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
-    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(host, visit))
+pub(crate) fn panel(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: LineField) -> impl IntoElement {
+    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(host, visit, field))
 }
 
 #[cfg(test)]

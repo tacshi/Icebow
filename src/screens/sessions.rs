@@ -1637,7 +1637,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(over(|host| looked_at(host).into_element()))
         .child(dynamic(move || {
             let host = speaks_to.get();
-            untracked(|| terminal::panel(host, move |session| desk.open(host.place().home(), session)).into_element())
+            let visit = move |session: &SessionId| desk.open(host.place().home(), session);
+            untracked(|| terminal::panel(host, visit, field).into_element())
         }))
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
