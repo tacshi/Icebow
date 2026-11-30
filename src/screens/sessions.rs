@@ -2,7 +2,7 @@ use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
 use tern_client::Link;
 use tern_proto::{
-    AgentCommand, Changes, Choice, ChoiceKind, Handed, HandedFile, PatchedTurn, ProjectId, Request, SessionId,
+    AgentCommand, Changes, Choice, ChoiceKind, CiState, Handed, HandedFile, PatchedTurn, ProjectId, Request, SessionId,
     SessionState, SessionSummary,
 };
 
@@ -357,6 +357,7 @@ fn gone(id: &SessionId) -> SessionSummary {
         archived: false,
         created_ms: 0,
         tasks: Vec::new(),
+        ci: None,
     }
 }
 
@@ -849,7 +850,35 @@ fn results(host: Host, id: SessionId) -> View {
             result_chip(ResultKind::Attached, "Attached", says).on_press(move || host.open_files(&id(), true))
         },
     );
-    view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(changes).child(files).child(attached)
+    let ci = computed(move || of().ci);
+    let checks = dynamic(move || match ci.get() {
+        Some(ci) => untracked(|| {
+            let says = match ci.state {
+                CiState::Running => "Running",
+                CiState::Passed => "Passed",
+                CiState::Failed => "Failed",
+            };
+            let url = ci.url;
+            result_chip(ResultKind::Ci(ci.state), "CI", move || says.into())
+                .on_press(move || {
+                    if !url.is_empty() {
+                        drop(open_url(url.clone()));
+                    }
+                })
+                .into_element()
+        }),
+        None => view().into_element(),
+    });
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .gap_y_1()
+        .child(changes)
+        .child(files)
+        .child(attached)
+        .child(checks)
 }
 
 fn queued(

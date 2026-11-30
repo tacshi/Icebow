@@ -5,7 +5,7 @@ use nsh_core::{
     platform::Lifecycle,
     prelude::*,
 };
-use tern_proto::{SessionId, SessionState, SessionSummary};
+use tern_proto::{CiState, SessionId, SessionState, SessionSummary};
 
 use crate::desk::{Desk, Listed};
 
@@ -13,6 +13,24 @@ use crate::desk::{Desk, Listed};
 enum News {
     NeedsYou,
     Done,
+    CiFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stands {
+    state: SessionState,
+    ci_failed: bool,
+}
+
+impl Stands {
+    fn of(session: &SessionSummary) -> Self {
+        let ci_failed = session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
+        Stands { state: session.state, ci_failed }
+    }
+}
+
+fn heard(before: Stands, now: Stands) -> Option<News> {
+    news(before.state, now.state).or((!before.ci_failed && now.ci_failed).then_some(News::CiFailed))
 }
 
 fn news(before: SessionState, now: SessionState) -> Option<News> {
@@ -27,8 +45,14 @@ fn notice(news: News, session: &SessionSummary, id: String) -> Notification {
     let title = match news {
         News::NeedsYou => "Needs you",
         News::Done => "Done",
+        News::CiFailed => "CI failed",
     };
-    Notification::new(id, title, format!("{}\n{}", session.title, session.says))
+    let says = match (news, &session.ci) {
+        (News::CiFailed, Some(ci)) if !ci.failed.is_empty() => ci.failed.join(", "),
+        (News::CiFailed, Some(ci)) => format!("On {}", ci.branch),
+        _ => session.says.clone(),
+    };
+    Notification::new(id, title, format!("{}\n{says}", session.title))
 }
 
 fn named(listed: &Listed) -> String {
@@ -64,7 +88,7 @@ fn show(notice: Notification) {
 }
 
 pub(crate) fn watch(desk: Desk) {
-    let seen = stored(HashMap::<(PathBuf, SessionId), SessionState>::new());
+    let seen = stored(HashMap::<(PathBuf, SessionId), Stands>::new());
     let missed = stored(0_u32);
     effect(move || {
         let sessions = desk.sessions();
@@ -73,8 +97,9 @@ pub(crate) fn watch(desk: Desk) {
             sessions
                 .iter()
                 .filter_map(|listed| {
-                    let before = seen.insert(listed.key(), listed.session.state)?;
-                    Some((news(before, listed.session.state)?, listed))
+                    let now = Stands::of(&listed.session);
+                    let before = seen.insert(listed.key(), now)?;
+                    Some((heard(before, now)?, listed))
                 })
                 .collect()
         });
@@ -82,7 +107,7 @@ pub(crate) fn watch(desk: Desk) {
             missed.replace(0);
         }
         for (news, listed) in heard.into_iter().filter(|_| away) {
-            if news == News::Done {
+            if matches!(news, News::Done | News::CiFailed) {
                 missed.with(|missed| *missed += 1);
             }
             show(notice(news, &listed.session, named(listed)));
@@ -130,6 +155,16 @@ mod tests {
         assert_eq!(news(SessionState::Waiting, SessionState::Running), None);
         assert_eq!(news(SessionState::Done, SessionState::Running), None);
         assert_eq!(news(SessionState::Done, SessionState::Done), None);
+    }
+
+    #[test]
+    fn a_session_is_news_again_when_the_ci_of_what_it_pushed_fails() {
+        let stands = |state: SessionState, ci_failed: bool| Stands { state, ci_failed };
+        let done = stands(SessionState::Done, false);
+        assert_eq!(heard(done, stands(SessionState::Done, true)), Some(News::CiFailed));
+        assert_eq!(heard(stands(SessionState::Done, true), stands(SessionState::Done, true)), None);
+        assert_eq!(heard(stands(SessionState::Running, false), stands(SessionState::Done, true)), Some(News::Done));
+        assert_eq!(heard(done, done), None);
     }
 
     #[test]

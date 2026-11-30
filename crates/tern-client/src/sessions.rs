@@ -97,6 +97,7 @@ mod tests {
             archived: false,
             created_ms: 0,
             tasks: Vec::new(),
+            ci: None,
         }
     }
 

@@ -78,6 +78,7 @@ pub async fn serve(config: Config) -> Result<()> {
     host.disown_later();
     host.watch_prompts();
     host.watch_landings();
+    host.watch_ci();
     let link =
         if config.link { Some(link::listen(host.clone(), &relays_of(config.relays, &host)).await?) } else { None };
     let served = tokio::select! {
@@ -116,6 +117,7 @@ pub fn start(config: Config) -> Result<Running> {
             host.disown_later();
             host.watch_prompts();
             host.watch_landings();
+            host.watch_ci();
             let link = if config.link {
                 link::listen(host.clone(), &relays_of(config.relays, &host)).await.ok()
             } else {

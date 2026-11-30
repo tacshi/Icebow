@@ -263,6 +263,22 @@ impl Agent {
                 let _ = std::fs::write(&tides, table.replace("tue,05:03", "tue,05:10") + "wed,05:51\n");
             }
         }
+        if asked.contains("push") {
+            let notes = std::path::Path::new(&self.place).join("notes.txt");
+            let before = std::fs::read_to_string(&notes).unwrap_or_default();
+            let _ = std::fs::write(&notes, format!("{before}Pushed in turn {}.\n", self.turns));
+            let git = |args: &[&str]| {
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&self.place)
+                    .args(["-c", "user.name=Scripted", "-c", "user.email=scripted@example.com"])
+                    .args(args)
+                    .output()
+            };
+            let _ = git(&["add", "--all"]);
+            let _ = git(&["commit", "--quiet", "-m", "Noted"]);
+            let _ = git(&["push", "--quiet"]);
+        }
         if asked.contains("deliver")
             && let Some(outbox) = &self.outbox
         {

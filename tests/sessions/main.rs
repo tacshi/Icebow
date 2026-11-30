@@ -55,21 +55,20 @@ impl Bench {
     fn repository(&self, name: &str) {
         let folder = self.home.join("code").join(name);
         std::fs::create_dir_all(&folder).unwrap();
-        let git = |args: &[&str]| {
-            let done = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
-        git(&["init", "--quiet"]);
+        git(&folder, &["init", "--quiet"]);
         std::fs::write(folder.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
-        git(&["add", "--all"]);
-        git(&["commit", "--quiet", "-m", "first"]);
+        git(&folder, &["add", "--all"]);
+        git(&folder, &["commit", "--quiet", "-m", "first"]);
         self.project(name);
+    }
+
+    fn pushed_repository(&self, name: &str) {
+        let remote = self.home.join(format!("{name}.git"));
+        git(&self.home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        self.repository(name);
+        let folder = self.home.join("code").join(name);
+        git(&folder, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&folder, &["push", "--quiet", "-u", "origin", "main"]);
     }
 
     fn host_with_agent(&self) -> Running {
@@ -121,6 +120,17 @@ impl Bench {
         config.environment.os = nsh_core::platform::Os::MacOs;
         Headless::start(config).unwrap()
     }
+}
+
+fn git(folder: &std::path::Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
 }
 
 const COLUMN: f32 = 700.0;
@@ -895,6 +905,32 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.press("label:Back to sessions")?;
     app.wait_for_gone("label:Back to sessions", GONE)?;
     app.wait_for("label:Send")?;
+    Ok(())
+}
+
+#[test]
+fn a_push_whose_ci_fails_shows_on_its_session_and_fixing_it_waits_in_the_line() -> Result<(), String> {
+    let bench = Bench::new("ci");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("TERN_GH", gh.as_os_str()), ("TERN_FAKE_CI", "failure".as_ref())]);
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.pushed_repository("tide-tables");
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
+    say(&mut app, "Note it and push")?;
+    app.wait_for_within("label:CI, Failed", Duration::from_secs(20))?;
+    app.wait_for("id:inbox >> text:/^CI failed: daemon \\(windows-latest\\)$/")?;
+    app.wait_for("text:Fix CI")?;
+    app.press("label:CI, Failed")?;
+    let opened = app.screen().opened_urls().last().cloned().unwrap_or_default();
+    assert_eq!(opened, "https://github.com/ada/storefront/actions/runs/77");
+    app.press("text:Use")?;
+    app.press("label:Send")?;
+    app.wait_for("text:/^You said: Fix CI/")?;
+    app.wait_for("text:/Tern: CI failed for [0-9a-f]{7} on main, which you pushed: daemon \\(windows-latest\\)/")?;
     Ok(())
 }
 

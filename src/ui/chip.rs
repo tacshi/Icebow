@@ -1,5 +1,6 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
+use tern_proto::CiState;
 
 use super::{
     button::focus_ring,
@@ -125,6 +126,19 @@ pub enum ResultKind {
     File,
     Attached,
     Page { left: f32, kept: bool },
+    Ci(CiState),
+}
+
+fn ci_mark(state: CiState) -> View {
+    match state {
+        CiState::Running => {
+            let turn = motion();
+            let _ = turn.play(MotionPreset::Spin);
+            view().bind_motion(&turn).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, 13.0))
+        }
+        CiState::Passed => view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 13.0)),
+        CiState::Failed => view().text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)),
+    }
 }
 
 fn life_ring(left: f32, kept: bool, side: f32) -> View {
@@ -161,6 +175,7 @@ pub fn result_chip(
         ResultKind::File => icon(Icon::File, 13.0).into_element(),
         ResultKind::Attached => icon(Icon::Attach, 13.0).into_element(),
         ResultKind::Page { left, kept } => life_ring(left, kept, 14.0).into_element(),
+        ResultKind::Ci(state) => ci_mark(state).into_element(),
     };
     nsh_base::button()
         .bind_motion(&arrives)

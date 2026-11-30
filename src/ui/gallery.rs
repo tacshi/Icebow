@@ -547,6 +547,8 @@ fn chips() -> impl IntoElement {
         )))
         .child(row([
             result_chip(ResultKind::Changes, "Changes", || "5 files".into()),
+            result_chip(ResultKind::Ci(tern_proto::CiState::Running), "CI", || "Running".into()),
+            result_chip(ResultKind::Ci(tern_proto::CiState::Failed), "CI", || "Failed".into()),
             result_chip(ResultKind::File, "File", || "receipts-2026-10.csv".into()),
             result_chip(ResultKind::Page { left: 0.7, kept: false }, "Page", || "Checkout latency · 42 min".into()),
             result_chip(ResultKind::Page { left: 0.05, kept: false }, "Page", || "Tax table · 3 min".into()),

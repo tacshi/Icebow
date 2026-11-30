@@ -443,6 +443,7 @@ mod tests {
             archived: false,
             created_ms: 0,
             tasks: Vec::new(),
+            ci: None,
         };
         let mac = Described {
             name: "The Mac".into(),

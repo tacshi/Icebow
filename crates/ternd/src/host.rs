@@ -12,8 +12,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Call, Changes, ChoiceKind, Computer, Device,
-    DeviceId, Event, FolderListing, Found, Handed, HandedFile, HostId, HostSettings, Item, Opener, Patched,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Call, Changes, ChoiceKind, Ci, CiState, Computer,
+    Device, DeviceId, Event, FolderListing, Found, Handed, HandedFile, HostId, HostSettings, Item, Opener, Patched,
     PatchedProject, PatchedTurn, Project, ProjectId, Request, Saying, Seq, SessionId, SessionState, SessionSummary,
     THIS_COMPUTER, Task,
 };
@@ -22,11 +22,11 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::{
     agent::{self, Agents, Ask, Did, KnownAgent, Start},
     attached::{self, Pointed},
-    files::{self, How, Line},
+    files::{self, How, Line, ci},
     machine::{editors::Editor, screen},
     projects,
     router::{self, Told},
-    store::{Landing, Left, Store, Taken, Timed},
+    store::{Failed, Landing, Left, Store, Taken, Timed},
     vouch,
 };
 
@@ -173,6 +173,7 @@ pub(crate) struct Host {
     probes: Mutex<HashMap<String, Probe>>,
     disowning: AtomicBool,
     asking: AtomicBool,
+    remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
 }
 
 impl Host {
@@ -205,6 +206,7 @@ impl Host {
             probes: Mutex::new(HashMap::new()),
             disowning: AtomicBool::new(false),
             asking: AtomicBool::new(false),
+            remotes: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -1017,6 +1019,11 @@ impl Host {
         for other in &said.brought {
             asked = format!("{asked}\n\n{}", attached::elsewhere(&other.text, &other.on));
         }
+        if said.session.is_some()
+            && let Ok(Some(failed)) = self.store().ci_to_tell(&session)
+        {
+            asked = format!("{asked}\n\n{}", ci::told(&failed));
+        }
         if let Some(asker) = &said.from {
             asked = format!("{}\n\n{asked}", attached::asked_by(asker));
         }
@@ -1247,7 +1254,9 @@ impl Host {
                 report = reported.recv() => match report {
                     Some((turn, did)) => {
                         if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
-                            self.keep_after(session, turn).await;
+                            for (folder, pushed) in self.keep_after(session, turn).await {
+                                self.follow_ci(session, folder, pushed);
+                            }
                             self.look_handed(session);
                         }
                         self.did(session, id, turn, did);
@@ -1263,9 +1272,13 @@ impl Host {
         for mut place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
             let (scratch, folder) = (self.home.join("tmp"), place.path.clone());
             let name = format!("refs/tern/turns/{}/{turn}/before", session.0);
-            match tokio::task::spawn_blocking(move || files::record(&scratch, &folder, &name)).await {
-                Ok(Ok(commit)) => {
+            let kept = tokio::task::spawn_blocking(move || {
+                files::record(&scratch, &folder, &name).map(|commit| (commit, files::Remotes::of(&folder)))
+            });
+            match kept.await {
+                Ok(Ok((commit, remotes))) => {
                     place.before = commit;
+                    self.remotes().insert((session.clone(), place.path.clone()), remotes);
                     let _ = self.store().keep_before(session, turn, &place);
                 }
                 Ok(Err(why)) => eprintln!("ternd: {} was not kept before a turn: {why:#}", place.path.display()),
@@ -1274,21 +1287,28 @@ impl Host {
         }
     }
 
-    async fn keep_after(&self, session: &SessionId, turn: u64) {
+    fn remotes(&self) -> MutexGuard<'_, HashMap<(SessionId, PathBuf), files::Remotes>> {
+        self.remotes.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    async fn keep_after(&self, session: &SessionId, turn: u64) -> Vec<(PathBuf, files::Pushed)> {
         let kept = self.store().kept(session, Some(turn)).unwrap_or_default();
-        let (mut files, mut projects) = (0, Vec::new());
+        let (mut files, mut projects, mut pushes) = (0, Vec::new(), Vec::new());
         for (_, repository) in kept {
             let (scratch, folder, before) = (self.home.join("tmp"), repository.path.clone(), repository.before.clone());
             let name = format!("refs/tern/turns/{}/{turn}/after", session.0);
+            let remotes = self.remotes().remove(&(session.clone(), folder.clone()));
             let compared = tokio::task::spawn_blocking(move || {
                 let after = files::record(&scratch, &folder, &name)?;
                 let files = files::changed(&folder, &before, &after)?.len() as u32;
                 let own = files::Branch::of_its_own(&folder);
                 let (branch, head) = own.map(|own| (own.name, own.head)).unzip();
-                anyhow::Ok(Left { after, files, branch, head })
+                let pushed = remotes.and_then(|remotes| remotes.pushed_since(&folder));
+                anyhow::Ok((Left { after, files, branch, head }, pushed))
             });
             match compared.await {
-                Ok(Ok(left)) => {
+                Ok(Ok((left, pushed))) => {
+                    pushes.extend(pushed.map(|pushed| (repository.path.clone(), pushed)));
                     let differ = left.files;
                     let _ = self.store().keep_after(session, turn, repository.position, &left);
                     if differ > 0 {
@@ -1304,6 +1324,46 @@ impl Host {
             && let Ok(Some(event)) = self.store().changes(session, &Changes { turn, files, projects })
         {
             self.tell(Change::Shell(event));
+        }
+        pushes
+    }
+
+    fn follow_ci(self: &Arc<Self>, session: &SessionId, folder: PathBuf, pushed: files::Pushed) {
+        let watched = ci::watched(pushed);
+        match self.store().watch_ci(session, &watched, &folder) {
+            Ok(event) => self.tell(Change::Shell(event)),
+            Err(why) => return eprintln!("ternd: the CI of {} is not watched: {why:#}", folder.display()),
+        }
+        self.follow(session.clone(), ci::Watch::new(watched, folder));
+    }
+
+    pub(crate) fn watch_ci(self: &Arc<Self>) {
+        for (session, watched, folder) in self.store().watching_ci().unwrap_or_default() {
+            self.follow(session, ci::Watch::new(watched, folder));
+        }
+    }
+
+    fn follow(self: &Arc<Self>, session: SessionId, mut watch: ci::Watch) {
+        let host = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(heard) = watch.next().await {
+                let Some(host) = host.upgrade() else { return };
+                let watched = host.store().ci(&session).ok().flatten();
+                if watched.is_none_or(|now| now.commit != watch.commit()) {
+                    return;
+                }
+                host.ci_heard(&session, watch.commit(), heard.as_ref());
+            }
+        });
+    }
+
+    fn ci_heard(&self, session: &SessionId, commit: &str, heard: Option<&Ci>) {
+        let says = heard.filter(|heard| heard.state == CiState::Failed).map(ci::says);
+        let failed = says.as_deref().map(|says| Failed { says, next: ci::FIX });
+        match self.store().ci_heard(session, commit, heard, failed) {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => eprintln!("ternd: what CI said was not kept: {why:#}"),
         }
     }
 

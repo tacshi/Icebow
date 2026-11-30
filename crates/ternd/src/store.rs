@@ -4,8 +4,8 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use tern_proto::{
-    Changes, Choice, Chosen, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq,
-    SessionId, SessionState, SessionSummary, Task,
+    Changes, Choice, Chosen, Ci, CiState, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Project, ProjectId,
+    Request, Seq, SessionId, SessionState, SessionSummary, Task,
 };
 
 const SCHEMA: &str = "
@@ -139,6 +139,12 @@ pub(crate) struct Left {
     pub head: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Failed<'a> {
+    pub says: &'a str,
+    pub next: &'a str,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Landing {
     pub path: PathBuf,
@@ -200,7 +206,7 @@ const BETWEEN: char = '\u{1f}';
 const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
     settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
-    created_ms, tasks
+    created_ms, tasks, ci
     FROM sessions";
 
 fn attached_summary(files: &[HandedFile]) -> Option<Handed> {
@@ -243,7 +249,12 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         turns: row.get::<_, i64>(17)? as u64,
         created_ms: row.get::<_, i64>(18)? as u64,
         tasks: row.get::<_, Option<String>>(19)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        ci: ci_from(row.get(20)?),
     })
+}
+
+fn ci_from(kept: Option<String>) -> Option<Ci> {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok())
 }
 
 fn held_from(kept: Option<String>) -> Vec<Value> {
@@ -317,6 +328,9 @@ impl Store {
             ("hops", "INTEGER NOT NULL DEFAULT 0"),
             ("created_ms", "INTEGER NOT NULL DEFAULT 0"),
             ("tasks", "TEXT"),
+            ("ci", "TEXT"),
+            ("ci_folder", "TEXT"),
+            ("ci_told", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             add_column(&db, "sessions", column, kind)?;
         }
@@ -822,6 +836,81 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((chosen, event)))
+    }
+
+    pub(crate) fn watch_ci(&mut self, session: &SessionId, ci: &Ci, folder: &Path) -> Result<Event> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE sessions SET ci = ?2, ci_folder = ?3, ci_told = 0 WHERE id = ?1",
+            params![id, serde_json::to_string(ci)?, folder.to_string_lossy()],
+        )?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    pub(crate) fn ci(&self, session: &SessionId) -> Result<Option<Ci>> {
+        let kept = self.db.query_row("SELECT ci FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0));
+        Ok(ci_from(kept.optional()?.flatten()))
+    }
+
+    pub(crate) fn ci_heard(
+        &mut self,
+        session: &SessionId,
+        commit: &str,
+        ci: Option<&Ci>,
+        failed: Option<Failed<'_>>,
+    ) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let now = ci_from(tx.query_row("SELECT ci FROM sessions WHERE id = ?1", [id], |row| row.get(0))?);
+        if now.as_ref().is_none_or(|now| now.commit != commit) || now.as_ref() == ci {
+            return Ok(None);
+        }
+        let kept = ci.map(serde_json::to_string).transpose()?;
+        tx.execute("UPDATE sessions SET ci = ?2 WHERE id = ?1", params![id, kept])?;
+        if let Some(Failed { says, next }) = failed {
+            tx.execute(
+                "UPDATE sessions SET settled = 0, updated_ms = ?2,
+                     says = CASE WHEN state IN ('done', 'stopped') THEN ?3 ELSE says END,
+                     next = CASE WHEN state = 'done' THEN ?4 ELSE next END
+                 WHERE id = ?1",
+                params![id, now_ms(), says, next],
+            )?;
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    pub(crate) fn ci_to_tell(&mut self, session: &SessionId) -> Result<Option<Ci>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let (kept, told): (Option<String>, bool) =
+            tx.query_row("SELECT ci, ci_told FROM sessions WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let failed = ci_from(kept).filter(|ci| ci.state == CiState::Failed && !told);
+        if failed.is_some() {
+            tx.execute("UPDATE sessions SET ci_told = 1 WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(failed)
+    }
+
+    pub(crate) fn watching_ci(&self) -> Result<Vec<(SessionId, Ci, PathBuf)>> {
+        let mut of =
+            self.db.prepare("SELECT id, ci, ci_folder FROM sessions WHERE ci IS NOT NULL AND ci_folder IS NOT NULL")?;
+        let watched = of.query_map([], |row| {
+            Ok((
+                SessionId(format!("w{}", row.get::<_, i64>(0)?)),
+                ci_from(row.get(1)?),
+                PathBuf::from(row.get::<_, String>(2)?),
+            ))
+        })?;
+        let running = |(session, ci, folder): (SessionId, Option<Ci>, PathBuf)| {
+            Some((session, ci.filter(|ci| ci.state == CiState::Running)?, folder))
+        };
+        Ok(watched.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(running).collect())
     }
 
     pub(crate) fn name(&mut self, session: &SessionId, name: &str) -> Result<Option<Event>> {

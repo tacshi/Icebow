@@ -20,8 +20,8 @@ pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use permission::{Permission, Permissions};
 pub use screen::{Area, Display, Key, Picture, Prompt};
 pub use session::{
-    Changes, Choice, ChoiceKind, Chosen, Device, Event, Handed, Held, Opener, Patched, PatchedProject, PatchedTurn,
-    Project, Request, SessionState, SessionSummary, Task, TaskState,
+    Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Device, Event, Handed, Held, Opener, Patched, PatchedProject,
+    PatchedTurn, Project, Request, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,

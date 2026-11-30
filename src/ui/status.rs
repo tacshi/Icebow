@@ -49,9 +49,11 @@ pub enum Reach {
 }
 
 pub fn computer_glyph(reach: impl Fn() -> Reach + 'static, size: f32) -> View {
-    view().transition_all().duration(motion::BASE).child(icon(Icon::Computer, size)).style_with(move |s| match reach() {
-        Reach::Here => s.text_color(|| theme().foreground),
-        Reach::Away => s.text_color(|| theme().muted_foreground).opacity(0.55),
+    view().transition_all().duration(motion::BASE).child(icon(Icon::Computer, size)).style_with(move |s| {
+        match reach() {
+            Reach::Here => s.text_color(|| theme().foreground),
+            Reach::Away => s.text_color(|| theme().muted_foreground).opacity(0.55),
+        }
     })
 }
 
