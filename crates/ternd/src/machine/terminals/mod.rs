@@ -284,6 +284,8 @@ impl Terminals {
         Ok(listed)
     }
 
+    /// Waits for the shell to end. A command that was run stays, to show how it ended; a shell of
+    /// the person's own goes once it exits, as with `exit`.
     fn wait(
         &self,
         mut child: Box<dyn Child + Send + Sync>,
@@ -296,9 +298,14 @@ impl Terminals {
             process.end();
         }
         let _ = drained.recv_timeout(DRAINS);
-        held(&pty.shell).ended = Some(code);
-        if let Some(report) = report {
-            report.send(pty, code);
+        let id = {
+            let mut shell = held(&pty.shell);
+            shell.ended = Some(code);
+            shell.id.clone()
+        };
+        match report {
+            Some(report) => report.send(pty, code),
+            None => drop(held(&self.all).remove(&id)),
         }
         let _ = pty.out.send(Out::Ended);
         self.told();
@@ -517,6 +524,25 @@ mod tests {
         assert!(String::from_utf8_lossy(&replay).contains("tern-42"));
         terminals.close(&shell.id).unwrap();
         assert!(terminals.list().is_empty());
+        assert!(terminals.input(&shell.id, b"x").is_err());
+    }
+
+    #[test]
+    fn a_shell_that_exits_leaves_the_list_and_takes_no_more_typing() {
+        let terminals = Arc::new(Terminals::default());
+        let shell = terminals.open(&std::env::temp_dir(), None, SIZE).unwrap();
+        let mut listing = terminals.listen();
+        terminals.input(&shell.id, b"exit\r").unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while !terminals.list().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(terminals.list().is_empty(), "the shell is still listed: {:?}", terminals.list());
+        let mut told = None;
+        while let Ok(shells) = listing.try_recv() {
+            told = Some(shells);
+        }
+        assert_eq!(told, Some(Vec::new()), "every device hears that it went");
         assert!(terminals.input(&shell.id, b"x").is_err());
     }
 
