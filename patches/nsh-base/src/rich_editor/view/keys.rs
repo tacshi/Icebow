@@ -21,7 +21,7 @@ pub(crate) struct KeySpec {
     /// In `nsh/keymap`'s syntax (`"ctrl+shift+left"`).
     pub(crate) keystroke: String,
     pub(crate) event: KeyEvent,
-    /// Held, it repeats (moves and deletions).
+    /// Held, it repeats.
     pub(crate) repeat: bool,
     /// The platform's Copy (Command+C on Apple keyboards, Control+C
     /// elsewhere): with nothing selected in the editor it goes on to the
@@ -40,8 +40,8 @@ const NAMED: &[(&str, &str, bool)] = &[
     ("right", "ArrowRight", true),
     ("up", "ArrowUp", true),
     ("down", "ArrowDown", true),
-    ("home", "Home", false),
-    ("end", "End", false),
+    ("home", "Home", true),
+    ("end", "End", true),
     ("pageup", "PageUp", true),
     ("pagedown", "PageDown", true),
 ];
@@ -104,7 +104,7 @@ pub(crate) fn key_table() -> Vec<KeySpec> {
             push(
                 keystroke(*m, &s),
                 event(&key, *m, apple),
-                false,
+                true,
                 c == 'c' && plain_mod,
             );
         }

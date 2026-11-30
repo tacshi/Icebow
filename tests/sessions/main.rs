@@ -1392,8 +1392,8 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Build it and deliver the build")?;
-    app.wait_for("label:Files, tide tables 1.txt")?;
-    app.press("label:Files, tide tables 1.txt")?;
+    app.wait_for("label:Files, 1 file to save")?;
+    app.press("label:Files, 1 file to save")?;
     app.wait_for("text:/^17 bytes$/ >> nth=0")?;
     app.wait_for("label:Save tide tables 1.txt")?;
     app.press("label:Save tide tables 1.txt")?;
@@ -1457,10 +1457,10 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:The studio PC, chosen")?;
     app.wait_for("label:Where: windows-build, on The studio PC")?;
     say(&mut app, "Build the Windows version and deliver it")?;
-    app.wait_for("label:Files, tide tables 1.txt")?;
+    app.wait_for("label:Files, 1 file to save")?;
     app.wait_for("label:Runs in windows-build, on The studio PC")?;
     assert_eq!(app.screen().count("label:/^Where: /")?, 0);
-    app.press("label:Files, tide tables 1.txt")?;
+    app.press("label:Files, 1 file to save")?;
     app.wait_for("label:Save tide tables 1.txt")?;
     app.press("label:Save tide tables 1.txt")?;
     app.wait_for("label:Show in folder tide tables 1.txt")?;
@@ -1489,7 +1489,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> Build the Windows version and deliver it")?;
     app.wait_for("label:Runs in windows-build, on The studio PC")?;
-    app.wait_for("label:Files, tide tables 1.txt")?;
+    app.wait_for("label:Files, 1 file to save")?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
     app.wait_for("text:/^Here now \u{00b7} sees this computer too$/")?;

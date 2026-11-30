@@ -114,10 +114,10 @@ for (const size of sizes) {
       await app.waitFor("label:Attached: tide chart.png");
       await app.type(line, ` with this chart (${name})`);
       await app.press("label:Send");
-      await app.waitFor("label:Attached, tide chart.png");
+      await app.waitFor("label:Attached, 1 attached");
       await app.wait(600);
       await app.screenshot(`out/settings-${name}-sent.png`);
-      await app.press("label:Attached, tide chart.png");
+      await app.press("label:Attached, 1 attached");
       await app.waitFor("label:Picture: tide chart.png");
       await app.wait(1200);
       await app.screenshot(`out/settings-${name}-attached.png`);

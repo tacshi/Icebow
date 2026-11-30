@@ -442,12 +442,12 @@ fn pushed_line(ci: &tern_proto::Ci) -> SharedString {
     }
 }
 
-fn files(changes: &Changes) -> String {
-    if changes.files == 1 { "1 file".to_owned() } else { format!("{} files", changes.files) }
+fn file_count(count: u32) -> String {
+    if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
 }
 
 fn files_of(changes: &Changes, projects: usize) -> SharedString {
-    let files = files(changes);
+    let files = file_count(changes.files);
     match changes.projects.as_slice() {
         [only] if projects > 1 => format!("{files} in {only}").into(),
         several if several.len() < projects && !several.is_empty() => {
@@ -458,7 +458,7 @@ fn files_of(changes: &Changes, projects: usize) -> SharedString {
 }
 
 fn files_in(changes: &Changes) -> SharedString {
-    let files = files(changes);
+    let files = file_count(changes.files);
     match changes.projects.as_slice() {
         [] => files.into(),
         [only] => format!("{files} · {only}").into(),
@@ -480,7 +480,7 @@ fn size(bytes: u64) -> String {
 }
 
 fn handed_says(handed: &Handed) -> SharedString {
-    if handed.files == 1 { handed.name.clone().into() } else { format!("{} files to save", handed.files).into() }
+    format!("{} to save", file_count(handed.files)).into()
 }
 
 fn handed(host: Host) -> impl IntoElement {
@@ -868,12 +868,7 @@ fn results(host: Host, id: SessionId) -> View {
         move || went().is_some(),
         move || {
             let says = move || {
-                went()
-                    .map(|attached| match attached.files {
-                        1 => SharedString::from(attached.name),
-                        several => format!("{several} attached").into(),
-                    })
-                    .unwrap_or_default()
+                went().map(|attached| SharedString::from(format!("{} attached", attached.files))).unwrap_or_default()
             };
             result_chip(ResultKind::Attached, "Attached", says).on_press(move || host.open_files(&id(), true))
         },
