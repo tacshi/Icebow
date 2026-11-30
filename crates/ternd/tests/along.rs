@@ -3,8 +3,8 @@ mod common;
 use std::{path::Path, sync::mpsc::Receiver, time::Duration};
 
 use common::{Person, connected, device, elsewhere, home, host_with_agent, invited, sessions_when, until};
-use tern_client::Update;
-use tern_proto::{Brought, Call, SessionId, SessionState, SessionSummary};
+use tern_client::{By, Update};
+use tern_proto::{Brought, Call, Mention, SessionId, SessionState, SessionSummary};
 use ternd::Config;
 
 fn done(sessions: &[SessionSummary]) -> bool {
@@ -21,6 +21,18 @@ fn answer(updates: &Receiver<Update>) -> (SessionId, String) {
 fn refused(updates: &Receiver<Update>) -> String {
     until(updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    })
+}
+
+fn mentions(home: &Path, session: &SessionId) -> Vec<Mention> {
+    let (reader, updates) = device(home);
+    connected(&updates);
+    assert!(reader.watch(session));
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps } if of == session => {
+            steps.iter().find(|step| step.by == By::Mentions).map(|step| step.mentions.clone())
+        }
         _ => None,
     })
 }
@@ -168,7 +180,7 @@ fn another_session_pointed_at_is_told_to_the_agent_in_a_few_lines() {
     assert!(said.contains(told), "{said}");
     assert!(said.contains("Its agent\u{2019}s last words were:\n\n**Looked.** This is turn 1"), "{said}");
     sessions_when(&updates, |sessions| done(sessions) && sessions[0].id == second);
-    assert_eq!(steps(&home, &second, 1)[0], "Pointed at \u{201c}Chart the tides for Whitby\u{201d}");
+    assert_eq!(mentions(&home, &second), [Mention { title: "Chart the tides for Whitby".into(), on: None }]);
     let unknown = SessionId("w404".into());
     assert!(own.send_with("And like that one", None, &[], &[&unknown]));
     assert_eq!(refused(&updates), "A session that was pointed at is not on this host.");
@@ -196,10 +208,8 @@ fn a_session_of_another_computer_is_carried_by_the_device_that_sees_both() {
     let there = "That work is on another of their computers, The studio PC: its folders are there, not on this one.";
     assert!(said.contains(there), "{said}");
     sessions_when(&mac_updates, done);
-    assert_eq!(
-        steps(&mac_home, &session, 1)[0],
-        "Pointed at \u{201c}Build the Windows version\u{201d} on The studio PC"
-    );
+    let pointed = Mention { title: "Build the Windows version".into(), on: Some("The studio PC".into()) };
+    assert_eq!(mentions(&mac_home, &session), [pointed]);
     let unknown = tern_client::describe(&tern_client::Host::Here(pc_home), &SessionId("w404".into())).unwrap_err();
     assert_eq!(unknown, "A session that was pointed at is not on this host.");
 }

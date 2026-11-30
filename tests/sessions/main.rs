@@ -1408,8 +1408,8 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
     app.press("label:Send")?;
     app.wait_for("text:/Tern heard: “And the notes for/")?;
-    app.press(FOLDED)?;
-    app.wait_for("text:/^Pointed at \u{201c}Build the Windows version and deliver it\u{201d} on The studio PC$/")?;
+    app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
+    app.wait_for("text:/^Session \u{00b7} The studio PC$/")?;
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> Build the Windows version and deliver it")?;
@@ -1594,8 +1594,11 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     assert_eq!(app.screen().count("label:Point at Chart the tides for Whitby")?, 0);
     app.press("label:Send")?;
     app.wait_for(FOLDED)?;
+    app.wait_for("label:Pointed at: Chart the tides for Whitby")?;
+    app.wait_for("text:/^Session$/")?;
     app.press(FOLDED)?;
-    app.wait_for("text:/^Pointed at \u{201c}Chart the tides for Whitby\u{201d}$/")?;
+    app.wait_for("text:/^Read README.md$/")?;
+    assert_eq!(app.screen().count("text:/^Pointed at/")?, 0);
     assert_eq!(app.screen().count("text:/@Ch/")?, 0);
     app.type_text(LINE, "@")?;
     app.wait_for("label:Point at Chart the tides for Whitby")?;

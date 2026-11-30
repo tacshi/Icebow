@@ -1,6 +1,6 @@
 use nsh_core::prelude::SharedString;
 use tern_client::{By, Step};
-use tern_proto::{HandedFile, PlanItem, Quote, SessionSummary, Task, TaskState};
+use tern_proto::{HandedFile, Mention, PlanItem, Quote, SessionSummary, Task, TaskState};
 
 pub(crate) fn live(task: &Task) -> bool {
     matches!(task.state, TaskState::Running | TaskState::Paused)
@@ -16,6 +16,7 @@ pub(crate) struct Said {
     pub about: Vec<Quote>,
     pub from: Option<SharedString>,
     pub pictures: Vec<Picture>,
+    pub mentions: Vec<Mention>,
     pub at: u64,
     pub back: Option<Back>,
 }
@@ -252,6 +253,16 @@ impl Building {
         }
     }
 
+    fn mention(&mut self, sessions: &[Mention]) {
+        let said = self.blocks.iter_mut().rev().find_map(|block| match block {
+            Block::Said(said) => Some(said),
+            _ => None,
+        });
+        if let Some(said) = said {
+            said.mentions.extend_from_slice(sessions);
+        }
+    }
+
     fn step(&mut self, text: &str) {
         if let Some(Entry::Step { text: before, times }) = self.work.last_mut()
             && before == text
@@ -336,7 +347,8 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                     rewind: point.rewind && now.idle,
                 });
                 let text = step.text.clone().into();
-                built.blocks.push(Block::Said(Said { text, about, from, pictures, at: step.at, back }));
+                let said = Said { text, about, from, pictures, mentions: Vec::new(), at: step.at, back };
+                built.blocks.push(Block::Said(said));
                 built.mark(step.at);
             }
             By::Answer => {
@@ -360,6 +372,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
             }
             By::Agent => built.step(&step.text),
             By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
+            By::Mentions => built.mention(&step.mentions),
             By::Plan => built.plan(&step.plan),
             By::Picture => {
                 let shown = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
@@ -409,6 +422,7 @@ mod tests {
             from: None,
             drawn: None,
             files: Vec::new(),
+            mentions: Vec::new(),
             plan: Vec::new(),
             at,
             seq: 0,
@@ -688,6 +702,38 @@ mod tests {
             })
             .collect();
         assert_eq!(shown, [vec!["http://h/a1%2Ftide.png".to_owned()], vec!["http://h/b2%2Fmoon.jpg".to_owned()]]);
+    }
+
+    #[test]
+    fn the_sessions_a_message_points_at_go_with_it_the_first_message_too_and_not_into_the_work() {
+        let mention = |title: &str, on: Option<&str>| Mention { title: title.into(), on: on.map(Into::into) };
+        let (whitby, windows) = (mention("Chart Whitby", None), mention("Build for Windows", Some("The studio PC")));
+        let mentions = |sessions: Vec<Mention>| Step { mentions: sessions, ..step(By::Mentions, "", 0) };
+        let steps = [
+            step(By::Moment, "Attached tide.png", 1_000),
+            mentions(vec![whitby.clone()]),
+            step(By::Answer, "Charted", 2_000),
+            step(By::Person, "And the build", 3_000),
+            mentions(vec![windows.clone()]),
+            step(By::Agent, "Read notes.md", 4_000),
+        ];
+        let blocks = build(&steps, Now::default(), first());
+        let pointed: Vec<Vec<Mention>> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Said(said) => Some(said.mentions.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pointed, [vec![whitby], vec![windows]]);
+        let worked: u32 = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Work(work) => Some(work.steps()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(worked, 2, "the attachment and the read, not the pointing");
     }
 
     #[test]

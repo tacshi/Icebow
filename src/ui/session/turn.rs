@@ -7,13 +7,14 @@ use nsh_base::{
 use nsh_core::{
     ResizeMode, color::Rgba, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms,
 };
-use tern_proto::Quote;
+use tern_proto::{Mention, Quote};
 
 use crate::{
-    timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Stands, Visual, Work, ago, lasted},
+    timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted},
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
         icons::{Icon, data_url, icon, icon_of},
+        line::{Along, Shown, went_along},
         motion,
         status::breathing_dot,
         text::{STRONG, Type, label, mono, quoted},
@@ -448,15 +449,10 @@ pub fn history(
             move || block.with(|(_, block)| if let Block::Said(said) = block { Some(said.clone()) } else { None });
         match block.with_untracked(|((_, shape), _)| *shape) {
             Shape::Said => {
-                let text = move || said_of().map(|said| said.text).unwrap_or_default();
-                let about = move || said_of().map(|said| said.about).unwrap_or_default();
-                let from = move || said_of().and_then(|said| said.from);
-                let pictures = move || said_of().map(|said| said.pictures).unwrap_or_default();
+                let of = move || said_of().unwrap_or_default();
                 let shown = signal(false);
-                let at = move || said_of().map_or(0, |said| said.at);
-                let back = move || said_of().and_then(|said| said.back);
-                let acts = said_acts(text, at, back, now, shown, on_go);
-                said(text, about, from, on_ask, sent_pictures(pictures, on_look), acts, shown).into_element()
+                let acts = said_acts(move || of().text, move || of().at, move || of().back, now, shown, on_go);
+                said(of, on_ask, on_look, acts, shown).into_element()
             }
             Shape::Answer => {
                 let answer_of = move || {
@@ -544,14 +540,16 @@ pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
 }
 
 fn said(
-    words: impl Fn() -> SharedString + Copy + 'static,
-    about: impl Fn() -> Vec<Quote> + Copy + 'static,
-    from: impl Fn() -> Option<SharedString> + Copy + 'static,
+    of: impl Fn() -> Said + Copy + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
-    pictures: impl IntoElement + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     acts: View,
     shown: Signal<bool>,
 ) -> impl IntoElement {
+    let words = move || of().text;
+    let about = move || of().about;
+    let from = move || of().from;
+    let pointed = move || of().mentions.iter().map(pointed_at).collect::<Vec<_>>();
     let bubble = view()
         .max_w(relative(BUBBLE))
         .px_4()
@@ -585,9 +583,19 @@ fn said(
                     .text_color(|| theme().muted_foreground)
             },
         ))
-        .child(pictures)
+        .child(sent_pictures(move || of().pictures, on_look))
+        .child(went_along(pointed))
         .child(bubble)
         .child(acts)
+}
+
+fn pointed_at(session: &Mention) -> Along {
+    let under = match &session.on {
+        Some(on) => format!("Session \u{00b7} {on}"),
+        None => "Session".to_owned(),
+    };
+    let key = format!("{}\n{}", session.title, session.on.as_deref().unwrap_or_default());
+    Along { key: key.into(), name: session.title.clone().into(), under: under.into(), shown: Shown::Session }
 }
 
 const BUBBLE: f32 = 0.8;

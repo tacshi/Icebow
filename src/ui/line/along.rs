@@ -17,6 +17,16 @@ pub enum Shown {
     Picture(SharedString),
 }
 
+impl Shown {
+    fn glyph(&self) -> Icon {
+        match self {
+            Shown::Picture(_) | Shown::File => Icon::File,
+            Shown::Folder => Icon::Folder,
+            Shown::Session => Icon::At,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Along {
     pub key: SharedString,
@@ -46,7 +56,6 @@ fn card(thing: ReadSignal<Along>, glyph: Icon) -> View {
         .items_center()
         .gap_2p5()
         .pl_3()
-        .pr_7()
         .rounded(|| tokens::corner(Corner::Medium))
         .bg(|| theme().muted)
         .child(
@@ -114,9 +123,7 @@ pub fn along_row(
                     .child(thumbnail(src, failed))
                     .into_element()
             }
-            Shown::Picture(_) | Shown::File => card(thing, Icon::File).into_element(),
-            Shown::Folder => card(thing, Icon::Folder).into_element(),
-            Shown::Session => card(thing, Icon::At).into_element(),
+            shown => card(thing, shown.glyph()).pr_7().into_element(),
         });
         let off = corner_icon_button(Icon::Close, move || format!("Take off {}", name()).into())
             .absolute()
@@ -135,6 +142,23 @@ pub fn along_row(
     when(
         move || !all().is_empty(),
         move || view().flex_row().flex_wrap().gap_2().child(each(all, |thing: &Along| thing.key.clone(), tile)),
+    )
+}
+
+pub fn went_along(all: impl Fn() -> Vec<Along> + Copy + 'static) -> impl IntoElement {
+    let tile = |thing: ReadSignal<Along>, _| {
+        let glyph = thing.with_untracked(|thing| thing.shown.glyph());
+        card(thing, glyph).pr_3().accessible(true).label(move || thing.with(Along::says))
+    };
+    when(
+        move || !all().is_empty(),
+        move || {
+            view().flex_row().flex_wrap().justify_end().gap_2().child(each(
+                all,
+                |thing: &Along| thing.key.clone(),
+                tile,
+            ))
+        },
     )
 }
 

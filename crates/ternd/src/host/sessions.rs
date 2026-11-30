@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
-    AGENT_AUTO, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile, Item, Patched,
+    AGENT_AUTO, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile, Item, Mention, Patched,
     PatchedProject, PatchedTurn, Point, Project, ProjectId, Quote, Ran, Request, Saying, Seq, SessionId, SessionState,
     SessionSummary, Shell, Task,
 };
@@ -244,6 +244,7 @@ impl Sessions {
                 Item::Said { text, .. } => more.push(text),
                 Item::Message { text, .. } => last = Some(text),
                 Item::Step { .. }
+                | Item::Mentions { .. }
                 | Item::Note { .. }
                 | Item::Visual { .. }
                 | Item::Picture { .. }
@@ -361,14 +362,14 @@ impl Sessions {
         if !names.is_empty() {
             self.moment(&session, &format!("Attached {}", attached::listed(&names)));
         }
-        let here = pointed.iter().map(|session| format!("\u{201c}{}\u{201d}", session.title));
+        let here = pointed.iter().map(|session| Mention { title: session.title.clone(), on: None });
         let there = said
             .brought
             .iter()
-            .map(|session| format!("\u{201c}{}\u{201d} on {}", session.title.trim(), session.on.trim()));
-        let titles: Vec<String> = here.chain(there).collect();
-        if !titles.is_empty() {
-            self.moment(&session, &format!("Pointed at {}", attached::listed(&titles)));
+            .map(|session| Mention { title: session.title.trim().to_owned(), on: Some(session.on.trim().to_owned()) });
+        let sessions: Vec<Mention> = here.chain(there).collect();
+        if !sessions.is_empty() {
+            self.record(&session, Item::Mentions { sessions }, None)?;
         }
         let mut asked = attached::asked_about(&about, text);
         if let Some(ran) = &said.ran {

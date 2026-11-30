@@ -383,6 +383,13 @@ pub struct Brought {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
 fn is_zero(at: &u64) -> bool {
     *at == 0
 }
@@ -414,6 +421,9 @@ pub enum Item {
         from: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<HandedFile>,
+    },
+    Mentions {
+        sessions: Vec<Mention>,
     },
     Message {
         text: String,
@@ -523,6 +533,19 @@ mod tests {
         let timed = json!({ "frame": "item", "session": "w1", "seq": 3, "at": 1700, "item": "step", "text": "Run" });
         let Frame::Item { at, .. } = serde_json::from_value::<Frame>(timed).unwrap() else { panic!("an item") };
         assert_eq!(at, 1700);
+    }
+
+    #[test]
+    fn the_sessions_a_message_points_at_name_the_computer_only_of_those_elsewhere() {
+        let here = Mention { title: "Chart the tides".into(), on: None };
+        let there = Mention { title: "Build for Windows".into(), on: Some("The studio PC".into()) };
+        let mentions = Item::Mentions { sessions: vec![here, there] };
+        let json = json!({ "item": "mentions", "sessions": [
+            { "title": "Chart the tides" },
+            { "title": "Build for Windows", "on": "The studio PC" },
+        ] });
+        assert_eq!(serde_json::to_value(&mentions).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Item>(json).unwrap(), mentions);
     }
 
     #[test]

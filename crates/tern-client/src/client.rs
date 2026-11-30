@@ -316,6 +316,7 @@ impl Keeper {
                             from: None,
                             drawn: None,
                             files: Vec::new(),
+                            mentions: Vec::new(),
                             plan: Vec::new(),
                             at,
                             seq: seq.0,
@@ -327,6 +328,9 @@ impl Keeper {
                             }
                             Item::Said { text, about, from, files } => {
                                 timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
+                            }
+                            Item::Mentions { sessions } => {
+                                timeline.steps.push(Step { mentions: sessions, ..step(String::new(), By::Mentions) });
                             }
                             Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
                             Item::Visual { title, svg } => {
