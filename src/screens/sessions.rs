@@ -374,7 +374,7 @@ fn asks(host: Host, session: SessionId, request: Request, place: SharedString) -
                 _ => Variant::Default,
             };
             let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
-            button(variant, Size::Lg, name).on_press(move || host.choose(&session, &asked, &chosen))
+            button(variant, Size::Md, name).on_press(move || host.choose(&session, &asked, &chosen))
         })
         .collect();
     request_card(
@@ -801,8 +801,8 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         move || offered.with(Option::is_some),
         move || {
             let pushed = offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
-            let watch = button(Variant::Primary, Size::Lg, "Watch CI").on_press(move || host.watch_ci(&id(), true));
-            let no = button(Variant::Default, Size::Lg, "No").on_press(move || host.watch_ci(&id(), false));
+            let watch = button(Variant::Primary, Size::Md, "Watch CI").on_press(move || host.watch_ci(&id(), true));
+            let no = button(Variant::Default, Size::Md, "No").on_press(move || host.watch_ci(&id(), false));
             let what = "Tern asks GitHub how its checks went, says if they fail, and offers to fix them.";
             request_card("Watch the CI of this push?", pushed, what, vec![watch, no], Vec::new())
         },

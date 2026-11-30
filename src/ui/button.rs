@@ -23,7 +23,6 @@ pub enum Variant {
 pub enum Size {
     Sm,
     Md,
-    Lg,
 }
 
 impl Size {
@@ -33,22 +32,13 @@ impl Size {
             (Size::Sm, true) => 34.0,
             (Size::Md, false) => 34.0,
             (Size::Md, true) => 40.0,
-            (Size::Lg, false) => 40.0,
-            (Size::Lg, true) => 44.0,
         }
     }
 
     fn icon(self) -> f32 {
         match self {
             Size::Sm => 14.0,
-            Size::Md | Size::Lg => 16.0,
-        }
-    }
-
-    fn step(self) -> Type {
-        match self {
-            Size::Sm | Size::Md => Type::Step,
-            Size::Lg => Type::Body,
+            Size::Md => 16.0,
         }
     }
 }
@@ -74,7 +64,6 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
     let element = match size {
         Size::Sm => element.px_2p5().gap_1p5(),
         Size::Md => element.px_3().gap_1p5(),
-        Size::Lg => element.px_4().gap_2(),
     };
     match variant {
         Variant::Default => element
@@ -99,13 +88,13 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
     }
 }
 
-fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: Size) -> Text {
-    let content = label(content, size.step()).number_of_lines(1);
+fn label_text(content: impl IntoReactive<SharedString>, variant: Variant) -> Text {
+    let content = label(content, Type::Step).number_of_lines(1);
     if variant == Variant::Primary { content.font_weight(STRONG) } else { content }
 }
 
 pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedString>) -> ButtonElement {
-    dressed(nsh_base::button(), variant, size).child(label_text(content, variant, size))
+    dressed(nsh_base::button(), variant, size).child(label_text(content, variant))
 }
 
 pub fn icon_text_button(
@@ -114,7 +103,7 @@ pub fn icon_text_button(
     glyph: Icon,
     content: impl IntoReactive<SharedString>,
 ) -> ButtonElement {
-    dressed(nsh_base::button(), variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant, size))
+    dressed(nsh_base::button(), variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant))
 }
 
 fn square(element: ButtonElement) -> ButtonElement {

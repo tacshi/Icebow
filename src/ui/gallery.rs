@@ -203,11 +203,6 @@ fn buttons() -> impl IntoElement {
     view()
         .gap_3()
         .child(row([
-            button(Variant::Primary, Size::Lg, "Allow once"),
-            button(Variant::Default, Size::Lg, "Always allow npm install"),
-            button(Variant::Danger, Size::Lg, "Deny"),
-        ]))
-        .child(row([
             button(Variant::Primary, Size::Md, "Keep"),
             button(Variant::Default, Size::Md, "Share"),
             button(Variant::Danger, Size::Md, "Let go"),
@@ -610,9 +605,9 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
                 asked(|asked| asked.command.clone()),
                 asked(|asked| asked.place.clone()),
                 [
-                    button(Variant::Primary, Size::Lg, "Allow once").on_press(move || sample.answer(id, true)),
-                    button(Variant::Default, Size::Lg, "Always allow").on_press(move || sample.answer(id, true)),
-                    button(Variant::Danger, Size::Lg, "Deny").on_press(move || sample.answer(id, false)),
+                    button(Variant::Primary, Size::Md, "Allow once").on_press(move || sample.answer(id, true)),
+                    button(Variant::Default, Size::Md, "Always allow").on_press(move || sample.answer(id, true)),
+                    button(Variant::Danger, Size::Md, "Deny").on_press(move || sample.answer(id, false)),
                 ],
                 vec!["Always allow: commands that start with npm install, in storefront".into()],
             )
