@@ -437,7 +437,12 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         row(row_term.clone(), props, font, cell_width, at)
     })
     .alignment(ListAlignment::Bottom)
-    .estimated_item_size(props.line_height.get_untracked());
+    .estimated_item_size(props.line_height.get_untracked())
+    // A tap on the lines reaches the press that focuses the sink, while
+    // the keyboard shows for another input or for the terminal itself: a
+    // scroll view's tap otherwise only dismisses the keyboard (iOS,
+    // Android), so the terminal never got it.
+    .keyboard_taps(KeyboardTaps::Always);
 
     let (layout_term, press_term) = (term.clone(), term.clone());
     view()
