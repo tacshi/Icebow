@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tern_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Call, Cells, Changes, ChoiceKind, Ci, CiState,
     Computer, Device, DeviceId, Event, FolderListing, Found, Handed, HandedFile, HostId, HostSettings, Item, Opener,
-    Patched, PatchedProject, PatchedTurn, Point, Project, ProjectId, Ran, Request, Saying, Seq, SessionId,
+    Patched, PatchedProject, PatchedTurn, Point, Project, ProjectId, Quote, Ran, Request, Saying, Seq, SessionId,
     SessionState, SessionSummary, Shell, THIS_COMPUTER, Task,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -960,7 +960,14 @@ impl Host {
 
     pub(crate) fn send(self: &Arc<Self>, said: &Saying, screen: Screen) -> Result<Sent> {
         let text = said.text.trim();
-        if text.is_empty() {
+        let about: Vec<Quote> = said
+            .about
+            .iter()
+            .map(|quote| Quote { words: quote.words.trim().to_owned(), reply: quote.reply.trim().to_owned() })
+            .filter(|quote| !quote.words.is_empty())
+            .collect();
+        let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
+        if text.is_empty() && !replied {
             bail!("There was nothing to do: the request was empty.")
         }
         let hops = said.from.as_ref().map_or(0, |asker| asker.hops + 1);
@@ -973,8 +980,6 @@ impl Host {
         if said.session.is_some() && !said.folders.is_empty() {
             bail!("A session goes on in the folders it began in: other folders need a new session.")
         }
-        let about: Vec<String> =
-            said.about.iter().map(|words| words.trim()).filter(|words| !words.is_empty()).map(str::to_owned).collect();
         let choice = match (&said.session, &said.agent) {
             (Some(_), Some(_)) => bail!("A session keeps the agent it began with: another agent needs a new session."),
             (Some(_), None) => None,
@@ -1043,15 +1048,7 @@ impl Host {
         if !titles.is_empty() {
             self.moment(&session, &format!("Pointed at {}", attached::listed(&titles)));
         }
-        let quoted = |words: &str| words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
-        let mut asked = match about.as_slice() {
-            [] => text.to_owned(),
-            [one] => format!("About this, from what you showed me:\n\n{}\n\n{text}", quoted(one)),
-            many => {
-                let all: Vec<String> = many.iter().map(|words| quoted(words)).collect();
-                format!("About these, from what you showed me:\n\n{}\n\n{text}", all.join("\n\n"))
-            }
-        };
+        let mut asked = attached::asked_about(&about, text);
         if let Some(ran) = &said.ran {
             asked = format!("{asked}\n\n{}", run::told(ran));
         }
@@ -1116,7 +1113,12 @@ impl Host {
     fn hold(&self, session: &SessionId, said: &Saying, screen: Screen) -> Result<Option<String>> {
         let sent = Call::Send(Saying { projects: Vec::new(), session: Some(session.clone()), ..said.clone() });
         let sent = json!({ "own": screen == Screen::Own, "call": sent });
-        let Some((held, event)) = self.store().hold(session, said.text.trim(), sent)? else { return Ok(None) };
+        let replies = said.about.iter().map(|quote| quote.reply.trim()).filter(|reply| !reply.is_empty());
+        let shown = match said.text.trim() {
+            "" => replies.collect::<Vec<_>>().join(" "),
+            text => text.to_owned(),
+        };
+        let Some((held, event)) = self.store().hold(session, &shown, sent)? else { return Ok(None) };
         self.tell(Change::Shell(event));
         Ok(Some(held))
     }

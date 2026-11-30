@@ -6,7 +6,7 @@ use std::{
 
 use nsh_core::prelude::*;
 use tern_client::Link;
-use tern_proto::{AgentCommand, Computer, FoundFile, HostId, Project, SessionId, SessionSummary};
+use tern_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, SessionId, SessionSummary};
 
 use crate::{
     host::{Host, Place, Pointed, Shared, device_name, off_thread},
@@ -580,7 +580,7 @@ impl Desk {
         self.shared.draft()
     }
 
-    pub(crate) fn quotes(&self) -> Signal<Vec<String>> {
+    pub(crate) fn quotes(&self) -> Signal<Vec<Quote>> {
         self.shared.quotes()
     }
 

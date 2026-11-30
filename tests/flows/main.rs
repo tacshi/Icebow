@@ -155,11 +155,15 @@ fn the_line_moves_and_cuts_with_the_control_keys_of_a_mac() -> Result<(), String
 fn a_line_with_nothing_under_it_is_a_line_of_its_own() -> Result<(), String> {
     let mut app = computer();
     assert_eq!(app.screen().count("label:Send")?, 3);
-    let (first, second) =
-        ("label:Quoted: went from about 310 ms to 1.9 s at 02:14", "label:Quoted: the cache was cold after the deploy");
+    let (first, second) = (
+        "label:Quoted: went from about 310 ms to 1.9 s at 02:14",
+        "label:Quoted: the cache was cold after the deploy, with your reply: Warm it before the switch",
+    );
     app.wait_for(first)?;
     app.wait_for(second)?;
     app.wait_for("text:\u{201c}went from about 310 ms to 1.9 s at 02:14\u{201d}")?;
+    app.wait_for("text:Warm it before the switch")?;
+    assert!(app.screen().enabled("label:Send >> nth=1")?, "a reply to a quote is enough to send");
     app.press("label:Ask without this >> nth=0")?;
     app.wait_for_gone(first, GONE)?;
     app.wait_for(second)?;

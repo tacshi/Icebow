@@ -2,14 +2,15 @@ use std::time::Duration;
 
 use nsh_base::{
     ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
-    TextViewParts, TextViewSelectionEvent, text_view, theme,
+    TextViewParts, TextViewSelectionEvent, input, text_view, theme,
 };
 use nsh_core::{ResizeMode, color::Rgba, element::ImageSrc, prelude::*, time::unix_ms};
+use tern_proto::Quote;
 
 use crate::{
     timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Stands, Visual, Work, ago, lasted},
     ui::{
-        button::{focus_ring, message_act},
+        button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
         icons::{Icon, data_url, icon, icon_of},
         motion,
         status::breathing_dot,
@@ -132,7 +133,7 @@ fn reply_acts(
 
 fn note(
     words: impl Fn() -> SharedString + 'static,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
     let shown = text_view()
@@ -180,7 +181,7 @@ fn look(entry: &Entry) -> Look {
 
 fn lines(
     all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
@@ -363,7 +364,7 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
 
 fn work(
     stretch: impl Fn() -> Work + Copy + 'static,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
@@ -414,7 +415,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
 
 pub fn history(
     blocks: impl Fn() -> Vec<Block> + Copy + 'static,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
@@ -428,6 +429,8 @@ pub fn history(
             None => on_look(shown, at),
         }
     };
+    let held = signal(false);
+    provide_context(Held(held));
     provide_context(
         TextViewParts::new()
             .part(TextViewPart::ListMarker, |s| s.tabular_nums())
@@ -489,7 +492,16 @@ pub fn history(
             }
         }
     };
-    view().gap_4().child(each(keyed, |keyed: &((usize, Shape), Block)| keyed.0, block))
+    view()
+        .gap_4()
+        .on_mouse_move(move |event: &MouseEvent| {
+            let down = event.pressed_button.is_some();
+            if held.get_untracked() != down {
+                held.set(down);
+            }
+        })
+        .on_mouse_up(move |_: &MouseEvent| held.set(false))
+        .child(each(keyed, |keyed: &((usize, Shape), Block)| keyed.0, block))
 }
 
 fn drawn(shown: impl Fn() -> Visual + Copy + 'static) -> View {
@@ -531,9 +543,9 @@ pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
 
 fn said(
     words: impl Fn() -> SharedString + Copy + 'static,
-    about: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    about: impl Fn() -> Vec<Quote> + Copy + 'static,
     from: impl Fn() -> Option<SharedString> + Copy + 'static,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     pictures: impl IntoElement + 'static,
     acts: View,
     shown: Signal<bool>,
@@ -545,11 +557,7 @@ fn said(
         .gap_2()
         .rounded(|| tokens::corner(Corner::Largest))
         .bg(|| theme().muted)
-        .child(each(
-            about,
-            |words: &SharedString| words.clone(),
-            |words: ReadSignal<SharedString>, _| quoted(move || words.get()),
-        ))
+        .child(each(about, |quote: &Quote| quote.words.clone(), sent_quote))
         .child(quotable(
             text_view()
                 .markdown(move || Some(kept_lines(&words()).into()))
@@ -602,6 +610,21 @@ fn kept_lines(words: &str) -> String {
     }
     kept
 }
+/// A quote sent with a message, and what the person said about it under it.
+fn sent_quote(quote: ReadSignal<Quote>, _: ReadSignal<usize>) -> View {
+    let words = move || SharedString::from(quote.with(|quote| quote.words.clone()));
+    let reply = move || SharedString::from(quote.with(|quote| quote.reply.clone()));
+    view().gap_1p5().child(quoted(words)).child(when(
+        move || quote.with(|quote| !quote.reply.is_empty()),
+        move || {
+            text(reply)
+                .text_size(px(tokens::prose()))
+                .line_height(px(tokens::prose_line()))
+                .text_color(|| theme().foreground)
+        },
+    ))
+}
+
 const THUMBNAIL: f32 = 64.0;
 
 fn sent_pictures(
@@ -714,13 +737,37 @@ impl Span {
     }
 }
 
+/// The words being replied to, and where the Quote button that opened the reply stood: the reply
+/// grows out of it, up and to the right, as far as there is room.
+#[derive(Clone, PartialEq)]
+struct Replying {
+    words: SharedString,
+    at: (f32, f32),
+}
+
+impl Replying {
+    fn left(&self, room: f32) -> f32 {
+        self.at.0.min(room - REPLY_WIDTH).max(0.0)
+    }
+
+    fn bottom(&self, tall: f32) -> f32 {
+        tall - self.at.1 - QUOTE_HEIGHT
+    }
+}
+
+/// Whether a mouse button is down over the conversation: words a drag is still selecting are
+/// offered for quoting once it lets go.
+#[derive(Clone, Copy)]
+struct Held(Signal<bool>);
+
 const QUOTE_WIDTH: f32 = 84.0;
 const QUOTE_HEIGHT: f32 = 30.0;
+const REPLY_WIDTH: f32 = 320.0;
 const LINGER: Duration = Duration::from_millis(400);
 
 fn answer(
     words: impl Fn() -> SharedString + 'static,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
     let shown = text_view()
@@ -732,10 +779,20 @@ fn answer(
     quotable(runnable(shown, on_run), on_ask)
 }
 
-fn quotable(shown: TextViewElement, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
+fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
+    let held = use_context::<Held>().map(|held| held.0);
+    let held = move || held.is_some_and(|held| held.get());
     let marked = signal(None::<Marked>);
+    let settled = signal(true);
+    let replying = signal(None::<Replying>);
+    let typed = signal(String::new());
     let let_go = signal(None::<(f32, f32)>);
-    let room = signal(f32::INFINITY);
+    let room = signal((f32::INFINITY, 0.0_f32));
+    effect(move || {
+        if !held() {
+            settled.set(true);
+        }
+    });
     let shown =
         shown.links(TextViewLinks::Open).selectable(true).on_selection_change(move |event: &TextViewSelectionEvent| {
             let words = SharedString::from(event.text.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -743,6 +800,7 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(SharedString) + Copy + 'stat
                 Some(bounds) if !words.is_empty() => {
                     let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
                     let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+                    settled.set(!untracked(held));
                     marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
                 }
                 _ => {
@@ -756,49 +814,127 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(SharedString) + Copy + 'stat
                 }
             }
         });
-    let ask = when(
-        move || marked.with(Option::is_some),
+    let at = move || {
+        let over = marked.with(|marked| marked.as_ref().map(|marked| marked.over));
+        over.map_or((0.0, 0.0), |over| over.quote_at(let_go.get(), room.get().0))
+    };
+    let close = move || {
+        replying.set(None);
+        typed.set(String::new());
+    };
+    let keep = move || {
+        if let Some(replying) = replying.get_untracked() {
+            on_ask(Quote { words: replying.words.to_string(), reply: typed.get_untracked().trim().to_owned() });
+        }
+        close();
+    };
+    let offered = move || replying.with(Option::is_none) && marked.with(Option::is_some) && settled.get();
+    let ask = when(offered, move || {
+        view().absolute().left(move || px(at().0)).top(move || px(at().1)).child(
+            nsh_base::button()
+                .w(px(QUOTE_WIDTH))
+                .h(px(QUOTE_HEIGHT))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1p5()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .text_color(|| theme().foreground)
+                .shadow_lg()
+                .transition_all()
+                .duration(motion::INSTANT)
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(|| Some(SharedString::from("Quote this and say something about it")))
+                .on_press(move || {
+                    if let Some(marked) = marked.get_untracked() {
+                        typed.set(String::new());
+                        replying.set(Some(Replying { words: marked.words, at: untracked(at) }));
+                    }
+                    marked.set(None);
+                })
+                .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Quote, 13.0)))
+                .child(label("Quote", Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)),
+        )
+    });
+    let reply = when(
+        move || replying.with(Option::is_some),
         move || {
-            let at = move || {
-                let over = marked.with(|marked| marked.as_ref().map(|marked| marked.over));
-                over.map_or((0.0, 0.0), |over| over.quote_at(let_go.get(), room.get()))
+            let shown =
+                move || replying.get().map(|replying| (replying.left(room.get().0), replying.bottom(room.get().1)));
+            let words = move || {
+                replying.with(|replying| replying.as_ref().map(|replying| replying.words.clone()).unwrap_or_default())
             };
-            view().absolute().left(move || px(at().0)).top(move || px(at().1)).child(
-                nsh_base::button()
-                    .w(px(QUOTE_WIDTH))
-                    .h(px(QUOTE_HEIGHT))
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap_1p5()
-                    .rounded(|| tokens::corner(Corner::Medium))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .text_color(|| theme().foreground)
-                    .shadow_lg()
-                    .transition_all()
-                    .duration(motion::INSTANT)
-                    .hover(|s| s.bg(|| theme().muted))
-                    .focus_visible(focus_ring)
-                    .accessibility_label(|| Some(SharedString::from("Quote this in what you say next")))
-                    .on_press(move || {
-                        if let Some(marked) = marked.get_untracked() {
-                            on_ask(marked.words);
-                        }
-                        marked.set(None);
-                    })
-                    .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Quote, 13.0)))
-                    .child(label("Quote", Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)),
-            )
+            view()
+                .absolute()
+                .left(move || px(shown().map_or(0.0, |(left, _)| left)))
+                .bottom(move || px(shown().map_or(0.0, |(_, bottom)| bottom)))
+                .w(px(REPLY_WIDTH))
+                .max_w(relative(1.0))
+                .child(reply_card(words, typed, keep, close))
         },
     );
     view()
         .relative()
-        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0))
+        .on_layout(move |bounds: &Bounds<Points>| room.set((bounds.size.width.0, bounds.size.height.0)))
         .on_mouse_up(move |event: &MouseEvent| let_go.set(Some((event.position.x.0, event.position.y.0))))
         .child(shown)
         .child(ask)
+        .child(reply)
+}
+
+/// The Quote button grown into a card: the words it quotes, and a field for what the person says
+/// about them. Enter keeps both for the next message; Escape, or leaving it empty, lets them go.
+fn reply_card(
+    words: impl Fn() -> SharedString + 'static,
+    typed: Signal<String>,
+    keep: impl Fn() + Copy + 'static,
+    close: impl Fn() + Copy + 'static,
+) -> View {
+    let focused = signal(true);
+    let field = input()
+        .value(move || typed.get())
+        .on_change(move |text: &str| typed.set(text.to_owned()))
+        .on_submit(move |_: &str| keep())
+        .on_key_press(move |key: &str| {
+            if key == "Escape" {
+                close();
+            }
+        })
+        .on_focus(move || focused.set(true))
+        .on_blur(move || {
+            focused.set(false);
+            spawn(async move {
+                timer(LINGER).await;
+                if !focused.get_untracked() && typed.with_untracked(|typed| typed.trim().is_empty()) {
+                    close();
+                }
+            });
+        })
+        .auto_focus(true)
+        .placeholder("Say something about it")
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label("What you say about the quoted words")
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(LINE_BUTTON))
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+    let send = commit_icon_button(|| Icon::Send, || "Quote it").on_press(keep);
+    view()
+        .w_full()
+        .p_2()
+        .gap_2()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_lg()
+        .child(quoted(words))
+        .child(view().flex_row().items_center().gap_2().pl_1().child(field).child(send))
 }
 
 #[cfg(test)]
@@ -816,6 +952,15 @@ mod tests {
         assert_eq!(kept_lines("one\n\ntwo"), "one\n\ntwo");
         assert_eq!(kept_lines("run\n```\nmake a\nmake b\n```\nthen"), "run  \n```\nmake a\nmake b\n```  \nthen");
         assert_eq!(kept_lines("only"), "only");
+    }
+
+    #[test]
+    fn a_reply_grows_up_and_right_out_of_the_quote_button_and_stays_inside() {
+        let replying = Replying { words: "at 02:14".into(), at: (100.0, 12.0) };
+        assert_eq!(replying.left(600.0), 100.0);
+        assert_eq!(replying.left(380.0), 380.0 - REPLY_WIDTH, "kept inside on the right");
+        assert_eq!(replying.left(200.0), 0.0, "narrower than it, from the left");
+        assert_eq!(replying.bottom(300.0), 300.0 - 12.0 - QUOTE_HEIGHT, "its foot where the button's was");
     }
 
     #[test]

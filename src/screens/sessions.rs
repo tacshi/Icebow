@@ -822,7 +822,10 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         .gap_4()
         .child(history(
             move || blocks.get(),
-            move |words| host.ask_about(&id(), words),
+            move |quote| {
+                host.ask_about(&id(), quote);
+                field.focus();
+            },
             move |all, first| host.show_pictures(all, first),
             move |going: Going| {
                 let edits = matches!(going, Going::Edit(..));

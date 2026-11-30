@@ -12,6 +12,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use nsh_base::theme;
 use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
+use tern_proto::Quote;
 
 use self::composer::Composer;
 use super::{
@@ -27,7 +28,7 @@ const PASTED_MOST: u64 = 64 << 20;
 
 pub struct Line<Predicts, Asks, Ready, Send> {
     pub draft: Signal<String>,
-    pub quotes: Signal<Vec<String>>,
+    pub quotes: Signal<Vec<Quote>>,
     pub predicts: Predicts,
     pub asks: Asks,
     pub field: LineField,
@@ -136,10 +137,11 @@ where
         let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
         let fingers = tokens::fingers();
         let least = tokens::control();
-        let empty = move || draft.with(|text| text.trim().is_empty());
+        let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
+        let empty = move || draft.with(|text| text.trim().is_empty()) && !replied();
         let send = move || {
             let text = draft.get_untracked().trim().to_owned();
-            if !text.is_empty() && ready() {
+            if (!text.is_empty() || untracked(replied)) && ready() {
                 draft.set(String::new());
                 on_send(text);
             }
@@ -281,13 +283,18 @@ where
                 .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| theme().muted)),
             None => line,
         };
-        let one = move |words: ReadSignal<String>, _| {
-            let gone = words.get_untracked();
-            let said = move || {
-                SharedString::from(format!(
-                    "\u{201c}{}\u{201d}",
-                    words.get().split_whitespace().collect::<Vec<_>>().join(" ")
-                ))
+        let one = move |quote: ReadSignal<Quote>, _| {
+            let gone = quote.with_untracked(|quote| quote.words.clone());
+            let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
+            let said =
+                move || SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words))));
+            let reply = move || SharedString::from(quote.with(|quote| flat(&quote.reply)));
+            let replied = move || quote.with(|quote| !quote.reply.trim().is_empty());
+            let name = move || {
+                quote.with(|quote| match quote.reply.trim() {
+                    "" => SharedString::from(format!("Quoted: {}", quote.words)),
+                    reply => SharedString::from(format!("Quoted: {}, with your reply: {reply}", quote.words)),
+                })
             };
             view()
                 .flex_row()
@@ -298,23 +305,32 @@ where
                 .rounded(|| tokens::corner(Corner::Small))
                 .bg(|| theme().muted)
                 .accessible(true)
-                .label(move || SharedString::from(format!("Quoted: {}", words.get())))
+                .label(name)
                 .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Quote, 13.0)))
                 .child(
                     label(said, Type::Step)
                         .number_of_lines(1)
-                        .flex_1()
+                        .flex_grow(move || if replied() { 0.0_f32 } else { 1.0 })
+                        .flex_shrink(1.0)
                         .min_w(px(0.0))
                         .text_color(|| theme().muted_foreground),
                 )
+                .child(when(replied, move || {
+                    label(reply, Type::Step)
+                        .number_of_lines(1)
+                        .flex_grow(1.0)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .text_color(|| theme().foreground)
+                }))
                 .child(
                     small_icon_button(Icon::Close, || "Ask without this".into())
-                        .on_press(move || quotes.update(|quotes| quotes.retain(|kept| *kept != gone))),
+                        .on_press(move || quotes.update(|quotes| quotes.retain(|kept| kept.words != gone))),
                 )
         };
         let about = when(
             move || quotes.with(|quotes| !quotes.is_empty()),
-            move || view().gap_1().child(each(move || quotes.get(), |words: &String| words.clone(), one)),
+            move || view().gap_1().child(each(move || quotes.get(), |quote: &Quote| quote.words.clone(), one)),
         );
         let controls =
             view().flex_row().items_center().gap_1().child(adds).child(view().flex_1()).child(tools).child(commit);

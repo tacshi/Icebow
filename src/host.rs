@@ -5,7 +5,7 @@ use tern_client::{By, Client, Link, Printed, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
     AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing, Found,
-    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, Saying,
+    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, Quote, Saying,
     SessionId, SessionState, SessionSummary,
 };
 
@@ -183,7 +183,7 @@ pub(crate) struct Pictures {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Unsent {
     draft: String,
-    quotes: Vec<String>,
+    quotes: Vec<Quote>,
     editing: Option<u64>,
     attached: Vec<PathBuf>,
     pointed: Vec<Pointed>,
@@ -196,7 +196,7 @@ pub(crate) type LineOf = (PathBuf, Option<SessionId>);
 pub(crate) struct Shared {
     pictures: Signal<Option<Pictures>>,
     draft: Signal<String>,
-    quotes: Signal<Vec<String>>,
+    quotes: Signal<Vec<Quote>>,
     editing: Signal<Option<u64>>,
     trouble: Signal<Option<SharedString>>,
     attached: Signal<Vec<PathBuf>>,
@@ -303,7 +303,7 @@ impl Shared {
         self.draft
     }
 
-    pub(crate) fn quotes(&self) -> Signal<Vec<String>> {
+    pub(crate) fn quotes(&self) -> Signal<Vec<Quote>> {
         self.quotes
     }
 
@@ -369,7 +369,7 @@ pub(crate) struct Host {
     pictures: Signal<Option<Pictures>>,
     open: Signal<Option<SessionId>>,
     shared: Shared,
-    quotes: Signal<Vec<String>>,
+    quotes: Signal<Vec<Quote>>,
     trouble: Signal<Option<SharedString>>,
     attached: Signal<Vec<PathBuf>>,
     pointed: Signal<Vec<Pointed>>,
@@ -1327,15 +1327,13 @@ impl Host {
         }
     }
 
-    pub(crate) fn ask_about(&self, session: &SessionId, words: SharedString) {
+    pub(crate) fn ask_about(&self, session: &SessionId, quote: Quote) {
         if !self.is_open(session) {
             self.toggle(session);
         }
-        let words = words.to_string();
-        self.quotes.update(|quotes| {
-            if !quotes.contains(&words) {
-                quotes.push(words);
-            }
+        self.quotes.update(|quotes| match quotes.iter_mut().find(|kept| kept.words == quote.words) {
+            Some(kept) => kept.reply = quote.reply,
+            None => quotes.push(quote),
         });
     }
 

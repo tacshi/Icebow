@@ -7,7 +7,7 @@ use std::{
 };
 
 use tern_client::{Client, Link, Update};
-use tern_proto::{Call, ProjectId, Saying, SessionId, SessionSummary};
+use tern_proto::{Call, ProjectId, Quote, Saying, SessionId, SessionSummary};
 use ternd::{Config, Running};
 
 pub const SOON: Duration = Duration::from_secs(5);
@@ -31,7 +31,7 @@ pub trait Person {
             text: text.to_owned(),
             projects: projects.to_vec(),
             session: session.cloned(),
-            about: about.into_iter().map(str::to_owned).collect(),
+            about: about.into_iter().map(Quote::from).collect(),
             ..Saying::default()
         }))
     }

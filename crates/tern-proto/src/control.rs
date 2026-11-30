@@ -255,25 +255,74 @@ pub enum Call {
     CloseTerminal { terminal: TerminalId },
 }
 
+/// Words the person quoted from a session, and what they said about them
+/// there and then. Without a reply it goes as the words alone, as quotes
+/// always did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Quote {
+    pub words: String,
+    pub reply: String,
+}
+
+impl From<&str> for Quote {
+    fn from(words: &str) -> Self {
+        Self { words: words.to_owned(), reply: String::new() }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Replied {
+    words: String,
+    reply: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum QuoteForm {
+    Words(String),
+    Replied(Replied),
+}
+
+impl Serialize for Quote {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self.reply.is_empty() {
+            true => to.serialize_str(&self.words),
+            false => Replied { words: self.words.clone(), reply: self.reply.clone() }.serialize(to),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Quote {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(match QuoteForm::deserialize(from)? {
+            QuoteForm::Words(words) => Self { words, reply: String::new() },
+            QuoteForm::Replied(Replied { words, reply }) => Self { words, reply },
+        })
+    }
+}
+
 mod quotes {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(quotes: &[String], to: S) -> Result<S::Ok, S::Error> {
+    use super::Quote;
+
+    pub(super) fn serialize<S: Serializer>(quotes: &[Quote], to: S) -> Result<S::Ok, S::Error> {
         match quotes {
             [] => to.serialize_none(),
-            [one] => to.serialize_str(one),
+            [one] => one.serialize(to),
             many => many.serialize(to),
         }
     }
 
+    /// A list is tried first: a quote's own form, read as a struct, would take a list of two.
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Quoted {
-        One(String),
-        Many(Vec<String>),
+        Many(Vec<Quote>),
+        One(Quote),
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Quote>, D::Error> {
         Ok(match Option::<Quoted>::deserialize(from)? {
             None => Vec::new(),
             Some(Quoted::One(one)) => vec![one],
@@ -290,7 +339,7 @@ pub struct Saying {
     #[serde(default)]
     pub session: Option<SessionId>,
     #[serde(default, with = "quotes")]
-    pub about: Vec<String>,
+    pub about: Vec<Quote>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -351,7 +400,7 @@ pub enum Item {
     Said {
         text: String,
         #[serde(default, with = "quotes")]
-        about: Vec<String>,
+        about: Vec<Quote>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -509,11 +558,25 @@ mod tests {
         assert_eq!(quoted(&["at 02:14", "1.9 s"]), json!(["at 02:14", "1.9 s"]));
         let read =
             |about: Value| serde_json::from_value::<Saying>(json!({ "text": "Why?", "about": about })).unwrap().about;
-        assert_eq!(read(json!("at 02:14")), ["at 02:14"]);
-        assert_eq!(read(json!(["at 02:14", "1.9 s"])), ["at 02:14", "1.9 s"]);
+        assert_eq!(read(json!("at 02:14")), [Quote::from("at 02:14")]);
+        assert_eq!(read(json!(["at 02:14", "1.9 s"])), [Quote::from("at 02:14"), Quote::from("1.9 s")]);
         assert!(read(Value::Null).is_empty());
         let older = serde_json::from_value::<Item>(json!({ "item": "said", "text": "Why?" })).unwrap();
         assert_eq!(older, Item::Said { text: "Why?".into(), about: Vec::new(), from: None, files: Vec::new() });
+    }
+
+    #[test]
+    fn a_quote_with_a_reply_goes_with_its_reply_beside_plain_words() {
+        let replied = Quote { words: "at 02:14".into(), reply: "Why so late?".into() };
+        let about = vec![replied.clone(), Quote::from("1.9 s")];
+        let said = Saying { text: String::new(), about: about.clone(), ..Saying::default() };
+        let json = serde_json::to_value(&said).unwrap();
+        assert_eq!(json["about"], json!([{ "words": "at 02:14", "reply": "Why so late?" }, "1.9 s"]));
+        assert_eq!(serde_json::from_value::<Saying>(json).unwrap().about, about);
+        let one = Saying { about: vec![replied.clone()], ..said };
+        let json = serde_json::to_value(&one).unwrap();
+        assert_eq!(json["about"], json!({ "words": "at 02:14", "reply": "Why so late?" }));
+        assert_eq!(serde_json::from_value::<Saying>(json).unwrap().about, [replied]);
     }
 
     #[test]

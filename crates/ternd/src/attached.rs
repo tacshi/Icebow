@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tern_proto::{Asker, HandedFile, SessionId};
+use tern_proto::{Asker, HandedFile, Quote, SessionId};
 
 const MOST: u64 = 2 * 1024 * 1024 * 1024;
 const SHOWN: &str = "shown";
@@ -235,6 +235,25 @@ pub(crate) fn elsewhere(told: &str, on: &str) -> String {
     )
 }
 
+/// What the agent is asked: the words the person quoted, each with what they
+/// said about it there, then what they said in the line.
+pub(crate) fn asked_about(about: &[Quote], text: &str) -> String {
+    let lead = match about {
+        [] => return text.to_owned(),
+        [_] => "About this, from what you showed me:",
+        _ => "About these, from what you showed me:",
+    };
+    let quoted = about.iter().map(|quote| {
+        let words = quote.words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+        match quote.reply.as_str() {
+            "" => words,
+            reply => format!("{words}\n\n{reply}"),
+        }
+    });
+    let parts: Vec<String> = std::iter::once(lead.to_owned()).chain(quoted).chain([text.to_owned()]).collect();
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
 pub(crate) fn asked_by(asker: &Asker) -> String {
     let Asker { session, title, on, .. } = asker;
     let (title, on) = (title.trim(), on.trim());
@@ -287,6 +306,24 @@ impl Pointed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_reply_follows_the_words_it_is_about_and_the_line_comes_last() {
+        let replied = Quote { words: "at 02:14\nthen 1.9 s".into(), reply: "Why so slow?".into() };
+        assert_eq!(asked_about(&[], "Go on"), "Go on");
+        assert_eq!(
+            asked_about(&[Quote::from("at 02:14")], "Why?"),
+            "About this, from what you showed me:\n\n> at 02:14\n\nWhy?"
+        );
+        assert_eq!(
+            asked_about(&[replied.clone(), Quote::from("v2")], ""),
+            "About these, from what you showed me:\n\n> at 02:14\n> then 1.9 s\n\nWhy so slow?\n\n> v2"
+        );
+        assert_eq!(
+            asked_about(&[replied], "And fix it"),
+            "About this, from what you showed me:\n\n> at 02:14\n> then 1.9 s\n\nWhy so slow?\n\nAnd fix it"
+        );
+    }
 
     fn home(name: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("mf-attached-{name}-{}", std::process::id()));

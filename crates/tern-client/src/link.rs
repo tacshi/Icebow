@@ -17,7 +17,7 @@ pub enum Link {
 pub struct Step {
     pub text: String,
     pub by: By,
-    pub about: Vec<String>,
+    pub about: Vec<tern_proto::Quote>,
     pub from: Option<String>,
     pub drawn: Option<String>,
     pub files: Vec<HandedFile>,

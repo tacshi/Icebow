@@ -7,7 +7,7 @@ use std::{
 
 use common::{Person, connected, device, home, host, host_with_agent, json, send, sessions_when, until};
 use tern_client::{By, Client, Step, Update};
-use tern_proto::{Call, ChoiceKind, Project, Request, SessionId, SessionState, SessionSummary, TaskState};
+use tern_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
 
 fn real(path: &Path) -> PathBuf {
     let path = path.canonicalize().unwrap();
@@ -534,7 +534,7 @@ fn a_question_about_selected_words_carries_them_to_the_agent() {
     let said = steps.last().unwrap();
     assert_eq!(
         (said.text.as_str(), said.about.as_slice()),
-        ("How was that measured?", ["turn 1 of a new session".to_owned()].as_slice())
+        ("How was that measured?", [Quote::from("turn 1 of a new session")].as_slice())
     );
     let full = until(&updates, |update| match update {
         Update::Message { text, .. } if text.contains("turn 2") => Some(text.clone()),
@@ -546,7 +546,7 @@ fn a_question_about_selected_words_carries_them_to_the_agent() {
         ),
         "{full}"
     );
-    let both = vec!["turn 1".to_owned(), "a new session".to_owned()];
+    let both = vec![Quote::from("turn 1"), Quote::from("a new session")];
     let said = tern_proto::Saying {
         text: "And these?".into(),
         session: Some(session.clone()),
@@ -558,6 +558,17 @@ fn a_question_about_selected_words_carries_them_to_the_agent() {
     assert_eq!(steps.iter().find(|step| step.text == "And these?").unwrap().about, both);
     let full = answer_of(&updates, &session, "And these?");
     let asked = "You said: About these, from what you showed me:\n\n> turn 1\n\n> a new session\n\nAnd these?";
+    assert!(full.ends_with(asked), "{full}");
+    let replied = Quote { words: "turn 2".into(), reply: "Why a second turn?".into() };
+    let said = tern_proto::Saying {
+        session: Some(session.clone()),
+        about: vec![replied.clone()],
+        ..tern_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(said)), "a reply to a quote is enough to send");
+    steps_when(&updates, |steps| steps.iter().any(|step| step.by == By::Person && step.about == [replied.clone()]));
+    let full = answer_of(&updates, &session, "Why a second turn?");
+    let asked = "You said: About this, from what you showed me:\n\n> turn 2\n\nWhy a second turn?";
     assert!(full.ends_with(asked), "{full}");
 }
 

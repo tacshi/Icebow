@@ -1,6 +1,6 @@
 use nsh_core::prelude::SharedString;
 use tern_client::{By, Step};
-use tern_proto::{HandedFile, PlanItem, SessionSummary, Task, TaskState};
+use tern_proto::{HandedFile, PlanItem, Quote, SessionSummary, Task, TaskState};
 
 pub(crate) fn live(task: &Task) -> bool {
     matches!(task.state, TaskState::Running | TaskState::Paused)
@@ -13,7 +13,7 @@ pub(crate) fn in_background(session: &SessionSummary) -> usize {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     pub text: SharedString,
-    pub about: Vec<SharedString>,
+    pub about: Vec<Quote>,
     pub from: Option<SharedString>,
     pub pictures: Vec<Picture>,
     pub at: u64,
@@ -327,7 +327,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
         match step.by {
             By::Person => {
                 built.close(step.at, Stands::Done);
-                let about = step.about.iter().cloned().map(Into::into).collect();
+                let about = step.about.clone();
                 let from = step.from.clone().map(Into::into);
                 let pictures = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
                 let back = step.point.as_ref().map(|point| Back {

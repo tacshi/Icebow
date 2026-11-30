@@ -1,5 +1,5 @@
 use nsh_core::prelude::*;
-use tern_proto::SessionState;
+use tern_proto::{Quote, SessionState};
 
 use crate::timeline::{Block, Entry, Stands, Work};
 
@@ -709,8 +709,11 @@ fn content(sample: Sample) -> impl IntoElement {
                     Line {
                         draft: signal(String::new()),
                         quotes: signal(vec![
-                            "went from about 310 ms to 1.9 s at 02:14".to_owned(),
-                            "the cache was cold after the deploy".to_owned(),
+                            Quote::from("went from about 310 ms to 1.9 s at 02:14"),
+                            Quote {
+                                words: "the cache was cold after the deploy".to_owned(),
+                                reply: "Warm it before the switch".to_owned(),
+                            },
                         ]),
                         predicts: || None,
                         asks: || "Ask about this…",
