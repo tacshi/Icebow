@@ -523,6 +523,7 @@ fn chips() -> impl IntoElement {
             |_| {},
             |_, _| {},
             |_| {},
+            |_| {},
         )))
         .child(
             view()
@@ -637,7 +638,7 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
         view()
             .gap_3()
             .child(view().flex_row().flex_wrap().gap_2().child(left))
-            .child(history(blocks, |_| {}, |_, _| {}, |_| {}))
+            .child(history(blocks, |_| {}, |_, _| {}, |_| {}, |_| {}))
             .child(request),
     )
 }

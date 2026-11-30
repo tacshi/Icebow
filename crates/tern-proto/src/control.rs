@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId, Seq,
+    Area, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId, Ran, Seq,
     SessionId, Shell, TerminalId,
 };
 
@@ -235,6 +235,14 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<String>,
     },
+    #[serde(rename = "terminals.run")]
+    Run {
+        session: SessionId,
+        command: String,
+        size: Cells,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+    },
     #[serde(rename = "terminals.attach")]
     AttachTerminal { terminal: TerminalId },
     #[serde(rename = "terminals.detach")]
@@ -297,6 +305,8 @@ pub struct Saying {
     pub folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Asker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<Ran>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

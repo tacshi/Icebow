@@ -29,10 +29,22 @@ fn folder_name(folder: &str) -> String {
     trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(trimmed).to_owned()
 }
 
+const COMMAND_SHOWN: usize = 28;
+
+fn clipped(command: &str) -> String {
+    let mut lines = command.trim().lines();
+    let first = lines.next().unwrap_or_default().trim();
+    match first.chars().count() > COMMAND_SHOWN || lines.next().is_some() {
+        true => format!("{}\u{2026}", first.chars().take(COMMAND_SHOWN - 1).collect::<String>().trim_end()),
+        false => first.to_owned(),
+    }
+}
+
 fn tab_title(shell: Option<&Shell>, panes: usize) -> SharedString {
     let named = match shell {
         None => "Starting\u{2026}".to_owned(),
         Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, folder_name(&shell.folder)),
+        Some(Shell { command: Some(command), .. }) => clipped(command),
         Some(shell) => folder_name(&shell.folder),
     };
     let ended = shell.is_some_and(|shell| shell.ended.is_some());
@@ -437,6 +449,7 @@ mod tests {
             cols: 80,
             rows: 24,
             agent: false,
+            command: None,
         }
     }
 
@@ -448,5 +461,10 @@ mod tests {
         assert_eq!(tab_title(None, 1), "Starting\u{2026}");
         let agent = Shell { agent: true, title: "Agent".into(), ..shell("/Users/ada/storefront", None) };
         assert_eq!(tab_title(Some(&agent), 1), "Agent \u{b7} storefront");
+        let run = |command: &str, ended| Shell { command: Some(command.into()), ..shell("/Users/ada/notes", ended) };
+        assert_eq!(tab_title(Some(&run("rm -rf /tmp/old", Some(0))), 1), "rm -rf /tmp/old (ended)");
+        let long = run("cargo test --workspace --all-features", None);
+        assert_eq!(tab_title(Some(&long), 1), "cargo test --workspace --al\u{2026}");
+        assert_eq!(tab_title(Some(&run("cd app\nnpm test", None)), 1), "cd app\u{2026}");
     }
 }

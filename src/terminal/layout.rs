@@ -395,6 +395,7 @@ mod tests {
             cols: 80,
             rows: 24,
             agent: false,
+            command: None,
         }
     }
 

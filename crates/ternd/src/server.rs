@@ -471,6 +471,11 @@ impl Connection {
                 self.following.follow(self.terminals.clone(), opened.id.clone())?;
                 Ok(json!({ "terminal": opened, "tag": tag }))
             }
+            Call::Run { session, command, size, tag } => {
+                let opened = self.host.run(&session, &command, size, self.screen()).await?;
+                self.following.follow(self.terminals.clone(), opened.id.clone())?;
+                Ok(json!({ "terminal": opened, "tag": tag }))
+            }
             Call::AttachTerminal { terminal } => {
                 self.following.follow(self.terminals.clone(), terminal)?;
                 Ok(Value::Null)

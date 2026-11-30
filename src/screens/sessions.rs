@@ -831,6 +831,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
                     field.focus();
                 }
             },
+            move |command| host.run(&id(), command),
         ))
         .child(stopped)
         .child(request())

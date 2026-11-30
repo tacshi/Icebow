@@ -135,6 +135,35 @@ fn a_shell_opens_on_a_host_started_as_the_app_starts_it() {
 }
 
 #[test]
+fn a_command_run_from_the_agent_s_words_shows_in_a_terminal_and_the_agent_hears_how_it_ended() {
+    let home = home("terminals-run");
+    let _host = common::host_with_agent(&home);
+    let (device, heard) = device(&home);
+    connected(&heard);
+    device.ask(Call::Send(tern_proto::Saying { text: "Look around".into(), ..tern_proto::Saying::default() }));
+    let session = common::until(&heard, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    });
+    common::until(&heard, |update| matches!(update, Update::Message { turn: 1, .. }).then_some(()));
+    let command = if cfg!(windows) { "Write-Output tern-$(6*7); exit 3" } else { "echo tern-$((6*7)); exit 3" };
+    let size = Cells { cols: 100, rows: 30 };
+    let tag = Some("pane-2".to_owned());
+    device.ask(Call::Run { session: session.clone(), command: command.into(), size, tag: tag.clone() });
+    let (shell, opened_for) = opened(&heard);
+    assert_eq!(opened_for, tag);
+    assert_eq!((shell.command.as_deref(), shell.session.as_ref()), (Some(command), Some(&session)));
+    let told = common::until_within(&heard, std::time::Duration::from_secs(30), |update| match update {
+        Update::Message { text, .. } if text.contains("(Tern: the person pressed Run") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(told.contains("I ran this, and it failed with exit code 3:"), "{told}");
+    assert!(told.contains(command) && told.contains("What it printed:)") && told.contains("tern-42"), "{told}");
+    device.ask(Call::Terminals {});
+    listed(&heard, |shells| shells.iter().any(|known| known.id == shell.id && known.ended == Some(3)));
+}
+
+#[test]
 fn what_the_agent_runs_shows_in_a_terminal_of_its_session_that_takes_no_typing() {
     let home = home("terminals-agent");
     let _host = common::host_with_agent(&home);

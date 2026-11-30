@@ -12,10 +12,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tern_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Call, Changes, ChoiceKind, Ci, CiState, Computer,
-    Device, DeviceId, Event, FolderListing, Found, Handed, HandedFile, HostId, HostSettings, Item, Opener, Patched,
-    PatchedProject, PatchedTurn, Point, Project, ProjectId, Request, Saying, Seq, SessionId, SessionState,
-    SessionSummary, THIS_COMPUTER, Task,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Call, Cells, Changes, ChoiceKind, Ci, CiState,
+    Computer, Device, DeviceId, Event, FolderListing, Found, Handed, HandedFile, HostId, HostSettings, Item, Opener,
+    Patched, PatchedProject, PatchedTurn, Point, Project, ProjectId, Ran, Request, Saying, Seq, SessionId,
+    SessionState, SessionSummary, Shell, THIS_COMPUTER, Task,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -23,7 +23,11 @@ use crate::{
     agent::{self, Agents, Ask, Did, KnownAgent, Start},
     attached::{self, Pointed},
     files::{self, How, Line, ci},
-    machine::{editors::Editor, screen, terminals::Terminals},
+    machine::{
+        editors::Editor,
+        screen,
+        terminals::{Terminals, run},
+    },
     projects,
     router::{self, Told},
     store::{Failed, Landing, Left, Store, Taken, Timed},
@@ -1048,6 +1052,9 @@ impl Host {
                 format!("About these, from what you showed me:\n\n{}\n\n{text}", all.join("\n\n"))
             }
         };
+        if let Some(ran) = &said.ran {
+            asked = format!("{asked}\n\n{}", run::told(ran));
+        }
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
         }
@@ -1073,6 +1080,37 @@ impl Host {
         let turn = self.store().turn(&session)?;
         self.ask(&session, &asked, files, of)?;
         Ok(Sent { session, turn: Some(turn), held: None })
+    }
+
+    pub(crate) async fn run(
+        self: &Arc<Self>,
+        session: &SessionId,
+        command: &str,
+        size: Cells,
+        screen: Screen,
+    ) -> Result<Shell> {
+        let command = command.trim().to_owned();
+        if command.is_empty() {
+            bail!("There was nothing to run.")
+        }
+        let folder = self.shell_folder(Some(session), &[])?;
+        let (terminals, of) = (self.terminals.clone(), session.clone());
+        let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run(&folder, of, size, &command)).await??;
+        let (host, session) = (Arc::downgrade(self), session.clone());
+        tokio::spawn(async move {
+            let Ok(ran) = ran.await else { return };
+            let Some(host) = host.upgrade() else { return };
+            if let Err(why) = host.tell_ran(&session, ran, screen) {
+                eprintln!("ternd: the agent of {} was not told what was run: {why:#}", session.0);
+            }
+        });
+        Ok(shell)
+    }
+
+    fn tell_ran(self: &Arc<Self>, session: &SessionId, ran: Ran, screen: Screen) -> Result<()> {
+        let said =
+            Saying { text: run::said(&ran), session: Some(session.clone()), ran: Some(ran), ..Saying::default() };
+        self.send(&said, screen).map(drop)
     }
 
     fn hold(&self, session: &SessionId, said: &Saying, screen: Screen) -> Result<Option<String>> {

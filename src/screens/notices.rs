@@ -35,6 +35,7 @@ const DENY: &str = "Deny";
 const BETWEEN: char = '\u{1f}';
 
 impl Answers {
+    #[cfg(any(target_os = "macos", target_os = "ios", test))]
     fn chosen(&self, choice: &str) -> Heard {
         let (home, session, request) = (self.home.clone(), self.session.clone(), self.request.clone());
         Heard::Choose { home, session, request, choice: choice.to_owned() }
@@ -258,7 +259,7 @@ pub(crate) fn watch(desk: Desk) {
             if let Some(heard) = answer_naming(&pressed) {
                 drop(tell.send(heard));
             } else if let Some((home, session)) = naming(&pressed) {
-                desk.open(&home, &session);
+                drop(tell.send(Heard::Open { home, session }));
             } else if let Some(home) = asking_naming(&pressed)
                 && let Some(host) = desk.hosts().into_iter().find(|host| *host.place().home() == home)
             {

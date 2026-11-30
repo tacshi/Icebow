@@ -63,8 +63,16 @@ pub(crate) struct Shells {
     rang: Signal<bool>,
     float: Signal<Option<(f32, f32)>>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
-    pending: Stored<HashMap<PaneId, Start>>,
+    pending: Stored<HashMap<PaneId, Opening>>,
 }
+
+#[derive(Clone)]
+enum Opening {
+    Shell(Start),
+    Run,
+}
+
+const SIZE: Cells = Cells { cols: 100, rows: 30 };
 
 impl Shells {
     pub(crate) fn new(client: Stored<Client>) -> Self {
@@ -177,12 +185,27 @@ impl Shells {
     }
 
     fn open(&self, start: Start) {
-        self.rang.set(false);
-        let mode = self.opens_as.get_untracked();
-        self.mode.set(mode);
+        self.show();
         if self.tabs.with_untracked(Tabs::is_empty) {
             self.new_tab(start);
         }
+    }
+
+    pub(crate) fn run(&self, session: SessionId, command: String) -> bool {
+        self.show();
+        let pane = self.change(Tabs::new_tab);
+        let asked =
+            self.client.with(|client| client.ask(Call::Run { session, command, size: SIZE, tag: Some(pane.tag()) }));
+        match asked {
+            true => drop(self.pending.with(|pending| pending.insert(pane, Opening::Run))),
+            false => self.close_pane(pane),
+        }
+        asked
+    }
+
+    fn show(&self) {
+        self.rang.set(false);
+        self.mode.set(self.opens_as.get_untracked());
     }
 
     pub(crate) fn close(&self) {
@@ -207,21 +230,23 @@ impl Shells {
     }
 
     fn start_in(&self, pane: PaneId, start: Start) {
-        self.pending.with(|pending| pending.insert(pane, start.clone()));
+        self.pending.with(|pending| pending.insert(pane, Opening::Shell(start.clone())));
         self.ask_to_open(pane, start);
     }
 
     fn ask_to_open(&self, pane: PaneId, start: Start) {
         let Start { session, projects } = start;
-        let size = Cells { cols: 100, rows: 30 };
-        self.ask(Call::OpenTerminal { session, projects, size, tag: Some(pane.tag()) });
+        self.ask(Call::OpenTerminal { session, projects, size: SIZE, tag: Some(pane.tag()) });
     }
 
     pub(crate) fn connected(&self) {
-        let waiting: Vec<(PaneId, Start)> =
-            self.pending.with(|pending| pending.iter().map(|(pane, start)| (*pane, start.clone())).collect());
-        for (pane, start) in waiting {
-            self.ask_to_open(pane, start);
+        let waiting: Vec<(PaneId, Opening)> =
+            self.pending.with(|pending| pending.iter().map(|(pane, opening)| (*pane, opening.clone())).collect());
+        for (pane, opening) in waiting {
+            match opening {
+                Opening::Shell(start) => self.ask_to_open(pane, start),
+                Opening::Run => self.close_pane(pane),
+            }
         }
     }
 

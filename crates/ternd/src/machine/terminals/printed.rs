@@ -1,0 +1,207 @@
+use vte::{Params, Parser, Perform};
+
+const MOST_LINES: usize = 80;
+const MOST_CHARS: usize = 8 * 1024;
+const ALTERNATE: [u16; 3] = [47, 1047, 1049];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Printed {
+    pub text: String,
+    pub cut: bool,
+}
+
+pub(crate) fn printed(bytes: &[u8], rows: u16) -> Printed {
+    let mut page = Page { rows: usize::from(rows.max(1)), ..Page::default() };
+    Parser::new().advance(&mut page, bytes);
+    page.kept()
+}
+
+#[derive(Default)]
+struct Page {
+    lines: Vec<Vec<char>>,
+    row: usize,
+    col: usize,
+    lowest: usize,
+    rows: usize,
+    away: bool,
+}
+
+impl Page {
+    fn top(&self) -> usize {
+        (self.lowest + 1).saturating_sub(self.rows)
+    }
+
+    fn go_to(&mut self, row: usize) {
+        self.row = row;
+        self.lowest = self.lowest.max(row);
+    }
+
+    fn line(&mut self) -> &mut Vec<char> {
+        if self.lines.len() <= self.row {
+            self.lines.resize_with(self.row + 1, Vec::new);
+        }
+        &mut self.lines[self.row]
+    }
+
+    fn erase(&mut self, how: usize) {
+        let col = self.col;
+        let line = self.line();
+        match how {
+            0 => line.truncate(col),
+            1 => line.iter_mut().take(col + 1).for_each(|cell| *cell = ' '),
+            _ => line.clear(),
+        }
+    }
+
+    fn kept(self) -> Printed {
+        let lines: Vec<String> =
+            self.lines.iter().map(|line| line.iter().collect::<String>().trim_end().to_owned()).collect();
+        let first = lines.iter().position(|line| !line.is_empty()).unwrap_or(lines.len());
+        let last = lines.iter().rposition(|line| !line.is_empty()).map_or(first, |at| at + 1);
+        let shown = &lines[first..last];
+        let mut cut = shown.len() > MOST_LINES;
+        let mut text = shown[shown.len().saturating_sub(MOST_LINES)..].join("\n");
+        if text.len() > MOST_CHARS {
+            let mut from = text.len() - MOST_CHARS;
+            while !text.is_char_boundary(from) {
+                from += 1;
+            }
+            let from = text[from..].find('\n').map_or(from, |at| from + at + 1);
+            text.drain(..from);
+            cut = true;
+        }
+        Printed { text, cut }
+    }
+}
+
+impl Perform for Page {
+    fn print(&mut self, c: char) {
+        if self.away {
+            return;
+        }
+        let col = self.col;
+        let line = self.line();
+        if line.len() < col {
+            line.resize(col, ' ');
+        }
+        match line.get_mut(col) {
+            Some(cell) => *cell = c,
+            None => line.push(c),
+        }
+        self.col += 1;
+    }
+
+    fn execute(&mut self, byte: u8) {
+        if self.away {
+            return;
+        }
+        match byte {
+            b'\n' | 0x0b | 0x0c => self.go_to(self.row + 1),
+            b'\r' => self.col = 0,
+            0x08 => self.col = self.col.saturating_sub(1),
+            b'\t' => self.col = (self.col / 8 + 1) * 8,
+            _ => {}
+        }
+    }
+
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        let mut values = params.iter().map(|param| param.first().copied().unwrap_or(0));
+        if intermediates == b"?" && matches!(action, 'h' | 'l') {
+            if values.any(|mode| ALTERNATE.contains(&mode)) {
+                self.away = action == 'h';
+            }
+            return;
+        }
+        if ignore || self.away || !intermediates.is_empty() {
+            return;
+        }
+        let first = usize::from(values.next().unwrap_or(0));
+        let count = first.max(1);
+        let (top, bottom) = (self.top(), self.top() + self.rows - 1);
+        match action {
+            'A' => self.row = self.row.saturating_sub(count).max(top),
+            'B' | 'e' => self.go_to((self.row + count).min(bottom.max(self.row))),
+            'C' | 'a' => self.col += count,
+            'D' => self.col = self.col.saturating_sub(count),
+            'E' => {
+                self.go_to(self.row + count);
+                self.col = 0;
+            }
+            'F' => {
+                self.row = self.row.saturating_sub(count).max(top);
+                self.col = 0;
+            }
+            'G' | '`' => self.col = count - 1,
+            'd' => self.go_to(top + count - 1),
+            'H' | 'f' => {
+                self.go_to(top + count - 1);
+                self.col = usize::from(values.next().unwrap_or(1).max(1)) - 1;
+            }
+            'K' => self.erase(first),
+            'X' => {
+                let col = self.col;
+                let line = self.line();
+                line.iter_mut().skip(col).take(count).for_each(|cell| *cell = ' ');
+            }
+            'P' => {
+                let col = self.col;
+                let line = self.line();
+                if col < line.len() {
+                    line.drain(col..(col + count).min(line.len()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(bytes: &str) -> String {
+        printed(bytes.as_bytes(), 24).text
+    }
+
+    #[test]
+    fn what_was_printed_reads_as_lines_without_colors() {
+        assert_eq!(text("\x1b[1;31merror\x1b[0m: no such file\r\nexit\r\n"), "error: no such file\nexit");
+        assert_eq!(text("\r\n\r\n  indented  \r\n\r\n"), "  indented");
+        assert_eq!(text(""), "");
+    }
+
+    #[test]
+    fn a_line_written_over_keeps_what_was_written_last() {
+        assert_eq!(text("10%\r50%\r100%\x1b[K\r\ndone"), "100%\ndone");
+        assert_eq!(text("Downloading... 3/10\r\x1b[2KDownloaded\r\n"), "Downloaded");
+        assert_eq!(text("abc\x08\x08X\r\n"), "aXc");
+    }
+
+    #[test]
+    fn a_screen_drawn_by_position_reads_in_order() {
+        let drawn = "\x1b[?25l\x1b[2J\x1b[m\x1b[Hfirst\x1b[K\x1b[2;1Hsecond\x1b[K\x1b[?25h\x1b[3;1Hthird";
+        assert_eq!(text(drawn), "first\nsecond\nthird");
+        let tall: String = (1..=30).map(|n| format!("line {n}\r\n")).collect();
+        assert_eq!(text(&format!("{tall}\x1b[24;1Hlast")), {
+            let mut lines: Vec<String> = (1..=30).map(|n| format!("line {n}")).collect();
+            lines.push("last".into());
+            lines.join("\n")
+        });
+    }
+
+    #[test]
+    fn a_full_screen_program_leaves_nothing_behind() {
+        assert_eq!(text("before\r\n\x1b[?1049h\x1b[Hmenu\x1b[?1049lafter\r\n"), "before\nafter");
+    }
+
+    #[test]
+    fn only_the_last_lines_are_kept() {
+        let many: String = (1..=200).map(|n| format!("{n}\r\n")).collect();
+        let kept = printed(many.as_bytes(), 24);
+        assert!(kept.cut);
+        assert_eq!(kept.text.lines().count(), MOST_LINES);
+        assert!(kept.text.ends_with("\n200") && kept.text.starts_with("121\n"), "{}", kept.text);
+        let wide = format!("{}\r\nend", "x".repeat(MOST_CHARS + 10));
+        assert_eq!(printed(wide.as_bytes(), 24), Printed { text: "end".into(), cut: true });
+    }
+}

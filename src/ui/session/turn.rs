@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use nsh_base::{
-    ButtonElement, TextViewElement, TextViewLinks, TextViewPart, TextViewParts, TextViewSelectionEvent, text_view,
-    theme,
+    ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
+    TextViewParts, TextViewSelectionEvent, text_view, theme,
 };
 use nsh_core::{ResizeMode, color::Rgba, element::ImageSrc, prelude::*, time::unix_ms};
 
@@ -10,7 +10,7 @@ use crate::{
     timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Stands, Visual, Work, ago, lasted},
     ui::{
         button::{focus_ring, message_act},
-        icons::{Icon, data_url, icon_of},
+        icons::{Icon, data_url, icon, icon_of},
         motion,
         status::breathing_dot,
         text::{STRONG, Type, label, mono, quoted},
@@ -27,6 +27,8 @@ const FORK_SAID: &str = "A new session goes on from just before this. This one s
 const FORK_REPLY: &str = "A new session goes on from here. This one stays as it is.";
 const REWIND: &str = "Takes this message, and all that came after it, out of the conversation.";
 const EDIT: &str = "Change it and send. It takes the place of this message and all after it.";
+const RUN: &str = "run";
+const SHELLS: [&str; 11] = ["sh", "bash", "zsh", "shell", "fish", "powershell", "pwsh", "ps1", "cmd", "bat", "batch"];
 
 fn clock() -> ReadSignal<f64> {
     every(TICKS)
@@ -128,14 +130,35 @@ fn reply_acts(
     acts(row, shown)
 }
 
-fn note(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
+fn note(
+    words: impl Fn() -> SharedString + 'static,
+    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
+) -> View {
     let shown = text_view()
         .markdown(move || Some(words()))
         .gap_1p5()
         .text_size(px(tokens::prose()))
         .line_height(px(tokens::prose_line()))
         .text_color(|| theme().foreground);
-    quotable(shown, on_ask)
+    quotable(runnable(shown, on_run), on_ask)
+}
+
+fn runnable(shown: TextViewElement, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
+    let actions = vec![
+        TextViewCodeAction::new("copy").with_label("Copy"),
+        TextViewCodeAction::new(RUN).with_label("Run").with_languages(SHELLS),
+    ];
+    shown
+        .code_block_actions(actions)
+        .render_code_block_action(|_: &TextViewCodeAction| {
+            view().text_color(|| theme().muted_foreground).child(icon(Icon::Run, 14.0))
+        })
+        .on_code_block_action(move |event: &TextViewCodeActionEvent| {
+            if event.id == RUN {
+                on_run(event.code.code.clone().into());
+            }
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +182,7 @@ fn lines(
     all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
     on_ask: impl Fn(SharedString) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
     let keyed = move || all().into_iter().map(|(at, line)| ((at, look(&line)), line)).collect::<Vec<_>>();
     let line = move |line: ReadSignal<((usize, Look), Entry)>, _| {
@@ -171,7 +195,9 @@ fn lines(
             })
         };
         match line.with_untracked(|((_, look), _)| *look) {
-            Look::Words => return view().bind_motion(&arrives).py_1().child(note(words, on_ask)).into_element(),
+            Look::Words => {
+                return view().bind_motion(&arrives).py_1().child(note(words, on_ask, on_run)).into_element();
+            }
             Look::Picture => {
                 let picture = move || {
                     line.with(|(_, line)| if let Entry::Picture(picture) = line { Some(picture.clone()) } else { None })
@@ -339,6 +365,7 @@ fn work(
     stretch: impl Fn() -> Work + Copy + 'static,
     on_ask: impl Fn(SharedString) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
     let open = signal(false);
     let live = computed(move || stretch().stands == Stands::Live);
@@ -348,7 +375,7 @@ fn work(
     view()
         .gap_1p5()
         .child(head(stretch, open))
-        .child(when(move || any.get(), move || lines(shown, on_ask, on_look)))
+        .child(when(move || any.get(), move || lines(shown, on_ask, on_look, on_run)))
         .child(when(live, move || going(stretch)))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }
@@ -390,6 +417,7 @@ pub fn history(
     on_ask: impl Fn(SharedString) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
     let now = every(MINUTES);
     let on_look = move |shown: Vec<(SharedString, SharedString)>, at: usize| {
@@ -437,7 +465,7 @@ pub fn history(
                     .group()
                     .gap_1()
                     .on_long_press(move || shown.update(|shown| *shown = !*shown))
-                    .child(answer(words, on_ask))
+                    .child(answer(words, on_ask, on_run))
                     .child(acts)
                     .into_element()
             }
@@ -457,7 +485,7 @@ pub fn history(
                         _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done },
                     })
                 };
-                work(shown, on_ask, on_look).into_element()
+                work(shown, on_ask, on_look, on_run).into_element()
             }
         }
     };
@@ -690,14 +718,18 @@ const QUOTE_WIDTH: f32 = 84.0;
 const QUOTE_HEIGHT: f32 = 30.0;
 const LINGER: Duration = Duration::from_millis(400);
 
-fn answer(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
+fn answer(
+    words: impl Fn() -> SharedString + 'static,
+    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
+) -> View {
     let shown = text_view()
         .markdown(move || Some(words()))
         .gap_2p5()
         .text_size(px(tokens::prose()))
         .line_height(px(tokens::prose_line()))
         .text_color(|| theme().foreground);
-    quotable(shown, on_ask)
+    quotable(runnable(shown, on_run), on_ask)
 }
 
 fn quotable(shown: TextViewElement, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {

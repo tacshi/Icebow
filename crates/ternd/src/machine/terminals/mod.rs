@@ -1,4 +1,6 @@
 mod job;
+mod printed;
+pub(crate) mod run;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -6,21 +8,26 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tern_proto::{Cells, SessionId, Shell, TerminalId};
-use tokio::sync::broadcast;
+use tern_proto::{Bytes, Cells, Ran, SessionId, Shell, TerminalId};
+use tokio::sync::{broadcast, oneshot};
 
-use self::job::Tree;
+use self::{job::Tree, printed::printed};
 
 const KEPT: usize = 256 * 1024;
 const CHUNK: usize = 16 * 1024;
 const MOST: usize = 32;
 const AGENT: &str = "Agent";
+const DRAINS: Duration = Duration::from_secs(2);
+const ASKS_WHERE: &[u8] = b"\x1b[6n";
+const AT_START: &[u8] = b"\x1b[1;1R";
 
 #[derive(Debug, Clone)]
 pub(crate) enum Out {
@@ -58,6 +65,28 @@ impl Tail {
     }
 }
 
+struct Report {
+    command: String,
+    to: oneshot::Sender<Ran>,
+}
+
+impl Report {
+    fn send(self, pty: &Pty, code: u32) {
+        let (folder, rows) = {
+            let shell = held(&pty.shell);
+            (shell.folder.clone(), shell.rows)
+        };
+        let (shown, cut) = {
+            let tail = held(&pty.tail);
+            (tail.replay(), tail.cut)
+        };
+        let printed = printed(&shown, rows);
+        let (cut, stopped) = (cut || printed.cut, pty.closed.load(Ordering::Relaxed));
+        let ran = Ran { command: self.command, folder, code, printed: printed.text, cut, stopped };
+        let _ = self.to.send(ran);
+    }
+}
+
 struct Process {
     input: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -66,6 +95,11 @@ struct Process {
 }
 
 impl Process {
+    fn write(&self, data: &[u8]) -> std::io::Result<()> {
+        let mut input = held(&self.input);
+        input.write_all(data).and_then(|()| input.flush())
+    }
+
     fn end(&self) {
         let _ = held(&self.killer).kill();
         if let Some(tree) = &self.tree {
@@ -80,6 +114,7 @@ struct Pty {
     process: Option<Process>,
     tail: Mutex<Tail>,
     out: broadcast::Sender<Out>,
+    closed: AtomicBool,
 }
 
 impl Pty {
@@ -89,6 +124,7 @@ impl Pty {
             process,
             tail: Mutex::new(Tail::default()),
             out: broadcast::channel(1024).0,
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -133,6 +169,14 @@ fn program() -> (PathBuf, Vec<&'static str>) {
     (shell.unwrap_or_else(|| PathBuf::from("/bin/sh")), vec!["-l"])
 }
 
+fn only(command: &str) -> [String; 2] {
+    if cfg!(windows) {
+        let wide: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        return ["-EncodedCommand".to_owned(), Bytes(wide).base64()];
+    }
+    ["-c".to_owned(), command.to_owned()]
+}
+
 fn named(shell: &Path) -> String {
     shell.file_stem().map_or_else(|| "shell".to_owned(), |stem| stem.to_string_lossy().into_owned())
 }
@@ -159,6 +203,28 @@ impl Terminals {
     }
 
     pub(crate) fn open(self: &Arc<Self>, folder: &Path, session: Option<SessionId>, size: Cells) -> Result<Shell> {
+        self.start(folder, session, size, None)
+    }
+
+    pub(crate) fn run(
+        self: &Arc<Self>,
+        folder: &Path,
+        session: SessionId,
+        size: Cells,
+        command: &str,
+    ) -> Result<(Shell, oneshot::Receiver<Ran>)> {
+        let (to, ran) = oneshot::channel();
+        let shell = self.start(folder, Some(session), size, Some(Report { command: command.to_owned(), to }))?;
+        Ok((shell, ran))
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        folder: &Path,
+        session: Option<SessionId>,
+        size: Cells,
+        report: Option<Report>,
+    ) -> Result<Shell> {
         let shells = held(&self.all).values().filter(|pty| pty.process.is_some()).count();
         if shells >= MOST {
             return Err(anyhow!("This host has {MOST} terminals open already. Close one first."));
@@ -168,6 +234,9 @@ impl Terminals {
         let (shell, given) = program();
         let mut command = CommandBuilder::new(&shell);
         command.args(given);
+        if let Some(report) = &report {
+            command.args(only(&report.command));
+        }
         command.cwd(folder);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -187,6 +256,7 @@ impl Terminals {
             cols: size.cols,
             rows: size.rows,
             agent: false,
+            command: report.as_ref().map(|report| report.command.clone()),
         };
         let process = Process {
             input: Mutex::new(input),
@@ -197,24 +267,38 @@ impl Terminals {
         let pty = Pty::new(listed.clone(), Some(process));
         held(&self.all).insert(id.clone(), pty.clone());
         let reading = pty.clone();
+        let (read_all, drained) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name(format!("terminal {} output", id.0))
-            .spawn(move || read(reader, &reading))
+            .spawn(move || {
+                read(reader, &reading);
+                drop(read_all);
+            })
             .context("could not read the terminal")?;
         let terminals = self.clone();
         std::thread::Builder::new()
             .name(format!("terminal {} exit", id.0))
-            .spawn(move || terminals.wait(child, &pty))
+            .spawn(move || terminals.wait(child, &pty, &drained, report))
             .context("could not watch the terminal")?;
         self.told();
         Ok(listed)
     }
 
-    fn wait(&self, mut child: Box<dyn Child + Send + Sync>, pty: &Pty) {
+    fn wait(
+        &self,
+        mut child: Box<dyn Child + Send + Sync>,
+        pty: &Pty,
+        drained: &mpsc::Receiver<()>,
+        report: Option<Report>,
+    ) {
         let code = child.wait().map_or(1, |status| status.exit_code());
-        held(&pty.shell).ended = Some(code);
         if let Some(process) = &pty.process {
             process.end();
+        }
+        let _ = drained.recv_timeout(DRAINS);
+        held(&pty.shell).ended = Some(code);
+        if let Some(report) = report {
+            report.send(pty, code);
         }
         let _ = pty.out.send(Out::Ended);
         self.told();
@@ -236,6 +320,7 @@ impl Terminals {
                         cols: 0,
                         rows: 0,
                         agent: true,
+                        command: None,
                     },
                     None,
                 )
@@ -268,8 +353,7 @@ impl Terminals {
         if held(&pty.shell).ended.is_some() {
             return Err(anyhow!("That shell has ended."));
         }
-        let mut input = held(&process.input);
-        input.write_all(data).and_then(|()| input.flush()).context("the shell did not take the input")
+        process.write(data).context("the shell did not take the input")
     }
 
     pub(crate) fn resize(&self, id: &TerminalId, size: Cells) -> Result<()> {
@@ -293,6 +377,7 @@ impl Terminals {
 
     pub(crate) fn close(&self, id: &TerminalId) -> Result<()> {
         let pty = held(&self.all).remove(id).ok_or_else(|| anyhow!("That terminal is closed already."))?;
+        pty.closed.store(true, Ordering::Relaxed);
         if let Some(process) = &pty.process {
             process.end();
         }
@@ -311,10 +396,23 @@ impl Drop for Terminals {
 
 fn read(mut reader: Box<dyn Read + Send>, pty: &Pty) {
     let mut chunk = vec![0_u8; CHUNK];
+    let mut opening = cfg!(windows);
     loop {
         match reader.read(&mut chunk) {
             Ok(0) | Err(_) => return,
-            Ok(n) => pty.show(&chunk[..n]),
+            Ok(n) => {
+                let mut data = &chunk[..n];
+                if std::mem::take(&mut opening)
+                    && let Some(rest) = data.strip_prefix(ASKS_WHERE)
+                    && let Some(process) = &pty.process
+                {
+                    let _ = process.write(AT_START);
+                    data = rest;
+                }
+                if !data.is_empty() {
+                    pty.show(data);
+                }
+            }
         }
     }
 }
@@ -353,6 +451,54 @@ mod tests {
             }
         }
         said
+    }
+
+    fn ran_within(mut ran: oneshot::Receiver<Ran>) -> Ran {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            match ran.try_recv() {
+                Ok(ran) => return ran,
+                Err(oneshot::error::TryRecvError::Empty) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(why) => panic!("the command never said how it ended: {why:?}"),
+            }
+        }
+    }
+
+    const SIZE: Cells = Cells { cols: 100, rows: 30 };
+
+    #[test]
+    fn a_command_runs_unwatched_in_its_folder_and_says_how_it_ended_and_what_it_printed() {
+        let terminals = Arc::new(Terminals::default());
+        let folder = std::env::temp_dir();
+        let failing = if cfg!(windows) {
+            "Write-Output tern-$(6*7); Write-Output (Split-Path -Leaf (Get-Location)); exit 3"
+        } else {
+            "echo tern-$((6*7)); basename \"$PWD\"; exit 3"
+        };
+        let (shell, ran) = terminals.run(&folder, SessionId("w7".into()), SIZE, failing).unwrap();
+        assert_eq!(shell.command.as_deref(), Some(failing));
+        assert_eq!(shell.session, Some(SessionId("w7".into())));
+        let ran = ran_within(ran);
+        assert_eq!((ran.code, ran.stopped, ran.cut), (3, false, false));
+        let leaf = folder.file_name().unwrap().to_string_lossy();
+        assert!(ran.printed.ends_with(&format!("tern-42\n{leaf}")), "{:?}", ran.printed);
+        assert_eq!(ran.folder, folder.to_string_lossy());
+        assert_eq!(terminals.list()[0].ended, Some(3));
+    }
+
+    #[test]
+    fn a_command_closed_before_it_ends_says_it_was_stopped() {
+        let terminals = Arc::new(Terminals::default());
+        let waits = if cfg!(windows) { "Write-Output waiting; Start-Sleep 60" } else { "echo waiting; sleep 60" };
+        let (shell, ran) = terminals.run(&std::env::temp_dir(), SessionId("w7".into()), SIZE, waits).unwrap();
+        let mut watch = terminals.watch(&shell.id).unwrap();
+        assert!(heard_until(&terminals, &shell.id, &mut watch, "waiting").contains("waiting"));
+        terminals.close(&shell.id).unwrap();
+        let ran = ran_within(ran);
+        assert!(ran.stopped);
+        assert!(ran.printed.ends_with("waiting"), "{:?}", ran.printed);
     }
 
     #[test]

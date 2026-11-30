@@ -90,6 +90,7 @@ pub struct TextViewProps {
     /// `{ id: "copy" }` is built in (it copies the code and shows a check
     /// for a moment), other ids are the app's (their icon from
     /// `renderCodeBlockAction`, a press reported by `onCodeBlockAction`).
+    /// An action with `languages` shows only on blocks in one of them.
     /// All are ghost buttons that show while a pointer hovers the block on
     /// desktops, always on touch screens.
     #[prop(default)]
@@ -221,6 +222,9 @@ pub struct TextViewCodeAction {
     pub id: SharedString,
     /// What screen readers say for it (default: its id).
     pub label: Option<SharedString>,
+    /// The languages of the code blocks it shows on (`["sh", "bash"]`,
+    /// matched without regard to case); empty, it shows on every block.
+    pub languages: Vec<SharedString>,
 }
 
 impl TextViewCodeAction {
@@ -229,6 +233,7 @@ impl TextViewCodeAction {
         Self {
             id: id.into(),
             label: None,
+            languages: Vec::new(),
         }
     }
 
@@ -236,6 +241,24 @@ impl TextViewCodeAction {
     pub fn with_label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
+    }
+
+    /// Shown only on code blocks in one of `languages`.
+    pub fn with_languages<L: Into<SharedString>>(
+        mut self,
+        languages: impl IntoIterator<Item = L>,
+    ) -> Self {
+        self.languages = languages.into_iter().map(Into::into).collect();
+        self
+    }
+
+    fn fits(&self, code: &CodeBlock) -> bool {
+        self.languages.is_empty()
+            || code.language.as_deref().is_some_and(|language| {
+                self.languages
+                    .iter()
+                    .any(|named| named.eq_ignore_ascii_case(language))
+            })
     }
 }
 
@@ -1210,7 +1233,12 @@ impl Cx {
         // hovers (desktops, desktop browsers) they show while it is over the
         // block; touch screens have no hover, so there they always show.
         let hover = is_desktop();
-        let header = (!self.code_block_actions.is_empty()).then(|| {
+        let actions: Vec<&TextViewCodeAction> = self
+            .code_block_actions
+            .iter()
+            .filter(|action| action.fits(code))
+            .collect();
+        let header = (!actions.is_empty()).then(|| {
             let header = self
                 .chrome(view())
                 .absolute()
@@ -1226,8 +1254,8 @@ impl Cx {
                         .duration(150.0)
                 });
             self.part(header, Part::CodeBlockHeader).children(
-                self.code_block_actions
-                    .iter()
+                actions
+                    .into_iter()
                     .enumerate()
                     .map(|(i, action)| self.code_action(action, code, &format!("{key}.{i}"))),
             )

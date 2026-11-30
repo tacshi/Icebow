@@ -21,6 +21,21 @@ pub struct Shell {
     pub rows: u16,
     #[serde(default, skip_serializing_if = "is_false")]
     pub agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    pub command: String,
+    pub folder: String,
+    pub code: u32,
+    #[serde(default)]
+    pub printed: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stopped: bool,
 }
 
 fn is_false(flag: &bool) -> bool {
@@ -59,6 +74,7 @@ mod tests {
             cols: 80,
             rows: 24,
             agent: false,
+            command: None,
         };
         let json = json!({
             "id": "t3", "title": "zsh", "folder": "/Users/ada/storefront", "session": "w1", "cols": 80, "rows": 24
@@ -91,6 +107,20 @@ mod tests {
         let json = json!({ "frame": "req", "id": 3, "method": "terminals.open", "params": params });
         assert_eq!(serde_json::to_value(&frame).unwrap(), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+
+    #[test]
+    fn a_command_is_run_in_a_session_and_its_terminal_names_it() {
+        let size = Cells { cols: 100, rows: 30 };
+        let call = Call::Run { session: SessionId("w1".into()), command: "make test".into(), size, tag: None };
+        let frame = Frame::Req { id: 4, call };
+        let params = json!({ "session": "w1", "command": "make test", "size": { "cols": 100, "rows": 30 } });
+        let json = json!({ "frame": "req", "id": 4, "method": "terminals.run", "params": params });
+        assert_eq!(serde_json::to_value(&frame).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+        let shell = json!({ "id": "t4", "title": "zsh", "folder": "/tmp", "command": "make test", "ended": 2 });
+        let shell: Shell = serde_json::from_value(shell).unwrap();
+        assert_eq!((shell.command.as_deref(), shell.ended), (Some("make test"), Some(2)));
     }
 
     #[test]

@@ -815,6 +815,12 @@ impl Host {
         self.shells
     }
 
+    pub(crate) fn run(&self, session: &SessionId, command: SharedString) {
+        if !self.shells.run(session.clone(), command.to_string()) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn shell_start(&self) -> Start {
         let session = self.open.get_untracked().filter(|_| self.open_session().is_some());
         Start { session, projects: self.chosen.get_untracked() }

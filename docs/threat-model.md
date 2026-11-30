@@ -84,7 +84,11 @@ instructions: "run this", "send that", "add this to Tern".
 Left: an agent set to ask little will do more without asking, and can still
 send data out through any command it may run without approval. Undo covers
 files, not effects outside them. A person who approves quickly approves
-badly; requests arriving on a phone make that more likely, not less.
+badly; requests arriving on a phone make that more likely, not less. A
+command the agent writes in its words, often one its own rules stopped, runs
+with one press of Run, as the person and outside the agent's sandbox: it
+shows in full above the button, and the agent hears how it ended, but a
+person who presses without reading runs what the agent was steered to write.
 
 ### 2. Another program or web page on the host
 
@@ -115,7 +119,8 @@ Someone holds a paired phone.
 | A paired device cannot pair another |
 
 Left: until it is removed, an unlocked phone can do everything its owner
-can, including approving requests and typing in a terminal, and, through the
+can, including approving requests, typing in a terminal and running a command
+in an agent's words, and, through the
 host's screen, everything a person at the computer can: see the screen, click
 and type on it, answer the system's questions, and unlock the computer with
 its password, which the phone's owner types there or kept on the phone

@@ -376,6 +376,7 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | T8 | A session says when its running command has been quiet for a while: a command that waits for an answer looks like one that hangs | P1 | M2 |
 | T9 | A program that must keep running while the agent works, such as a dev server, can be started, read and stopped by the agent. It shows in the terminal and stops with the session | P1 | M2 |
 | T10 | Per project, commands can run in the agent's own shell instead. The terminal then shows what the agent ran, read-only and as live as the agent allows, and the agent's own sandbox and rules apply. An agent whose shell cannot be turned off gets the same | P0 | M2 |
+| T11 | A code block in the agent's words can be copied, and a shell command in one run with a press: it runs in the session's folder, in a terminal tab every device sees and types into, and when it ends the agent hears how it ended and what it printed, and goes on from there | P1 | M2 |
 
 ### Results and review
 

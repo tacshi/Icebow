@@ -5802,6 +5802,7 @@ dependencies = [
  "tern-proto",
  "tern-relay",
  "tokio",
+ "vte",
  "windows-sys 0.61.2",
 ]
 

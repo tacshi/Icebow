@@ -28,6 +28,6 @@ pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,
 };
 
-pub use terminal::{Cells, Shell, TerminalId};
+pub use terminal::{Cells, Ran, Shell, TerminalId};
 
 pub const PROTOCOL: &str = "tern/2";
