@@ -3,6 +3,7 @@ use tern_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
+mod drawing;
 pub(super) mod plan;
 pub(super) mod turn;
 

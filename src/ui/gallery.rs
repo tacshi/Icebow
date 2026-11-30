@@ -1,7 +1,7 @@
 use nsh_core::prelude::*;
 use tern_proto::{Bytes, Quote, SessionState};
 
-use crate::timeline::{Block, Entry, Stands, Work};
+use crate::timeline::{Answer, Block, Entry, Stands, Work};
 
 use super::{
     button::{Size, Variant, button, icon_button, icon_text_button, waiting_icon_button, way_button},
@@ -550,7 +550,7 @@ fn chips() -> impl IntoElement {
             .into_element()
         })))
         .child(view().max_w(px(420.0)).child(history(
-            || vec![sample_work(Stands::Done), sample_work(Stands::Live)],
+            || vec![sample_work(Stands::Done), sample_answer(), sample_work(Stands::Live)],
             |_| {},
             |_, _| {},
             |_| {},
@@ -601,6 +601,12 @@ fn sample_work(stands: Stands) -> Block {
         step("Run the cart suite 50 times", 1),
     ];
     Block::Work(Work { entries, from_ms: 1_000, to_ms: 193_000, stands })
+}
+
+fn sample_answer() -> Block {
+    Block::Answer(Answer::from(
+        "The flake comes from the cache the suites share:\n\n```mermaid\nflowchart TD\n    Suite[Cart suite] --> Cache[(Shared cache)]\n    Other[Tax suite] --> Cache\n    Cache --> Stale{Cleared between runs?}\n    Stale -->|no| Fails([Fails in a batch])\n    Stale -.->|yes| Passes([Passes])\n```",
+    ))
 }
 
 fn face(session: ReadSignal<SampleWork>) -> impl Fn() -> Face + Copy {

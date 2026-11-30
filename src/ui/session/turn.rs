@@ -4,16 +4,15 @@ use nsh_base::{
     ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
     TextViewParts, TextViewSelectionEvent, input, text_view, theme,
 };
-use nsh_core::{
-    ResizeMode, color::Rgba, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms,
-};
+use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms};
 use tern_proto::{Mention, Quote};
 
+use super::drawing::{WIDE, drawn, flowcharts};
 use crate::{
     timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted},
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
-        icons::{Icon, data_url, icon, icon_of},
+        icons::{Icon, icon, icon_of},
         line::{Along, Shown, went_along},
         motion,
         status::breathing_dot,
@@ -139,13 +138,21 @@ fn note(
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
-    let shown = text_view()
+    quotable(told(words, on_run).gap_1p5(), on_ask)
+}
+
+/// The agent's words: prose, its shell commands runnable, its flowcharts drawn.
+fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
+    let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
+    flowcharts(runnable(prose(words), on_run), written)
+}
+
+fn prose(words: impl Fn() -> SharedString + 'static) -> TextViewElement {
+    text_view()
         .markdown(move || Some(words()))
-        .gap_1p5()
         .text_size(px(tokens::prose()))
         .line_height(px(tokens::prose_line()))
-        .text_color(|| theme().foreground);
-    quotable(runnable(shown, on_run), on_ask)
+        .text_color(|| theme().foreground)
 }
 
 fn runnable(shown: TextViewElement, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
@@ -502,35 +509,6 @@ pub fn history(
         .child(each(keyed, |keyed: &((usize, Shape), Block)| keyed.0, block))
 }
 
-fn drawn(shown: impl Fn() -> Visual + Copy + 'static) -> View {
-    let ratio = move || shown().proportion().unwrap_or(WIDE);
-    let inked = move || {
-        let ink = Rgba::from(color(theme().foreground));
-        let hex = format!("#{:02x}{:02x}{:02x}", to_byte(ink.r), to_byte(ink.g), to_byte(ink.b));
-        let svg = shown().svg.replace("currentColor", &hex).replace("currentcolor", &hex);
-        ImageSrc::from(data_url(&svg))
-    };
-    let picture = image(inked).w_full().aspect_ratio(ratio).object_fit(ResizeMode::Contain);
-    view()
-        .gap_1p5()
-        .accessible(true)
-        .label(move || match shown().title {
-            title if title.is_empty() => SharedString::from("Picture"),
-            title => SharedString::from(format!("Picture: {title}")),
-        })
-        .child(when(
-            move || !shown().title.is_empty(),
-            move || label(move || shown().title, Type::Meta).text_color(|| theme().muted_foreground),
-        ))
-        .child(view().p_3().rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).child(picture))
-}
-
-const WIDE: f32 = 16.0 / 9.0;
-
-fn to_byte(part: f32) -> u8 {
-    (part.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
 pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
     scroll()
         .max_h(px(320.0))
@@ -780,13 +758,7 @@ fn answer(
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
-    let shown = text_view()
-        .markdown(move || Some(words()))
-        .gap_2p5()
-        .text_size(px(tokens::prose()))
-        .line_height(px(tokens::prose_line()))
-        .text_color(|| theme().foreground);
-    quotable(runnable(shown, on_run), on_ask)
+    quotable(told(words, on_run).gap_2p5(), on_ask)
 }
 
 fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
