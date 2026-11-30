@@ -177,7 +177,12 @@ fn hue(name: &str) -> f32 {
     HUES[hash as usize % HUES.len()] / 360.0
 }
 
+/// A project's colours: its own hue, or on iOS, where colour is kept for
+/// what waits for the person, the text's on grey.
 fn tint(name: &str) -> (AdaptiveColor, AdaptiveColor) {
+    if !tokens::tints_projects() {
+        return (theme().foreground, theme().muted);
+    }
     let hue = hue(name);
     let ink = AdaptiveColor { light: hsla(hue, 0.62, 0.36, 1.0), dark: hsla(hue, 0.7, 0.74, 1.0) };
     let wash = AdaptiveColor { light: hsla(hue, 0.75, 0.55, 0.16), dark: hsla(hue, 0.65, 0.6, 0.22) };

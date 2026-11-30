@@ -14,8 +14,8 @@ use crate::{
     scanner::scans,
     ui::{
         Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part, Pick,
-        Projects, Way, allowances, glyph_tile, group_of, grouped_here, grouped_page, kept_field, listed, note, pairing,
-        panes, part_head, pick, row_button, segmented, setting, settings_frame, settings_list, stack, stacked,
+        Projects, Way, allowances, compact, glyph_tile, group_of, grouped_here, grouped_page, kept_field, listed, note,
+        pairing, panes, part_head, pick, row_button, segmented, setting, settings_frame, settings_list, stack, stacked,
         swatches, tile_row, ways,
     },
 };
@@ -792,7 +792,9 @@ fn sheet(desk: Desk, open: Open) -> impl IntoElement {
                 })
             })
         });
-        dialog().presentation(ModalPresentation::FormSheet).on_cancel(close).child(stack(first, part)).into_element()
+        // A phone's sheet is the whole screen's; a narrow window's on a tablet stands in its middle.
+        let presentation = if compact() { ModalPresentation::PageSheet } else { ModalPresentation::FormSheet };
+        dialog().presentation(presentation).on_cancel(close).child(stack(first, part)).into_element()
     };
     when(move || open.with(Option::is_some), pages)
 }

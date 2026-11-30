@@ -15,7 +15,7 @@ use super::{
     motion,
     status::project_mark,
     text::{STRONG, Type, label, path_line},
-    tokens::{self, Brand, Corner, Ink, brand},
+    tokens::{self, Brand, Corner, Ink, brand, grouped},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,20 +27,6 @@ pub struct Part {
 
 const PARTS: f32 = 196.0;
 const MEASURE: f32 = 560.0;
-
-/// Settings is on the system's sheet (phones and tablets): its parts are
-/// grouped as the system's own lists are, each under the sheet's bar, which
-/// names it.
-#[derive(Clone, Copy)]
-struct Grouped;
-
-pub fn grouped_here() {
-    provide_context(Grouped);
-}
-
-fn grouped() -> bool {
-    use_context::<Grouped>().is_some()
-}
 
 /// The parts of Settings on the sheet's first page, each opening its own,
 /// as rows of the system's lists: a line between them from the name on.
@@ -97,7 +83,7 @@ pub fn grouped_page<M>(content: impl IntoChild<M>) -> impl IntoElement {
 }
 
 fn card<M>(rows: impl IntoChild<M>) -> View {
-    view().px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).child(rows)
+    view().px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(tokens::grouped_card).child(rows)
 }
 
 pub fn settings_frame<B>(

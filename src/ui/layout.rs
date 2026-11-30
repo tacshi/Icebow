@@ -719,13 +719,13 @@ impl PageBar {
 
     fn over(self, page: Screen) -> Screen {
         let Self { title, lead, trail } = self;
-        let squeezed = squeezed();
+        let (squeezed, ground) = (squeezed(), tokens::page());
         // The bar is Tern's own background: under it, the system's would
         // show its own white, not the page's.
         let page = page
             .header_visible(move || !squeezed())
             .title(title)
-            .header_style_with(|s| s.bg(|| theme().background))
+            .header_style_with(move |s| s.bg(ground))
             .header_shadow_visible(false);
         let page = match lead {
             Some(button) => {
@@ -760,7 +760,7 @@ pub fn stacked<M>(
         .key(key)
         .pop_on_back(!is_desktop())
         .on_dismiss(on_back)
-        .child(view().flex_1().bg(|| theme().background).child(content));
+        .child(view().flex_1().bg(tokens::page()).child(content));
     match bar {
         Some(bar) => bar.over(page),
         None => page.header_visible(false),

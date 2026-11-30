@@ -1,5 +1,86 @@
-use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_base::{Theme, theme};
+use nsh_core::{color::rgb, platform::Os, prelude::*};
+
+/// On an iPhone or an iPad Tern takes iOS's own colours: its whites, blacks
+/// and greys, controls in the colour of the text, orange only for what
+/// waits for the person and red for what failed or destroys; and iOS's own
+/// font. The Mac keeps Tern's theme. Values as iOS draws them, light then
+/// dark.
+const IOS: [(&str, u32, u32); 30] = [
+    ("background", 0xFFFFFF, 0x000000),
+    ("foreground", 0x000000, 0xFFFFFF),
+    ("card", 0xF2F2F7, 0x1C1C1E),
+    ("card-foreground", 0x000000, 0xFFFFFF),
+    ("popover", 0xFFFFFF, 0x1C1C1E),
+    ("popover-foreground", 0x000000, 0xFFFFFF),
+    ("primary", 0x000000, 0xFFFFFF),
+    ("primary-foreground", 0xFFFFFF, 0x000000),
+    ("primary-hover", 0x3A3A3C, 0xE5E5EA),
+    ("secondary", 0xEEEEF0, 0x2C2C2E),
+    ("secondary-foreground", 0x000000, 0xFFFFFF),
+    ("muted", 0xEEEEF0, 0x2C2C2E),
+    ("muted-foreground", 0x8A8A8E, 0x8D8D93),
+    ("accent", 0xEEEEF0, 0x2C2C2E),
+    ("accent-foreground", 0x000000, 0xFFFFFF),
+    ("destructive", 0xFF3B30, 0xFF453A),
+    ("border", 0xC6C6C8, 0x38383A),
+    ("input", 0xC6C6C8, 0x38383A),
+    ("ring", 0x8A8A8E, 0x8D8D93),
+    ("attention", 0xFF9500, 0xFF9F0A),
+    ("attention-foreground", 0xFFFFFF, 0xFFFFFF),
+    ("attention-wash", 0xFFF3E0, 0x3A2A12),
+    ("attention-ink", 0xC25E00, 0xFFB340),
+    ("live", 0x000000, 0xFFFFFF),
+    ("live-wash", 0xEEEEF0, 0x2C2C2E),
+    ("link", 0x000000, 0xFFFFFF),
+    ("success", 0x8A8A8E, 0x8D8D93),
+    ("toast-action", 0xFF9500, 0xFF9F0A),
+    ("grouped-background", 0xF2F2F7, 0x000000),
+    ("grouped-card", 0xFFFFFF, 0x1C1C1E),
+];
+
+pub fn take_the_systems_colours() {
+    if os() != Os::Ios {
+        return;
+    }
+    let mut ios = Theme::from_json(include_str!("../../theme.json")).expect("theme.json is a valid theme");
+    for (name, light, dark) in IOS {
+        ios.set_color(name, AdaptiveColor::new(rgb(light), rgb(dark)));
+    }
+    ios.set_font("font-sans", "system-ui");
+    ios.set_font("font-display", "system-ui");
+    set_tokens(ios);
+}
+
+/// Whether projects wear hues of their own: not on iOS, whose colours keep
+/// hue for what waits for the person.
+pub fn tints_projects() -> bool {
+    os() != Os::Ios
+}
+
+/// A page that is one of the system's grouped lists (Settings on a phone or
+/// a tablet): its background, its bar's and its cards' are those lists'.
+#[derive(Clone, Copy)]
+struct Grouped;
+
+pub fn grouped_here() {
+    provide_context(Grouped);
+}
+
+pub fn grouped() -> bool {
+    use_context::<Grouped>().is_some()
+}
+
+/// The background of a page here: a grouped list's, or the screen's.
+pub fn page() -> impl Fn() -> AdaptiveColor + Copy {
+    let grouped = grouped();
+    move || if grouped { role("grouped-background", theme().background) } else { theme().background }
+}
+
+/// A card of a grouped list.
+pub fn grouped_card() -> AdaptiveColor {
+    role("grouped-card", theme().card)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ink {
