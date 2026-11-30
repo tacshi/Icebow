@@ -9,8 +9,8 @@ use crate::{
     host::Host,
     terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
     ui::{
-        Corner, Icon, LineField, MARGIN, Type, compact, corner, foot_icon_button, icon_of, label, line_tool_button,
-        rising, room_below, system_menu,
+        Corner, Icon, LineField, MARGIN, Type, arriving, away_glyph, compact, corner, foot_icon_button, icon_of, label,
+        panels_hang, room_below, system_menu, tool_button,
     },
 };
 
@@ -102,11 +102,9 @@ pub(crate) fn toggle_keys(
     });
 }
 
-/// The terminal's button in the Line, beside Send and as large: it opens the terminal, and puts it
-/// away while it is open.
+/// The terminal's tool: it opens the terminal, and puts it away while it is open.
 pub(crate) fn button(shells: Shells, start: impl Fn() -> Start + Copy + 'static, field: LineField) -> impl IntoElement {
     let open = move || shells.is_open();
-    let glyph = move || if open() { Icon::ChevronDown } else { Icon::Terminal };
     let name = move || -> SharedString {
         match (open(), shells.count()) {
             (true, _) | (false, 0) => "Terminal".into(),
@@ -114,7 +112,7 @@ pub(crate) fn button(shells: Shells, start: impl Fn() -> Start + Copy + 'static,
             (false, n) => format!("Terminal: {n} shells running").into(),
         }
     };
-    line_tool_button(glyph, name, open).test_id("terminal-button").on_press(move || {
+    tool_button(Icon::Terminal, name, open).test_id("terminal-button").on_press(move || {
         if !shells.toggle(start()) && is_desktop() {
             field.focus();
         }
@@ -286,7 +284,7 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
         .child(tool(Icon::SideBySide, "Split right").on_press(move || shells.split(Across::Right, start())))
         .child(tool(Icon::Stacked, "Split down").on_press(move || shells.split(Across::Down, start())))
         .child(resize)
-        .child(tool(Icon::ChevronDown, "Hide the terminal").on_press(move || shells.close()))
+        .child(tool(away_glyph(), "Hide the terminal").on_press(move || shells.close()))
 }
 
 fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl IntoElement {
@@ -495,16 +493,18 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
     let below = room_below();
     let full = move || shells.full();
     let filled = move || full() || compact();
-    let (lift, shown) = rising(move || shells.is_open());
+    let (lift, shown) = arriving(move || shells.is_open());
+    let hangs = panels_hang();
     let size = move || float_size(shells, below());
     let wide = move || size().0;
     let tall = move || size().1;
+    // Its edges that move are those away from the corner it stands in: the left, and the bottom
+    // when it hangs from the bar, else the top.
     let edge = move |across: bool, down: bool| {
         let began = signal((0.0_f32, 0.0_f32));
-        let handle = view()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
+        let handle = view().absolute().left(px(0.0));
+        let handle = if down && hangs { handle.bottom(px(0.0)) } else { handle.top(px(0.0)) };
+        let handle = handle
             .w(move || {
                 if across && !down {
                     px(EDGE)
@@ -530,7 +530,11 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
             move |moved| {
                 let (width, height) = began.get_untracked();
                 let width = if across { width - moved.x.0 } else { width };
-                let height = if down { height - moved.y.0 } else { height };
+                let height = match (down, hangs) {
+                    (false, _) => height,
+                    (true, true) => height + moved.y.0,
+                    (true, false) => height - moved.y.0,
+                };
                 shells.size_float(width, height);
             },
         )
@@ -544,12 +548,18 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
             .child(edge(false, true))
             .child(edge(true, true).test_id("terminal-resize"))
     };
-    let bottom = move || match (full(), filled()) {
-        (true, _) => 0.0,
-        (false, true) => below(),
-        (false, false) => below() + MARGIN,
+    let top = move || match (filled(), hangs) {
+        (true, _) => Length::from(px(0.0)),
+        (false, true) => px(MARGIN).into(),
+        (false, false) => auto(),
     };
-    view()
+    let bottom = move || match (full(), filled(), hangs) {
+        (true, ..) => Length::from(px(0.0)),
+        (false, true, _) => px(below()).into(),
+        (false, false, true) => auto(),
+        (false, false, false) => px(below() + MARGIN).into(),
+    };
+    let window = view()
         .element_ref(&whole)
         .absolute()
         .bg(|| theme().background)
@@ -557,13 +567,16 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
         .border_color(|| theme().border)
         .overflow_hidden()
         .style_when(move || !shown(), |s| s.hidden())
-        .bind_motion(&lift)
-        .origin_bottom_right()
-        .style_when(filled, |s| s.origin_bottom())
+        .bind_motion(&lift);
+    let window = match hangs {
+        true => window.origin_top_right().style_when(filled, |s| s.origin_top()),
+        false => window.origin_bottom_right().style_when(filled, |s| s.origin_bottom()),
+    };
+    window
         .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
-        .top(move || if filled() { Length::from(px(0.0)) } else { auto() })
+        .top(top)
         .right(move || px(if filled() { 0.0 } else { 2.0 * MARGIN }))
-        .bottom(move || px(bottom()))
+        .bottom(bottom)
         .w(move || if filled() { auto() } else { Length::from(px(wide())) })
         .h(move || if filled() { auto() } else { Length::from(px(tall())) })
         .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())

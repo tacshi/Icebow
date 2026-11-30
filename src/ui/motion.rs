@@ -7,6 +7,7 @@ const WAIT: f32 = 400.0;
 const BREATH: f32 = 1100.0;
 const FLOW: f32 = 1400.0;
 const SINK: f32 = 170.0;
+const PANEL_TRAVEL: f32 = 14.0;
 
 const OUT: Easing = Easing::Bezier(0.2, 0.8, 0.2, 1.0);
 const IN: Easing = Easing::Bezier(0.4, 0.0, 1.0, 1.0);
@@ -42,18 +43,25 @@ pub fn result_opens() -> MotionSpec {
         .values(MotionChannel::TranslateY, [18.0, 0.0])
 }
 
-pub fn rises() -> MotionSpec {
+/// A panel coming from its tool: rising from below, or dropping from above
+/// when it `hangs` from the window's bar.
+pub fn panel_arrives(hangs: bool) -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.94, 1.0])
-        .values(MotionChannel::TranslateY, [14.0, 0.0])
+        .values(MotionChannel::TranslateY, [tool_side(hangs), 0.0])
 }
 
-pub fn sinks() -> MotionSpec {
+/// A panel going back the way it came.
+pub fn panel_leaves(hangs: bool) -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.94])
-        .values(MotionChannel::TranslateY, [0.0, 14.0])
+        .values(MotionChannel::TranslateY, [0.0, tool_side(hangs)])
+}
+
+fn tool_side(hangs: bool) -> f32 {
+    if hangs { -PANEL_TRAVEL } else { PANEL_TRAVEL }
 }
 
 pub fn along_arrives() -> MotionSpec {

@@ -24,8 +24,8 @@ use crate::{
         Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
         button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
         in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
-        open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, quoted,
-        request_card, result_chip, result_frame, row, row_button, search_field, segmented, side_list,
+        open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark,
+        quoted, request_card, result_chip, result_frame, row, row_button, search_field, segmented, side_list,
         small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button, waiting,
         waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
@@ -263,8 +263,24 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || away_mark(away));
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
-    let trail = view().flex_row().items_center().gap_0p5().child(screen).child(gear);
+    let tools = panels_hang().then(|| tools(desk, field));
+    let trail = view().flex_row().items_center().gap_0p5().child(tools).child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
+}
+
+/// The tools that open the terminal and the simulator of the computer spoken to
+/// (see [`panels_hang`] for where they sit).
+fn tools(desk: Desk, field: LineField) -> impl IntoElement {
+    let speaks_to = computed(move || desk.current());
+    let terminal = dynamic(move || {
+        let host = speaks_to.get();
+        untracked(|| terminal::button(host.shells(), move || host.shell_start(), field).into_element())
+    });
+    let simulator = dynamic(move || {
+        let host = speaks_to.get();
+        untracked(|| simulator::button(host.simulators()).into_element())
+    });
+    view().flex_row().items_center().child(simulator).child(terminal)
 }
 
 fn new_session(desk: Desk, field: LineField) {
@@ -1693,19 +1709,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
     };
     let speaks_to = computed(move || desk.current());
-    let terminal_button = move || {
-        dynamic(move || {
-            let host = speaks_to.get();
-            untracked(|| terminal::button(host.shells(), move || host.shell_start(), field).into_element())
-        })
-    };
-    let simulator_button = move || {
-        dynamic(move || {
-            let host = speaks_to.get();
-            untracked(|| simulator::button(host.simulators()).into_element())
-        })
-    };
-    let tools = move || view().flex_row().items_center().child(simulator_button()).child(terminal_button());
     let line = when(
         move || host().has_host(),
         move || {
@@ -1744,7 +1747,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .build(
                 Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
                 Some(scope(desk)),
-                Some(tools()),
+                (!panels_hang()).then(|| tools(desk, field)),
             )
         },
     );

@@ -367,15 +367,27 @@ pub fn commit_icon_button(
         .child(icon_of(glyph, 16.0))
 }
 
-/// A round tool in the Line, as large as its commit button and quieter: an outline that fills
-/// while what it opens is open, its glyph swapping as that changes.
-pub fn line_tool_button(
-    glyph: impl Fn() -> Icon + 'static,
+/// A tool that opens a panel and puts it away (the terminal, the simulator), drawn where its
+/// panel comes from: in the window's bar, an outlined rectangle as tall as the bar's other
+/// buttons, filled while its panel is open; in the Line, round and as large as its commit
+/// button, its glyph turning to a chevron that puts the panel away.
+pub fn tool_button(
+    glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
+    if tokens::panels_hang() {
+        let tall = tokens::small();
+        return small_button(name, Placement::Bottom)
+            .w(px(tall + TOOL_WIDER))
+            .border_1()
+            .border_color(|| theme().border)
+            .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .selected(open)
+            .child(icon(glyph, 15.0));
+    }
     let side = if tokens::fingers() { tokens::control() } else { LINE_BUTTON };
-    let glyph = computed(glyph);
+    let glyph = computed(move || if open() { away_glyph() } else { glyph });
     let face = dynamic(move || {
         let now = glyph.get();
         untracked(|| {
@@ -397,7 +409,15 @@ pub fn line_tool_button(
         .child(face)
 }
 
+/// The glyph that puts a panel away, pointing back to its tool.
+pub fn away_glyph() -> Icon {
+    if tokens::panels_hang() { Icon::ChevronUp } else { Icon::ChevronDown }
+}
+
 pub const LINE_BUTTON: f32 = 28.0;
+
+/// How much wider than tall a tool in the window's bar is.
+const TOOL_WIDER: f32 = 10.0;
 
 /// A button of the bar the system draws over a page on a phone. iOS draws
 /// it as its own, with an SF Symbol; where it does not (Android, headless

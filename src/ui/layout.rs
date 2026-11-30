@@ -98,26 +98,28 @@ pub fn kept_in_view<M>(content: impl IntoChild<M>) -> View {
     view().relative().child(content).child(with_room)
 }
 
-/// A panel that rises into view while `up` holds and sinks away after: the motion to bind on it,
-/// and whether it is on screen, which it stays until it has sunk.
-pub fn rising(up: impl Fn() -> bool + 'static) -> (Motion, impl Fn() -> bool + Copy + 'static) {
+/// A panel that comes from its tool while `up` holds and goes back after
+/// (see [`tokens::panels_hang`]): the motion to bind on it, and whether it is
+/// on screen, which it stays until it has gone.
+pub fn arriving(up: impl Fn() -> bool + 'static) -> (Motion, impl Fn() -> bool + Copy + 'static) {
     let up = computed(up);
     let lift = motion();
     let shown = signal(false);
+    let hangs = tokens::panels_hang();
     effect(move || {
-        let rise = up.get();
+        let coming = up.get();
         untracked(|| {
-            if rise {
-                let rises = motion::rises();
-                for (channel, start) in rises.start_values() {
+            if coming {
+                let arrives = motion::panel_arrives(hangs);
+                for (channel, start) in arrives.start_values() {
                     lift.value(channel).set(start);
                 }
                 shown.set(true);
-                let _ = lift.play(rises);
+                let _ = lift.play(arrives);
             } else if shown.get() {
-                let sunk = lift.play(motion::sinks());
+                let left = lift.play(motion::panel_leaves(hangs));
                 drop(spawn(async move {
-                    if sunk.await && !up.get_untracked() {
+                    if left.await && !up.get_untracked() {
                         shown.set(false);
                     }
                 }));
@@ -236,7 +238,7 @@ pub fn bar<L, T>(
         .child(view().flex_1())
         .child(trailing)
         .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0));
-    title_bar().h(px(BAR)).child(middle).child(row)
+    title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(middle).child(row)
 }
 
 fn column<M>(content: impl IntoChild<M>) -> View {

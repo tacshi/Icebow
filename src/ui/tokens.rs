@@ -166,6 +166,14 @@ pub fn panes() -> bool {
     across() >= 820.0
 }
 
+/// On a computer the tools that open a panel (the terminal, the simulator)
+/// sit in the window's bar, out of the way of Send, and their panels hang
+/// from it; on a touch screen they sit in the Line, under the thumb, and
+/// their panels rise above it.
+pub fn panels_hang() -> bool {
+    is_desktop()
+}
+
 pub fn control() -> f32 {
     if fingers() { 40.0 } else { 34.0 }
 }
