@@ -207,6 +207,7 @@ impl Connection {
             Call::Attach { id, name, at, data } => self.host.attach(id.as_deref(), &name, at, &data.0),
             Call::Settle { session } => self.host.settle_seen(&session).map(|()| Value::Null),
             Call::Archive { session, archived } => self.host.archive(&session, archived).map(|()| Value::Null),
+            Call::WatchCi { session, watch } => self.host.answer_ci(&session, watch).map(|()| Value::Null),
             Call::Choose { session, request, choice } => {
                 self.host.choose(&session, &request, &choice).map(|()| Value::Null)
             }

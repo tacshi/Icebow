@@ -4,7 +4,7 @@ use std::{path::Path, process::Command, time::Duration};
 
 use common::*;
 use tern_client::Update;
-use tern_proto::{CiState, Project, SessionId, SessionState, SessionSummary};
+use tern_proto::{Call, CiState, Project, SessionId, SessionState, SessionSummary};
 
 fn git(folder: &Path, args: &[&str]) {
     let done = Command::new("git")
@@ -40,7 +40,7 @@ fn when(
 }
 
 #[test]
-fn a_push_whose_ci_fails_says_so_offers_to_fix_it_and_tells_the_agent_once() {
+fn a_push_offers_to_watch_its_ci_and_once_agreed_a_failure_offers_to_fix_it_and_tells_the_agent_once() {
     unsafe {
         std::env::set_var("TERN_GH", fake_gh());
         std::env::set_var("TERN_FAKE_CI", "failure");
@@ -70,10 +70,27 @@ fn a_push_whose_ci_fails_says_so_offers_to_fix_it_and_tells_the_agent_once() {
     });
     let quiet = when(&updates, &session, |known| known.state == SessionState::Done);
     assert_eq!(quiet.ci, None, "a turn that pushed nothing has no CI to watch");
+    let offered = |updates: &std::sync::mpsc::Receiver<Update>| {
+        when(updates, &session, |known| known.ci.as_ref().is_some_and(|ci| ci.state == CiState::Offered))
+    };
     assert!(device.send("Note it and push", &[], Some(&session), None));
-    let watched = when(&updates, &session, |known| known.ci.is_some());
-    let ci = watched.ci.unwrap();
-    assert_eq!((ci.state, ci.branch.as_str()), (CiState::Running, "main"));
+    let ci = offered(&updates).ci.unwrap();
+    assert_eq!(ci.branch, "main");
+    assert!(device.does(Call::WatchCi { session: session.clone(), watch: false }));
+    let declined = when(&updates, &session, |known| known.ci.is_none());
+    assert_eq!(declined.state, SessionState::Done);
+    assert!(device.send("Note it again and push", &[], Some(&session), None));
+    offered(&updates);
+    std::thread::sleep(Duration::from_secs(4));
+    let unasked = updates.try_iter().any(|update| match update {
+        Update::Sessions(sessions) => {
+            of(&sessions, &session).and_then(|known| known.ci).is_some_and(|ci| ci.state != CiState::Offered)
+        }
+        _ => false,
+    });
+    assert!(!unasked, "nothing is watched until the person agrees");
+    assert!(device.does(Call::WatchCi { session: session.clone(), watch: true }));
+    when(&updates, &session, |known| known.ci.as_ref().is_some_and(|ci| ci.state == CiState::Running));
     let failed = when(&updates, &session, |known| known.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed));
     assert_eq!(failed.says, "CI failed: daemon (windows-latest)");
     assert_eq!(failed.next.as_deref(), Some("Fix CI"));
@@ -84,13 +101,13 @@ fn a_push_whose_ci_fails_says_so_offers_to_fix_it_and_tells_the_agent_once() {
     let told = |text: &str| text.contains("(Tern: CI failed for ") && text.contains("gh run view 77 --log-failed");
     assert!(device.send("Fix CI", &[], Some(&session), None));
     let fixing = until(&updates, |update| match update {
-        Update::Message { text, .. } if text.contains("turn 3") => Some(text.clone()),
+        Update::Message { text, .. } if text.contains("turn 4") => Some(text.clone()),
         _ => None,
     });
     assert!(told(&fixing), "the agent is told what failed: {fixing}");
     assert!(device.send("And again", &[], Some(&session), None));
     let again = until(&updates, |update| match update {
-        Update::Message { text, .. } if text.contains("turn 4") => Some(text.clone()),
+        Update::Message { text, .. } if text.contains("turn 5") => Some(text.clone()),
         _ => None,
     });
     assert!(!told(&again), "the agent is told once: {again}");

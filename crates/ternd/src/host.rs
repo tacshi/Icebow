@@ -1255,7 +1255,7 @@ impl Host {
                     Some((turn, did)) => {
                         if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
                             for (folder, pushed) in self.keep_after(session, turn).await {
-                                self.follow_ci(session, folder, pushed);
+                                self.offer_ci(session, folder, pushed);
                             }
                             self.look_handed(session);
                         }
@@ -1328,13 +1328,23 @@ impl Host {
         pushes
     }
 
-    fn follow_ci(self: &Arc<Self>, session: &SessionId, folder: PathBuf, pushed: files::Pushed) {
-        let watched = ci::watched(pushed);
-        match self.store().watch_ci(session, &watched, &folder) {
+    fn offer_ci(&self, session: &SessionId, folder: PathBuf, pushed: files::Pushed) {
+        match self.store().offer_ci(session, &ci::offered(pushed), &folder) {
             Ok(event) => self.tell(Change::Shell(event)),
-            Err(why) => return eprintln!("ternd: the CI of {} is not watched: {why:#}", folder.display()),
+            Err(why) => eprintln!("ternd: watching the CI of {} is not offered: {why:#}", folder.display()),
         }
-        self.follow(session.clone(), ci::Watch::new(watched, folder));
+    }
+
+    pub(crate) fn answer_ci(self: &Arc<Self>, session: &SessionId, watch: bool) -> Result<()> {
+        let Some((offered, folder)) = self.store().ci_offered(session)? else {
+            bail!("Watching that CI is no longer offered.")
+        };
+        let watched = watch.then(|| ci::watching(offered.clone()));
+        self.ci_heard(session, &offered.commit, watched.as_ref());
+        if let Some(watched) = watched {
+            self.follow(session.clone(), ci::Watch::new(watched, folder));
+        }
+        Ok(())
     }
 
     pub(crate) fn watch_ci(self: &Arc<Self>) {

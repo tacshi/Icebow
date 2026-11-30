@@ -1399,6 +1399,12 @@ impl Host {
         }
     }
 
+    pub(crate) fn watch_ci(&self, session: &SessionId, watch: bool) {
+        if !self.ask(Call::WatchCi { session: session.clone(), watch }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn withdraw(&self, session: &SessionId, held: &str) {
         if !self.ask(Call::Withdraw { session: session.clone(), held: held.to_owned() }) {
             self.say("The host did not hear that.");

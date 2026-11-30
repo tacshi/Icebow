@@ -75,6 +75,8 @@ pub enum Call {
     Settle { session: SessionId },
     #[serde(rename = "sessions.archive")]
     Archive { session: SessionId, archived: bool },
+    #[serde(rename = "sessions.watchCi")]
+    WatchCi { session: SessionId, watch: bool },
     #[serde(rename = "requests.answer")]
     Choose { session: SessionId, request: String, choice: String },
     #[serde(rename = "results.open")]

@@ -138,6 +138,7 @@ fn ci_mark(state: CiState) -> View {
         }
         CiState::Passed => view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 13.0)),
         CiState::Failed => view().text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)),
+        CiState::Offered | CiState::Unknown => view(),
     }
 }
 

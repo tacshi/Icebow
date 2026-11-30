@@ -913,7 +913,7 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
 }
 
 #[test]
-fn a_push_whose_ci_fails_shows_on_its_session_and_fixing_it_waits_in_the_line() -> Result<(), String> {
+fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_waits_in_the_line() -> Result<(), String> {
     let bench = Bench::new("ci");
     let gh = built("examples/fake_gh");
     let _told = Told::that(&[("TERN_GH", gh.as_os_str()), ("TERN_FAKE_CI", "failure".as_ref())]);
@@ -925,6 +925,11 @@ fn a_push_whose_ci_fails_shows_on_its_session_and_fixing_it_waits_in_the_line() 
     app.press("label:tide-tables")?;
     app.wait_for("label:Where: tide-tables")?;
     say(&mut app, "Note it and push")?;
+    app.wait_for("text:/^Watch the CI of this push\\?$/")?;
+    app.wait_for("text:/^Pushed [0-9a-f]{7} to main$/")?;
+    assert_eq!(app.screen().count("label:/^CI, /")?, 0, "nothing is watched before the person agrees");
+    app.press("text:/^Watch CI$/")?;
+    app.wait_for_gone("text:/^Watch the CI of this push\\?$/", GONE)?;
     app.wait_for_within("label:CI, Failed", Duration::from_secs(20))?;
     app.wait_for("id:inbox >> text:/^CI failed: daemon \\(windows-latest\\)$/")?;
     app.wait_for("text:Fix CI")?;

@@ -98,9 +98,13 @@ async fn failed_jobs(folder: &Path, runs: &[String]) -> Vec<String> {
     names
 }
 
-pub(crate) fn watched(pushed: Pushed) -> Ci {
+pub(crate) fn offered(pushed: Pushed) -> Ci {
     let (branch, commit, since_ms) = (pushed.branch, pushed.commit, now_ms());
-    Ci { state: CiState::Running, branch, commit, failed: Vec::new(), url: String::new(), since_ms }
+    Ci { state: CiState::Offered, branch, commit, failed: Vec::new(), url: String::new(), since_ms }
+}
+
+pub(crate) fn watching(offered: Ci) -> Ci {
+    Ci { state: CiState::Running, since_ms: now_ms(), ..offered }
 }
 
 pub(crate) fn says(ci: &Ci) -> String {

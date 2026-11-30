@@ -444,6 +444,15 @@ fn named(choices: &[Choice]) -> Vec<(SharedString, Option<SharedString>)> {
         .collect()
 }
 
+fn pushed_line(ci: &tern_proto::Ci) -> SharedString {
+    let short: String = ci.commit.chars().take(7).collect();
+    if ci.branch.is_empty() {
+        format!("Pushed {short}").into()
+    } else {
+        format!("Pushed {short} to {}", ci.branch).into()
+    }
+}
+
 fn files(changes: &Changes) -> String {
     if changes.files == 1 { "1 file".to_owned() } else { format!("{} files", changes.files) }
 }
@@ -804,6 +813,17 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
             session.request.map(|request| asks(host, session.id, request, place))
         })
     };
+    let offered = computed(move || of().ci.filter(|ci| ci.state == CiState::Offered));
+    let ci_offer = when(
+        move || offered.with(Option::is_some),
+        move || {
+            let pushed = offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
+            let watch = button(Variant::Primary, Size::Lg, "Watch CI").on_press(move || host.watch_ci(&id(), true));
+            let no = button(Variant::Default, Size::Lg, "No").on_press(move || host.watch_ci(&id(), false));
+            let what = "Tern asks GitHub how its checks went, says if they fail, and offers to fix them.";
+            request_card("Watch the CI of this push?", pushed, what, vec![watch, no], Vec::new())
+        },
+    );
     let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
     let stopped = when(
         move || why().is_some_and(|why| !why.is_empty()),
@@ -818,6 +838,7 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
         ))
         .child(stopped)
         .child(request())
+        .child(ci_offer)
         .child(queued(host, id, live));
     following(unfolded(detail), sent, live)
 }
@@ -859,11 +880,11 @@ fn results(host: Host, id: SessionId) -> View {
     );
     let ci = computed(move || of().ci);
     let checks = dynamic(move || match ci.get() {
-        Some(ci) => untracked(|| {
+        Some(ci) if matches!(ci.state, CiState::Running | CiState::Passed | CiState::Failed) => untracked(|| {
             let says = match ci.state {
                 CiState::Running => "Running",
                 CiState::Passed => "Passed",
-                CiState::Failed => "Failed",
+                _ => "Failed",
             };
             let url = ci.url;
             result_chip(ResultKind::Ci(ci.state), "CI", move || says.into())
@@ -874,7 +895,7 @@ fn results(host: Host, id: SessionId) -> View {
                 })
                 .into_element()
         }),
-        None => view().into_element(),
+        _ => view().into_element(),
     });
     view()
         .flex_row()

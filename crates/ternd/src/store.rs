@@ -838,7 +838,7 @@ impl Store {
         Ok(Some((chosen, event)))
     }
 
-    pub(crate) fn watch_ci(&mut self, session: &SessionId, ci: &Ci, folder: &Path) -> Result<Event> {
+    pub(crate) fn offer_ci(&mut self, session: &SessionId, ci: &Ci, folder: &Path) -> Result<Event> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         tx.execute(
@@ -848,6 +848,18 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(event)
+    }
+
+    pub(crate) fn ci_offered(&self, session: &SessionId) -> Result<Option<(Ci, PathBuf)>> {
+        let kept: Option<(Option<String>, Option<String>)> = self
+            .db
+            .query_row("SELECT ci, ci_folder FROM sessions WHERE id = ?1", [row(session)?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let Some((ci, folder)) = kept else { return Ok(None) };
+        let offered = ci_from(ci).filter(|ci| ci.state == CiState::Offered);
+        Ok(offered.zip(folder.map(PathBuf::from)))
     }
 
     pub(crate) fn ci(&self, session: &SessionId) -> Result<Option<Ci>> {
