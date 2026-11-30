@@ -34,6 +34,12 @@ file you change, by itself; the first sentence of that message is how the work i
 they attach reach you as paths on this computer, and work of theirs they point at as a few lines after what they \
 said. Your own tools, commands, skills and settings work here as anywhere.";
 
+const WAITS: &str = "The person is often away from this computer and waits on what you run. Before a step that may \
+take minutes (a build from scratch, a fresh checkout or copy, a full test run, a long download), say how long you \
+expect it to take and why, and look for a shorter way that gives the same answer. When work handed over by another \
+session plans something slow, question it before you start. When a step runs past what you said, tell the person why \
+and what is left.";
+
 const HANDS: &str = "To hand them a file (a build, an export, a report), copy it into the folder named next: Tern \
 offers it on whichever device they hold. The folder:";
 
@@ -251,7 +257,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
-    let mut told = format!("{TOLD} {HANDS} {}", start.outbox.display());
+    let mut told = format!("{TOLD} {WAITS} {HANDS} {}", start.outbox.display());
     if start.tool.is_some() {
         told = format!("{told} {OTHERS} {} {DRAWS}", start.inbox.display());
         if cfg!(target_os = "macos") {
