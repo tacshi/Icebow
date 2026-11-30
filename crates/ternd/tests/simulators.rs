@@ -67,13 +67,12 @@ fn a_running_emulator_is_listed_to_a_device_that_sees_it_and_taps_it() {
     let _host = host(&home, 10);
     let (person, updates) = device(&home);
     connected(&updates);
-    let running = until(&updates, |update| match update {
-        Update::Simulators(running) if !running.is_empty() => Some(running.clone()),
+    let emulator = until(&updates, |update| match update {
+        Update::Simulators(running) => running.iter().find(|running| running.system == System::Android).cloned(),
         _ => None,
     });
-    assert_eq!(running.len(), 1);
-    assert_eq!((running[0].name.as_str(), running[0].system), ("Pixel 8 API 35", System::Android));
-    let simulator = running[0].id.clone();
+    assert_eq!(emulator.name, "Pixel 8 API 35");
+    let simulator = emulator.id.clone();
 
     assert!(person.ask(Call::LookAtSimulator { simulator: simulator.clone(), width: 20 }));
     let picture = until(&updates, |update| match update {

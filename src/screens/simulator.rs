@@ -20,6 +20,8 @@ const NARROWEST: f32 = 248.0;
 const SHARP: f32 = 2.0;
 const MOST_PIXELS: f32 = 1080.0;
 const GRIP: f32 = 14.0;
+const SCRIM: f32 = 0.85;
+const FADE: f32 = 22.0;
 
 fn kind(system: System) -> &'static str {
     match system {
@@ -56,20 +58,32 @@ fn head(simulators: Simulators) -> impl IntoElement {
         untracked(|| tool(glyph, name).on_press(move || simulators.toggle_full()))
     });
     let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
-    view()
+    let tools = view()
         .flex_row()
         .items_center()
         .gap_1()
         .h(px(HEAD))
         .pl_3()
         .pr_1p5()
-        .border_b(px(1.0))
-        .border_color(|| theme().border)
-        .child(label(name, Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(label(name, Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)).pointer_events(PointerEvents::None))
         .child(when(android, back))
         .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)))
         .child(resize)
-        .child(tool(Icon::ChevronDown, "Hide the simulator").on_press(move || simulators.close()))
+        .child(tool(Icon::ChevronDown, "Hide the simulator").on_press(move || simulators.close()));
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(px(HEAD + FADE))
+        .bg_linear_to_b()
+        .gradient_from(|| theme().background.opacity(SCRIM))
+        .gradient_via(|| theme().background.opacity(SCRIM * 0.8))
+        .gradient_via_position(Percentage(0.55))
+        .gradient_to(|| theme().background.opacity(0.0))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(tools)
 }
 
 fn says(simulators: Simulators) -> impl IntoElement {
@@ -140,7 +154,7 @@ fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'sta
         let first = (window().height.0 * 0.55).clamp(LOWEST, TALLEST);
         simulators.float_height().unwrap_or(first).clamp(LOWEST, tallest().max(LOWEST))
     };
-    let wide = move || if little() { SMALL } else { ((tall() - HEAD) * shape()).max(NARROWEST) };
+    let wide = move || if little() { SMALL } else { (tall() * shape()).max(NARROWEST) };
     let right = move || {
         let alone = 2.0 * MARGIN;
         match terminal() {
@@ -171,7 +185,7 @@ fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'sta
     };
     let inside = dynamic(move || match little() {
         true => untracked(|| small(simulators).into_element()),
-        false => untracked(|| view().flex_1().child(head(simulators)).child(body(simulators)).into_element()),
+        false => untracked(|| view().flex_1().child(body(simulators)).child(head(simulators)).into_element()),
     });
     view()
         .absolute()

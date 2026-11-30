@@ -120,8 +120,9 @@ Someone holds a paired phone.
 
 Left: until it is removed, an unlocked phone can do everything its owner
 can, including approving requests, typing in a terminal, running a command
-in an agent's words, seeing the Android emulators running on the host and
-tapping, swiping and pressing Home and Back on them, and, through the
+in an agent's words, seeing the Android emulators and iOS simulators running
+on the host and tapping, swiping and pressing Home (and Back on Android) on
+them, and, through the
 host's screen, everything a person at the computer can: see the screen, click
 and type on it, answer the system's questions, and unlock the computer with
 its password, which the phone's owner types there or kept on the phone

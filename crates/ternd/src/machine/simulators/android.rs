@@ -1,13 +1,23 @@
-use std::{future::Future, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
+use tern_proto::{Simulator, SimulatorButton, SimulatorId, System, Touch};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
 
-use super::picture::Rgb;
+use super::{held, picture::Rgb, point};
 
+pub(super) const PREFIX: &str = "android:";
+const SWIPE_MS: u32 = 300;
+const HOME: u32 = 3;
+const BACK: u32 = 4;
 const PORT: u16 = 5037;
 const EMULATOR: &str = "emulator-";
 const QUICK: Duration = Duration::from_secs(3);
@@ -16,30 +26,96 @@ const NOT_RUNNING: &str = "Android\u{2019}s emulators are reached through adb, a
 const AVD_NAMES: &str = "getprop ro.boot.qemu.avd_name; getprop ro.kernel.qemu.avd_name";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Emulator {
-    pub serial: String,
-    pub model: Option<String>,
+struct Emulator {
+    serial: String,
+    model: Option<String>,
 }
 
-pub(super) struct Adb {
-    port: u16,
+pub(super) struct Android {
+    adb: Adb,
+    names: Mutex<HashMap<String, String>>,
+    screens: Mutex<HashMap<String, (u32, u32)>>,
 }
 
-impl Adb {
+impl Android {
     pub(super) fn of_this_machine() -> Self {
         let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|port| port.parse().ok());
         Self::at(port.unwrap_or(PORT))
     }
 
     pub(super) fn at(port: u16) -> Self {
-        Self { port }
+        Self { adb: Adb { port }, names: Mutex::new(HashMap::new()), screens: Mutex::new(HashMap::new()) }
     }
 
+    fn names(&self) -> MutexGuard<'_, HashMap<String, String>> {
+        held(&self.names)
+    }
+
+    fn screens(&self) -> MutexGuard<'_, HashMap<String, (u32, u32)>> {
+        held(&self.screens)
+    }
+
+    pub(super) async fn running(&self) -> Vec<Simulator> {
+        let emulators = self.adb.emulators().await.unwrap_or_default();
+        let mut running = Vec::with_capacity(emulators.len());
+        for emulator in emulators {
+            let known = self.names().get(&emulator.serial).cloned();
+            let name = match known {
+                Some(name) => name,
+                None => {
+                    let name = self.adb.name(&emulator).await;
+                    self.names().insert(emulator.serial.clone(), name.clone());
+                    name
+                }
+            };
+            let id = SimulatorId(format!("{PREFIX}{}", emulator.serial));
+            running.push(Simulator { id, name, system: System::Android });
+        }
+        running
+    }
+
+    pub(super) async fn look(&self, serial: &str) -> Result<Rgb> {
+        let whole = self.adb.capture(serial).await?;
+        self.screens().insert(serial.to_owned(), (whole.width, whole.height));
+        Ok(whole)
+    }
+
+    pub(super) async fn touch(&self, serial: &str, touch: Touch) -> Result<()> {
+        let command = match touch {
+            Touch::Button { button: SimulatorButton::Home } => format!("input keyevent {HOME}"),
+            Touch::Button { button: SimulatorButton::Back } => format!("input keyevent {BACK}"),
+            Touch::Tap { at } => {
+                let (x, y) = point(at, self.screen(serial).await?);
+                format!("input tap {x} {y}")
+            }
+            Touch::Swipe { from, to } => {
+                let screen = self.screen(serial).await?;
+                let ((x, y), (to_x, to_y)) = (point(from, screen), point(to, screen));
+                format!("input swipe {x} {y} {to_x} {to_y} {SWIPE_MS}")
+            }
+        };
+        self.adb.shell(serial, &command).await.map(drop)
+    }
+
+    async fn screen(&self, serial: &str) -> Result<(u32, u32)> {
+        let known = self.screens().get(serial).copied();
+        match known {
+            Some(known) => Ok(known),
+            None => self.look(serial).await.map(|whole| (whole.width, whole.height)),
+        }
+    }
+}
+
+struct Adb {
+    port: u16,
+}
+
+impl Adb {
     async fn open(&self) -> Result<TcpStream> {
         TcpStream::connect(("127.0.0.1", self.port)).await.map_err(|_| anyhow!(NOT_RUNNING))
     }
 
-    pub(super) async fn emulators(&self) -> Result<Vec<Emulator>> {
+    async fn emulators(&self) -> Result<Vec<Emulator>> {
         let listed = within(QUICK, async {
             let mut adb = self.open().await?;
             ask(&mut adb, "host:devices-l").await?;
@@ -49,19 +125,19 @@ impl Adb {
         Ok(emulators(&listed))
     }
 
-    pub(super) async fn name(&self, emulator: &Emulator) -> String {
+    async fn name(&self, emulator: &Emulator) -> String {
         let named = self.shell(&emulator.serial, AVD_NAMES).await.unwrap_or_default();
         let named = named.lines().map(str::trim).find(|line| !line.is_empty());
         let named = named.or(emulator.model.as_deref()).map(|name| name.replace('_', " "));
         named.unwrap_or_else(|| "Android emulator".to_owned())
     }
 
-    pub(super) async fn capture(&self, serial: &str) -> Result<Rgb> {
+    async fn capture(&self, serial: &str) -> Result<Rgb> {
         let raw = within(CAPTURE, self.on(serial, "exec:screencap")).await?;
         tokio::task::spawn_blocking(move || screencap(&raw)).await?
     }
 
-    pub(super) async fn shell(&self, serial: &str, command: &str) -> Result<String> {
+    async fn shell(&self, serial: &str, command: &str) -> Result<String> {
         let said = within(QUICK, self.on(serial, &format!("shell:{command}"))).await?;
         Ok(String::from_utf8_lossy(&said).into_owned())
     }
@@ -153,6 +229,8 @@ pub(super) mod tests {
 
     use tokio::net::TcpListener;
 
+    use tern_proto::Spot;
+
     use super::*;
 
     pub(crate) struct FakeAdb {
@@ -238,15 +316,49 @@ pub(super) mod tests {
     async fn an_emulator_is_named_by_its_virtual_device_and_else_by_its_model() {
         let adb = fake_adb("", "\nPixel_8_API_35\n", Vec::new()).await;
         let emulator = Emulator { serial: "emulator-5554".into(), model: Some("sdk_gphone64".into()) };
-        assert_eq!(Adb::at(adb.port).name(&emulator).await, "Pixel 8 API 35");
+        assert_eq!(Adb { port: adb.port }.name(&emulator).await, "Pixel 8 API 35");
         let unnamed = fake_adb("", "", Vec::new()).await;
-        assert_eq!(Adb::at(unnamed.port).name(&emulator).await, "sdk gphone64");
+        assert_eq!(Adb { port: unnamed.port }.name(&emulator).await, "sdk gphone64");
     }
 
     #[tokio::test]
     async fn without_adb_running_there_is_nothing_to_list_and_it_says_so() {
         let free = TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port();
-        let why = Adb::at(free).emulators().await.unwrap_err().to_string();
+        let why = Adb { port: free }.emulators().await.unwrap_err().to_string();
         assert!(why.contains("adb isn\u{2019}t running"), "{why}");
+    }
+
+    const LISTED: &str = "emulator-5554 device product:sdk model:sdk_gphone64 transport_id:1\n";
+
+    #[tokio::test]
+    async fn a_running_emulator_is_listed_once_named_and_its_name_is_not_asked_again() {
+        let adb = fake_adb(LISTED, "Pixel_8_API_35\n", Vec::new()).await;
+        let android = Android::at(adb.port);
+        let pixel = Simulator {
+            id: SimulatorId("android:emulator-5554".into()),
+            name: "Pixel 8 API 35".into(),
+            system: System::Android,
+        };
+        assert_eq!(android.running().await, vec![pixel.clone()]);
+        assert_eq!(android.running().await, vec![pixel]);
+        let named = adb.asked.lock().unwrap().iter().filter(|asked| asked.contains("avd_name")).count();
+        assert_eq!(named, 1);
+    }
+
+    #[tokio::test]
+    async fn a_touch_lands_on_the_pixel_of_the_screen_last_seen() {
+        let adb = fake_adb(LISTED, "", screen(40, 80)).await;
+        let android = Android::at(adb.port);
+        let whole = android.look("emulator-5554").await.unwrap();
+        assert_eq!((whole.width, whole.height), (40, 80));
+        android.touch("emulator-5554", Touch::Tap { at: Spot { x: 0.5, y: 1.0 } }).await.unwrap();
+        let swipe = Touch::Swipe { from: Spot { x: 0.0, y: 0.75 }, to: Spot { x: 0.0, y: 0.25 } };
+        android.touch("emulator-5554", swipe).await.unwrap();
+        android.touch("emulator-5554", Touch::Button { button: SimulatorButton::Back }).await.unwrap();
+        let asked = adb.asked.lock().unwrap().clone();
+        let shell: Vec<&str> = asked.iter().filter_map(|asked| asked.strip_prefix("shell:")).collect();
+        assert_eq!(shell, ["input tap 20 79", "input swipe 0 59 0 20 300", "input keyevent 4"]);
+        assert!(asked.iter().all(|asked| !asked.starts_with("host:transport:") || asked.ends_with("emulator-5554")));
+        assert_eq!(asked.iter().filter(|asked| *asked == "exec:screencap").count(), 1);
     }
 }
