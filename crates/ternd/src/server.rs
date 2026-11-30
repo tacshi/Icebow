@@ -305,143 +305,21 @@ impl Connection {
                 self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
             }
-            Call::Send(said) => Ok(self.host.send(&said, self.screen())?.answer()),
-            Call::Describe { session } => self.host.describe(&session),
-            Call::Prefer { session, option, value } => {
-                self.host.prefer(&session, &option, &value).map(|()| Value::Null)
-            }
-            Call::Withdraw { session, held } => self.host.withdraw(&session, &held).map(|()| Value::Null),
-            Call::Release { session } => {
-                if !self.host.release(&session)? {
-                    bail!("Nothing is waiting to be sent there, or it is still running.")
-                }
-                Ok(Value::Null)
-            }
-            Call::Attached { session } => {
-                let base = self.host.open_attached(&session)?;
-                Ok(json!({ "attached": self.host.attached_files(&session), "from": base, "by": session }))
-            }
-            Call::Attach { id, name, at, data } => self.host.attach(id.as_deref(), &name, at, &data.0),
-            Call::Settle { session } => self.host.settle_seen(&session).map(|()| Value::Null),
-            Call::Archive { session, archived } => self.host.archive(&session, archived).map(|()| Value::Null),
-            Call::WatchCi { session, watch } => self.host.answer_ci(&session, watch).map(|()| Value::Null),
-            Call::Choose { session, request, choice } => {
-                self.host.choose(&session, &request, &choice).map(|()| Value::Null)
-            }
-            Call::Open { session } => {
-                let screen = self.screen();
-                let url = self.host.open_changes(&session, screen)?;
-                let (openers, opener) = (self.host.openers(screen), self.host.opener(screen));
-                Ok(json!({ "url": url, "of": session, "openers": openers, "opener": opener }))
-            }
-            Call::OpenIn { session, opener } => {
-                let (host, screen) = (self.host.clone(), self.screen());
-                tokio::task::spawn_blocking(move || host.open_in(&session, &opener, screen)).await??;
-                Ok(Value::Null)
-            }
-            Call::Stop { session } => self.host.stop(&session).map(|()| Value::Null),
-            Call::Fork { session, before } => self.host.fork(&session, before).await,
-            Call::Rewind { session, to, then } => self.host.rewind(&session, to, then, self.screen()).await,
-            Call::TaskOutput { session, task } => self.host.task_output(&session, &task),
-            Call::Find { session, projects, query } => self.host.find(session.as_ref(), &projects, query).await,
-            Call::Patch { session, turn } => self.host.patched(&session, turn).await,
-            Call::Draw { session, title, svg } => {
+            call @ Call::Draw { .. } => {
                 self.errands()?;
-                self.host.draw(&session, &title, &svg)
+                self.host.answer(call, self.device.as_ref()).await
             }
-            Call::StopTask { session, task } => self.host.stop_task(&session, &task).map(|()| Value::Null),
             Call::Need { session, permission, why, wait } => {
                 self.errands()?;
                 Ok(json!({ "told": permit::need(&self.host, &session, &permission, &why, wait).await? }))
             }
-            Call::Invite {} => {
-                self.own_screen("Devices are added and removed")?;
-                let mut answer = self.host.invite().await?;
-                answer["devices"] = json!(self.host.devices()?);
-                Ok(answer)
-            }
-            Call::Devices {} => Ok(json!({ "devices": self.host.devices()? })),
-            Call::RemoveDevice { device } => {
-                self.own_screen("Devices are added and removed")?;
-                self.host.remove_device(&device)?;
-                Ok(json!({ "devices": self.host.devices()? }))
-            }
-            Call::NameDevice { device, name } => {
-                self.own_screen("Devices are added and removed")?;
-                self.host.name_device(&device, &name)?;
-                Ok(json!({ "devices": self.host.devices()? }))
-            }
-            Call::SetRelays { relays } => {
-                self.own_screen("A host's settings are changed")?;
-                self.host.set_relays(&relays)?;
-                Ok(json!({ "relays": relays }))
-            }
-            Call::Trust { device, name } => {
-                self.own_screen("Devices are added and removed")?;
-                self.host.trust_device(&device, &name)?;
-                Ok(json!({ "devices": self.host.devices()? }))
-            }
-            Call::Settings {} => {
-                self.host.look_for_agents();
-                Ok(json!({ "settings": self.host.settings() }))
-            }
-            Call::Set { key, value } => {
-                self.host.set(&key, &value, self.screen())?;
-                if key == "agent" || key == "command" {
-                    self.host.probe_agents();
-                }
-                Ok(json!({ "settings": self.host.settings() }))
-            }
-            Call::InstallAgent { agent } => {
-                self.own_screen("Agents are installed")?;
-                self.host.install_agent(&agent)?;
-                Ok(json!({ "settings": self.host.settings() }))
-            }
-            Call::UpdateAgents {} => {
-                self.own_screen("Agents are updated")?;
-                self.host.update_agents();
-                Ok(json!({ "settings": self.host.settings() }))
-            }
             Call::Permissions {} => Ok(json!({ "permissions": permissions::stand(self.host.program()).await })),
             Call::Allow { permission } => {
-                self.own_screen("What the system allows is asked for")?;
+                if self.screen() == Screen::Elsewhere {
+                    bail!("What the system allows is asked for on the host's own screen.")
+                }
                 permissions::ask(permission).await?;
                 Ok(json!({ "permissions": permissions::stand(self.host.program()).await }))
-            }
-            Call::Reach {} => {
-                self.own_screen("Where a host is reached is asked")?;
-                self.host.reach().await
-            }
-            Call::Introduce { host, device, name } => {
-                let Some(asking) = &self.device else {
-                    bail!("This computer\u{2019}s own screen sees its computers already.")
-                };
-                self.host.introduce(asking, &host, &device, &name).await?;
-                Ok(json!({ "introduced": host }))
-            }
-            Call::Vouch { device, name, of } => {
-                let Some(asking) = &self.device else { bail!("Only another computer vouches for a device.") };
-                self.host.vouch(asking, &device, &name, &of)?;
-                Ok(json!({ "vouched": device }))
-            }
-            Call::Disown { of } => {
-                let Some(asking) = &self.device else { bail!("Only another computer takes back a device.") };
-                self.host.disown(asking, &of)?;
-                Ok(Value::Null)
-            }
-            Call::Join { host, reach, name } => {
-                let Some(asking) = &self.device else { bail!("A host's own screen has no other host to bring.") };
-                Ok(json!({ "screen": self.host.join(asking, &host, &reach, &name)?, "name": self.host.name() }))
-            }
-            Call::Files { session } => {
-                let base = self.host.open_files(&session)?;
-                Ok(json!({ "handed": self.host.handed_files(&session), "from": base, "by": session }))
-            }
-            Call::Computers {} => Ok(json!({ "computers": self.host.computers() })),
-            Call::Unasked { host, unasked } => {
-                self.own_screen("Which computers a host\u{2019}s agents may ask is chosen")?;
-                self.host.set_unasked(&host, unasked)?;
-                Ok(json!({ "computers": self.host.computers() }))
             }
             Call::Errand { session, computer, text, to, folders, agent, wait } => {
                 let errands = self.errands()?;
@@ -456,9 +334,6 @@ impl Connection {
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": self.errands()?.standing(&errand, wait).await? }))
             }
-            Call::AddProject { path } => self.host.add_project(&path).map(|()| Value::Null),
-            Call::Folders { path } => Ok(json!({ "listing": self.host.list_folders(path).await? })),
-            Call::RemoveProject { project } => self.host.remove_project(&project).map(|()| Value::Null),
             Call::Look { display, view, width } => self.on_screen(Act::Look { display, view, width })?.await,
             Call::Click { display, x, y } => self.on_screen(Act::Click { display, x, y })?.await,
             Call::Type { text } => self.on_screen(Act::Type(text))?.await,
@@ -490,6 +365,7 @@ impl Connection {
                 self.following.stop(&terminal);
                 self.terminals.close(&terminal).map(|()| Value::Null)
             }
+            call => self.host.answer(call, self.device.as_ref()).await,
         }
     }
 
@@ -514,13 +390,6 @@ impl Connection {
             Some(errands) => Ok(errands.clone()),
             None => bail!("An agent passes work to another session from the machine its host is on."),
         }
-    }
-
-    fn own_screen(&self, what: &str) -> Result<()> {
-        if self.screen() == Screen::Elsewhere {
-            bail!("{what} on the host's own screen.")
-        }
-        Ok(())
     }
 
     async fn pass_on(&mut self, change: Change) -> Result<()> {
