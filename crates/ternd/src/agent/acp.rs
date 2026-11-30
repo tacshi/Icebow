@@ -59,6 +59,9 @@ it with tern's draw tool.";
 const ALLOWED: &str = "When macOS refuses you the screen, the mouse and keyboard, or a protected folder, tern's \
 ask_to_allow asks the person for it on the device they hold.";
 
+const PLAN_TOOLS: [(&str, &str); 2] =
+    [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#)];
+
 struct Wire {
     _child: Child,
     stdin: ChildStdin,
@@ -81,7 +84,7 @@ impl Wire {
         let mut child = Command::new(program);
         child
             .args(arguments)
-            .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
+            .envs(PLAN_TOOLS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
