@@ -39,6 +39,29 @@ pub fn room_below() -> impl Fn() -> f32 + Copy {
     move || room.map_or(0.0, |room| room.0.get())
 }
 
+pub fn kept_in_view<M>(content: impl IntoChild<M>) -> View {
+    let room = room_below();
+    let reach = element_ref();
+    let laid_out = signal(false);
+    effect(move || {
+        let typing = keyboard_height().0 > 0.0;
+        if laid_out.get() {
+            let nearest = RevealOptions::default().vertical(ScrollAlignment::Nearest);
+            reach.reveal(nearest.animated(!typing && !reduce_motion()));
+        }
+    });
+    let with_room = view()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .style_with(move |s| s.bottom(px(-room())))
+        .pointer_events(PointerEvents::None)
+        .element_ref(&reach)
+        .on_layout(move |_: &Bounds<Points>| laid_out.set(true));
+    view().relative().child(content).child(with_room)
+}
+
 /// A panel that rises into view while `up` holds and sinks away after: the motion to bind on it,
 /// and whether it is on screen, which it stays until it has sunk.
 pub fn rising(up: impl Fn() -> bool + 'static) -> (Motion, impl Fn() -> bool + Copy + 'static) {

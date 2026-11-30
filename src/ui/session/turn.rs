@@ -13,6 +13,7 @@ use crate::{
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
         icons::{Icon, icon, icon_of},
+        layout::kept_in_view,
         line::{Along, Shown, went_along},
         motion,
         status::breathing_dot,
@@ -872,7 +873,7 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> 
                 .bottom(move || px(shown().map_or(0.0, |(_, bottom)| bottom)))
                 .w(px(REPLY_WIDTH))
                 .max_w(relative(1.0))
-                .child(reply_card(words, typed, keep, close))
+                .child(kept_in_view(reply_card(words, typed, keep, close)))
         },
     );
     view()
