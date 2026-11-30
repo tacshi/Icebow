@@ -6,8 +6,10 @@ pub const ARRIVE: f32 = 520.0;
 const WAIT: f32 = 400.0;
 const BREATH: f32 = 1100.0;
 const FLOW: f32 = 1400.0;
+const SINK: f32 = 170.0;
 
 const OUT: Easing = Easing::Bezier(0.2, 0.8, 0.2, 1.0);
+const IN: Easing = Easing::Bezier(0.4, 0.0, 1.0, 1.0);
 const SPRING: Easing = Easing::Bezier(0.3, 1.45, 0.5, 1.0);
 
 pub fn press_scale(icon: bool) -> f32 {
@@ -38,6 +40,20 @@ pub fn result_opens() -> MotionSpec {
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.985, 1.0])
         .values(MotionChannel::TranslateY, [18.0, 0.0])
+}
+
+pub fn rises() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.94, 1.0])
+        .values(MotionChannel::TranslateY, [14.0, 0.0])
+}
+
+pub fn sinks() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.94])
+        .values(MotionChannel::TranslateY, [0.0, 14.0])
 }
 
 pub fn along_arrives() -> MotionSpec {

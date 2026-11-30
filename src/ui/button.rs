@@ -7,6 +7,7 @@ use nsh_core::{
 use super::{
     icons::{Icon, icon, icon_of},
     motion,
+    status::Tone,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
@@ -374,6 +375,56 @@ pub fn commit_icon_button(
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
         .child(icon_of(glyph, 16.0))
+}
+
+const MARK: f32 = 8.0;
+
+/// A round tool in the Line, as large as its commit button and quieter: an outline that fills
+/// while what it opens is open, its glyph swapping as that changes, with a dot when `mark` has one.
+pub fn line_tool_button(
+    glyph: impl Fn() -> Icon + 'static,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    mark: impl Fn() -> Option<Tone> + 'static,
+) -> ButtonElement {
+    let side = if tokens::fingers() { tokens::control() } else { LINE_BUTTON };
+    let glyph = computed(glyph);
+    let face = dynamic(move || {
+        let now = glyph.get();
+        untracked(|| {
+            let swap = motion().entering(motion::glyph_swaps());
+            view().bind_motion(&swap).child(icon(now, 16.0))
+        })
+    });
+    let mark = computed(mark);
+    let inset = side / 2.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2) - MARK / 2.0;
+    let dot = move || {
+        let pops = motion().entering(motion::glyph_swaps());
+        view()
+            .absolute()
+            .top(px(inset))
+            .right(px(inset))
+            .size(px(MARK))
+            .rounded_full()
+            .border_2()
+            .border_color(|| theme().card)
+            .bg(move || mark.get().unwrap_or(Tone::Neutral).dot())
+            .bind_motion(&pops)
+    };
+    square(nsh_base::button())
+        .relative()
+        .size(px(side))
+        .rounded(move || px(side / 2.0))
+        .border_1()
+        .border_color(|| theme().border)
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .style_when(open, |s| s.text_color(|| theme().foreground))
+        .selected(open)
+        .accessibility_label(move || Some(name()))
+        .child(hint_on(name, Placement::Top))
+        .child(face)
+        .child(when(move || mark.get().is_some(), dot))
 }
 
 pub const LINE_BUTTON: f32 = 28.0;

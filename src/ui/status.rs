@@ -27,6 +27,14 @@ impl Tone {
         }
     }
 
+    pub(super) fn dot(self) -> AdaptiveColor {
+        match self {
+            Tone::Neutral => theme().muted_foreground,
+            Tone::Live => tokens::ink(Ink::Live),
+            Tone::Attention => tokens::ink(Ink::Attention),
+        }
+    }
+
     fn wash(self) -> AdaptiveColor {
         match self {
             Tone::Neutral => theme().muted,

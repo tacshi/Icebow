@@ -39,6 +39,35 @@ pub fn room_below() -> impl Fn() -> f32 + Copy {
     move || room.map_or(0.0, |room| room.0.get())
 }
 
+/// A panel that rises into view while `up` holds and sinks away after: the motion to bind on it,
+/// and whether it is on screen, which it stays until it has sunk.
+pub fn rising(up: impl Fn() -> bool + 'static) -> (Motion, impl Fn() -> bool + Copy + 'static) {
+    let up = computed(up);
+    let lift = motion();
+    let shown = signal(false);
+    effect(move || {
+        let rise = up.get();
+        untracked(|| {
+            if rise {
+                let rises = motion::rises();
+                for (channel, start) in rises.start_values() {
+                    lift.value(channel).set(start);
+                }
+                shown.set(true);
+                let _ = lift.play(rises);
+            } else if shown.get() {
+                let sunk = lift.play(motion::sinks());
+                drop(spawn(async move {
+                    if sunk.await && !up.get_untracked() {
+                        shown.set(false);
+                    }
+                }));
+            }
+        });
+    });
+    (lift, move || shown.get())
+}
+
 fn scrolling() -> Scroll {
     scroll().flex_1().keyboard_dismiss_mode(KeyboardDismissMode::Interactive).keyboard_taps(KeyboardTaps::Handled)
 }

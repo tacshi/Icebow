@@ -5,9 +5,10 @@ use tern_proto::{Cells, Shell, TerminalId};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
 
-use crate::terminal::{Across, Divider, Mode, Rect, Shells, Slot, Start, TabHead, Way};
+use crate::terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way};
 use crate::ui::{
-    Corner, Icon, LineField, MARGIN, Type, compact, corner, foot_icon_button, icon, icon_of, label, room_below,
+    Corner, Icon, LineField, MARGIN, Tone, Type, compact, corner, foot_icon_button, icon_of, label, line_tool_button,
+    rising, room_below,
 };
 
 pub(crate) fn emulators() {
@@ -19,7 +20,6 @@ const WIDEST: f32 = 760.0;
 const TALLEST: f32 = 480.0;
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
-const BUTTON: f32 = 40.0;
 const NARROWEST: f32 = 320.0;
 const LOWEST: f32 = 180.0;
 const EDGE: f32 = 6.0;
@@ -53,20 +53,15 @@ pub(crate) fn toggle_keys(
     }
     let first = KeyOptions { over_focused: true, when: When::Always, ..KeyOptions::default() };
     let toggle = move |_: &str| {
-        let shells = shells();
-        match untracked(|| shells.mode()) {
-            Mode::Closed => shells.open(start()),
-            _ => {
-                shells.close();
-                field.focus();
-            }
+        if !shells().toggle(start()) {
+            field.focus();
         }
     };
     on_key_with("ctrl+`", first, toggle);
     if os() == Os::MacOs {
         on_key_with("mod+j", first, toggle);
     }
-    let open = move || untracked(|| shells().mode()) != Mode::Closed;
+    let open = move || untracked(|| shells().is_open());
     let keys = [("ctrl+shift+left", Way::Left), ("ctrl+shift+right", Way::Right)];
     let more = [("ctrl+shift+up", Way::Up), ("ctrl+shift+down", Way::Down)];
     for (key, way) in keys.into_iter().chain(more) {
@@ -92,42 +87,28 @@ pub(crate) fn toggle_keys(
     });
 }
 
-fn launcher(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
-    let running = move || shells.count();
-    let dot = move || {
-        view()
-            .absolute()
-            .top(px(5.0))
-            .right(px(5.0))
-            .size(px(9.0))
-            .rounded_full()
-            .border_2()
-            .border_color(|| theme().background)
-            .bg(move || if shells.rang() { theme().primary } else { theme().ring })
-    };
+/// The terminal's button in the Line, beside Send and as large: it opens the terminal, and puts it
+/// away while it is open, its dot saying shells run behind it or one rang.
+pub(crate) fn button(shells: Shells, start: impl Fn() -> Start + Copy + 'static, field: LineField) -> impl IntoElement {
+    let open = move || shells.is_open();
+    let glyph = move || if open() { Icon::ChevronDown } else { Icon::Terminal };
     let name = move || -> SharedString {
-        match running() {
-            0 => "Terminal".into(),
-            1 => "Terminal: 1 shell running".into(),
-            n => format!("Terminal: {n} shells running").into(),
+        match (open(), shells.count()) {
+            (true, _) | (false, 0) => "Terminal".into(),
+            (false, 1) => "Terminal: 1 shell running".into(),
+            (false, n) => format!("Terminal: {n} shells running").into(),
         }
     };
-    nsh_base::button()
-        .size(px(BUTTON))
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .shadow_md()
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .accessibility_label(move || Some(name()))
-        .test_id("terminal-button")
-        .on_press(move || shells.open(start()))
-        .child(icon(Icon::Terminal, 18.0))
-        .child(when(move || running() > 0 || shells.rang(), dot))
+    let mark = move || match (open(), shells.rang(), shells.count()) {
+        (true, ..) | (false, false, 0) => None,
+        (false, true, _) => Some(Tone::Attention),
+        (false, false, _) => Some(Tone::Live),
+    };
+    line_tool_button(glyph, name, open, mark).test_id("terminal-button").on_press(move || {
+        if !shells.toggle(start()) && is_desktop() {
+            field.focus();
+        }
+    })
 }
 
 fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
@@ -168,7 +149,7 @@ fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Co
 fn head(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
     let heads = move || shells.heads();
     let shown = move || shells.shown_tab();
-    let full = move || shells.mode() == Mode::Full;
+    let full = move || shells.full();
     let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
     let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).child(
         view()
@@ -204,7 +185,7 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
     cleanup(move || shells.unmounted(&gone));
     let wants_focus = move || {
         let slot = slot.get_untracked();
-        slot.focused && slot.shown && untracked(|| shells.mode()) != Mode::Closed
+        slot.focused && slot.shown && untracked(|| shells.is_open())
     };
     let focus = move || {
         if let Some(api) = view_of.api::<nsh_base::TerminalApi>() {
@@ -213,7 +194,7 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
     };
     effect(move || {
         let slot = slot.get();
-        if slot.focused && slot.shown && shells.mode() != Mode::Closed {
+        if slot.focused && slot.shown && shells.is_open() {
             untracked(focus);
         }
     });
@@ -238,7 +219,7 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
                 shells.laid_out(&sizing);
                 let size =
                     Cells { cols: (*cols).min(u16::MAX as u32) as u16, rows: (*rows).min(u16::MAX as u32) as u16 };
-                if slot.get_untracked().shown && untracked(|| shells.mode()) != Mode::Closed {
+                if slot.get_untracked().shown && untracked(|| shells.is_open()) {
                     shells.sized(&sizing, size);
                 }
                 if wants_focus() {
@@ -352,7 +333,9 @@ fn body(shells: Shells) -> impl IntoElement {
 
 fn window_of(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
     let below = room_below();
-    let filled = move || shells.mode() == Mode::Full || compact();
+    let full = move || shells.full();
+    let filled = move || full() || compact();
+    let (lift, shown) = rising(move || shells.is_open());
     let widest = move || window().width.0 - 4.0 * MARGIN;
     let tallest = move || window().height.0 - below() - 2.0 * HEAD - 2.0 * MARGIN;
     let first =
@@ -408,17 +391,25 @@ fn window_of(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl
             .child(edge(false, true))
             .child(edge(true, true).test_id("terminal-resize"))
     };
+    let bottom = move || match (full(), filled()) {
+        (true, _) => 0.0,
+        (false, true) => below(),
+        (false, false) => below() + MARGIN,
+    };
     view()
         .absolute()
         .bg(|| theme().background)
         .border_1()
         .border_color(|| theme().border)
         .overflow_hidden()
-        .style_when(move || shells.mode() == Mode::Closed, |s| s.hidden())
+        .style_when(move || !shown(), |s| s.hidden())
+        .bind_motion(&lift)
+        .origin_bottom_right()
+        .style_when(filled, |s| s.origin_bottom())
         .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
         .top(move || if filled() { Length::from(px(0.0)) } else { auto() })
         .right(move || px(if filled() { 0.0 } else { 2.0 * MARGIN }))
-        .bottom(move || px(below() + if filled() { 0.0 } else { MARGIN }))
+        .bottom(move || px(bottom()))
         .w(move || if filled() { auto() } else { Length::from(px(wide())) })
         .h(move || if filled() { auto() } else { Length::from(px(tall())) })
         .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
@@ -429,17 +420,7 @@ fn window_of(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl
 }
 
 pub(crate) fn panel(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
-    let below = room_below();
-    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(shells, start)).child(when(
-        move || shells.mode() == Mode::Closed,
-        move || {
-            view()
-                .absolute()
-                .right(px(2.0 * MARGIN))
-                .bottom(move || px(below() + MARGIN))
-                .child(launcher(shells, start))
-        },
-    ))
+    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(shells, start))
 }
 
 #[cfg(test)]

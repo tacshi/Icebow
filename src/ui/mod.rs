@@ -14,16 +14,16 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    Size, TILE, Updates, Variant, button, foot_icon_button, glyph_tile, small_icon_button, tile_row, update_button,
-    waiting_icon_button, way_button,
+    Size, TILE, Updates, Variant, button, foot_icon_button, glyph_tile, line_tool_button, small_icon_button, tile_row,
+    update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{LEAST_AGENT, ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip};
 pub(crate) use devices::{Devices, Paired, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
-pub(crate) use icons::{Icon, icon, icon_of};
+pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
     BAR, Shot, bar, column_list, feed, fold, following, for_form, frame, group, home, leave_room_underneath, listing,
-    notice, panes, pictures, result_frame, room_below, row, side_list, stack, stacked, toast, waiting,
+    notice, panes, pictures, result_frame, rising, room_below, row, side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, LineField, Listing, Offer,

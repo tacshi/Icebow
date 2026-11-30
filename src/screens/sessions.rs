@@ -1558,6 +1558,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .open_session()
             .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
     };
+    let speaks_to = computed(move || desk.current());
+    let terminal_button = move || {
+        dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| terminal::button(host.shells(), move || host.shell_start(), field).into_element())
+        })
+    };
     let line = when(
         move || host().has_host(),
         move || {
@@ -1595,12 +1602,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .build(
                 Some(attach_button().on_press(move || desk.choose_files())),
                 Some(scope(desk)),
-                None::<View>,
+                Some(terminal_button()),
             )
         },
     );
     let line = view().gap_2().pointer_events(PointerEvents::BoxNone).child(dock(desk)).child(line);
-    let speaks_to = computed(move || desk.current());
     let over = move |part: fn(Host) -> AnyElement| {
         dynamic(move || {
             let host = speaks_to.get();

@@ -11,7 +11,7 @@ pub(crate) use self::layout::{Across, Divider, Rect, Slot, TabHead, Way};
 use self::layout::{PaneId, Tabs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
+enum Mode {
     Closed,
     Float,
     Full,
@@ -124,8 +124,13 @@ impl Shells {
         }
     }
 
-    pub(crate) fn mode(&self) -> Mode {
-        self.mode.get()
+    pub(crate) fn is_open(&self) -> bool {
+        self.mode.get() != Mode::Closed
+    }
+
+    /// Whether it fills the window when it shows, as it does still while it goes away.
+    pub(crate) fn full(&self) -> bool {
+        self.opens_as.get() == Mode::Full
     }
 
     pub(crate) fn float_size(&self) -> Option<(f32, f32)> {
@@ -160,7 +165,18 @@ impl Shells {
         self.listed.with(|all| all.iter().filter(|shell| shell.ended.is_none()).count())
     }
 
-    pub(crate) fn open(&self, start: Start) {
+    /// Opens it, or puts it away when it is open; says whether it is open now.
+    pub(crate) fn toggle(&self, start: Start) -> bool {
+        let opening = self.mode.get_untracked() == Mode::Closed;
+        if opening {
+            self.open(start);
+        } else {
+            self.close();
+        }
+        opening
+    }
+
+    fn open(&self, start: Start) {
         self.rang.set(false);
         let mode = self.opens_as.get_untracked();
         self.mode.set(mode);
