@@ -221,14 +221,7 @@ fn open_search(desk: Desk, finder: ElementRef) {
     finder.focus();
 }
 
-fn top(
-    desk: Desk,
-    field: LineField,
-    open: Open,
-    ways: Ways,
-    cleared: Signal<bool>,
-    finder: ElementRef,
-) -> impl IntoElement {
+fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef) -> impl IntoElement {
     let host = move || desk.current();
     let title = move || match host().open_session() {
         _ if !host().connected() => SharedString::default(),
@@ -268,7 +261,6 @@ fn top(
         move || {
             small_icon_button(Icon::Plus, || "New session".into()).on_press(move || {
                 host().close_session();
-                cleared.set(false);
                 field.focus();
             })
         },
@@ -1177,7 +1169,7 @@ fn column(desk: Desk, field: LineField, finder: ElementRef) -> impl IntoElement 
 
 const RECENT_PROJECTS: usize = 3;
 
-fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> impl IntoElement {
+fn start(desk: Desk, host: Host, field: LineField) -> impl IntoElement {
     let projects = move || desk.recent_projects(RECENT_PROJECTS);
     let project = move |known: ReadSignal<(Host, tern_proto::Project)>, _| {
         let (there, known) = known.get_untracked();
@@ -1191,7 +1183,6 @@ fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> imp
                 there.close_session();
                 desk.work_on(&there);
                 there.work_in(&known.id);
-                cleared.set(true);
                 field.focus();
             });
         view().px_1().child(row)
@@ -1215,18 +1206,16 @@ fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> imp
     home("Say what you want", words, recent)
 }
 
-fn pane(desk: Desk, field: LineField, cleared: Signal<bool>) -> impl IntoElement {
+fn pane(desk: Desk, field: LineField) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
     let offers = computed(move || desk.has_sessions() || !desk.recent_projects(1).is_empty());
     dynamic(move || {
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
-        let clear = cleared.get();
         untracked(|| match (open, showing) {
             (Some(id), _) => opened(desk, host, id, field).into_element(),
-            (None, Showing::Sessions | Showing::Nothing) if clear => view().flex_1().into_element(),
-            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field, cleared).into_element(),
+            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field).into_element(),
             (None, other) => nothing(desk, host, field, other),
         })
     })
@@ -1611,12 +1600,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let field = LineField::default();
     let finder = element_ref();
     let host = move || desk.current();
-    let cleared = signal(false);
-    effect(move || {
-        if host().open_session().is_some() {
-            cleared.set(false);
-        }
-    });
     let trouble = when(move || desk.trouble().is_some(), move || toast(move || desk.trouble().unwrap_or_default()));
     let going = move || {
         host()
@@ -1722,13 +1705,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     if panes() {
-        let (bar, pane) = (top(desk, field, open, ways, cleared, finder), pane(desk, field, cleared));
+        let (bar, pane) = (top(desk, field, open, ways, finder), pane(desk, field));
         let (head, groups, folds) = inbox(desk, finder);
         let side = side_list(head, groups, folds, side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
     } else {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let bar = top(desk, field, open, ways, cleared, finder);
+        let bar = top(desk, field, open, ways, finder);
         frame(bar, column(desk, field, finder), None::<View>, || true, trouble, line, cover, phone)
     }
 }
