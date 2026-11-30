@@ -5,9 +5,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tern_proto::{Asker, HandedFile};
+use tern_proto::{Asker, HandedFile, SessionId};
 
 const MOST: u64 = 2 * 1024 * 1024 * 1024;
+const SHOWN: &str = "shown";
 const LAST_WORDS: usize = 6000;
 
 pub(crate) fn folder(home: &Path) -> PathBuf {
@@ -94,6 +95,52 @@ pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
         at: at.as_os_str().to_string_lossy().into_owned(),
         place: String::new(),
     })
+}
+
+fn shown_folder(home: &Path, session: &SessionId) -> PathBuf {
+    home.join(SHOWN).join(&session.0)
+}
+
+fn own(home: &Path, read: &str) -> bool {
+    let kept = folder(home);
+    let kept = resolved(&kept).unwrap_or(kept);
+    resolved(read).is_ok_and(|read| read.starts_with(&kept))
+}
+
+pub(crate) fn keep_shown(
+    home: &Path,
+    session: &SessionId,
+    kind: &str,
+    bytes: &[u8],
+    read: Option<&str>,
+) -> Result<Option<HandedFile>> {
+    let ending = match kind {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => return Ok(None),
+    };
+    if read.is_some_and(|read| own(home, read)) {
+        return Ok(None);
+    }
+    let folder = shown_folder(home, session);
+    std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
+    let stem = read.and_then(|read| Path::new(read).file_stem());
+    let stem = stem.map(|stem| stem.to_string_lossy().into_owned()).filter(|stem| plain(stem));
+    let stem = stem.unwrap_or_else(|| "Picture".to_owned());
+    let named = |n: usize| if n == 1 { format!("{stem}.{ending}") } else { format!("{stem} {n}.{ending}") };
+    let name = (1..).map(named).find(|name| !folder.join(name).exists()).unwrap_or_default();
+    std::fs::write(folder.join(&name), bytes)?;
+    Ok(Some(HandedFile { name, bytes: bytes.len() as u64, at: SHOWN.to_owned(), place: String::new() }))
+}
+
+pub(crate) fn shown_file(home: &Path, session: &SessionId, at: &str, name: &str) -> Option<PathBuf> {
+    (at == SHOWN && plain(name)).then(|| shown_folder(home, session).join(name)).filter(|path| path.is_file())
+}
+
+pub(crate) fn any_shown(home: &Path, session: &SessionId) -> bool {
+    std::fs::read_dir(shown_folder(home, session)).is_ok_and(|mut all| all.next().is_some())
 }
 
 pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {

@@ -26,12 +26,15 @@ pub(crate) use layout::{
     notice, panes, pictures, result_frame, row, side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, Listing, Offer, Place, Shown,
-    Stop, Taker, WherePicker, along_row, attach_button, offer_list,
+    AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, LineField, Listing, Offer,
+    Place, Shown, Stop, Taker, WherePicker, along_row, attach_button, offer_list,
 };
 pub(crate) use open::open_in;
-pub(crate) use session::turn::{history, in_background, printout};
 pub(crate) use session::{Act, Face, SessionRow, Waiting, offering, picture, request_card, unfolded, waiting_list};
+pub(crate) use session::{
+    plan::plan_card,
+    turn::{history, in_background, printout},
+};
 pub(crate) use settings::{
     Allowance, Part, Pick, Way, allowances, group_of, kept_field, listed, note, part_head, pick, row_button, segmented,
     setting, settings_frame, swatches, ways,

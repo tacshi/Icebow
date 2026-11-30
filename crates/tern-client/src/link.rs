@@ -21,6 +21,7 @@ pub struct Step {
     pub from: Option<String>,
     pub drawn: Option<String>,
     pub files: Vec<HandedFile>,
+    pub plan: Vec<tern_proto::PlanItem>,
     pub at: u64,
 }
 
@@ -28,6 +29,9 @@ pub struct Step {
 pub enum By {
     Agent,
     AgentSaid,
+    Moment,
+    Picture,
+    Plan,
     Person,
     Answer,
     Visual,

@@ -36,6 +36,14 @@ impl Tone {
     }
 }
 
+pub fn breathing_dot(ink: Ink) -> View {
+    let breath = motion();
+    if !reduce_motion() {
+        let _ = breath.play(motion::breathes());
+    }
+    view().size(px(7.0)).flex_shrink_0().rounded_full().bg(move || tokens::ink(ink)).bind_motion(&breath)
+}
+
 pub fn pill(content: impl IntoReactive<SharedString>, tone: Tone) -> View {
     view().px_2().py_0p5().self_start().rounded_full().bg(move || tone.wash()).child(
         label(content, Type::Micro).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).text_color(move || tone.ink()),
@@ -48,14 +56,28 @@ pub enum Reach {
     Away,
 }
 
-pub fn computer_glyph(reach: impl Fn() -> Reach + 'static, size: f32) -> View {
-    view().transition_all().duration(motion::BASE).child(icon(Icon::Computer, size)).style_with(move |s| {
-        match reach() {
+pub fn computer_glyph(reach: impl Fn() -> Reach + Copy + 'static, size: f32) -> View {
+    let light = (size * 0.3).round();
+    let screen = view().transition_all().duration(motion::BASE).child(icon(Icon::Computer, size)).style_with(
+        move |s| match reach() {
             Reach::Here => s.text_color(|| theme().foreground),
             Reach::Away => s.text_color(|| theme().muted_foreground).opacity(0.55),
-        }
-    })
+        },
+    );
+    let lit = view()
+        .absolute()
+        .left(px((size - light) / 2.0))
+        .top(px(size * SCREEN_MIDDLE - light / 2.0))
+        .size(px(light))
+        .rounded_full()
+        .bg(|| tokens::ink(Ink::Live))
+        .transition_all()
+        .duration(motion::BASE)
+        .style_when(move || reach() == Reach::Away, |s| s.opacity(0.0));
+    view().relative().child(screen).child(lit)
 }
+
+const SCREEN_MIDDLE: f32 = 10.0 / 24.0;
 
 pub fn away_mark(says: impl Fn() -> SharedString + Copy + 'static) -> View {
     view()

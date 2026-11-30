@@ -245,6 +245,10 @@ fn is_zero(at: &u64) -> bool {
     *at == 0
 }
 
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
@@ -257,6 +261,8 @@ pub enum Answer {
 pub enum Item {
     Step {
         text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        moment: bool,
     },
     Said {
         text: String,
@@ -279,8 +285,30 @@ pub enum Item {
         title: String,
         svg: String,
     },
+    Picture {
+        file: HandedFile,
+    },
+    Plan {
+        items: Vec<PlanItem>,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub text: String,
+    #[serde(default)]
+    pub state: PlanState,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    #[default]
+    Waiting,
+    Going,
+    Done,
 }
 
 #[cfg(test)]
@@ -324,11 +352,15 @@ mod tests {
             session: SessionId("w1".into()),
             seq: Seq(2),
             at: 0,
-            item: Item::Step { text: "Reading".into() },
+            item: Item::Step { text: "Reading".into(), moment: false },
         };
         let json = json!({ "frame": "item", "session": "w1", "seq": 2, "item": "step", "text": "Reading" });
         assert_eq!(wire(&step), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), step);
+        let attached = Item::Step { text: "Attached notes.txt".into(), moment: true };
+        let json = json!({ "item": "step", "text": "Attached notes.txt", "moment": true });
+        assert_eq!(serde_json::to_value(&attached).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Item>(json).unwrap(), attached);
         let timed = json!({ "frame": "item", "session": "w1", "seq": 3, "at": 1700, "item": "step", "text": "Run" });
         let Frame::Item { at, .. } = serde_json::from_value::<Frame>(timed).unwrap() else { panic!("an item") };
         assert_eq!(at, 1700);

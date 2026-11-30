@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use tern_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, Request};
+use tern_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, PlanItem, PlanState, Request};
 
 const STEP: usize = 140;
 const SENTENCE: usize = 240;
@@ -12,6 +12,8 @@ const SUMMED_UP: &str = "The agent summed up the work so far so that it could go
 pub(super) enum Shown {
     Step(String),
     Said(String),
+    Picture(super::Picture),
+    Plan(Vec<PlanItem>),
 }
 
 #[derive(Default)]
@@ -21,12 +23,15 @@ struct Call {
     kind: String,
     purpose: Option<String>,
     shown: bool,
+    read: Option<String>,
+    pictured: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Turn {
     calls: HashMap<String, Call>,
     plan: String,
+    planned: Vec<PlanItem>,
     message: String,
     summing: Option<String>,
     thought: String,
@@ -93,7 +98,47 @@ impl Turn {
             _ => false,
         };
         let said = if went_on { self.said() } else { None };
-        said.into_iter().chain(step.map(Shown::Step)).collect()
+        let planned = self.planned(update);
+        let pictures = self.pictures(update);
+        said.into_iter().chain(planned).chain(step.map(Shown::Step)).chain(pictures).collect()
+    }
+
+    fn planned(&mut self, update: &Value) -> Option<Shown> {
+        if update["sessionUpdate"] != "plan" {
+            return None;
+        }
+        let item = |entry: &Value| {
+            let text = line(entry["content"].as_str()?, SENTENCE);
+            let state = match entry["status"].as_str() {
+                Some("completed") => PlanState::Done,
+                Some("in_progress") => PlanState::Going,
+                _ => PlanState::Waiting,
+            };
+            (!text.is_empty()).then_some(PlanItem { text, state })
+        };
+        let items: Vec<PlanItem> = update["entries"].as_array()?.iter().filter_map(item).collect();
+        (items != self.planned).then(|| {
+            self.planned.clone_from(&items);
+            Shown::Plan(items)
+        })
+    }
+
+    fn pictures(&mut self, update: &Value) -> Vec<Shown> {
+        let Some(call) = update["toolCallId"].as_str().and_then(|id| self.calls.get_mut(id)) else {
+            return Vec::new();
+        };
+        let blocks = update["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let images: Vec<&Value> =
+            blocks.iter().map(|part| &part["content"]).filter(|block| block["type"] == "image").collect();
+        let read = call.read.clone();
+        let fresh = images.iter().skip(call.pictured).filter_map(|block| {
+            let kind = block["mimeType"].as_str()?.to_owned();
+            let tern_proto::Bytes(bytes) = serde_json::from_value(block["data"].clone()).ok()?;
+            (!bytes.is_empty()).then(|| Shown::Picture(super::Picture { kind, bytes, read: read.clone() }))
+        });
+        let fresh = fresh.collect();
+        call.pictured = call.pictured.max(images.len());
+        fresh
     }
 
     fn step(&mut self, update: &Value) -> Option<String> {
@@ -138,6 +183,9 @@ impl Turn {
                 if let Some(purpose) = update["rawInput"]["description"].as_str().filter(|said| !said.trim().is_empty())
                 {
                     call.purpose = Some(purpose.to_owned());
+                }
+                if let Some(read) = update["rawInput"]["file_path"].as_str() {
+                    call.read = Some(read.to_owned());
                 }
                 let named = update["title"].is_string()
                     && (kind == "tool_call_update"
@@ -366,6 +414,23 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_a_tool_gives_back_is_shown_once_with_the_file_it_was_read_from() {
+        let mut turn = Turn::default();
+        let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read shot.png", "kind": "read", "rawInput": { "file_path": "/code/out/shot.png" } });
+        assert_eq!(turn.shown(&read), [Shown::Step("Read shot.png".to_owned())]);
+        let image =
+            json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
+        let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [image] });
+        let picture = super::super::Picture {
+            kind: "image/png".to_owned(),
+            bytes: vec![0x89, b'P', b'N', b'G'],
+            read: Some("/code/out/shot.png".to_owned()),
+        };
+        assert_eq!(turn.shown(&done), [Shown::Picture(picture)]);
+        assert_eq!(turn.shown(&done), [], "a picture is not shown again");
+    }
+
+    #[test]
     fn a_call_never_named_shows_as_it_was_opened_and_a_tool_search_never_shows() {
         let mut turn = Turn::default();
         let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Fetch", "kind": "fetch", "rawInput": {} });
@@ -387,6 +452,31 @@ mod tests {
             { "content": "Run the tests", "status": "pending" } ] });
         assert_eq!(turn.step(&plan).as_deref(), Some("Rename the field"));
         assert_eq!(turn.step(&plan), None);
+    }
+
+    #[test]
+    fn a_plan_is_shown_whole_each_time_it_changes() {
+        let mut turn = Turn::default();
+        let plan = |second: &str| {
+            json!({ "sessionUpdate": "plan", "entries": [
+                { "content": "Find every use of postcode", "status": "completed" },
+                { "content": "Rename the field", "status": second },
+                { "content": "Run the tests", "status": "pending" } ] })
+        };
+        let item = |text: &str, state| PlanItem { text: text.to_owned(), state };
+        let shown = turn.shown(&plan("in_progress"));
+        assert_eq!(
+            shown[0],
+            Shown::Plan(vec![
+                item("Find every use of postcode", PlanState::Done),
+                item("Rename the field", PlanState::Going),
+                item("Run the tests", PlanState::Waiting),
+            ])
+        );
+        assert_eq!(shown[1], Shown::Step("Rename the field".to_owned()));
+        assert_eq!(turn.shown(&plan("in_progress")), [], "the same plan again shows nothing");
+        let done = turn.shown(&plan("completed"));
+        assert!(matches!(&done[..], [Shown::Plan(items)] if items[1].state == PlanState::Done));
     }
 
     #[test]

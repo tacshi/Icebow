@@ -56,7 +56,7 @@ for (const size of sizes) {
       const leave = async (title: string) =>
         size.name === "computer" ? app.press(`text:${title} >> nth=1`) : app.back();
       await leave(`Rename postcode to postalCode in the API and both apps (${name})`);
-      await app.waitFor("text:/^Say what you want/");
+      await app.waitFor("text:/^​?Say what you want/");
       if (size.name === "phone") await app.screenshot(`out/sessions-${name}-list.png`);
       await app.type(line, `Draft the release notes for 3.8 (${name})`);
       await app.press("label:Send");

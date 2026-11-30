@@ -268,7 +268,7 @@ fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), 
     let mut app = bench.app(COLUMN);
     app.wait_for("Tern’s host did not start")?;
     app.wait_for("Not running")?;
-    app.type_text("text:/^Say what you want/", "Tidy the changelog")?;
+    app.type_text(LINE, "Tidy the changelog")?;
     assert!(!app.screen().enabled("label:Send")?);
     let _host = bench.host(20);
     app.wait_for("Nothing here yet")?;
@@ -282,7 +282,7 @@ fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), 
 #[test]
 fn what_is_said_becomes_a_session_that_runs_to_its_last_sentence() -> Result<(), String> {
     let bench = Bench::new("run");
-    let _host = bench.host(60);
+    let _host = bench.host(400);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Tidy the changelog")?;
@@ -293,7 +293,7 @@ fn what_is_said_becomes_a_session_that_runs_to_its_last_sentence() -> Result<(),
     app.wait_for("text:/^Nothing was done: no agent is connected/")?;
     app.wait_for(FOLDED)?;
     app.wait_for_gone(STOP, GONE)?;
-    app.wait_for("text:/^Say more/")?;
+    app.wait_for("text:/^\u{200b}?Say more/")?;
     Ok(())
 }
 
@@ -386,9 +386,9 @@ fn the_bar_names_the_open_session_and_plus_starts_a_new_one() -> Result<(), Stri
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
     assert_eq!(app.screen().count("The first thing")?, 2);
-    app.wait_for("text:/^Say more/")?;
+    app.wait_for("text:/^\u{200b}?Say more/")?;
     app.press("label:New session")?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.wait_for("text:/^Done$/")?;
     assert_eq!(app.screen().count("The first thing")?, 1);
     say(&mut app, "The second thing")?;
@@ -469,10 +469,13 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     app.wait_for("Nothing is running")?;
     app.wait_for(BACK)?;
     app.wait_for(FORWARD)?;
+    app.wait_for("label:Settings")?;
     app.press("label:Hide the list of sessions")?;
     app.wait_for("label:Show the list of sessions")?;
+    app.wait_for_gone("label:Settings", GONE)?;
     app.press("label:Show the list of sessions")?;
     app.wait_for("label:Hide the list of sessions")?;
+    app.wait_for("label:Settings")?;
     app.press("label:New session")?;
     app.wait_for("Say what you want")?;
     app.wait_for("text:/^Done$/")?;
@@ -500,23 +503,23 @@ fn on_a_computer_the_bar_goes_back_and_forward_through_what_was_open() -> Result
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     say(&mut app, "The second thing")?;
     app.wait_for("text:/Tern heard: “The second thing”/")?;
     open_is(&mut app, "The second thing")?;
     assert!(!app.screen().enabled(FORWARD)?);
     app.press(BACK)?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press(BACK)?;
     open_is(&mut app, "The first thing")?;
-    app.wait_for("text:/^Say more/")?;
+    app.wait_for("text:/^\u{200b}?Say more/")?;
     app.press(FORWARD)?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press_key("mod+]")?;
     open_is(&mut app, "The second thing")?;
     app.wait_until("forward to be spent", GONE, |screen| !screen.enabled(FORWARD).unwrap_or(true))?;
     app.press_key("mod+[")?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> The first thing")?;
     open_is(&mut app, "The first thing")?;
     app.wait_until("forward to be spent", GONE, |screen| !screen.enabled(FORWARD).unwrap_or(true))?;
@@ -551,7 +554,7 @@ fn on_a_computer_the_mouses_own_buttons_go_back_and_forward() -> Result<(), Stri
     app.wait_for("text:/^Nothing was done/")?;
     open_is(&mut app, "The first thing")?;
     mouse(&mut app, nsh_core::MouseButton::Back)?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     mouse(&mut app, nsh_core::MouseButton::Forward)?;
     open_is(&mut app, "The first thing")?;
     app.press("label:Settings")?;
@@ -577,7 +580,7 @@ fn on_a_computer_in_one_column_back_is_the_way_back_to_the_list() -> Result<(), 
     app.wait_for("Nothing is running")?;
     app.wait_for("text:/^Done$/")?;
     app.press(FORWARD)?;
-    app.wait_for("text:/^Say more/")?;
+    app.wait_for("text:/^\u{200b}?Say more/")?;
     app.wait_for(FOLDED)?;
     mouse(&mut app, nsh_core::MouseButton::Back)?;
     app.wait_for("Nothing is running")?;
@@ -699,11 +702,11 @@ fn with_no_session_open_a_wide_window_offers_what_to_go_back_to() -> Result<(), 
     app.wait_for("text:/^Done$/")?;
     assert_eq!(app.screen().count("Look around")?, 2);
     app.press("id:inbox >> Look around")?;
-    app.wait_for("text:/^Say more/")?;
+    app.wait_for("text:/^\u{200b}?Say more/")?;
     app.press("label:New session")?;
     app.wait_for("text:/^Recent$/")?;
     app.press("Look around >> nth=1")?;
-    app.wait_for("text:/^Say more/")?;
+    app.wait_for("text:/^\u{200b}?Say more/")?;
     app.wait_for_gone("text:/^Recent$/", GONE)?;
     Ok(())
 }
@@ -717,7 +720,7 @@ fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     for width in [COLUMN, PANES, COLUMN] {
         app.set_viewport(Size::new(Points(width), Points(800.0)))?;
         app.wait_for("label:New session")?;
@@ -839,6 +842,7 @@ fn what_the_agent_asks_is_answered_from_its_pane() -> Result<(), String> {
     app.press("text:/^Yes$/")?;
     app.wait_for("I was told yes.")?;
     app.wait_for_gone("npm install lru-cache", GONE)?;
+    app.wait_for(FOLDED)?;
     app.press(FOLDED)?;
     app.wait_for("text:/^You chose/")?;
     Ok(())
@@ -1466,7 +1470,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press(FOLDED)?;
     app.wait_for("text:/^Pointed at \u{201c}Build the Windows version and deliver it\u{201d} on The studio PC$/")?;
     app.press("label:New session")?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> Build the Windows version and deliver it")?;
     app.wait_for("label:Runs in windows-build, on The studio PC")?;
     app.wait_for("label:Files, tide tables 1.txt")?;
@@ -1524,6 +1528,7 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     assert_eq!(app.screen().count("text:/^No$/")?, 1);
     app.press("text:/^Yes, always$/")?;
     app.wait_for("text:/^Asked\\. It is done, on The studio PC/")?;
+    app.wait_for(FOLDED)?;
     app.press(FOLDED)?;
     app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;
     app.wait_for("text:/^Brought a file back from The studio PC$/")?;
@@ -1570,6 +1575,8 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     app.drop_files(LINE, vec![file_address(&desk.join("photos"))])?;
     app.wait_for("label:Attached: photos")?;
     say(&mut app, "Read what I attached")?;
+    app.wait_for(FOLDED)?;
+    app.press(FOLDED)?;
     app.wait_for("text:/^Attached tide notes\\.txt, chart\\.png and photos$/")?;
     app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
     app.wait_for("label:Attached, 3 attached")?;
@@ -1611,8 +1618,10 @@ fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), 
     sheet.files = vec![nsh_core::PastedFile::image(chart)];
     app.paste(LINE, &sheet)?;
     say(&mut app, "Read what I pasted")?;
-    app.wait_for("text:/^Attached Pasted image\\.png and tide notes\\.txt$/")?;
     app.wait_for("text:/^Low water at 10:31\\. Read what I pasted/")?;
+    app.wait_for(FOLDED)?;
+    app.press(FOLDED)?;
+    app.wait_for("text:/^Attached Pasted image\\.png and tide notes\\.txt$/")?;
     app.wait_for("label:Attached, 2 attached")?;
     app.press("label:Attached, 2 attached")?;
     app.wait_for("label:Picture: Pasted image.png")?;
@@ -1672,13 +1681,15 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     say(&mut app, "Chart the tides for Whitby")?;
     app.wait_for("text:/^Looked\\./")?;
     app.press("label:New session")?;
-    app.wait_for("text:/^Say what you want/")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.type_text(LINE, "Do the same for Staithes @Ch")?;
     app.wait_for("label:Point at Chart the tides for Whitby")?;
     app.press("label:Point at Chart the tides for Whitby")?;
     app.wait_for("label:Pointed at: Chart the tides for Whitby")?;
     assert_eq!(app.screen().count("label:Point at Chart the tides for Whitby")?, 0);
     app.press("label:Send")?;
+    app.wait_for(FOLDED)?;
+    app.press(FOLDED)?;
     app.wait_for("text:/^Pointed at \u{201c}Chart the tides for Whitby\u{201d}$/")?;
     assert_eq!(app.screen().count("text:/@Ch/")?, 0);
     app.type_text(LINE, "@")?;
@@ -1738,6 +1749,62 @@ fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), Str
 }
 
 const AGENT: &str = "label:/^Agent: /";
+
+#[test]
+fn the_plan_of_a_running_turn_sits_above_the_line_and_stays_in_the_turn_once_it_ends() -> Result<(), String> {
+    let bench = Bench::new("plan");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Make a plan and go slow")?;
+    app.wait_for("id:plan")?;
+    app.wait_for("label:/^Plan, 2 of 3 done. Show the plan$/")?;
+    app.wait_for("text:/^Run the tests$/")?;
+    app.press("label:/^Plan, 2 of 3 done/")?;
+    app.wait_for("text:/^Fix the Tuesday times$/")?;
+    app.press(STOP)?;
+    app.wait_for("Stopped by you.")?;
+    app.wait_for("label:/^Plan, 2 of 3 done. Show the plan$/")?;
+    assert_eq!(app.screen().count("id:plan")?, 1, "the turn keeps its plan, the dock lets it go");
+    Ok(())
+}
+
+#[test]
+fn what_is_typed_stays_with_its_session_and_a_new_session_starts_empty() -> Result<(), String> {
+    let bench = Bench::new("unsent");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "The first thing")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.type_text(LINE, "Half a thought")?;
+    app.press("label:New session")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
+    assert_eq!(app.screen().count("Half a thought")?, 0, "a new session starts with nothing typed");
+    app.type_text(LINE, "Something new")?;
+    app.press("id:inbox >> The first thing")?;
+    app.wait_for("Half a thought")?;
+    assert_eq!(app.screen().count("Something new")?, 0);
+    app.press("label:New session")?;
+    app.wait_for("Something new")?;
+    assert_eq!(app.screen().count("Half a thought")?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() -> Result<(), String> {
+    let bench = Bench::new("shot");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Take a screenshot")?;
+    app.wait_for("text:/^Looked\\./")?;
+    app.wait_for("label:Look at shot.png")?;
+    assert_eq!(app.screen().count("text:/^Read shot\\.png$/")?, 0, "the step folds, the picture stays");
+    app.press("label:Look at shot.png")?;
+    app.wait_for("text:/^1 of 1$/")?;
+    Ok(())
+}
 
 #[test]
 fn the_agents_commands_follow_a_slash_and_what_is_said_while_it_works_goes_into_its_turn() -> Result<(), String> {

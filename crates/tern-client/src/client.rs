@@ -294,16 +294,25 @@ impl Keeper {
                             from: None,
                             drawn: None,
                             files: Vec::new(),
+                            plan: Vec::new(),
                             at,
                         };
                         match item {
-                            Item::Step { text } => timeline.steps.push(step(text, By::Agent)),
+                            Item::Step { text, moment } => {
+                                timeline.steps.push(step(text, if moment { By::Moment } else { By::Agent }));
+                            }
                             Item::Said { text, about, from, files } => {
                                 timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
                             }
                             Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
                             Item::Visual { title, svg } => {
                                 timeline.steps.push(Step { drawn: Some(svg), ..step(title, By::Visual) });
+                            }
+                            Item::Plan { items } => {
+                                timeline.steps.push(Step { plan: items, ..step(String::new(), By::Plan) });
+                            }
+                            Item::Picture { file } => {
+                                timeline.steps.push(Step { files: vec![file.clone()], ..step(file.name, By::Picture) });
                             }
                             Item::Message { text, turn } => {
                                 timeline.steps.push(step(text.clone(), By::Answer));

@@ -10,8 +10,8 @@ use super::{
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
     line::{
-        AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, Offer, Place, Shown, WherePicker,
-        along_row, offer_list,
+        AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, LineField, Offer, Place, Shown,
+        WherePicker, along_row, offer_list,
     },
     session::turn::{history, in_background},
     session::{Face, SessionRow, request_card, unfolded},
@@ -223,8 +223,8 @@ fn buttons() -> impl IntoElement {
             way_button(Icon::ChevronRight, "Forward", || false),
         ]))
         .child(row([
-            waiting_icon_button(Icon::Pair, || "Screen".into(), || false),
-            waiting_icon_button(Icon::Computer, || "Screen: its system is asking".into(), || true),
+            waiting_icon_button(Icon::Screen, || "Screen".into(), || false),
+            waiting_icon_button(Icon::Screen, || "Screen: its system is asking".into(), || true),
         ]))
 }
 
@@ -692,7 +692,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         quote: signal(None),
                         predicts: || None,
                         asks: || "Say what you want…",
-                        field: element_ref(),
+                        field: LineField::default(),
                         ready: || true,
                         on_send: move |text: String| sample.send(text),
                         on_talk: Some(Box::new(move || said.set("You asked to talk.".into()))),
@@ -720,7 +720,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         quote: signal(Some("went from about 310 ms to 1.9 s at 02:14".to_owned())),
                         predicts: || None,
                         asks: || "Ask about this…",
-                        field: element_ref(),
+                        field: LineField::default(),
                         ready: || true,
                         on_send: |_: String| {},
                         on_talk: None,
@@ -737,7 +737,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         quote: signal(None),
                         predicts: || Some("Add Thursday's times to the README".into()),
                         asks: || "Say more…",
-                        field: element_ref(),
+                        field: LineField::default(),
                         ready: || true,
                         on_send: |_: String| {},
                         on_talk: None,

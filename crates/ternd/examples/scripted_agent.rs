@@ -24,6 +24,8 @@ struct Agent {
     tasks: bool,
 }
 
+const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
 fn send(message: &Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{message}");
@@ -214,6 +216,17 @@ impl Agent {
             self.finishing = true;
             return;
         }
+        if asked.contains("plan") {
+            let plan = |second: &str, third: &str| {
+                json!({ "sessionUpdate": "plan", "entries": [
+                    { "content": "Read the tide tables", "status": "completed", "priority": "high" },
+                    { "content": "Fix the Tuesday times", "status": second, "priority": "high" },
+                    { "content": "Run the tests", "status": third, "priority": "medium" } ] })
+            };
+            self.update(plan("in_progress", "pending"));
+            self.tool("t-fix", "edit", "Edit", "Edit tides.csv");
+            self.update(plan("completed", "in_progress"));
+        }
         if asked.contains("slow") || asked.contains("steadily") {
             self.tool("t-slow", "execute", "Terminal", "sleep 600");
             self.waiting = Some(id.clone());
@@ -289,6 +302,14 @@ impl Agent {
         self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Look at the folder", "status": "in_progress" }] }));
         self.tool("t-read", "read", "Read", "Read README.md");
         self.tool("t-run", "execute", "Terminal", "ls");
+        if asked.contains("screenshot") {
+            let shot = std::path::Path::new(&self.place).join("shot.png");
+            let read = json!({ "file_path": shot.to_string_lossy() });
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-shot", "title": "Read shot.png", "kind": "read", "rawInput": read, "status": "in_progress" }));
+            let image =
+                json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": DOT } });
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-shot", "status": "completed", "content": [image] }));
+        }
         let from = if self.resumed { "a session picked up again" } else { "a new session" };
         self.says(&format!(
             "**Looked.** This is turn {} of {from}, in `{}` with {} more.",

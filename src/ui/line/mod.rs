@@ -1,16 +1,19 @@
 mod agent;
 mod along;
+mod composer;
 mod picker;
 
 pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Along, Choosing, Offer, Shown, along_row, attach_button, offer_list};
+pub use composer::LineField;
 pub use picker::{Computer, Folder, FolderBrowser, Listing, Place, WherePicker};
 
 use std::{path::PathBuf, rc::Rc};
 
-use nsh_base::{input, theme};
+use nsh_base::theme;
 use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 
+use self::composer::Composer;
 use super::{
     button::{commit_icon_button, small_icon_button},
     icons::Icon,
@@ -27,7 +30,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub quote: Signal<Option<String>>,
     pub predicts: Predicts,
     pub asks: Asks,
-    pub field: ElementRef,
+    pub field: LineField,
     pub ready: Ready,
     pub on_send: Send,
     pub on_talk: Option<Box<dyn Fn()>>,
@@ -158,41 +161,23 @@ where
             }
         };
         let size = tokens::prose();
-        let field = input()
-            .value(move || draft.get())
-            .on_change(move |text: &str| draft.set(text.to_owned()))
-            .on_submit(move |_: &str| {
-                if !takes_return.as_ref().is_some_and(|takes| takes()) {
-                    send();
-                }
-            })
-            .element_ref(&handle)
-            .placeholder(move || if ghost().is_some() { String::new() } else { asks().to_owned() })
-            .placeholder_color(|| color(theme().muted_foreground))
-            .caret_color(|| color(theme().ring))
-            .label("Say what you want")
-            .multiline(true)
-            .submit_behavior(SubmitBehavior::Submit)
-            .min_w(px(0.0))
-            .min_h(px(least))
-            .max_h(px(least + LINE * 4.0))
-            .py(px((least - LINE) / 2.0))
-            .px_3()
-            .text_size(px(size));
-        let field = match on_files.clone() {
-            Some(on_files) => field.paste_behavior(PasteBehavior::Report).paste_max_size(PASTED_MOST).on_paste(
-                move |paste: &PasteEvent| {
-                    let (words, given) = pasted(paste);
-                    if let Some(words) = words {
-                        handle.insert_text(words);
+        let returned = signal(0_u64);
+        effect(move || {
+            if returned.get() > 0 {
+                untracked(|| {
+                    if !takes_return.as_ref().is_some_and(|takes| takes()) {
+                        send();
                     }
-                    if !given.is_empty() {
-                        on_files(given);
-                    }
-                },
-            ),
-            None => field,
-        };
+                });
+            }
+        });
+        let placeholder = move || if ghost().is_some() { String::new() } else { asks().to_owned() };
+        let field = Composer { draft, returned, handle, label: "Say what you want", on_files: on_files.clone() }.build(
+            placeholder,
+            size,
+            LINE,
+            least,
+        );
         let behind = when(
             move || ghost().is_some(),
             move || {
@@ -240,7 +225,8 @@ where
                         .child(label("Use", Type::Step))
                         .into_element()
                 } else {
-                    on_key_with("tab", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| take());
+                    let takes = KeyOptions { when: When::Always, over_focused: true, ..KeyOptions::default() };
+                    on_key_with("tab", takes, move |_| take());
                     view().into_element()
                 }
             },

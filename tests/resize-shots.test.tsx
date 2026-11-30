@@ -7,7 +7,7 @@ test("a window made narrow and wide again", async () => {
   await app.press("label:Send");
   await app.waitFor("text:/^Nothing was done/");
   await app.press("text:Look around >> nth=1");
-  await app.waitFor("text:/^Say what you want/");
+  await app.waitFor("text:/^​?Say what you want/");
   await app.screenshot("out/resize-1-wide.png");
   const drag = async (from: number, to: number) => {
     const step = from < to ? 12 : -12;

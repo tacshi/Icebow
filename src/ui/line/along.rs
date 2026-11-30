@@ -212,10 +212,11 @@ where
     when(
         move || !offers().is_empty(),
         move || {
-            let steps = KeyOptions { when: When::Always, repeat: true, ..KeyOptions::default() };
+            let takes = KeyOptions { when: When::Always, over_focused: true, ..KeyOptions::default() };
+            let steps = KeyOptions { repeat: true, ..takes };
             on_key_with("up", steps, move |_| by(-1));
             on_key_with("down", steps, move |_| by(1));
-            on_key_with("tab", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| {
+            on_key_with("tab", takes, move |_| {
                 if let Some(offer) = offers().get(chosen()).or(offers().first()) {
                     on_pick(&offer.key);
                 }

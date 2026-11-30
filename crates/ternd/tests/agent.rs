@@ -126,12 +126,14 @@ fn an_agent_works_in_the_sessions_project_and_its_steps_are_the_sessions() {
     let web = projects_when(&updates, |projects| projects.len() == 2).remove(1);
     device.send("What is in here?", &[storefront.id.clone(), web.id.clone()], None, None);
     let session = started(&updates);
-    let steps = steps_when(&updates, |steps| steps.len() == 4);
+    let steps = steps_when(&updates, |steps| steps.len() == 5);
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
-    assert_eq!(said, ["I'll look around first.", "Look at the folder", "Read README.md", "Run ls"]);
+    assert_eq!(said, ["I'll look around first.", "", "Look at the folder", "Read README.md", "Run ls"]);
     let whose: Vec<tern_client::By> = steps.iter().map(|step| step.by).collect();
-    let (words, did) = (tern_client::By::AgentSaid, tern_client::By::Agent);
-    assert_eq!(whose, [words, did, did, did]);
+    let (words, plan, did) = (tern_client::By::AgentSaid, tern_client::By::Plan, tern_client::By::Agent);
+    assert_eq!(whose, [words, plan, did, did, did]);
+    let going = tern_proto::PlanItem { text: "Look at the folder".into(), state: tern_proto::PlanState::Going };
+    assert_eq!(steps[1].plan, [going]);
     let full = message(&updates);
     assert!(full.starts_with("**Looked.** This is turn 1 of a new session, in `storefront` with 1 more."), "{full}");
     assert!(full.ends_with("You said: What is in here?"), "{full}");
@@ -220,10 +222,10 @@ fn an_agent_summing_up_a_long_agent_session_says_so_in_the_session() {
     let (_home, _host, device, updates, storefront) = bench("sumup");
     device.send("A lengthy one", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
-    let steps = steps_when(&updates, |steps| steps.len() == 5);
+    let steps = steps_when(&updates, |steps| steps.len() == 6);
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
     let sums_up = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
-    assert_eq!(said, [sums_up, "I'll look around first.", "Look at the folder", "Read README.md", "Run ls"]);
+    assert_eq!(said, [sums_up, "I'll look around first.", "", "Look at the folder", "Read README.md", "Run ls"]);
     let done = ended(&updates, &session, SessionState::Done);
     assert!(done.says.starts_with("Looked."), "{}", done.says);
 }

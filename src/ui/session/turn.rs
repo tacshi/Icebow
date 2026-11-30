@@ -12,6 +12,7 @@ use crate::{
         button::focus_ring,
         icons::{Icon, data_url, icon_of},
         motion,
+        status::breathing_dot,
         text::{Type, label, mono, quoted},
         tokens::{self, Corner, Ink},
     },
@@ -31,14 +32,6 @@ fn clock() -> ReadSignal<f64> {
     now.read_only()
 }
 
-pub fn breathing_dot(ink: Ink) -> View {
-    let breath = motion();
-    if !reduce_motion() {
-        let _ = breath.play(motion::breathes());
-    }
-    view().size(px(7.0)).flex_shrink_0().rounded_full().bg(move || tokens::ink(ink)).bind_motion(&breath)
-}
-
 fn note(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
     let shown = text_view()
         .markdown(move || Some(words()))
@@ -49,20 +42,57 @@ fn note(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString
     quotable(shown, on_ask)
 }
 
-fn lines(all: impl Fn() -> Vec<Entry> + Copy + 'static, on_ask: impl Fn(SharedString) + Copy + 'static) -> View {
-    let keyed = move || {
-        let all = all();
-        all.into_iter().enumerate().map(|(at, line)| ((at, matches!(line, Entry::Note(_))), line)).collect::<Vec<_>>()
-    };
-    let line = move |line: ReadSignal<((usize, bool), Entry)>, _| {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Look {
+    Words,
+    Step,
+    Picture,
+    Plan,
+}
+
+fn look(entry: &Entry) -> Look {
+    match entry {
+        Entry::Note(_) => Look::Words,
+        Entry::Step { .. } | Entry::Moment(_) => Look::Step,
+        Entry::Picture(_) => Look::Picture,
+        Entry::Plan(_) => Look::Plan,
+    }
+}
+
+fn lines(
+    all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
+    on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+) -> View {
+    let keyed = move || all().into_iter().map(|(at, line)| ((at, look(&line)), line)).collect::<Vec<_>>();
+    let line = move |line: ReadSignal<((usize, Look), Entry)>, _| {
         let arrives = motion().entering(motion::line_arrives());
         let words = move || {
             line.with(|(_, line)| match line {
-                Entry::Note(words) | Entry::Step { text: words, .. } => words.clone(),
+                Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. } => words.clone(),
+                Entry::Picture(picture) => picture.name.clone(),
+                Entry::Plan(_) => SharedString::default(),
             })
         };
-        if line.with_untracked(|((_, said), _)| *said) {
-            return view().bind_motion(&arrives).py_1().child(note(words, on_ask)).into_element();
+        match line.with_untracked(|((_, look), _)| *look) {
+            Look::Words => return view().bind_motion(&arrives).py_1().child(note(words, on_ask)).into_element(),
+            Look::Picture => {
+                let picture = move || {
+                    line.with(|(_, line)| if let Entry::Picture(picture) = line { Some(picture.clone()) } else { None })
+                };
+                return view().bind_motion(&arrives).py_1().child(shot(picture, on_look)).into_element();
+            }
+            Look::Plan => {
+                let items = move || {
+                    line.with(|(_, line)| if let Entry::Plan(items) = line { items.clone() } else { Vec::new() })
+                };
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1()
+                    .child(super::plan::plan_card(items, false, false))
+                    .into_element();
+            }
+            Look::Step => {}
         }
         let times = move || {
             line.with(|(_, line)| match line {
@@ -85,10 +115,70 @@ fn lines(all: impl Fn() -> Vec<Entry> + Copy + 'static, on_ask: impl Fn(SharedSt
             .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
             .into_element()
     };
-    view().gap_1().child(each(keyed, |keyed: &((usize, bool), Entry)| keyed.0, line))
+    view().gap_1().child(each(keyed, |keyed: &((usize, Look), Entry)| keyed.0, line))
 }
 
-fn toggle(open: Signal<bool>, spoken: impl Fn() -> SharedString + 'static) -> ButtonElement {
+const SHOT: f32 = 200.0;
+
+fn shot(
+    picture: impl Fn() -> Option<Picture> + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+) -> ButtonElement {
+    let ratio = signal(None::<f32>);
+    let name = move || picture().map(|picture| picture.name).unwrap_or_default();
+    let address = move || ImageSrc::from(picture().map(|picture| picture.address).unwrap_or_default());
+    let look = move || {
+        if let Some(picture) = picture() {
+            on_look(vec![(picture.name, picture.address)], 0);
+        }
+    };
+    let loaded = move |size: &Size<DevicePixels>| {
+        let (wide, tall) = (size.width.0 as f32, size.height.0 as f32);
+        if wide > 0.0 && tall > 0.0 {
+            ratio.set(Some(wide / tall));
+        }
+    };
+    let seen = image(address)
+        .h(px(SHOT))
+        .max_w(relative(1.0))
+        .aspect_ratio(move || ratio.get().unwrap_or(WIDE))
+        .object_fit(ResizeMode::Contain)
+        .fade_duration(180.0)
+        .on_load(loaded);
+    nsh_base::button()
+        .self_start()
+        .max_w(relative(1.0))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .overflow_hidden()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted)
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
+        .on_press(look)
+        .child(seen)
+}
+
+fn summed(stretch: &Work) -> SharedString {
+    let took =
+        (stretch.from_ms > 0 && stretch.to_ms >= stretch.from_ms).then(|| lasted(stretch.to_ms - stretch.from_ms));
+    let head = match (stretch.stands, took) {
+        (Stands::Live, _) => "Working".to_owned(),
+        (Stands::Stopped, Some(took)) => format!("Stopped after {took}"),
+        (Stands::Stopped, None) => "Stopped".to_owned(),
+        (Stands::Done, Some(took)) => format!("Worked for {took}"),
+        (Stands::Done, None) => "Worked".to_owned(),
+    };
+    match stretch.steps() {
+        0 => head.into(),
+        1 => format!("{head} \u{00b7} 1 step").into(),
+        steps => format!("{head} \u{00b7} {steps} steps").into(),
+    }
+}
+
+fn head(stretch: impl Fn() -> Work + Copy + 'static, open: Signal<bool>) -> ButtonElement {
+    let says = move || summed(&stretch());
+    let folds = move || stretch().steps() > 0;
     nsh_base::button()
         .flex_row()
         .items_center()
@@ -103,72 +193,41 @@ fn toggle(open: Signal<bool>, spoken: impl Fn() -> SharedString + 'static) -> Bu
         .duration(motion::INSTANT)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
         .focus_visible(focus_ring)
+        .disabled(move || !folds())
         .accessibility_label(move || {
-            Some(SharedString::from(format!(
-                "{}. {}",
-                spoken(),
-                if open.get() { "Hide the steps" } else { "Show the steps" }
-            )))
+            let says = says();
+            Some(match (folds(), open.get()) {
+                (false, _) => says,
+                (true, true) => SharedString::from(format!("{says}. Hide the steps")),
+                (true, false) => SharedString::from(format!("{says}. Show the steps")),
+            })
         })
         .on_press(move || open.update(|open| *open = !*open))
+        .child(
+            view()
+                .w(px(DOT_SLOT))
+                .items_center()
+                .text_color(|| theme().muted_foreground)
+                .child(when(folds, move || {
+                    icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0)
+                })),
+        )
+        .child(label(says, Type::Step).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground))
 }
 
-fn chevron(open: Signal<bool>) -> View {
-    view()
-        .text_color(|| theme().muted_foreground)
-        .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0))
-}
-
-fn summed(stretch: &Work) -> SharedString {
-    let took =
-        (stretch.from_ms > 0 && stretch.to_ms >= stretch.from_ms).then(|| lasted(stretch.to_ms - stretch.from_ms));
-    let head = match (stretch.stands, took) {
-        (Stands::Stopped, Some(took)) => format!("Stopped after {took}"),
-        (Stands::Stopped, None) => "Stopped".to_owned(),
-        (_, Some(took)) => format!("Worked for {took}"),
-        (_, None) => "Worked".to_owned(),
-    };
-    match stretch.steps() {
-        0 => head.into(),
-        1 => format!("{head} \u{00b7} 1 step").into(),
-        steps => format!("{head} \u{00b7} {steps} steps").into(),
-    }
-}
-
-fn folded(
-    stretch: impl Fn() -> Work + Copy + 'static,
-    open: Signal<bool>,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
-) -> View {
-    let says = move || summed(&stretch());
-    let head = toggle(open, says)
-        .child(chevron(open))
-        .child(label(says, Type::Step).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
-    view()
-        .gap_1()
-        .child(head)
-        .child(when(move || open.get(), move || lines(move || stretch().entries, on_ask).pl(px(DOT_SLOT))))
-        .child(view().mt_2().h(px(1.0)).bg(|| theme().border))
-}
-
-fn going(
-    stretch: impl Fn() -> Work + Copy + 'static,
-    open: Signal<bool>,
-    on_ask: impl Fn(SharedString) + Copy + 'static,
-) -> View {
+fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
     let now = clock();
-    let doing = move || stretch().doing().unwrap_or_else(|| "Thinking\u{2026}".into());
     let took = move || {
         let from = stretch().from_ms;
         if from == 0 { SharedString::default() } else { lasted((now.get() as u64).saturating_sub(from)).into() }
     };
-    let has_lines = move || !stretch().entries.is_empty();
-    let spoken = move || match took() {
-        took if took.is_empty() => doing(),
-        took => SharedString::from(format!("{}, for {took}", doing())),
-    };
-    let tail = toggle(open, spoken)
-        .disabled(move || !has_lines())
+    let doing = move || stretch().doing().unwrap_or_else(|| "Thinking\u{2026}".into());
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .py_1()
+        .test_id("live-work")
         .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
         .child(
             label(doing, Type::Step)
@@ -178,21 +237,24 @@ fn going(
                 .text_color(|| theme().foreground),
         )
         .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
-        .child(when(has_lines, move || chevron(open)));
-    let shown = move || if open.get() { stretch().behind() } else { stretch().said() };
-    view().gap_1p5().test_id("live-work").child(lines(shown, on_ask)).child(tail)
 }
 
 fn work(
     stretch: impl Fn() -> Work + Copy + 'static,
     on_ask: impl Fn(SharedString) + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> impl IntoElement {
     let open = signal(false);
     let live = computed(move || stretch().stands == Stands::Live);
-    dynamic(move || {
-        let live = live.get();
-        untracked(|| if live { going(stretch, open, on_ask) } else { folded(stretch, open, on_ask) })
-    })
+    let live = move || live.get();
+    let shown = move || stretch().shown(open.get());
+    let any = computed(move || !shown().is_empty());
+    view()
+        .gap_1p5()
+        .child(head(stretch, open))
+        .child(when(move || any.get(), move || lines(shown, on_ask, on_look)))
+        .child(when(live, move || going(stretch)))
+        .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -260,7 +322,7 @@ pub fn history(
                         _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done },
                     })
                 };
-                work(shown, on_ask).into_element()
+                work(shown, on_ask, on_look).into_element()
             }
         }
     };
@@ -566,9 +628,10 @@ mod tests {
     }
 
     #[test]
-    fn work_done_says_how_long_it_took_and_how_many_steps() {
+    fn work_says_how_long_it_took_and_how_many_steps() {
         assert_eq!(summed(&work(Stands::Done, 1_000, 193_000, 24)), "Worked for 3m 12s \u{00b7} 24 steps");
         assert_eq!(summed(&work(Stands::Stopped, 1_000, 13_000, 1)), "Stopped after 12s \u{00b7} 1 step");
         assert_eq!(summed(&work(Stands::Done, 0, 13_000, 0)), "Worked");
+        assert_eq!(summed(&work(Stands::Live, 1_000, 0, 2)), "Working \u{00b7} 2 steps");
     }
 }

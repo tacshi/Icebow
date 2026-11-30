@@ -96,7 +96,7 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
                 .child(offer)
                 .child(unlocking)
                 .child(typing);
-            result_frame(Icon::Computer, "Screen", name, move || host.stop_looking(), tools, body)
+            result_frame(Icon::Screen, "Screen", name, move || host.stop_looking(), tools, body)
         },
     )
 }

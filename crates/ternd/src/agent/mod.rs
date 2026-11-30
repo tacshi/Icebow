@@ -58,9 +58,18 @@ pub(crate) enum Ask {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub kind: String,
+    pub bytes: Vec<u8>,
+    pub read: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Did {
     Step(String),
     Said(String),
+    Picture(Picture),
+    Plan(Vec<tern_proto::PlanItem>),
     AgentSession(String),
     Named(String),
     Finished(String),

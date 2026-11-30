@@ -784,6 +784,9 @@ impl Host {
                     Some(Told::File(host.home.join("handed").join(&of.0).join(name)))
                 }
                 Some((at, name)) => {
+                    if let Some(shown) = attached::shown_file(&host.home, &of, at, name) {
+                        return Some(Told::File(shown));
+                    }
                     let attached = host.attached_files(&of);
                     attached.iter().any(|file| file.at == at && file.name == name).then_some(())?;
                     attached::kept_file(&host.home, at, name).map(Told::File)
@@ -808,7 +811,7 @@ impl Host {
     }
 
     pub(crate) fn open_attached(self: &Arc<Self>, session: &SessionId) -> Result<String> {
-        if self.attached_files(session).is_empty() {
+        if self.attached_files(session).is_empty() && !attached::any_shown(&self.home, session) {
             bail!("Nothing was attached in that session.")
         }
         self.files_door(session)
@@ -908,7 +911,12 @@ impl Host {
             match timed.item {
                 Item::Said { text, .. } => more.push(text),
                 Item::Message { text, .. } => last = Some(text),
-                Item::Step { .. } | Item::Note { .. } | Item::Visual { .. } | Item::Unknown => {}
+                Item::Step { .. }
+                | Item::Note { .. }
+                | Item::Visual { .. }
+                | Item::Picture { .. }
+                | Item::Plan { .. }
+                | Item::Unknown => {}
             }
         }
         let unfinished = (known.state != SessionState::Done).then_some(known.says);
@@ -983,7 +991,7 @@ impl Host {
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
                 let session = self.begin(text, &projects, choice, hops)?;
                 if let Some(asker) = &asker {
-                    self.step(&session, &format!("Asked by the agent of {asker}"));
+                    self.moment(&session, &format!("Asked by the agent of {asker}"));
                 }
                 session
             }
@@ -997,7 +1005,7 @@ impl Host {
         let names: Vec<String> =
             files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         if !names.is_empty() {
-            self.step(&session, &format!("Attached {}", attached::listed(&names)));
+            self.moment(&session, &format!("Attached {}", attached::listed(&names)));
         }
         let here = pointed.iter().map(|session| format!("\u{201c}{}\u{201d}", session.title));
         let there = said
@@ -1006,7 +1014,7 @@ impl Host {
             .map(|session| format!("\u{201c}{}\u{201d} on {}", session.title.trim(), session.on.trim()));
         let titles: Vec<String> = here.chain(there).collect();
         if !titles.is_empty() {
-            self.step(&session, &format!("Pointed at {}", attached::listed(&titles)));
+            self.moment(&session, &format!("Pointed at {}", attached::listed(&titles)));
         }
         let quoted = |words: &str| words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
         let mut asked = match about {
@@ -1510,11 +1518,17 @@ impl Host {
             return;
         }
         let _ = match did {
-            Did::Step(text) => self.record(session, Item::Step { text: text.clone() }, Some(&text)),
+            Did::Step(text) => self.record(session, Item::Step { text: text.clone(), moment: false }, Some(&text)),
             Did::Said(text) => {
                 let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
                 self.record(session, Item::Note { text }, says.as_deref())
             }
+            Did::Picture(picture) => {
+                let read = picture.read.as_deref();
+                let kept = attached::keep_shown(&self.home, session, &picture.kind, &picture.bytes, read);
+                kept.and_then(|file| file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None)))
+            }
+            Did::Plan(items) => self.record(session, Item::Plan { items }, None),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::Named(name) => self.store().name(session, &name).map(|named| {
                 if let Some(event) = named {
@@ -1710,7 +1724,11 @@ impl Host {
     }
 
     pub(crate) fn step(&self, session: &SessionId, text: &str) {
-        let _ = self.record(session, Item::Step { text: text.to_owned() }, Some(text));
+        let _ = self.record(session, Item::Step { text: text.to_owned(), moment: false }, Some(text));
+    }
+
+    fn moment(&self, session: &SessionId, text: &str) {
+        let _ = self.record(session, Item::Step { text: text.to_owned(), moment: true }, None);
     }
 
     fn record(&self, session: &SessionId, item: Item, says: Option<&str>) -> Result<()> {
@@ -1732,7 +1750,8 @@ impl Host {
             bail!("That has already been answered.")
         };
         self.tell(Change::Shell(event));
-        self.record(session, Item::Step { text: format!("You chose \u{201c}{}\u{201d}", chosen.name) }, None)?;
+        let text = format!("You chose \u{201c}{}\u{201d}", chosen.name);
+        self.record(session, Item::Step { text, moment: true }, None)?;
         let mut raised = self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let own = raised.get(session).is_some_and(|raised| raised.request == request);
         let own = own.then(|| raised.remove(session)).flatten();

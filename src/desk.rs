@@ -246,6 +246,10 @@ impl Desk {
             owner: Owner::current(),
         };
         effect(move || {
+            let to = desk.current().line_of();
+            untracked(|| shared.speak_to(to));
+        });
+        effect(move || {
             let asked = desk.draft().with(|draft| asked_for(draft).map(str::to_owned));
             desk.offered.set(0);
             if let Some(asked) = asked {

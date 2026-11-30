@@ -1083,7 +1083,7 @@ mod tests {
         else {
             panic!("a session that starts says so")
         };
-        let step = Item::Step { text: "Reading what you asked".to_owned() };
+        let step = Item::Step { text: "Reading what you asked".to_owned(), moment: false };
         assert!(store.append(&session.id, &step, Some("Reading")).unwrap().is_some());
         let steps: Vec<Item> =
             store.items_after(&session.id, None).unwrap().into_iter().map(|timed| timed.item).collect();

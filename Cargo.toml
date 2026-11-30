@@ -10,6 +10,7 @@ name = "Tern"
 path = "src/main.rs"
 
 [workspace]
+exclude = ["patches/nsh-base"]
 members = [
     "crates/tern-proto",
     "crates/tern-link",

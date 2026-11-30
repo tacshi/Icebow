@@ -11,7 +11,7 @@ mod session;
 mod settings;
 
 pub use base64::Bytes;
-pub use control::{Answer, Asker, Brought, Call, Frame, Item, Saying};
+pub use control::{Answer, Asker, Brought, Call, Frame, Item, PlanItem, PlanState, Saying};
 pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
 pub use folder::{FolderEntry, FolderListing, Found, FoundFile};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};

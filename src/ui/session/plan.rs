@@ -1,0 +1,143 @@
+use nsh_base::theme;
+use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
+use tern_proto::{PlanItem, PlanState};
+
+use crate::ui::{
+    button::focus_ring,
+    icons::{Icon, data_url, icon, icon_of},
+    motion,
+    status::breathing_dot,
+    text::{Type, label},
+    tokens::{self, Corner, Ink},
+};
+
+const MARK: f32 = 16.0;
+const ROW: f32 = 19.0;
+const MOST: f32 = 280.0;
+
+fn counted(items: &[PlanItem]) -> (usize, usize) {
+    (items.iter().filter(|item| item.state == PlanState::Done).count(), items.len())
+}
+
+fn hex(ink: AdaptiveColor) -> String {
+    let ink = Rgba::from(color(ink));
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(ink.r), byte(ink.g), byte(ink.b))
+}
+
+fn ring(counts: impl Fn() -> (usize, usize) + Copy + 'static) -> impl IntoElement {
+    let drawn = move || {
+        let (done, all) = counts();
+        let around = 2.0 * std::f32::consts::PI * 6.0;
+        let filled = if all == 0 { 0.0 } else { around * done as f32 / all as f32 };
+        let track = hex(theme().border);
+        let ink = hex(tokens::ink(if all > 0 && done == all { Ink::Success } else { Ink::Live }));
+        let arc = if filled > 0.0 {
+            format!(
+                r#"<circle cx="8" cy="8" r="6" fill="none" stroke="{ink}" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="{filled} {around}" transform="rotate(-90 8 8)"/>"#
+            )
+        } else {
+            String::new()
+        };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="{track}" stroke-width="2.5"/>{arc}</svg>"#
+        );
+        ImageSrc::from(data_url(&svg))
+    };
+    image(drawn).size(px(MARK)).flex_shrink_0()
+}
+
+fn mark(state: PlanState, live: bool) -> AnyElement {
+    let slot = view().size(px(MARK)).items_center().justify_center();
+    match state {
+        PlanState::Done => slot.text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element(),
+        PlanState::Going if live => slot.child(breathing_dot(Ink::Live)).into_element(),
+        PlanState::Going => slot
+            .child(view().size(px(9.0)).rounded_full().border_1().border_color(|| tokens::ink(Ink::Live)))
+            .into_element(),
+        PlanState::Waiting => slot
+            .child(
+                view().size(px(9.0)).rounded_full().border_1().border_color(|| theme().muted_foreground.opacity(0.6)),
+            )
+            .into_element(),
+    }
+}
+
+fn row(item: ReadSignal<(usize, PlanItem)>, live: bool) -> View {
+    let state = move || item.with(|(_, item)| item.state);
+    let words = move || item.with(|(_, item)| SharedString::from(item.text.clone()));
+    let marked = dynamic(move || {
+        let state = state();
+        untracked(|| mark(state, live))
+    });
+    let written =
+        label(words, Type::Step).flex_1().min_w(px(0.0)).line_height(px(ROW)).style_with(move |s| match state() {
+            PlanState::Done => s.text_color(|| theme().muted_foreground).line_through(),
+            PlanState::Going => s.text_color(|| theme().foreground).font_weight(FontWeight::MEDIUM),
+            PlanState::Waiting => s.text_color(|| theme().foreground),
+        });
+    view()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .child(view().h(px(ROW)).items_center().justify_center().child(marked))
+        .child(written)
+}
+
+pub fn plan_card(items: impl Fn() -> Vec<PlanItem> + Copy + 'static, live: bool, docked: bool) -> View {
+    let open = signal(false);
+    let counts = move || counted(&items());
+    let going = move || items().into_iter().find(|item| item.state == PlanState::Going).map(|item| item.text);
+    let headline = move || {
+        let now = (live && !open.get()).then(going).flatten();
+        SharedString::from(now.unwrap_or_else(|| "Plan".to_owned()))
+    };
+    let tally = move || {
+        let (done, all) = counts();
+        SharedString::from(format!("{done} of {all}"))
+    };
+    let chevron = move || match (docked, open.get()) {
+        (_, true) => Icon::ChevronDown,
+        (true, false) => Icon::ChevronUp,
+        (false, false) => Icon::ChevronRight,
+    };
+    let head = nsh_base::button()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .min_h(px(if tokens::fingers() { tokens::small() } else { 36.0 }))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || {
+            let (done, all) = counts();
+            let toggles = if open.get() { "Hide the plan" } else { "Show the plan" };
+            Some(SharedString::from(format!("Plan, {done} of {all} done. {toggles}")))
+        })
+        .on_press(move || open.update(|open| *open = !*open))
+        .child(ring(counts))
+        .child(label(headline, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).font_weight(FontWeight::MEDIUM))
+        .child(label(tally, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
+        .child(view().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+    let keyed = move || items().into_iter().enumerate().collect::<Vec<_>>();
+    let list = when(
+        move || open.get(),
+        move || {
+            let rows =
+                each(keyed, |(at, item): &(usize, PlanItem)| (*at, item.text.clone()), move |item, _| row(item, live));
+            scroll().max_h(px(MOST)).child(view().px_3().pt_0p5().pb_3().gap_2().child(rows))
+        },
+    );
+    view()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .overflow_hidden()
+        .test_id("plan")
+        .child(head)
+        .child(list)
+}

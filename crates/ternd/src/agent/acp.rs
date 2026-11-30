@@ -359,6 +359,8 @@ impl Speaking {
                 match shown {
                     shape::Shown::Step(step) => Did::Step(step),
                     shape::Shown::Said(words) => Did::Said(words),
+                    shape::Shown::Picture(picture) => Did::Picture(picture),
+                    shape::Shown::Plan(items) => Did::Plan(items),
                 },
             );
         }

@@ -11,6 +11,7 @@ pub enum Icon {
     Check,
     Settle,
     ChevronDown,
+    ChevronUp,
     ArrowDown,
     Baseline,
     SideBySide,
@@ -31,7 +32,7 @@ pub enum Icon {
     Settings,
     Refresh,
     Computer,
-    Pair,
+    Screen,
     Sliders,
     Contrast,
     Sun,
@@ -75,6 +76,7 @@ impl Icon {
             Icon::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
             Icon::Settle => r#"<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>"#,
             Icon::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+            Icon::ChevronUp => r#"<path d="m18 15-6-6-6 6"/>"#,
             Icon::ArrowDown => r#"<path d="M12 4v12"/><path d="m7 11 5 5 5-5"/>"#,
             Icon::Baseline => r#"<path d="M6 20h12"/>"#,
             Icon::SideBySide => r#"<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M12 4v16"/>"#,
@@ -107,8 +109,8 @@ impl Icon {
             Icon::Computer => {
                 r#"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"#
             }
-            Icon::Pair => {
-                r#"<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>"#
+            Icon::Screen => {
+                r#"<path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m17 8 5-5"/><path d="M17 3h5v5"/>"#
             }
             Icon::Sliders => {
                 r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#

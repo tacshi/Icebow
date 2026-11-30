@@ -43,7 +43,7 @@ fn the_gallery_shows_the_core_controls() -> Result<(), String> {
     app.wait_for("label:Terminal")?;
     app.wait_for("label:Screen: its system is asking")?;
     app.wait_for("storefront +2")?;
-    app.wait_for("text:Say what you want…")?;
+    app.wait_for("text:/Say what you want…$/")?;
     Ok(())
 }
 
@@ -82,7 +82,7 @@ fn denying_a_request_stops_the_session() -> Result<(), String> {
 #[test]
 fn stop_stops_the_session_it_belongs_to() -> Result<(), String> {
     let mut app = computer();
-    let working = "label:/^storefront-web: updating the API types and the address form\\. (Show|Hide) the steps$/";
+    let working = "id:live-work >> text:storefront-web: updating the API types and the address form";
     app.wait_for(working)?;
     app.press("text:Stop >> nth=2")?;
     app.wait_for("text:/^Stopped \u{00b7} 3 steps$/")?;
@@ -94,13 +94,13 @@ fn stop_stops_the_session_it_belongs_to() -> Result<(), String> {
 #[test]
 fn a_row_pressed_anywhere_opens_its_session_and_takes_it_away() -> Result<(), String> {
     let mut app = computer();
-    let working = "label:/^storefront-web: updating the API types and the address form\\. (Show|Hide) the steps$/";
+    let working = "id:live-work >> text:storefront-web: updating the API types and the address form";
     app.wait_for(working)?;
     app.press("Rename postcode to postalCode in the API and both apps")?;
     app.wait_for_gone(working, GONE)?;
     app.press("text:storefront-web: updating the API types and the address form")?;
     app.wait_for(working)?;
-    app.press(working)?;
+    app.press(r"label:/^Working · 3 steps\. Show the steps$/")?;
     app.wait_for("Finding every use of postcode in the three projects")?;
     Ok(())
 }
@@ -108,14 +108,14 @@ fn a_row_pressed_anywhere_opens_its_session_and_takes_it_away() -> Result<(), St
 #[test]
 fn the_line_starts_a_session_and_empties() -> Result<(), String> {
     let mut app = computer();
-    let (field, send) = ("text:Say what you want…", "label:Send >> nth=0");
+    let (field, send) = ("label:Say what you want >> nth=0", "label:Send >> nth=0");
     assert!(!app.screen().enabled(send)?);
     app.type_text(field, "Tidy the changelog")?;
     assert!(app.screen().enabled(send)?);
     app.press(send)?;
     app.wait_for("Tidy the changelog")?;
     app.wait_for("text:Starting >> nth=0")?;
-    app.wait_for(field)?;
+    app.wait_for("text:/Say what you want…$/")?;
     assert!(!app.screen().enabled(send)?);
     Ok(())
 }
@@ -127,11 +127,11 @@ fn a_line_with_nothing_under_it_is_a_line_of_its_own() -> Result<(), String> {
     app.wait_for("went from about 310 ms to 1.9 s at 02:14")?;
     app.press("label:Ask without this")?;
     app.wait_for_gone("went from about 310 ms to 1.9 s at 02:14", GONE)?;
-    app.type_text("text:Ask about this…", "Only here")?;
+    app.type_text("label:Say what you want >> nth=1", "Only here")?;
     assert!(app.screen().enabled("label:Send >> nth=1")?);
     assert!(!app.screen().enabled("label:Send >> nth=0")?);
     app.press("label:Send >> nth=1")?;
-    app.wait_for("text:Ask about this…")?;
+    app.wait_for("text:/Ask about this…$/")?;
     Ok(())
 }
 

@@ -17,14 +17,15 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, is_picture},
     ui::{
-        Act, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon, Line, Listing,
-        Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker, Tone, Updates, Variant,
-        Waiting, WherePicker, agent_chip, along_row, attach_button, away_mark, bar, button, column_list, compact, feed,
-        fold, following, foot_icon_button, for_form, frame, group, history, home, in_background, leave_room_underneath,
-        listed as named_row, listing, note, notice, offer_list, offering, open_in, pairing, panes, path_line, pick,
-        picture, pictures, place_mark, project_mark, request_card, result_chip, result_frame, row, row_button,
-        segmented, side_list, small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button,
-        waiting, waiting_icon_button, waiting_list, way_button, where_chip,
+        Act, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon, Line,
+        LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker, Tone,
+        Updates, Variant, Waiting, WherePicker, agent_chip, along_row, attach_button, away_mark, bar, button,
+        column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
+        in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
+        open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, request_card,
+        result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack, stacked,
+        suggestion, tile_row, toast, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
+        where_chip,
     },
 };
 
@@ -219,7 +220,7 @@ impl Ways {
     }
 }
 
-fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways, cleared: Signal<bool>) -> impl IntoElement {
+fn top(desk: Desk, field: LineField, open: Open, ways: Ways, cleared: Signal<bool>) -> impl IntoElement {
     let host = move || desk.current();
     let title = move || match host().open_session() {
         _ if !host().connected() => SharedString::default(),
@@ -269,7 +270,7 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways, cleared: Signal<bo
         move || {
             let name =
                 move || SharedString::from(if host().asking() { "Screen: its system is asking" } else { "Screen" });
-            waiting_icon_button(Icon::Pair, name, move || host().asking()).on_press(move || host().look_at_screen())
+            waiting_icon_button(Icon::Screen, name, move || host().asking()).on_press(move || host().look_at_screen())
         },
     );
     let gear = (!panes()).then(|| {
@@ -789,8 +790,9 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
     let waits = move || of().request.is_some();
     let blocks = computed(move || host.timeline(&of()));
     let sent_along = computed(move || of().attached.map_or(0, |attached| attached.files));
+    let pictured = computed(move || host.shows_pictures(&id()));
     effect(move || {
-        if sent_along.get() > 0 {
+        if sent_along.get() > 0 || pictured.get() {
             untracked(|| host.look_at_attached(&id()));
         }
     });
@@ -802,10 +804,6 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
             session.request.map(|request| asks(host, session.id, request, place))
         })
     };
-    let background = when(
-        move || !of().tasks.is_empty(),
-        move || in_background(move || background_says(&of()), move || host.open_background(&id())),
-    );
     let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
     let stopped = when(
         move || why().is_some_and(|why| !why.is_empty()),
@@ -820,8 +818,7 @@ fn opened(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
         ))
         .child(stopped)
         .child(request())
-        .child(queued(host, id, live))
-        .child(background);
+        .child(queued(host, id, live));
     following(unfolded(detail), sent, live)
 }
 
@@ -992,7 +989,7 @@ const TRY: [&str; 3] = [
     "Summarise the PDFs in my Documents folder",
 ];
 
-fn nothing(desk: Desk, host: Host, field: ElementRef, showing: Showing) -> AnyElement {
+fn nothing(desk: Desk, host: Host, field: LineField, showing: Showing) -> AnyElement {
     match showing {
         Showing::Sessions | Showing::Reaching => view().flex_1().into_element(),
         Showing::Nothing => {
@@ -1077,7 +1074,7 @@ fn filling(desk: Desk) -> Showing {
     if desk.has_sessions() { Showing::Sessions } else { showing(desk.current()) }
 }
 
-fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
+fn column(desk: Desk, field: LineField) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
@@ -1107,7 +1104,7 @@ fn column(desk: Desk, field: ElementRef) -> impl IntoElement {
 const RECENT_PROJECTS: usize = 3;
 const RECENT_SESSIONS: usize = 4;
 
-fn start(desk: Desk, host: Host, field: ElementRef, cleared: Signal<bool>) -> impl IntoElement {
+fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> impl IntoElement {
     let projects = move || desk.recent_projects(RECENT_PROJECTS);
     let project = move |known: ReadSignal<(Host, tern_proto::Project)>, _| {
         let (there, known) = known.get_untracked();
@@ -1150,7 +1147,7 @@ fn start(desk: Desk, host: Host, field: ElementRef, cleared: Signal<bool>) -> im
     home("Say what you want", words, recent)
 }
 
-fn pane(desk: Desk, field: ElementRef, cleared: Signal<bool>) -> impl IntoElement {
+fn pane(desk: Desk, field: LineField, cleared: Signal<bool>) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
@@ -1464,9 +1461,36 @@ fn placeholder(quoting: bool, open: bool, going: bool) -> &'static str {
     }
 }
 
+fn dock(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    let open = move || host().open_session();
+    let live =
+        move || open().is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting));
+    let plan = move || open().filter(|_| live()).map(|session| host().plan_of(&session.id)).unwrap_or_default();
+    let planned = computed(move || !plan().is_empty());
+    let tasks = computed(move || open().is_some_and(|session| !session.tasks.is_empty()));
+    let says = move || open().and_then(|session| background_says(&session));
+    let details = move || {
+        if let Some(session) = open() {
+            host().open_background(&session.id);
+        }
+    };
+    let shown = computed(move || open().map(|session| session.id));
+    view().gap_1p5().pointer_events(PointerEvents::BoxNone).child(dynamic(move || {
+        drop(shown.get());
+        untracked(|| {
+            view()
+                .gap_1p5()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(when(move || planned.get(), move || plan_card(plan, true, true)))
+                .child(when(move || tasks.get(), move || in_background(says, details)))
+        })
+    }))
+}
+
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     leave_room_underneath();
-    let field = element_ref();
+    let field = LineField::default();
     let host = move || desk.current();
     let cleared = signal(false);
     effect(move || {
@@ -1515,6 +1539,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             )
         },
     );
+    let line = view().gap_2().pointer_events(PointerEvents::BoxNone).child(dock(desk)).child(line);
     let speaks_to = computed(move || desk.current());
     let over = move |part: fn(Host) -> AnyElement| {
         dynamic(move || {
@@ -1526,7 +1551,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
-        .child(when(move || panes() && !beside(desk), move || corner_foot(desk, open)))
+        .child(when(move || panes() && desk.side() && !beside(desk), move || corner_foot(desk, open)))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
@@ -1555,13 +1580,14 @@ pub(crate) fn sessions() -> impl IntoElement {
     let open: Open = signal(None);
     let ways = Ways { desk, open, history: History::start(desk) };
     if is_desktop() {
-        on_key("mod+,", move |_| open.set(Some(settings::first(desk))));
+        let first = KeyOptions { over_focused: true, ..KeyOptions::default() };
+        on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));
         let mut keys = vec![("mod+[", Go::Back), ("mod+]", Go::Forward)];
         if os() != nsh_core::platform::Os::MacOs {
             keys.extend([("alt+left", Go::Back), ("alt+right", Go::Forward)]);
         }
         for (key, go) in keys {
-            on_key(key, move |_| ways.go(go));
+            on_key_with(key, first, move |_| ways.go(go));
         }
     } else {
         on_back_press(move || ways.takes_back());

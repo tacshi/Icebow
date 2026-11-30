@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use nsh_core::{file_dialog::OpenDialog, platform::Idiom, prelude::*, time::unix_ms};
-use tern_client::{Client, Link, Printed, Step, Update};
+use tern_client::{By, Client, Link, Printed, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
     AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing, Found,
@@ -160,6 +160,17 @@ pub(crate) struct Pictures {
     pub first: usize,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Unsent {
+    draft: String,
+    quote: Option<String>,
+    attached: Vec<PathBuf>,
+    pointed: Vec<Pointed>,
+    preferred: Vec<Chosen>,
+}
+
+pub(crate) type LineOf = (PathBuf, Option<SessionId>);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Shared {
     pictures: Signal<Option<Pictures>>,
@@ -171,6 +182,8 @@ pub(crate) struct Shared {
     sending: Signal<bool>,
     preferred: Signal<Vec<Chosen>>,
     side_by_side: Signal<Option<bool>>,
+    unsent: Stored<HashMap<LineOf, Unsent>>,
+    line_of: Stored<Option<LineOf>>,
 }
 
 impl Shared {
@@ -185,6 +198,43 @@ impl Shared {
             sending: signal(false),
             preferred: signal(Vec::new()),
             side_by_side: signal(None),
+            unsent: stored(HashMap::new()),
+            line_of: stored(None),
+        }
+    }
+
+    pub(crate) fn speak_to(&self, to: LineOf) {
+        let was = self.line_of.get();
+        if was.as_ref() == Some(&to) {
+            return;
+        }
+        batch(|| {
+            let now = Unsent {
+                draft: self.draft.get_untracked(),
+                quote: self.quote.get_untracked(),
+                attached: self.attached.get_untracked(),
+                pointed: self.pointed.get_untracked(),
+                preferred: self.preferred.get_untracked(),
+            };
+            let next = self.unsent.with(|all| {
+                if let Some(was) = was.filter(|_| now != Unsent::default()) {
+                    all.insert(was, now);
+                }
+                all.remove(&to).unwrap_or_default()
+            });
+            self.draft.set(next.draft);
+            self.quote.set(next.quote);
+            self.attached.set(next.attached);
+            self.pointed.set(next.pointed);
+            self.preferred.set(next.preferred);
+        });
+        self.line_of.replace(Some(to));
+    }
+
+    fn follow(&self, home: &PathBuf, to: Option<SessionId>) {
+        let here = self.line_of.with(|line_of| line_of.as_ref().is_some_and(|(at, _)| at == home));
+        if here {
+            self.speak_to((home.clone(), to));
         }
     }
 
@@ -259,6 +309,7 @@ pub(crate) struct Host {
     background: Signal<Option<Background>>,
     pictures: Signal<Option<Pictures>>,
     open: Signal<Option<SessionId>>,
+    shared: Shared,
     quote: Signal<Option<String>>,
     trouble: Signal<Option<SharedString>>,
     attached: Signal<Vec<PathBuf>>,
@@ -317,6 +368,7 @@ impl Host {
             sent_along: signal(HashMap::new()),
             background: signal(None),
             pictures: shared.pictures,
+            shared,
             open: signal(None),
             quote: shared.quote,
             trouble: shared.trouble,
@@ -396,10 +448,7 @@ impl Host {
         self.chosen.set(Vec::new());
         self.steps.set(HashMap::new());
         self.background.set(None);
-        if self.open.get_untracked().is_some() {
-            self.quote.set(None);
-        }
-        self.open.set(None);
+        self.open_as(None);
         self.shown.set(None);
         self.files.set(None);
         self.settings.set(None);
@@ -479,7 +528,7 @@ impl Host {
                 }
             }
             Update::Saying { session, text } => self.saying.update(|all| drop(all.insert(session, text))),
-            Update::Started(session) => self.open.set(Some(session)),
+            Update::Started(session) => self.open_as(Some(session)),
             Update::Sent { .. } => {}
             Update::Folders(listing) => self.listing.set(Some(listing)),
             Update::Found(found) => self.found.set(Some(found)),
@@ -630,6 +679,18 @@ impl Host {
             timeline::Said { text: session.title.clone().into(), about: None, from: None, pictures: Vec::new() };
         self.steps
             .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
+    }
+
+    pub(crate) fn plan_of(&self, session: &SessionId) -> Vec<tern_proto::PlanItem> {
+        self.steps.with(|all| {
+            let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
+            let turn = steps.iter().rev().take_while(|step| step.by != By::Answer);
+            turn.into_iter().find(|step| step.by == By::Plan).map(|step| step.plan.clone()).unwrap_or_default()
+        })
+    }
+
+    pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
+        self.steps.with(|all| all.get(session).is_some_and(|steps| steps.iter().any(|step| step.by == By::Picture)))
     }
 
     pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize) {
@@ -1135,11 +1196,18 @@ impl Host {
     }
 
     fn leave(&self) {
-        if self.open.get_untracked().is_none() {
-            return;
+        if self.open.get_untracked().is_some() {
+            self.open_as(None);
         }
-        self.quote.set(None);
-        self.open.set(None);
+    }
+
+    fn open_as(&self, to: Option<SessionId>) {
+        self.shared.follow(self.place().home(), to.clone());
+        self.open.set(to);
+    }
+
+    pub(crate) fn line_of(&self) -> LineOf {
+        (self.place().home().clone(), self.open.get())
     }
 
     pub(crate) fn toggle(&self, session: &SessionId) {
@@ -1147,7 +1215,7 @@ impl Host {
         self.leave();
         if !was_open {
             self.ask(Call::Watch { session: session.clone(), cursor: None });
-            self.open.set(Some(session.clone()));
+            self.open_as(Some(session.clone()));
         }
     }
 

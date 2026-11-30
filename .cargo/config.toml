@@ -1,0 +1,2 @@
+[patch.crates-io]
+nsh-base = { path = "patches/nsh-base" }
