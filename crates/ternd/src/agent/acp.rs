@@ -34,11 +34,17 @@ file you change, by itself; the first sentence of that message is how the work i
 they attach reach you as paths on this computer, and work of theirs they point at as a few lines after what they \
 said. Your own tools, commands, skills and settings work here as anywhere.";
 
-const WAITS: &str = "The person is often away from this computer and waits on what you run. Before a step that may \
-take minutes (a build from scratch, a fresh checkout or copy, a full test run, a long download), say how long you \
-expect it to take and why, and look for a shorter way that gives the same answer. When work handed over by another \
-session plans something slow, question it before you start. When a step runs past what you said, tell the person why \
-and what is left.";
+const WAITS: &str = "The person is often away from this computer and waits on what you run, so keep the wait for \
+the whole request short, not only each step. Before anything that may take minutes (a build from scratch, a fresh \
+checkout or copy, a full test run, a long download), look at what it costs here first (the size of what you would \
+copy, a build that already exists, how long the last one took), take the shortest way to the same answer (what is \
+already built, only the tests that cover the change), and say how long it will take and why. Once what you have \
+waited on in this request and what you are about to wait on come to more than ten minutes, stop and ask before going \
+on: say what the wait buys and what you would do instead. A step the person asked for by name needs no asking, and \
+their yes covers that step only. A check that only adds confidence to work already tested, such as screenshots that \
+need a fresh build, counts towards the ten minutes like any other. When work handed over by another session plans \
+something slow, question it before you start. When a step runs well past what you said, tell the person why and what \
+is left, and ask before starting the next slow one.";
 
 const HANDS: &str = "To hand them a file (a build, an export, a report), copy it into the folder named next: Tern \
 offers it on whichever device they hold. The folder:";
