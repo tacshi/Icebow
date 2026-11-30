@@ -5,7 +5,7 @@ use super::{
     button::{Size, focus_ring},
     icons::{Icon, icon},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
 
@@ -90,7 +90,7 @@ pub fn open_in(
                 label("Open in", Type::Meta)
                     .px_2()
                     .py_1p5()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(STRONG)
                     .text_color(|| theme().muted_foreground),
             )
             .child(each(places, |place: &Place| place.0.clone(), place))

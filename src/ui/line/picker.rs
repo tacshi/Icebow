@@ -5,7 +5,7 @@ use crate::ui::{
     button::{Size, TILE, Variant, button, glyph_tile, small_icon_button, tile_row},
     icons::{Icon, icon},
     status::{Reach, computer_glyph, project_mark},
-    text::{Type, label, path_line},
+    text::{STRONG, Type, label, path_line},
     tokens::{self, Corner, Ink},
 };
 
@@ -64,7 +64,7 @@ where
                     .number_of_lines(1)
                     .flex_1()
                     .min_w(px(0.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(STRONG)
                     .text_color(|| theme().muted_foreground),
             );
         let folder = move |folder: ReadSignal<Folder>, _| {
@@ -272,7 +272,7 @@ where
                 .child(tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", on, view()).on_press(add));
             view()
                 .gap_0p5()
-                .child(muted("Where to work", Type::Meta).px_1p5().py_1p5().font_weight(FontWeight::SEMIBOLD))
+                .child(muted("Where to work", Type::Meta).px_1p5().py_1p5().font_weight(STRONG))
                 .child(none)
                 .child(scroll().max_h(px(SECTIONS)).child(view().gap_0p5().child(each(
                     computers,

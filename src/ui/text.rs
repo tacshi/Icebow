@@ -6,6 +6,8 @@ use super::tokens::{self, Corner};
 const DISPLAY: FontAsset = asset!("fonts/archivo/Archivo.ttf");
 const MONO: FontAsset = asset!("fonts/jetbrains-mono/JetBrainsMono.ttf");
 
+pub const STRONG: FontWeight = if cfg!(target_os = "macos") { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD };
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Head,
@@ -35,7 +37,7 @@ pub fn path_line(path: impl IntoReactive<SharedString>) -> Text {
 
 pub fn label(content: impl IntoReactive<SharedString>, step: Type) -> Text {
     let content = text(content).text_size(px(step.size()));
-    if matches!(step, Type::Title | Type::Head) { content.font_weight(FontWeight::SEMIBOLD) } else { content }
+    if matches!(step, Type::Title | Type::Head) { content.font_weight(STRONG) } else { content }
 }
 
 pub fn mono(content: impl IntoReactive<SharedString>, step: Type) -> Text {

@@ -6,7 +6,7 @@ use super::{
     icons::{Icon, icon, icon_of},
     motion,
     status::Tone,
-    text::{Type, heading, label},
+    text::{STRONG, Type, heading, label},
     tokens::{self, Corner},
 };
 
@@ -57,7 +57,7 @@ pub fn group<M>(
         .gap_1p5()
         .px_3p5()
         .py_1()
-        .child(label(name, Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(ink))
+        .child(label(name, Type::Meta).font_weight(STRONG).text_color(ink))
         .child(when(
             move || count() > 0,
             move || {
@@ -97,7 +97,7 @@ pub fn fold<M>(
         })
         .on_press(on_toggle)
         .child(icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0))
-        .child(label(name, Type::Meta).font_weight(FontWeight::SEMIBOLD))
+        .child(label(name, Type::Meta).font_weight(STRONG))
         .child(label(move || SharedString::from(count().to_string()), Type::Meta));
     view().gap_0p5().child(head).child(content)
 }
@@ -118,7 +118,7 @@ pub fn bar<L, T>(
         let clear = move || BESIDE.max(lead_ends.get() + CLEAR).max(room.get() - trail_starts.get() + CLEAR);
         let fits = move || (room.get() - 2.0 * clear()).max(0.0);
         view().absolute().inset_0().pointer_events(PointerEvents::None).items_center().justify_center().child(
-            label(title, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).style_with(move |s| {
+            label(title, Type::Step).font_weight(STRONG).number_of_lines(1).style_with(move |s| {
                 let s = s.max_w(px(fits()));
                 if quiet() { s.text_color(|| theme().muted_foreground) } else { s.text_color(|| theme().foreground) }
             }),
@@ -230,7 +230,7 @@ pub fn result_frame<T, B>(
     let named = view()
         .flex_1()
         .min_w(px(0.0))
-        .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
+        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
         .child(label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
     let bar = view()
         .flex_row()
@@ -447,7 +447,7 @@ pub fn following<M>(
                 })
                 .child(when(live, || to_the_end(true)))
                 .child(when(move || !live(), || to_the_end(false)))
-                .child(label("Latest", Type::Meta).font_weight(FontWeight::SEMIBOLD))
+                .child(label("Latest", Type::Meta).font_weight(STRONG))
         },
     );
     let over = view()
@@ -527,7 +527,7 @@ pub fn home<M>(
 }
 
 pub fn listing<M>(name: &'static str, rows: impl IntoChild<M>) -> View {
-    let name = label(name, Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground);
+    let name = label(name, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
     view().gap_1().child(view().px_2p5().child(name)).child(view().gap_0p5().child(rows))
 }
 
@@ -574,7 +574,7 @@ pub fn section<M>(title: &'static str, content: impl IntoChild<M>) -> View {
         .gap_3()
         .child(
             label(title, Type::Meta)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(STRONG)
                 .uppercase()
                 .letter_spacing(px(0.6))
                 .text_color(|| theme().muted_foreground),

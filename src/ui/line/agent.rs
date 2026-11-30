@@ -6,7 +6,7 @@ use crate::ui::{
     icons::{Icon, icon},
     motion,
     settings::Pick,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
 
@@ -52,7 +52,7 @@ fn row() -> ButtonElement {
 }
 
 fn heading(says: impl IntoReactive<SharedString>) -> Text {
-    label(says, Type::Meta).px_2().py_1p5().font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground)
+    label(says, Type::Meta).px_2().py_1p5().font_weight(STRONG).text_color(|| theme().muted_foreground)
 }
 
 fn tick(size: f32, shown: impl Fn() -> bool + 'static) -> View {
@@ -106,7 +106,7 @@ where
                 row()
                     .accessibility_label(move || Some(SharedString::from(format!("{}: {}", name(), says()))))
                     .on_press(move || within.set(Some(key.clone())))
-                    .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).flex_shrink_0())
+                    .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink_0())
                     .child(view().flex_1())
                     .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)).style_with(
                         move |s| {
@@ -147,7 +147,7 @@ where
                     .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Back, 14.0)))
                     .child(
                         label(move || of().map(|option| option.name).unwrap_or_default(), Type::Meta)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(STRONG)
                             .text_color(|| theme().muted_foreground),
                     )
             };

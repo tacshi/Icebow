@@ -14,7 +14,7 @@ use super::{
     button::{Size, Variant, button, focus_ring, icon_text_button, small_icon_button},
     icons::{Icon, icon},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
 use crate::scanner::{Seen, scanner, scans};
@@ -53,7 +53,7 @@ fn action(glyph: Icon, says: &'static str) -> ButtonElement {
         .hover(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
         .child(tile(glyph))
-        .child(label(says, Type::Step).font_weight(FontWeight::SEMIBOLD))
+        .child(label(says, Type::Step).font_weight(STRONG))
 }
 
 fn tile(glyph: Icon) -> View {
@@ -103,7 +103,7 @@ where
                 .mx(px(-4.0))
                 .px_1()
                 .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(STRONG)
                 .rounded(|| tokens::corner(Corner::Small))
                 .hover(|s| s.bg(|| theme().muted))
                 .focus(|s| s.bg(|| theme().muted));
@@ -132,7 +132,7 @@ where
                 let shown = label(SharedString::from(code.to_string()), Type::Head)
                     .self_center()
                     .text_size(px(30.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(STRONG)
                     .tabular_nums()
                     .selectable(true)
                     .accessible(true)
@@ -207,7 +207,7 @@ pub fn pairing(
                 .border_color(theme().border)
                 .bg(theme().card)
                 .text_size(px(cell.2))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(STRONG)
                 .tabular_nums()
         })
         .cell_class("focus:border-ring")

@@ -11,7 +11,7 @@ use super::{
     icons::{Icon, icon_of},
     motion,
     status::session_badge,
-    text::{Type, code_tile, label},
+    text::{STRONG, Type, code_tile, label},
     tokens::{self, Corner, Ink},
 };
 
@@ -45,7 +45,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let name = label(move || face.with(|face| face.title.clone()), step)
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(STRONG)
             .flex_1()
             .min_w(px(0.0))
             .line_height(px(line))
@@ -53,10 +53,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let moved = move || face.with(|face| face.when.clone());
         let time = label(moved, Type::Meta).line_height(px(line)).number_of_lines(1).style_with(move |s| {
             let s = match state() {
-                SessionState::Running => s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::Live)),
-                SessionState::Waiting => {
-                    s.font_weight(FontWeight::SEMIBOLD).text_color(|| tokens::ink(Ink::AttentionText))
-                }
+                SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+                SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
                 SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
             };
             if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
@@ -205,7 +203,7 @@ pub fn waiting_list<S>(
     };
     view()
         .gap_1p5()
-        .child(label(heading, Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground))
+        .child(label(heading, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
         .child(view().gap_1().child(each(all, |waiting: &Waiting| waiting.key.clone(), row)))
         .child(send)
 }
@@ -247,7 +245,7 @@ pub fn request_card<M>(
         .gap_3()
         .rounded(|| tokens::corner(Corner::Large))
         .bg(|| tokens::ink(Ink::AttentionWash))
-        .child(label(title, Type::Body).font_weight(FontWeight::SEMIBOLD))
+        .child(label(title, Type::Body).font_weight(STRONG))
         .child(code_tile(command).bg(|| theme().card))
         .child(label(place, Type::Meta).text_color(|| theme().muted_foreground))
         .child(view().gap_2().child(choices).child(means))

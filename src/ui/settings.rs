@@ -5,7 +5,7 @@ use super::{
     button::{Size, Variant, button, focus_ring, icon_button},
     icons::{Icon, icon},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Brand, Corner, Ink, brand},
 };
 
@@ -38,7 +38,7 @@ pub fn settings_frame<B>(
         .border_b(px(1.0))
         .border_color(|| theme().border)
         .child(icon_button(Icon::Back, "Close Settings").on_press(on_back))
-        .child(label("Settings", Type::Step).font_weight(FontWeight::SEMIBOLD));
+        .child(label("Settings", Type::Step).font_weight(STRONG));
     let named = move |part: Part| {
         let chosen = move || shown() == part.key;
         let one = tab()
@@ -103,7 +103,7 @@ pub fn part_head(name: impl IntoReactive<SharedString>, about: impl IntoReactive
 }
 
 pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M>) -> View {
-    let name = label(name, Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground);
+    let name = label(name, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
     view().mt_4().pt_4().gap_2().border_t(px(1.0)).border_color(|| theme().border).child(name).child(rows)
 }
 
@@ -476,7 +476,7 @@ pub fn listed<E>(
     let named = view()
         .flex_1()
         .min_w(px(0.0))
-        .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
+        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
         .child(state);
     view().flex_row().items_center().gap_2p5().py_1p5().child(tile).child(named).child(end)
 }

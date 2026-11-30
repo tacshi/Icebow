@@ -7,7 +7,7 @@ use nsh_core::{
 use super::{
     icons::{Icon, icon, icon_of},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
 
@@ -100,7 +100,7 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
 
 fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: Size) -> Text {
     let content = label(content, size.step()).number_of_lines(1);
-    if variant == Variant::Primary { content.font_weight(FontWeight::SEMIBOLD) } else { content }
+    if variant == Variant::Primary { content.font_weight(STRONG) } else { content }
 }
 
 pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedString>) -> ButtonElement {
@@ -170,7 +170,7 @@ pub fn tile_row<M>(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
+                .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
                 .child(under),
         )
         .child(end)

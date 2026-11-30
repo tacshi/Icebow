@@ -6,7 +6,7 @@ use super::{
     button::focus_ring,
     icons::{Icon, data_url, icon, icon_of},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
 
@@ -212,7 +212,7 @@ pub fn result_chip(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("{name}, {}", says()))))
         .child(mark)
-        .child(label(says, Type::Meta).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).tabular_nums())
+        .child(label(says, Type::Meta).font_weight(STRONG).number_of_lines(1).tabular_nums())
 }
 
 pub fn suggestion(content: impl IntoReactive<SharedString>) -> ButtonElement {

@@ -13,7 +13,7 @@ use crate::{
         icons::{Icon, data_url, icon_of},
         motion,
         status::breathing_dot,
-        text::{Type, label, mono, quoted},
+        text::{STRONG, Type, label, mono, quoted},
         tokens::{self, Corner, Ink},
     },
 };
@@ -401,9 +401,12 @@ pub fn history(
         }
     };
     provide_context(
-        TextViewParts::new().part(TextViewPart::ListMarker, |s| s.tabular_nums()).part(TextViewPart::Link, |s| {
-            s.text_color(|| tokens::ink(Ink::Link)).text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
-        }),
+        TextViewParts::new()
+            .part(TextViewPart::ListMarker, |s| s.tabular_nums())
+            .part(TextViewPart::Strong, |s| s.font_weight(STRONG))
+            .part(TextViewPart::Link, |s| {
+                s.text_color(|| tokens::ink(Ink::Link)).text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
+            }),
     );
     let keyed =
         move || blocks().into_iter().enumerate().map(|(at, block)| ((at, shape(&block)), block)).collect::<Vec<_>>();
@@ -637,7 +640,7 @@ pub fn in_background(
         .focus_visible(focus_ring)
         .accessibility_label(|| Some(SharedString::from("Details of what runs in the background")))
         .on_press(on_details)
-        .child(label("Details", Type::Meta).font_weight(FontWeight::SEMIBOLD));
+        .child(label("Details", Type::Meta).font_weight(STRONG));
     view()
         .flex_row()
         .items_center()

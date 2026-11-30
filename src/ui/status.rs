@@ -5,7 +5,7 @@ use tern_proto::SessionState;
 use super::{
     icons::{Icon, icon},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Ink},
 };
 
@@ -45,9 +45,13 @@ pub fn breathing_dot(ink: Ink) -> View {
 }
 
 pub fn pill(content: impl IntoReactive<SharedString>, tone: Tone) -> View {
-    view().px_2().py_0p5().self_start().rounded_full().bg(move || tone.wash()).child(
-        label(content, Type::Micro).font_weight(FontWeight::SEMIBOLD).number_of_lines(1).text_color(move || tone.ink()),
-    )
+    view()
+        .px_2()
+        .py_0p5()
+        .self_start()
+        .rounded_full()
+        .bg(move || tone.wash())
+        .child(label(content, Type::Micro).font_weight(STRONG).number_of_lines(1).text_color(move || tone.ink()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

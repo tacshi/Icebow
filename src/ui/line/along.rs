@@ -5,7 +5,7 @@ use crate::ui::{
     button::{LINE_BUTTON, corner_icon_button, focus_ring, icon_button},
     icons::{Icon, icon},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Corner},
 };
 
@@ -64,7 +64,7 @@ fn card(thing: ReadSignal<Along>, glyph: Icon) -> View {
             view()
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .child(label(name, Type::Step).font_weight(FontWeight::SEMIBOLD).number_of_lines(1))
+                .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
                 .child(label(under, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)),
         )
 }
@@ -196,7 +196,7 @@ where
             )
             .child(
                 label(move || offer.with(|offer| offer.title.clone()), Type::Step)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(STRONG)
                     .number_of_lines(1)
                     .flex_shrink_0()
                     .max_w(px(NAMED)),
