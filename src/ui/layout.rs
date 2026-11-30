@@ -1,8 +1,8 @@
-use nsh_base::{nav_page, nav_stack, theme, title_bar};
+use nsh_base::{input, nav_page, nav_stack, theme, title_bar};
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::IntoChild, prelude::*, time::unix_ms};
 
 use super::{
-    button::{focus_ring, icon_button},
+    button::{focus_ring, icon_button, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::Tone,
@@ -290,21 +290,76 @@ fn ends() -> View {
     view().min_h(relative(1.0)).pt_1().justify_between().gap_3()
 }
 
-pub fn side_list<G, D, F>(
+pub fn side_list<H, G, D, F>(
+    head: impl IntoChild<H>,
     groups: impl IntoChild<G>,
     folds: impl IntoChild<D>,
     foot: impl IntoChild<F>,
 ) -> impl IntoElement {
     let list =
         scrolling().flex_1().min_h(px(0.0)).test_id("inbox").child(ends().px_2().pb_1().child(groups).child(folds));
-    view().flex_1().min_h(px(0.0)).child(list).child(view().flex_row().items_center().px_2().py_2().child(foot))
+    let foot = view().flex_row().items_center().px_2().py_2().child(foot);
+    view().flex_1().min_h(px(0.0)).child(view().px_2().child(head)).child(list).child(foot)
 }
 
-pub fn column_list<G, D>(groups: impl IntoChild<G>, folds: impl IntoChild<D>) -> impl IntoElement {
+pub fn column_list<H, G, D>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+) -> impl IntoElement {
     let measure = || view().w_full().max_w(px(tokens::COLUMN));
     let room = room_below();
+    let head = view().items_center().px(px(tokens::inset())).child(measure().child(head));
     let list = ends().items_center().px(px(tokens::inset())).style_with(move |s| s.pb(px(20.0 + room())));
-    scrolling().test_id("feed").child(list.child(measure().child(groups)).child(measure().child(folds)))
+    let list = scrolling().test_id("feed").child(list.child(measure().child(groups)).child(measure().child(folds)));
+    view().flex_1().min_h(px(0.0)).child(head).child(list)
+}
+
+pub fn search_field(
+    at: ElementRef,
+    typed: impl Fn() -> String + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    const ASKS: &str = "Search sessions";
+    let field = input()
+        .element_ref(&at)
+        .test_id("search")
+        .auto_focus(true)
+        .value(typed)
+        .on_change(move |text: &str| on_type(text.to_owned()))
+        .on_key_press(move |key: &str| {
+            if key == "Escape" {
+                on_end();
+            }
+        })
+        .placeholder(ASKS)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label(ASKS)
+        .return_key_type(ReturnKeyType::Search)
+        .auto_correct(false)
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .h(px(tokens::control()))
+        .mt_1()
+        .mb_1p5()
+        .pl_2p5()
+        .pr_0p5()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .focus_within(|s| s.border_color(|| theme().ring))
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
+        .child(field)
+        .child(small_icon_button(Icon::Close, || "Stop searching".into()).on_press(on_end))
 }
 
 pub fn feed<M>(content: impl IntoChild<M>) -> impl IntoElement {

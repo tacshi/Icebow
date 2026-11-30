@@ -95,6 +95,21 @@ fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
     }
 }
 
+fn search_words(typed: &str) -> Vec<String> {
+    typed.split_whitespace().map(str::to_lowercase).collect()
+}
+
+fn found_in(title: &str, about: &str, words: &[String]) -> Option<u8> {
+    let (title, about) = (title.to_lowercase(), about.to_lowercase());
+    let titled = words.iter().all(|word| title.contains(word));
+    let found = titled || words.iter().all(|word| title.contains(word) || about.contains(word));
+    found.then_some(if titled { 0 } else { 1 })
+}
+
+fn about(session: &SessionSummary) -> String {
+    format!("{}\n{}", session.projects.join("\n"), session.says)
+}
+
 fn asked_for(draft: &str) -> Option<&str> {
     let at = draft.rfind('@')?;
     let (before, after) = (&draft[..at], &draft[at + 1..]);
@@ -213,6 +228,7 @@ pub(crate) struct Desk {
     shared: Shared,
     unfolded: Signal<Vec<Folds>>,
     side: Signal<bool>,
+    searched: Signal<Option<String>>,
     home: Stored<PathBuf>,
     own: bool,
     pairing: Signal<bool>,
@@ -236,6 +252,7 @@ impl Desk {
             shared,
             unfolded: signal(Vec::new()),
             side: signal(true),
+            searched: signal(None),
             home: stored(home.clone()),
             own,
             pairing: signal(false),
@@ -633,6 +650,41 @@ impl Desk {
         self.side.update(|side| *side = !*side);
     }
 
+    pub(crate) fn searching(&self) -> Option<String> {
+        self.searched.get()
+    }
+
+    pub(crate) fn search(&self) {
+        batch(|| {
+            self.side.set(true);
+            if self.searched.with_untracked(Option::is_none) {
+                self.searched.set(Some(String::new()));
+            }
+        });
+    }
+
+    pub(crate) fn search_for(&self, typed: String) {
+        self.searched.set(Some(typed));
+    }
+
+    pub(crate) fn end_search(&self) {
+        self.searched.set(None);
+    }
+
+    pub(crate) fn found(&self) -> Option<Vec<Listed>> {
+        let words = self.searched.with(|typed| typed.as_deref().map(search_words))?;
+        if words.is_empty() {
+            return None;
+        }
+        let mut found: Vec<(u8, Listed)> = self
+            .sessions()
+            .into_iter()
+            .filter_map(|listed| Some((found_in(&listed.session.title, &about(&listed.session), &words)?, listed)))
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        Some(found.into_iter().map(|(_, listed)| listed).collect())
+    }
+
     fn has(&self, folder: &PathBuf) -> bool {
         self.hosts.with_untracked(|all| all.iter().any(|host| host.place().home() == folder))
     }
@@ -763,7 +815,7 @@ mod tests {
 
     use tern_proto::AgentCommand;
 
-    use super::{asked_for, found_by, pasted_name};
+    use super::{asked_for, found_by, found_in, pasted_name, search_words};
 
     #[test]
     fn a_command_is_found_by_how_its_name_begins_then_by_its_name_then_by_what_it_does() {
@@ -789,6 +841,17 @@ mod tests {
         assert_eq!(pasted_name(&document, &["tides.pdf".to_owned()]), "tides 2.pdf");
         let nameless = PastedFile::new("", "application/octet-stream", Vec::new());
         assert_eq!(pasted_name(&nameless, &[]), "Pasted file");
+    }
+
+    #[test]
+    fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
+        let (title, about) = ("Fix the tide table", "tide-tables\nHigh water at Whitby is now right.");
+        let found = |typed: &str| found_in(title, about, &search_words(typed));
+        assert_eq!(found("TIDE"), Some(0));
+        assert_eq!(found("  fix   table "), Some(0));
+        assert_eq!(found("whitby"), Some(1));
+        assert_eq!(found("tide whitby"), Some(1));
+        assert_eq!(found("tide harbour"), None);
     }
 
     #[test]

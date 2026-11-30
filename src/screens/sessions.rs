@@ -25,9 +25,9 @@ use crate::{
         column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
         in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
         open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, quoted,
-        request_card, result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack,
-        stacked, suggestion, tile_row, toast, unfolded, update_button, waiting, waiting_icon_button, waiting_list,
-        way_button, where_chip, worktree_check,
+        request_card, result_chip, result_frame, row, row_button, search_field, segmented, side_list,
+        small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button, waiting,
+        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -199,15 +199,36 @@ impl Ways {
     }
 
     fn takes_back(&self) -> bool {
-        let takes = untracked(|| self.covered() || (panes() && self.desk.current().open_session().is_some()));
-        if takes {
+        let (covered, open, searching) = untracked(|| {
+            (self.covered(), self.desk.current().open_session().is_some(), self.desk.searching().is_some())
+        });
+        if covered || (panes() && open) {
             self.leave();
+        } else if searching && !open {
+            self.desk.end_search();
+        } else {
+            return false;
         }
-        takes
+        true
     }
 }
 
-fn top(desk: Desk, field: LineField, open: Open, ways: Ways, cleared: Signal<bool>) -> impl IntoElement {
+fn open_search(desk: Desk, finder: ElementRef) {
+    if !panes() {
+        desk.current().close_session();
+    }
+    desk.search();
+    finder.focus();
+}
+
+fn top(
+    desk: Desk,
+    field: LineField,
+    open: Open,
+    ways: Ways,
+    cleared: Signal<bool>,
+    finder: ElementRef,
+) -> impl IntoElement {
     let host = move || desk.current();
     let title = move || match host().open_session() {
         _ if !host().connected() => SharedString::default(),
@@ -252,6 +273,13 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, cleared: Signal<boo
             })
         },
     );
+    let search = when(
+        move || desk.has_sessions(),
+        move || {
+            small_icon_button(Icon::Search, || "Search sessions".into()).on_press(move || open_search(desk, finder))
+        },
+    );
+    let starts = view().flex_row().items_center().gap_0p5().mr_1().child(new).child(search);
     let screen = when(
         move || host().elsewhere() && host().connected() && host().shows_screen(),
         move || {
@@ -273,8 +301,16 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, cleared: Signal<boo
         }
     };
     let away = when(move || !away().is_empty(), move || away_mark(away));
-    let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(back).child(away);
-    let trail = view().flex_row().items_center().gap_0p5().child(new).child(screen).child(gear);
+    let lead = view()
+        .flex_row()
+        .items_center()
+        .min_w(px(0.0))
+        .child(toggle)
+        .child(arrows)
+        .child(back)
+        .child(starts)
+        .child(away);
+    let trail = view().flex_row().items_center().gap_0p5().child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }
 
@@ -942,7 +978,7 @@ fn resting(session: &SessionSummary) -> bool {
     ended(session) && timeline::in_background(session) == 0
 }
 
-fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
+fn inbox(desk: Desk, finder: ElementRef) -> (impl IntoElement, impl IntoElement, impl IntoElement) {
     let held = move |holds: Holds| {
         move || desk.sessions().into_iter().filter(|listed| holds(desk, listed)).collect::<Vec<_>>()
     };
@@ -997,7 +1033,21 @@ fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
                 fold("Archived", count(archived), open, move || desk.fold(Folds::Archived), rows(archived_shown))
             },
         ));
-    (groups, folds)
+    let found = computed(move || desk.found());
+    let looking = move || found.with(Option::is_some);
+    let matches = move || found.with(|found| found.as_ref().map_or(0, Vec::len));
+    let results = move || {
+        let rows = each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk));
+        group("Found", Tone::Neutral, matches, Some("No session matches"), rows)
+    };
+    let groups =
+        view().child(view().gap_3().style_when(looking, |s| s.hidden()).child(groups)).child(when(looking, results));
+    let folds = view().style_when(looking, |s| s.hidden()).child(folds);
+    let field = move || {
+        let typed = move || desk.searching().unwrap_or_default();
+        search_field(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search())
+    };
+    (when(move || desk.searching().is_some(), field), groups, folds)
 }
 
 const TRY: [&str; 3] = [
@@ -1091,7 +1141,7 @@ fn filling(desk: Desk) -> Showing {
     if desk.has_sessions() { Showing::Sessions } else { showing(desk.current()) }
 }
 
-fn column(desk: Desk, field: LineField) -> impl IntoElement {
+fn column(desk: Desk, field: LineField, finder: ElementRef) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
@@ -1099,8 +1149,8 @@ fn column(desk: Desk, field: LineField) -> impl IntoElement {
         let now = filling.get();
         if now == Showing::Sessions {
             return untracked(|| {
-                let (groups, folds) = inbox(desk);
-                column_list(groups, folds).into_element()
+                let (head, groups, folds) = inbox(desk, finder);
+                column_list(head, groups, folds).into_element()
             });
         }
         let host = host.get();
@@ -1552,6 +1602,7 @@ fn dock(desk: Desk) -> impl IntoElement {
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     leave_room_underneath();
     let field = LineField::default();
+    let finder = element_ref();
     let host = move || desk.current();
     let cleared = signal(false);
     effect(move || {
@@ -1641,6 +1692,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     if is_desktop() {
         let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
         on_key_with("escape", escape, move |_| ways.escape());
+        let first = KeyOptions { over_focused: true, ..KeyOptions::default() };
+        on_key_with("mod+f", first, move |_| {
+            if desk.has_sessions() {
+                open_search(desk, finder);
+            }
+        });
         let was = std::cell::Cell::new(false);
         effect(move || {
             let covered = ways.covered();
@@ -1650,14 +1707,14 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     if panes() {
-        let (bar, pane) = (top(desk, field, open, ways, cleared), pane(desk, field, cleared));
-        let (groups, folds) = inbox(desk);
-        let side = side_list(groups, folds, side_foot(desk, open));
+        let (bar, pane) = (top(desk, field, open, ways, cleared, finder), pane(desk, field, cleared));
+        let (head, groups, folds) = inbox(desk, finder);
+        let side = side_list(head, groups, folds, side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
     } else {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let bar = top(desk, field, open, ways, cleared);
-        frame(bar, column(desk, field), None::<View>, || true, trouble, line, cover, phone)
+        let bar = top(desk, field, open, ways, cleared, finder);
+        frame(bar, column(desk, field, finder), None::<View>, || true, trouble, line, cover, phone)
     }
 }
 

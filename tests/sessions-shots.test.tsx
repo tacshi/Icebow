@@ -54,7 +54,7 @@ for (const size of sizes) {
       await app.press(stop);
       await app.waitFor("Stopped by you.");
       const leave = async (title: string) =>
-        size.name === "computer" ? app.press(`text:${title} >> nth=1`) : app.back();
+        size.name === "computer" ? app.press(`text:${title} >> nth=1`) : app.keyboard.press("mod+[");
       await leave(`Rename postcode to postalCode in the API and both apps (${name})`);
       await app.waitFor("text:/^​?Say what you want/");
       if (size.name === "phone") await app.screenshot(`out/sessions-${name}-list.png`);
@@ -70,6 +70,12 @@ for (const size of sizes) {
       await app.waitFor("text:/^Done$/");
       await app.waitFor("Stopped by you.");
       await app.screenshot(`out/sessions-${name}-ended.png`);
+      await app.keyboard.press("mod+f");
+      await app.waitFor("id:search");
+      await app.type("id:search", "release");
+      await app.waitFor("text:/^Found$/");
+      await app.screenshot(`out/sessions-${name}-search.png`);
+      await app.press("label:Stop searching");
     });
 
     test(`a host, what is pasted, ${size.name}, ${colorScheme}`, async () => {

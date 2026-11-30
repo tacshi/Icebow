@@ -462,6 +462,74 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     Ok(())
 }
 
+const SEARCH: &str = "label:Search sessions";
+const SEARCHED: &str = "id:search";
+
+#[test]
+fn search_narrows_the_list_to_the_sessions_with_every_word_typed_until_it_is_stopped() -> Result<(), String> {
+    let bench = Bench::new("search");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    assert_eq!(app.screen().count(SEARCH)?, 0, "with no session there is nothing to search");
+    say(&mut app, "Check the tide table")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.press("label:New session")?;
+    say(&mut app, "Plan the harbour walk")?;
+    app.wait_for("text:/Tern heard: “Plan the harbour walk”/")?;
+    app.press(SEARCH)?;
+    app.type_text(SEARCHED, "TIDE")?;
+    app.wait_for("id:inbox >> text:/^Found$/")?;
+    app.wait_for("id:inbox >> Check the tide table")?;
+    app.wait_for_gone("id:inbox >> Plan the harbour walk", GONE)?;
+    app.type_text(SEARCHED, " harbour")?;
+    app.wait_for("No session matches")?;
+    app.press("label:Stop searching")?;
+    app.wait_for_gone(SEARCHED, GONE)?;
+    app.wait_for("id:inbox >> Check the tide table")?;
+    app.wait_for("id:inbox >> Plan the harbour walk")?;
+    app.press(SEARCH)?;
+    app.wait_for(SEARCHED)?;
+    assert_eq!(app.screen().count("text:/^Found$/")?, 0, "a search starts again empty, with the whole list");
+    app.wait_for("id:inbox >> Plan the harbour walk")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_command_f_searches_the_sessions() -> Result<(), String> {
+    let bench = Bench::new("search-key");
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Check the tide table")?;
+    app.wait_for(FOLDED)?;
+    app.press_key("mod+f")?;
+    app.wait_for(SEARCHED)?;
+    app.wait_for_gone(FOLDED, GONE)?;
+    app.type_text(SEARCHED, "tide")?;
+    app.wait_for("text:/^Found$/")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_phone_search_leaves_the_open_session_for_the_list_and_back_ends_it() -> Result<(), String> {
+    let bench = Bench::new("search-phone");
+    let _host = bench.host(5);
+    let mut phone = bench.app(390.0);
+    phone.wait_for("Nothing here yet")?;
+    say(&mut phone, "Check the tide table")?;
+    phone.wait_for(FOLDED)?;
+    phone.press(SEARCH)?;
+    phone.wait_for(SEARCHED)?;
+    phone.wait_for_gone(FOLDED, GONE)?;
+    phone.type_text(SEARCHED, "tide")?;
+    phone.wait_for("text:/^Found$/")?;
+    phone.back()?;
+    phone.wait_for_gone(SEARCHED, GONE)?;
+    phone.wait_for("text:/^Done$/")?;
+    Ok(())
+}
+
 const BACK: &str = "label:Back";
 const FORWARD: &str = "label:Forward";
 
