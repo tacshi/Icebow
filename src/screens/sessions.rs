@@ -192,6 +192,12 @@ impl Ways {
         self.desk.current().close_session();
     }
 
+    fn escape(&self) {
+        if !panes() || untracked(|| self.covered()) {
+            self.leave();
+        }
+    }
+
     fn takes_back(&self) -> bool {
         let takes = untracked(|| self.covered() || (panes() && self.desk.current().open_session().is_some()));
         if takes {
@@ -1626,16 +1632,23 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
+    if is_desktop() {
+        let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
+        on_key_with("escape", escape, move |_| ways.escape());
+        let was = std::cell::Cell::new(false);
+        effect(move || {
+            let covered = ways.covered();
+            if was.replace(covered) != covered {
+                field.covered(covered);
+            }
+        });
+    }
     if panes() {
         let (bar, pane) = (top(desk, field, open, ways, cleared), pane(desk, field, cleared));
         let (groups, folds) = inbox(desk);
         let side = side_list(groups, folds, side_foot(desk, open));
         frame(bar, side, pane, move || beside(desk), trouble, line, cover, false)
     } else {
-        if is_desktop() {
-            let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
-            on_key_with("escape", escape, move |_| ways.leave());
-        }
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let bar = top(desk, field, open, ways, cleared);
         frame(bar, column(desk, field), None::<View>, || true, trouble, line, cover, phone)

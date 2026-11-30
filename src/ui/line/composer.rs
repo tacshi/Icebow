@@ -25,18 +25,36 @@ pub(super) struct Composer {
 }
 
 #[derive(Clone, Copy)]
-pub struct LineField(ComponentRef<RichEditor>);
+pub struct LineField {
+    editor: ComponentRef<RichEditor>,
+    focused: Signal<bool>,
+    returns: Signal<bool>,
+}
 
 impl Default for LineField {
     fn default() -> Self {
-        Self(component_ref())
+        Self { editor: component_ref(), focused: signal(false), returns: signal(false) }
     }
 }
 
 impl LineField {
     pub fn focus(&self) {
-        if let Some(editor) = self.0.api::<RichEditorApi>() {
+        if let Some(editor) = self.editor.api::<RichEditorApi>() {
             editor.focus();
+        }
+    }
+
+    pub fn covered(&self, covered: bool) {
+        if !covered {
+            if self.returns.get_untracked() {
+                self.focus();
+            }
+            return;
+        }
+        let had = self.focused.get_untracked();
+        self.returns.set(had);
+        if let Some(editor) = self.editor.api::<RichEditorApi>().filter(|_| had) {
+            editor.blur();
         }
     }
 }
@@ -84,7 +102,7 @@ fn put(session: &EditorSession, field: LineField, text: &str) {
     let Some(blocks) = blocks_of(state.schema(), text) else { return };
     let Ok(doc) = state.schema().node("doc", None, blocks, Vec::new()) else { return };
     let end = Selection::at_end(&doc).head() as u32;
-    match field.0.api::<RichEditorApi>() {
+    match field.editor.api::<RichEditorApi>() {
         Some(editor) => {
             if editor.set_doc_json(doc.to_json()).is_ok() {
                 editor.set_selection(end, end);
@@ -167,7 +185,9 @@ impl Composer {
         };
         let editor = rich_editor()
             .editor(session)
-            .component_ref(&handle.0)
+            .component_ref(&handle.editor)
+            .on_focus(move || handle.focused.set(true))
+            .on_blur(move || handle.focused.set(false))
             .placeholder(move || Some(SharedString::from(placeholder())))
             .accessibility_label(label)
             .classes(classes)

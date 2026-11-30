@@ -69,9 +69,11 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     app.wait_for_gone("label:Previous picture", GONE)?;
     app.press_key("right")?;
     app.wait_for("text:/^2 of 2$/")?;
-    app.press(BACK)?;
+    app.press_key("escape")?;
     app.wait_for_gone("id:pictures", GONE)?;
     app.wait_for("label:Attached: Pasted image 2.png")?;
+    app.press_keys(&["h", "i"])?;
+    app.wait_for("text:/^hi$/")?;
     let mut phone = bench.app(390.0);
     phone.wait_for("label:Send")?;
     phone.paste(LINE, &shot)?;
