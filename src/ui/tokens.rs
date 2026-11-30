@@ -91,6 +91,14 @@ pub fn small() -> f32 {
     if fingers() { 34.0 } else { 28.0 }
 }
 
+pub fn prose() -> f32 {
+    if fingers() { 16.0 } else { 15.0 }
+}
+
+pub fn prose_line() -> f32 {
+    (prose() * 1.47).round()
+}
+
 pub const MARGIN: f32 = 8.0;
 
 pub fn floating(width: f32) -> f32 {

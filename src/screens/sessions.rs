@@ -19,8 +19,8 @@ use crate::{
     ui::{
         Act, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon, Line, Listing,
         Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker, Tone, Updates, Variant,
-        Waiting, WherePicker, agent_chip, along_row, attach_button, bar, button, column_list, compact, feed, fold,
-        following, foot_icon_button, for_form, frame, group, history, home, in_background, leave_room_underneath,
+        Waiting, WherePicker, agent_chip, along_row, attach_button, away_mark, bar, button, column_list, compact, feed,
+        fold, following, foot_icon_button, for_form, frame, group, history, home, in_background, leave_room_underneath,
         listed as named_row, listing, note, notice, offer_list, offering, open_in, pairing, panes, path_line, pick,
         picture, pictures, place_mark, project_mark, request_card, result_chip, result_frame, row, row_button,
         segmented, side_list, small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button,
@@ -275,7 +275,17 @@ fn top(desk: Desk, field: ElementRef, open: Open, ways: Ways, cleared: Signal<bo
     let gear = (!panes()).then(|| {
         small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
     });
-    let lead = view().flex_row().items_center().child(toggle).child(arrows).child(back);
+    let away = move || {
+        let host = host();
+        let note = link_note(desk, &host.link());
+        match on_computer(desk, host) {
+            _ if note.is_empty() || !host.has_host() => SharedString::default(),
+            Some(computer) => format!("{computer} \u{00b7} {note}").into(),
+            None => note.into(),
+        }
+    };
+    let away = when(move || !away().is_empty(), move || away_mark(away));
+    let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(back).child(away);
     let trail = view().flex_row().items_center().gap_0p5().child(new).child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }

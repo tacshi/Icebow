@@ -40,8 +40,8 @@ fn note(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedString
     let shown = text_view()
         .markdown(move || Some(words()))
         .gap_1p5()
-        .text_size(px(13.0))
-        .line_height(px(19.0))
+        .text_size(px(tokens::prose()))
+        .line_height(px(tokens::prose_line()))
         .text_color(|| theme().foreground);
     quotable(shown, on_ask)
 }
@@ -317,8 +317,8 @@ fn said(
             text_view()
                 .markdown(move || Some(words.get()))
                 .gap_1p5()
-                .text_size(px(15.0))
-                .line_height(px(22.0))
+                .text_size(px(tokens::prose()))
+                .line_height(px(tokens::prose_line()))
                 .text_color(|| theme().foreground),
             on_ask,
         ));
@@ -461,8 +461,8 @@ fn answer(words: impl Fn() -> SharedString + 'static, on_ask: impl Fn(SharedStri
     let shown = text_view()
         .markdown(move || Some(words()))
         .gap_2p5()
-        .text_size(px(14.0))
-        .line_height(px(21.0))
+        .text_size(px(tokens::prose()))
+        .line_height(px(tokens::prose_line()))
         .text_color(|| theme().foreground);
     quotable(shown, on_ask)
 }

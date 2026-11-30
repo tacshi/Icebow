@@ -157,7 +157,7 @@ where
                 handle.focus();
             }
         };
-        let size = if fingers { 16.0 } else { 15.0 };
+        let size = tokens::prose();
         let field = input()
             .value(move || draft.get())
             .on_change(move |text: &str| draft.set(text.to_owned()))

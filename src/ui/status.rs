@@ -57,6 +57,20 @@ pub fn computer_glyph(reach: impl Fn() -> Reach + 'static, size: f32) -> View {
     })
 }
 
+pub fn away_mark(says: impl Fn() -> SharedString + Copy + 'static) -> View {
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .px_1()
+        .accessible(true)
+        .label(says)
+        .child(computer_glyph(|| Reach::Away, 16.0))
+        .child(label(says, Type::Step).number_of_lines(1).text_color(|| theme().muted_foreground))
+}
+
 fn spoken(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "Running",

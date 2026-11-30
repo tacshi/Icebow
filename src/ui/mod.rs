@@ -36,6 +36,6 @@ pub(crate) use settings::{
     Allowance, Part, Pick, Way, allowances, group_of, kept_field, listed, note, part_head, pick, row_button, segmented,
     setting, settings_frame, swatches, ways,
 };
-pub(crate) use status::{Tone, project_mark};
+pub(crate) use status::{Tone, away_mark, project_mark};
 pub(crate) use text::path_line;
 pub(crate) use tokens::{Brand, compact};

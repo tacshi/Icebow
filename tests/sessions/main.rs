@@ -1501,7 +1501,7 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let (_, long) = invited(&pc_own, &pc_heard)?;
     tern_client::join(&bench.home, &long, "This Mac", true)?;
     let mut app = bench.app(PANES);
-    app.wait_for("label:Where: No folder")?;
+    app.wait_for("label:Where: No folder, on This computer")?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
     app.wait_for("Ask The studio PC to do this?")?;
     app.wait_for("text:/^On this computer, in no folder$/")?;
@@ -1603,7 +1603,7 @@ fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), 
     app.press("label:Attached, 2 attached")?;
     app.wait_for("label:Picture: Pasted image.png")?;
     app.wait_for("label:Save tide notes.txt")?;
-    app.press("label:Look at Pasted image.png")?;
+    app.press("id:result >> label:Look at Pasted image.png")?;
     app.wait_for("text:/^1 of 1$/")?;
     app.press(BACK)?;
     app.wait_for_gone("id:pictures", GONE)?;
