@@ -31,7 +31,7 @@ pub enum Host {
 struct Out {
     write: Box<dyn Write + Send>,
     hang_up: Box<dyn Fn() + Send + Sync>,
-    tunnel: Box<dyn Fn(u16, u16) -> bool + Send + Sync>,
+    result_port: Box<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>,
 }
 
 struct Shared {
@@ -54,15 +54,6 @@ impl Shared {
         let value = serde_json::to_value(Frame::Req { id, call }).ok()?;
         let mut out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         out.as_mut()?.write.write_all(&encode(&value)).ok().map(|()| id)
-    }
-
-    fn reach_result(&self, address: &str) {
-        let port =
-            address.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.split('/').next()?.parse::<u16>().ok());
-        let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let (Some(port), Some(out)) = (port, out.as_ref()) {
-            (out.tunnel)(port, port);
-        }
     }
 
     fn act(&self, call: Call) -> bool {
@@ -236,7 +227,7 @@ impl Keeper {
         match &self.host {
             Host::Here(home) => {
                 let line = tern_link::reach_locally(home).map_err(|_| Link::NoHost)?;
-                Ok((line.read, Out { write: line.write, hang_up: line.hang_up, tunnel: line.tunnel }))
+                Ok((line.read, Out { write: line.write, hang_up: line.hang_up, result_port: line.result_port }))
             }
             Host::Linked { home, name, .. } => {
                 let code = self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
@@ -248,7 +239,9 @@ impl Keeper {
                 }
                 self.dialed = tern_link::host_of(home);
                 match tern_link::dial(home) {
-                    Ok(line) => Ok((line.read, Out { write: line.write, hang_up: line.hang_up, tunnel: line.tunnel })),
+                    Ok(line) => {
+                        Ok((line.read, Out { write: line.write, hang_up: line.hang_up, result_port: line.result_port }))
+                    }
                     Err(DialError::Unpaired) => {
                         self.sessions = Sessions::default();
                         self.timelines.clear();
@@ -377,6 +370,20 @@ impl Keeper {
         }
     }
 
+    fn result_address(&mut self, address: &str) -> Option<String> {
+        let resolve = || {
+            let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
+            let out = self.shared.out.lock().unwrap_or_else(|e| e.into_inner());
+            let port = (out.as_ref()?.result_port)(port.parse().ok()?).ok()?;
+            Some(format!("http://127.0.0.1:{port}/{path}"))
+        };
+        let reached = resolve();
+        if reached.is_none() {
+            (self.hear)(Update::Refused("Could not open a connection to this result. Try opening it again.".into()));
+        }
+        reached
+    }
+
     fn answered(&mut self, id: u64, answer: Answer) {
         let mut asked = self.shared.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(at) = asked.iter().position(|asked| *asked == id) else { return };
@@ -393,16 +400,12 @@ impl Keeper {
                         (self.hear)(Update::Sent { session, turn, held });
                     }
                 }
-                if let (Some(of), Some(url)) = (value["of"].as_str(), value["url"].as_str()) {
-                    self.shared.reach_result(url);
+                if let (Some(of), Some(url)) = (value["of"].as_str(), value["url"].as_str())
+                    && let Some(url) = self.result_address(url)
+                {
                     let openers = serde_json::from_value(value["openers"].clone()).unwrap_or_default();
                     let opener = value["opener"].as_str().map(str::to_owned);
-                    (self.hear)(Update::Opened {
-                        session: SessionId(of.to_owned()),
-                        url: url.to_owned(),
-                        openers,
-                        opener,
-                    });
+                    (self.hear)(Update::Opened { session: SessionId(of.to_owned()), url, openers, opener });
                 }
                 if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
                     self.shared.follow(&shell.id, true);
@@ -439,9 +442,9 @@ impl Keeper {
                 }
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["attached"].clone()))
+                    && let Some(from) = self.result_address(from)
                 {
-                    self.shared.reach_result(from);
-                    (self.hear)(Update::Attached { session: SessionId(by.to_owned()), from: from.to_owned(), files });
+                    (self.hear)(Update::Attached { session: SessionId(by.to_owned()), from, files });
                 }
                 if let Some(patched) = value.get("patched")
                     && let Ok(patched) = serde_json::from_value(patched.clone())
@@ -477,9 +480,9 @@ impl Keeper {
                 }
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
+                    && let Some(from) = self.result_address(from)
                 {
-                    self.shared.reach_result(from);
-                    (self.hear)(Update::Files { session: SessionId(by.to_owned()), from: from.to_owned(), files });
+                    (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
                 }
             }
             Answer::Error(why) => (self.hear)(Update::Refused(why)),

@@ -246,7 +246,11 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         held: held_from(row.get(13)?)
             .iter()
             .filter_map(|held| {
-                Some(Held { id: held["id"].as_str()?.to_owned(), text: held["text"].as_str()?.to_owned() })
+                Some(Held {
+                    id: held["id"].as_str()?.to_owned(),
+                    text: held["text"].as_str()?.to_owned(),
+                    error: held["error"].as_str().map(str::to_owned),
+                })
             })
             .collect(),
         agent: row.get(14)?,
@@ -292,9 +296,14 @@ fn held_in(tx: &Transaction<'_>, id: i64) -> Result<Vec<Value>> {
 }
 
 fn keep_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<Event> {
+    write_held(tx, id, held)?;
+    changed(tx, id)
+}
+
+fn write_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<()> {
     let kept = (!held.is_empty()).then(|| serde_json::to_string(held)).transpose()?;
     tx.execute("UPDATE sessions SET held = ?2 WHERE id = ?1", params![id, kept])?;
-    changed(tx, id)
+    Ok(())
 }
 
 fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
@@ -465,6 +474,7 @@ impl Store {
         said: Item,
         says: &str,
         taken: Taken<'_>,
+        queued: Option<&str>,
     ) -> Result<Option<(Timed, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -478,6 +488,14 @@ impl Store {
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
+        if let Some(queued) = queued {
+            let mut held = held_in(&tx, id)?;
+            if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
+                bail!("That message is no longer next in the queue.")
+            }
+            held.remove(0);
+            write_held(&tx, id, &held)?;
+        }
         let timed = put(&tx, id, place, &said)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
@@ -518,22 +536,46 @@ impl Store {
         Ok(Some(event))
     }
 
-    pub(crate) fn unhold(&mut self, session: &SessionId) -> Result<Option<(Value, Event)>> {
+    pub(crate) fn next_held(&self, session: &SessionId) -> Result<Option<Value>> {
+        let held: Option<String> = self
+            .db
+            .query_row(
+                "SELECT held FROM sessions WHERE id = ?1 AND state IN ('done', 'stopped')",
+                [row(session)?],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(held_from(held).into_iter().next())
+    }
+
+    pub(crate) fn held_error(
+        &mut self,
+        session: &SessionId,
+        message: &Value,
+        started_turn: Option<u64>,
+        why: &str,
+    ) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
-        let ended: Option<String> = tx
-            .query_row("SELECT state FROM sessions WHERE id = ?1 AND state IN ('done', 'stopped')", [id], |row| {
-                row.get(0)
-            })
-            .optional()?;
         let mut held = held_in(&tx, id)?;
-        if ended.is_none() || held.is_empty() {
-            return Ok(None);
+        if let Some(turn) = started_turn {
+            // Admission committed, but dispatch failed before the agent took the message.
+            tx.execute(
+                "UPDATE sessions SET state = 'stopped', says = ?3, updated_ms = ?4
+                 WHERE id = ?1 AND turns = ?2 AND state = 'running'",
+                params![id, turn as i64, why, now_ms()],
+            )?;
+            let mut message = message.clone();
+            message["error"] = json!(why);
+            held.insert(0, message);
+        } else {
+            let Some(entry) = held.iter_mut().find(|entry| entry["id"] == message["id"]) else { return Ok(None) };
+            entry["error"] = json!(why);
         }
-        let first = held.remove(0);
         let event = keep_held(&tx, id, &held)?;
         tx.commit()?;
-        Ok(Some((first["sent"].clone(), event)))
+        Ok(Some(event))
     }
 
     pub(crate) fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {

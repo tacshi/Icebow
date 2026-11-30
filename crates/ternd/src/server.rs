@@ -253,6 +253,7 @@ impl Connection {
                 incoming = Self::next(&mut self.read, &mut self.reader) => match incoming? {
                     Incoming::Closed => return Ok(()),
                     Incoming::Asked { id, call } => {
+                        self.check_access()?;
                         let answer = match self.answer(*call).await {
                             Ok(value) => Answer::Ok(value),
                             Err(why) => Answer::Error(why.to_string()),
@@ -284,6 +285,13 @@ impl Connection {
                 },
             }
         }
+    }
+
+    fn check_access(&self) -> Result<()> {
+        if self.device.as_ref().is_some_and(|device| !self.host.trusts(device)) {
+            bail!("This device was removed from the host.")
+        }
+        Ok(())
     }
 
     async fn answer(&mut self, call: Call) -> Result<Value> {
@@ -395,12 +403,6 @@ impl Connection {
 
     async fn pass_on(&mut self, change: Change) -> Result<()> {
         match change {
-            Change::Untrusted(device) => {
-                if self.device.as_ref() == Some(&device) {
-                    let _ = self.send(&Frame::Bye { reason: "This device was removed from the host.".into() }).await;
-                    bail!("the device was removed")
-                }
-            }
             Change::Settings => {
                 let settings = self.host.settings();
                 self.send(&Frame::Settings(settings)).await?;
@@ -436,6 +438,7 @@ impl Connection {
     }
 
     async fn catch_up(&mut self) -> Result<()> {
+        self.check_access()?;
         if self.shell.is_some() {
             let snapshot: Event = self.host.snapshot()?;
             self.shell = Some(snapshot.seq());

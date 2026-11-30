@@ -1,5 +1,5 @@
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
     time::Duration,
@@ -26,17 +26,14 @@ pub fn address(from: &str, file: &tern_proto::HandedFile) -> String {
     format!("{from}{}", escaped(&asked_by(file)))
 }
 
-fn free(folder: &Path, name: &str) -> PathBuf {
+fn destinations<'a>(folder: &'a Path, name: &str) -> impl Iterator<Item = PathBuf> + 'a {
     let name = Path::new(name).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let name = if name.is_empty() { "file".to_owned() } else { name };
     let (stem, ending) = match name.rsplit_once('.') {
         Some((stem, ending)) if !stem.is_empty() => (stem.to_owned(), format!(".{ending}")),
         _ => (name.clone(), String::new()),
     };
-    (1..)
-        .map(|n| if n == 1 { folder.join(&name) } else { folder.join(format!("{stem} ({n}){ending}")) })
-        .find(|place| !place.exists())
-        .expect("some number is free")
+    (1..).map(move |n| if n == 1 { folder.join(&name) } else { folder.join(format!("{stem} ({n}){ending}")) })
 }
 
 pub fn save(from: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
@@ -53,33 +50,60 @@ pub fn save(from: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
     if status.split_whitespace().nth(1) != Some("200") {
         return Err("The host no longer has that file.".to_owned());
     }
+    let saved = |why: io::Error| format!("{name} could not be saved: {why}.");
+    let length = length_of(&mut reply).map_err(saved)?;
+    reply.get_ref().set_read_timeout(None).map_err(gone)?;
+    keep(reply, length, folder, name).map_err(saved)
+}
+
+fn length_of(reply: &mut impl BufRead) -> io::Result<u64> {
+    let mut length = None;
     let mut line = String::new();
-    while reply.read_line(&mut line).map_err(gone)? > 2 {
+    loop {
         line.clear();
+        if reply.read_line(&mut line)? == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete response headers"));
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((header, value)) = line.split_once(':')
+            && header.eq_ignore_ascii_case("Content-Length")
+        {
+            let bytes = value.trim().parse::<u64>().map_err(io::Error::other)?;
+            if length.replace(bytes).is_some() {
+                return Err(io::Error::other("duplicate Content-Length"));
+            }
+        }
     }
-    std::fs::create_dir_all(folder).map_err(|why| format!("{} could not be made: {why}.", folder.display()))?;
-    let place = free(folder, name);
-    let part = place.with_extension(format!(
-        "{}part",
-        place.extension().map(|ending| format!("{}.", ending.to_string_lossy())).unwrap_or_default()
-    ));
-    let written = (|| {
-        let mut file = std::fs::File::create(&part)?;
-        reply.get_ref().set_read_timeout(None)?;
-        std::io::copy(&mut reply, &mut file)?;
-        file.flush()?;
-        std::fs::rename(&part, &place)
-    })();
-    if let Err(why) = written {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("{name} could not be saved: {why}."));
+    length.ok_or_else(|| io::Error::other("missing Content-Length"))
+}
+
+fn keep(body: impl Read, length: u64, folder: &Path, name: &str) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let mut part = tempfile::NamedTempFile::new_in(folder)?;
+    if io::copy(&mut body.take(length), &mut part)? != length {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the transfer ended early"));
     }
-    Ok(place)
+    part.flush()?;
+    for place in destinations(folder, name) {
+        match part.persist_noclobber(&place) {
+            Ok(_) => return Ok(place),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => part = e.file,
+            Err(e) => return Err(e.error),
+        }
+    }
+    Err(io::Error::other("no available filename"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn save_body(mut reply: &[u8], folder: &Path, name: &str) -> io::Result<PathBuf> {
+        let length = length_of(&mut reply)?;
+        keep(reply, length, folder, name)
+    }
 
     #[test]
     fn a_name_is_escaped_for_an_address() {
@@ -88,18 +112,28 @@ mod tests {
     }
 
     #[test]
-    fn a_second_file_of_one_name_is_saved_beside_the_first() {
-        let folder = std::env::temp_dir().join(format!("mf-fetch-free-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        assert_eq!(free(&folder, "setup.exe"), folder.join("setup.exe"));
-        std::fs::write(folder.join("setup.exe"), "").unwrap();
-        assert_eq!(free(&folder, "setup.exe"), folder.join("setup (2).exe"));
-        std::fs::write(folder.join("setup (2).exe"), "").unwrap();
-        assert_eq!(free(&folder, "setup.exe"), folder.join("setup (3).exe"));
-        std::fs::write(folder.join("README"), "").unwrap();
-        assert_eq!(free(&folder, "README"), folder.join("README (2)"));
-        assert_eq!(free(&folder, "../../etc/passwd"), folder.join("passwd"));
-        let _ = std::fs::remove_dir_all(&folder);
+    fn saving_preserves_existing_files_and_uses_a_free_destination() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        std::fs::write(folder.join("setup.exe.part"), b"keep").unwrap();
+        let save = || save_body(b"Content-Length: 3\r\n\r\nabc", folder, "../../setup.exe").unwrap();
+        let (first, second) = std::thread::scope(|scope| {
+            let other = scope.spawn(save);
+            (save(), other.join().unwrap())
+        });
+        assert_ne!(first, second);
+        assert!(folder.join("setup.exe").is_file() && folder.join("setup (2).exe").is_file());
+        for path in [first, second] {
+            assert_eq!(std::fs::read(path).unwrap(), b"abc");
+        }
+        assert_eq!(std::fs::read(folder.join("setup.exe.part")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_short_transfer_leaves_no_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let err = save_body(b"content-length: 8\r\n\r\nabc", folder.path(), "result.bin").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
     }
 }

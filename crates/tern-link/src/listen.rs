@@ -1,9 +1,10 @@
 use std::{
+    collections::HashMap,
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -47,6 +48,7 @@ pub struct Linked {
     endpoint: iroh::Endpoint,
     relays: Relays,
     offers: Arc<Offers>,
+    connections: Arc<Mutex<HashMap<usize, Connection>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,15 @@ pub struct Invitation {
 }
 
 impl Linked {
+    pub fn disconnect(&self, device: &DeviceId) {
+        let connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        for connection in connections.values() {
+            if carrier::name_of(connection.remote_id()) == device.0 {
+                connection.close(0u32.into(), b"device removed");
+            }
+        }
+    }
+
     pub fn reach(&self) -> Reached {
         let (endpoint, relays) = (self.endpoint.clone(), self.relays.clone());
         Box::pin(async move {
@@ -113,12 +124,15 @@ impl std::fmt::Debug for Door {
 impl ProtocolHandler for Door {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let device = DeviceId(carrier::name_of(connection.remote_id()));
+        let id = connection.stable_id();
+        self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
         while let Ok((send, recv)) = connection.accept_bi().await {
             let (door, device, connection) = (self.clone(), device.clone(), connection.clone());
             tokio::spawn(async move {
                 let _ = door.stream(&connection, device, send, recv).await;
             });
         }
+        self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         Ok(())
     }
 }
@@ -178,7 +192,13 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
         let _ = std::fs::write(&kept, port.to_string());
     }
     let host = HostId(carrier::name_of(endpoint.id()));
-    let linked = Linked { host, endpoint: endpoint.clone(), relays: relays.clone(), offers: Arc::default() };
+    let linked = Linked {
+        host,
+        endpoint: endpoint.clone(),
+        relays: relays.clone(),
+        offers: Arc::default(),
+        connections: Arc::default(),
+    };
     let router = Router::builder(endpoint).accept(ALPN, Door { gate, linked: linked.clone() }).spawn();
     Ok(Listening { linked, router })
 }

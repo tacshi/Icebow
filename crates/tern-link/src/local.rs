@@ -191,7 +191,7 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
             read: Box::new(stream),
             write: Box::new(write),
             hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
-            tunnel: Box::new(|_, _| false),
+            result_port: Box::new(Ok),
         });
     }
     let kept: Loopback = serde_json::from_slice(&std::fs::read(loopback(home))?)?;
@@ -206,7 +206,7 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
         read: Box::new(stream),
         write: Box::new(write),
         hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
-        tunnel: Box::new(|_, _| false),
+        result_port: Box::new(Ok),
     })
 }
 

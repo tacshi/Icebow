@@ -953,8 +953,15 @@ fn queued(
     when(
         move || !held().is_empty(),
         move || {
-            let heading =
-                move || SharedString::from(if live() { "Next, once this turn ends" } else { "Waiting to be sent" });
+            let heading = move || {
+                if live() {
+                    return SharedString::from("Next, once this turn ends");
+                }
+                host.session(&id())
+                    .and_then(|s| s.held.into_iter().next()?.error)
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| "Waiting to be sent".into())
+            };
             let send = when(
                 move || !live(),
                 move || row(button(Variant::Default, Size::Sm, "Send now").on_press(move || host.release(&id()))),

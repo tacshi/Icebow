@@ -1,7 +1,9 @@
 use std::{
+    collections::HashMap,
     io::{Read, Write},
+    net::{Ipv4Addr, TcpListener},
     path::Path,
-    sync::{OnceLock, mpsc},
+    sync::{Mutex, OnceLock, mpsc},
     time::Duration,
 };
 
@@ -108,11 +110,15 @@ pub struct Line {
     pub read: Box<dyn Read + Send>,
     pub write: Box<dyn Write + Send>,
     pub hang_up: Box<dyn Fn() + Send + Sync>,
-    pub tunnel: Box<dyn Fn(u16, u16) -> bool + Send + Sync>,
+    pub result_port: Box<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>,
 }
 
-async fn carry(connection: iroh::endpoint::Connection, listener: std::net::TcpListener, port: u16) {
-    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
+async fn carry(
+    connection: iroh::endpoint::Connection,
+    listener: tokio::net::TcpListener,
+    port: u16,
+    alias: Option<u16>,
+) {
     loop {
         let taken = tokio::select! {
             taken = listener.accept() => taken,
@@ -124,6 +130,14 @@ async fn carry(connection: iroh::endpoint::Connection, listener: std::net::TcpLi
             let Ok((mut send, recv)) = connection.open_bi().await else { return };
             if send_open(&mut send, &Open::Tcp { port }).await.is_err() {
                 return;
+            }
+            if let Some(local) = alias {
+                let head =
+                    tokio::time::timeout(Duration::from_secs(10), crate::result::head(&mut here, local, port)).await;
+                let Ok(Ok(head)) = head else { return };
+                if send.write_all(&head).await.is_err() {
+                    return;
+                }
             }
             let mut there = tokio::io::join(recv, send);
             let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
@@ -219,21 +233,45 @@ pub fn dial(home: &Path) -> Result<Line, DialError> {
                 }
             }
         });
-        let tunnelled = connection.clone();
-        let tunnel = move |here: u16, there: u16| {
-            let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", here)) else { return false };
-            if listener.set_nonblocking(true).is_err() {
-                return false;
+        let forward = {
+            let connection = connection.clone();
+            move |listener: TcpListener, remote, alias| -> std::io::Result<tokio::task::JoinHandle<()>> {
+                listener.set_nonblocking(true)?;
+                let _runtime = runtime().enter();
+                let listener = tokio::net::TcpListener::from_std(listener)?;
+                Ok(runtime().spawn(carry(connection.clone(), listener, remote, alias)))
             }
-            runtime().spawn(carry(tunnelled.clone(), listener, there));
-            true
+        };
+        let link = connection.clone();
+        let ports = Mutex::new(HashMap::<u16, (u16, tokio::task::JoinHandle<()>)>::new());
+        let result_port = move |remote| -> std::io::Result<u16> {
+            let mut ports = ports.lock().unwrap_or_else(|e| e.into_inner());
+            if link.close_reason().is_some() {
+                return Err(std::io::ErrorKind::NotConnected.into());
+            }
+            if let Some((local, task)) = ports.get(&remote)
+                && !task.is_finished()
+            {
+                return Ok(*local);
+            }
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, remote)).or_else(|err| {
+                if err.kind() == std::io::ErrorKind::AddrInUse {
+                    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                } else {
+                    Err(err)
+                }
+            })?;
+            let local = listener.local_addr()?.port();
+            let task = forward(listener, remote, (remote != local).then_some(local))?;
+            ports.insert(remote, (local, task));
+            Ok(local)
         };
         let hang_up = move || connection.close(0u32.into(), b"bye");
         Ok(Line {
             read: Box::new(FromHost { heard: from_host, rest: Vec::new() }),
             write: Box::new(ToHost(to_host)),
             hang_up: Box::new(hang_up),
-            tunnel: Box::new(tunnel),
+            result_port: Box::new(result_port),
         })
     })
 }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
-use tern_proto::{DeviceId, Event, SessionId};
+use tern_proto::{Event, SessionId};
 use tokio::sync::broadcast;
 
 use crate::store::{Store, Timed};
@@ -25,7 +25,6 @@ pub(crate) enum Screen {
 pub(crate) enum Change {
     Shell(Event),
     Item { session: SessionId, timed: Timed },
-    Untrusted(DeviceId),
     Settings,
     Saying { session: SessionId, text: String },
     Asking(bool),

@@ -5,6 +5,7 @@ mod listen;
 mod local;
 mod nearby;
 mod pairing;
+mod result;
 mod ticket;
 
 pub use carrier::Relays;

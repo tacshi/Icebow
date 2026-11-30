@@ -46,6 +46,11 @@ pub(super) struct Sent {
     pub held: Option<String>,
 }
 
+struct QueueClaim<'a> {
+    id: &'a str,
+    started_turn: Option<u64>,
+}
+
 impl Sent {
     pub(super) fn answer(&self) -> Value {
         let mut answer = json!({ "session": self.session });
@@ -262,6 +267,15 @@ impl Sessions {
     }
 
     pub(super) fn send(self: &Arc<Self>, said: &Saying, screen: Screen) -> Result<Sent> {
+        self.send_inner(said, screen, None)
+    }
+
+    fn send_inner(
+        self: &Arc<Self>,
+        said: &Saying,
+        screen: Screen,
+        queued: Option<&mut QueueClaim<'_>>,
+    ) -> Result<Sent> {
         let text = said.text.trim();
         let about: Vec<Quote> = said
             .about
@@ -297,8 +311,9 @@ impl Sessions {
             self.setup.offered(&agent, &chosen.id, &chosen.value)?;
         }
         let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
-        let steering = said.session.as_ref().and_then(|session| self.steering(session));
-        if steering.is_none()
+        let steering = said.session.as_ref().filter(|_| queued.is_none()).and_then(|session| self.steering(session));
+        if queued.is_none()
+            && steering.is_none()
             && let Some(session) = &said.session
             && let Some(held) = self.hold(session, said, screen)?
         {
@@ -316,7 +331,7 @@ impl Sessions {
                 let said = Item::Said { text: text.to_owned(), about, from, files: sent };
                 match steering {
                     Some(_) => self.steered(session, said, hops).map(|()| (session.clone(), None))?,
-                    None => (session.clone(), Some(self.again(session, said, hops)?)),
+                    None => (session.clone(), Some(self.again(session, said, hops, queued)?)),
                 }
             }
             (None, choice) => {
@@ -437,16 +452,28 @@ impl Sessions {
     }
 
     pub(super) fn release(self: &Arc<Self>, session: &SessionId) -> Result<bool> {
-        let Some((sent, event)) = self.store().unhold(session)? else { return Ok(false) };
-        self.tell(Change::Shell(event));
-        let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
-        let Ok(Call::Send(said)) = serde_json::from_value(sent["call"].clone()) else {
-            bail!("What was held for that session could not be read.")
+        let Some(entry) = self.store().next_held(session)? else { return Ok(false) };
+        let queued = entry["id"].as_str().context("The queued message has no ID.")?;
+        let mut claim = QueueClaim { id: queued, started_turn: None };
+        let mut send = || {
+            let sent = &entry["sent"];
+            let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
+            let call: Call = serde_json::from_value(sent["call"].clone())?;
+            let Call::Send(said) = call else { bail!("The queued message could not be read.") };
+            if said.session.as_ref() != Some(session) {
+                bail!("The queued message belongs to another session.")
+            }
+            self.send_inner(&said, screen, Some(&mut claim))
         };
-        if said.session.as_ref() != Some(session) {
-            bail!("What was held for that session could not be read.")
+        match send() {
+            Ok(_) => Ok(true),
+            Err(why) => {
+                if let Some(event) = self.store().held_error(session, &entry, claim.started_turn, &why.to_string())? {
+                    self.tell(Change::Shell(event));
+                }
+                Err(why)
+            }
         }
-        self.send(&said, screen).map(|_| true)
     }
 
     pub(super) fn watch_landings(self: &Arc<Self>) {
@@ -581,16 +608,21 @@ impl Sessions {
         Ok(id)
     }
 
-    fn again(&self, session: &SessionId, said: Item, hops: u32) -> Result<u64> {
+    fn again(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&mut QueueClaim<'_>>) -> Result<u64> {
         for worktree in self.store().worktrees(session)? {
             worktree.make()?;
         }
         let live = self.live().get(session).map(|agent| agent.name.clone());
         let agent = live.or_else(|| self.setup.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
-        let Some((timed, event)) = self.store().again(session, said, "Starting", taken)? else {
+        let Some((timed, event)) =
+            self.store().again(session, said, "Starting", taken, queued.as_ref().map(|claim| claim.id))?
+        else {
             bail!("That session is still going. Stop it first, or wait for it to finish.")
         };
+        if let (Some(claim), Event::Session { session, .. }) = (queued, &event) {
+            claim.started_turn = Some(session.turns);
+        }
         let place = timed.seq.0;
         self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));

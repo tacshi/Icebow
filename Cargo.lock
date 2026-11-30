@@ -5744,6 +5744,7 @@ name = "tern-client"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tempfile",
  "tern-link",
  "tern-proto",
 ]
@@ -5756,6 +5757,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "hmac",
+ "httparse",
  "iroh",
  "libc",
  "mdns-sd",

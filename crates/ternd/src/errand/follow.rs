@@ -101,7 +101,12 @@ impl Following<'_> {
                 continue;
             };
             if let Mine::Held { id, seen } = &mut mine {
-                if session.held.iter().any(|kept| kept.id == *id) {
+                if let Some(held) = session.held.iter().find(|kept| kept.id == *id) {
+                    if let Some(why) = &held.error {
+                        self.entry.stands(ErrandState::NeedsYou, why.clone());
+                        *seen = true;
+                        continue;
+                    }
                     *seen = true;
                     if session.state == SessionState::Stopped {
                         bail!(

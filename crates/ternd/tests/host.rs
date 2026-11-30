@@ -100,6 +100,49 @@ fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
 }
 
 #[test]
+fn a_failed_queued_message_keeps_its_text_and_can_be_retried() {
+    let home = home("held-attachment");
+    let first_host = host(&home, 100);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("First turn", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    let attachment = home.join("document.txt");
+    let said = tern_proto::Saying {
+        text: "Read the attachment".into(),
+        session: Some(session.clone()),
+        files: vec![attachment.to_string_lossy().into_owned()],
+        ..Default::default()
+    };
+    assert!(device.does(Call::Send(said)));
+    let held = sessions_when(&updates, |sessions| !sessions[0].held.is_empty())[0].held[0].clone();
+    let failed = sessions_when(&updates, |sessions| sessions[0].held.first().is_some_and(|h| h.error.is_some()));
+    assert_eq!(failed[0].held[0].id, held.id);
+    assert_eq!(failed[0].held[0].text, "Read the attachment");
+    assert!(failed[0].held[0].error.as_deref().unwrap().contains("document.txt"));
+    assert_eq!(failed[0].turns, 1);
+    std::fs::write(&attachment, "ready").unwrap();
+    drop(device);
+    drop(first_host);
+    let outbox = home.join("handed").join(&session.0);
+    std::fs::remove_dir(&outbox).unwrap();
+    std::fs::write(&outbox, "a file where the directory should be").unwrap();
+    let _host = host(&home, 10);
+    let (device, updates) = common::device(&home);
+    connected(&updates);
+    assert!(device.does(Call::Release { session: session.clone() }));
+    let failed =
+        sessions_when(&updates, |sessions| sessions[0].turns == 2 && sessions[0].state == SessionState::Stopped);
+    assert_eq!(failed[0].held[0].id, held.id);
+    assert!(failed[0].held[0].error.is_some());
+    std::fs::remove_file(outbox).unwrap();
+    assert!(device.does(Call::Release { session }));
+    let done = sessions_when(&updates, |sessions| sessions[0].turns == 3 && sessions[0].state == SessionState::Done);
+    assert!(done[0].held.is_empty());
+    assert!(done[0].says.contains("Read the attachment"));
+}
+
+#[test]
 fn an_ended_session_is_put_away_brought_back_and_is_back_when_it_goes_on() {
     let home = home("archive");
     let _host = host(&home, 300);

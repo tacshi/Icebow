@@ -98,8 +98,15 @@ fn a_device_pairs_with_a_code_and_is_a_device_like_the_hosts_own() {
     assert_eq!(refused, "Devices are added and removed on the host's own screen.");
     assert!(own.does(Call::NameDevice { device: id.clone(), name: String::new() }));
     devices_when(&own_updates, named("Ada's phone"));
+    let mut idle = tern_link::dial(&phone_home).expect("a second connection from the paired device");
+    let (closed, observed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let _ = closed.send(matches!(idle.read.read(&mut [0]), Ok(0) | Err(_)));
+    });
     assert!(own.does(Call::RemoveDevice { device: id }));
     devices_when(&own_updates, |devices| devices.is_empty());
+    assert_eq!(observed.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     link_when(&phone_updates, Link::Unpaired);
     drop(phone);
 }
@@ -267,10 +274,6 @@ fn get(port: u16, host: &str, path: &str) -> String {
     reply
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
-}
-
 #[test]
 fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     let (host_home, phone_home) = (home("tunnel"), home("tunnel-phone"));
@@ -343,20 +346,28 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     let own_entered = common::enter(&own_address);
     let own_turns = common::json(&common::send("GET", &own_address, "/api/turns", &own_entered.asking()));
     assert_eq!(own_turns["editor"]["name"], "Quill");
-    let host = address.strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
+    let remote = tern_client::Host::Linked { home: phone_home.clone(), name: "Phone".into(), code: None };
+    let original = tern_client::ask(&remote, Call::Open { session: session.clone() }).unwrap();
+    let original = original["url"].as_str().unwrap();
+    assert_ne!(address, original, "the host already owns its port on this test machine");
+    phone.open_changes(&session);
+    until(&phone_updates, |u| matches!(u, Update::Opened { url, .. } if url == &address).then_some(()));
+    let host = original.strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
     let door: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
-    let key = format!("/open/{}", address.split_once("/open/").unwrap().1);
+    let key = format!("/open/{}", original.split_once("/open/").unwrap().1);
 
     let Ok(line) = tern_link::dial(&phone_home) else { panic!("the paired phone could not dial") };
-    let here = free_port();
-    assert!((line.tunnel)(here, door));
-    let opened = get(here, &host, &key);
+    let here = (line.result_port)(door).unwrap();
+    let opened = get(here, &format!("127.0.0.1:{here}"), &key);
     assert!(opened.starts_with("HTTP/1.1 303"), "{opened}");
     assert!(opened.contains("Set-Cookie: tern-"), "{opened}");
     let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let elsewhere_here = free_port();
-    assert!((line.tunnel)(elsewhere_here, other.local_addr().unwrap().port()));
-    assert_eq!(get(elsewhere_here, &host, "/"), "");
+    let occupied = other.local_addr().unwrap().port();
+    let mapped = (line.result_port)(occupied).unwrap();
+    assert_ne!(mapped, occupied);
+    assert_eq!(get(mapped, &format!("127.0.0.1:{mapped}"), "/"), "");
+    other.set_nonblocking(true).unwrap();
+    assert_eq!(other.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     (line.hang_up)();
     drop(phone);
 }

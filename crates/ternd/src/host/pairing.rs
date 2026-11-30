@@ -166,8 +166,10 @@ impl Pairing {
         if !self.store().untrust(device)? {
             bail!("That device is not paired with this host.")
         }
+        if let Some(linked) = self.linked.get() {
+            linked.disconnect(device);
+        }
         self.forget_vouched(device)?;
-        self.tell(Change::Untrusted(device.clone()));
         self.tell_devices();
         for computer in self.computers() {
             self.store().set(&format!("{DISOWN}{}:{}", computer.id.0, device.0), "")?;
