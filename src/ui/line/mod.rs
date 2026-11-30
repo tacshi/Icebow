@@ -4,7 +4,7 @@ mod composer;
 mod picker;
 
 pub use agent::{AgentMenu, Choosable, Taker};
-pub use along::{Along, Choosing, Offer, Shown, along_row, attach_button, offer_list};
+pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, offer_list};
 pub use composer::LineField;
 pub use picker::{Computer, Folder, FolderBrowser, Listing, Place, WherePicker};
 
@@ -38,6 +38,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub stop: Option<Stop>,
     pub over: Option<AnyElement>,
     pub on_files: Option<Box<dyn Fn(Given)>>,
+    pub on_choose_files: Option<Box<dyn Fn()>>,
     pub takes_return: Option<Box<dyn Fn() -> bool>>,
 }
 
@@ -132,6 +133,7 @@ where
             stop,
             over,
             on_files,
+            on_choose_files,
             takes_return,
         } = self;
         let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
@@ -173,13 +175,18 @@ where
                 });
             }
         });
+        let chose_files = signal(0_u64);
+        effect(move || {
+            if chose_files.get() > 0
+                && let Some(choose) = on_choose_files.as_ref()
+            {
+                untracked(choose);
+            }
+        });
         let placeholder = move || if ghost().is_some() { String::new() } else { asks().to_owned() };
-        let field = Composer { draft, returned, handle, label: "Say what you want", on_files: on_files.clone() }.build(
-            placeholder,
-            size,
-            LINE,
-            least,
-        );
+        let field =
+            Composer { draft, returned, chose_files, handle, label: "Say what you want", on_files: on_files.clone() }
+                .build(placeholder, size, LINE, least);
         let behind = when(
             move || ghost().is_some(),
             move || {

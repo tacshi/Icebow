@@ -28,8 +28,8 @@ pub(crate) use layout::{
     notice, panes, pictures, result_frame, rising, room_below, row, side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, LineField, Listing, Offer,
-    Place, Shown, Stop, Taker, WherePicker, along_row, attach_button, offer_list,
+    Adding, AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, LineField, Listing,
+    Offer, Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, offer_list,
 };
 pub(crate) use open::open_in;
 pub(crate) use session::{Act, Face, SessionRow, Waiting, offering, picture, request_card, unfolded, waiting_list};

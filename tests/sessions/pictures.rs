@@ -8,7 +8,7 @@ fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), 
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    app.wait_for("label:Attach files")?;
+    app.wait_for(PLUS)?;
     let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
     let mut shot = nsh_core::PasteEvent::new("");
     shot.files = vec![nsh_core::PastedFile::image(chart.clone())];

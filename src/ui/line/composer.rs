@@ -19,6 +19,7 @@ use super::{Given, PASTED_MOST, pasted};
 pub(super) struct Composer {
     pub draft: Signal<String>,
     pub returned: Signal<u64>,
+    pub chose_files: Signal<u64>,
     pub handle: LineField,
     pub label: &'static str,
     pub on_files: Option<Rc<dyn Fn(Given)>>,
@@ -59,18 +60,24 @@ impl LineField {
     }
 }
 
-fn session(returned: Signal<u64>) -> EditorSession {
+fn counts(times: Signal<u64>) -> BoxCommand {
+    Arc::new(move |_: &EditorState, dispatch| {
+        if dispatch.is_some() {
+            times.update(|times| *times += 1);
+        }
+        true
+    })
+}
+
+fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
     let schema = starter::schema();
     let enters: Vec<BoxCommand> =
         starter::keymap(&schema).into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
-    let sends: BoxCommand = Arc::new(move |_: &EditorState, dispatch| {
-        if dispatch.is_some() {
-            returned.update(|times| *times += 1);
-        }
-        true
-    });
-    let mut plugins =
-        vec![keymap(vec![("Enter".to_owned(), sends), ("Shift-Enter".to_owned(), chain_commands(enters))])];
+    let mut plugins = vec![keymap(vec![
+        ("Enter".to_owned(), counts(returned)),
+        ("Shift-Enter".to_owned(), chain_commands(enters)),
+        ("Mod-u".to_owned(), counts(chose_files)),
+    ])];
     plugins.extend(markdown(MarkdownOptions::default()));
     plugins.extend(starter::plugins(&schema));
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
@@ -138,8 +145,8 @@ impl Composer {
         line: f32,
         least: f32,
     ) -> impl IntoElement {
-        let Self { draft, returned, handle, label, on_files } = self;
-        let session = session(returned);
+        let Self { draft, returned, chose_files, handle, label, on_files } = self;
+        let session = session(returned, chose_files);
         let session_of = session.clone();
         let written = Rc::new(RefCell::new(String::new()));
         let wanted = written.clone();

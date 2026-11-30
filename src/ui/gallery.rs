@@ -10,8 +10,8 @@ use super::{
     icons::Icon,
     layout::{for_form, notice, page, row, section, toast},
     line::{
-        AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, LineField, Offer, Place, Shown, Stop,
-        WherePicker, along_row, attach_button, offer_list,
+        Adding, AgentMenu, Along, Choosable, Choosing, Computer, FolderBrowser, Line, LineField, Offer, Place, Shown,
+        Stop, WherePicker, add_menu, along_row, offer_list,
     },
     session::turn::{history, in_background},
     session::{Face, SessionRow, request_card, unfolded},
@@ -693,10 +693,21 @@ fn content(sample: Sample) -> impl IntoElement {
                         stop: None,
                         over: None,
                         on_files: None,
+                        on_choose_files: Some(Box::new(move || said.set("You asked to attach files.".into()))),
                         takes_return: None,
                     }
                     .build(
-                        Some(attach_button().on_press(move || said.set("You asked to attach files.".into()))),
+                        Some(add_menu(
+                            || vec![Adding::Photos, Adding::Files, Adding::Folder],
+                            move |way| {
+                                let what = match way {
+                                    Adding::Photos => "photos",
+                                    Adding::Files => "files",
+                                    Adding::Folder => "a folder",
+                                };
+                                said.set(format!("You asked to attach {what}.").into());
+                            },
+                        )),
                         Some(
                             where_chip(|| None, || vec![SharedString::from("storefront")])
                                 .on_press(move || said.set("You asked where to work.".into())),
@@ -724,6 +735,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         stop: None,
                         over: None,
                         on_files: None,
+                        on_choose_files: None,
                         takes_return: None,
                     }
                     .build(None::<View>, None::<View>, None::<View>),
@@ -741,6 +753,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         stop: None,
                         over: None,
                         on_files: None,
+                        on_choose_files: None,
                         takes_return: None,
                     }
                     .build(None::<View>, None::<View>, None::<View>),
@@ -765,6 +778,7 @@ fn content(sample: Sample) -> impl IntoElement {
                         }),
                         over: None,
                         on_files: None,
+                        on_choose_files: None,
                         takes_return: None,
                     }
                     .build(None::<View>, None::<View>, None::<View>),

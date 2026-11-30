@@ -1,4 +1,4 @@
-use nsh_base::{ButtonElement, theme};
+use nsh_base::{ButtonElement, PopoverEvent, popover, theme};
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, prelude::*};
 
 use crate::ui::{
@@ -138,9 +138,111 @@ pub fn along_row(
     )
 }
 
-pub fn attach_button() -> ButtonElement {
-    let attach = icon_button(Icon::Attach, "Attach files");
-    if tokens::fingers() { attach } else { attach.size(px(LINE_BUTTON)) }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Adding {
+    Photos,
+    Files,
+    Folder,
+}
+
+impl Adding {
+    fn glyph(self) -> Icon {
+        match self {
+            Adding::Photos => Icon::Photo,
+            Adding::Files => Icon::File,
+            Adding::Folder => Icon::Folder,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Adding::Photos => "Photos",
+            Adding::Files => "Files",
+            Adding::Folder => "Folder",
+        }
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            Adding::Photos => "Attach photos",
+            Adding::Files => "Attach files",
+            Adding::Folder => "Attach a folder",
+        }
+    }
+
+    fn keys(self) -> Option<String> {
+        (self == Adding::Files && is_desktop()).then(|| key_label("mod+u"))
+    }
+}
+
+fn plus(name: &'static str) -> ButtonElement {
+    let plus = icon_button(Icon::Plus, name);
+    if tokens::fingers() { plus } else { plus.size(px(LINE_BUTTON)) }
+}
+
+pub fn add_menu(
+    ways: impl Fn() -> Vec<Adding> + 'static,
+    on_add: impl Fn(Adding) + Copy + 'static,
+) -> impl IntoElement {
+    let ways = computed(ways);
+    let listed = signal(false);
+    let way = move |way: ReadSignal<Adding>, _| {
+        let way = way.get_untracked();
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_2p5()
+            .px_2()
+            .h(px(tokens::control()))
+            .rounded(|| tokens::corner(Corner::Small))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted))
+            .focus_visible(focus_ring)
+            .accessibility_label(way.says())
+            .on_press(move || {
+                listed.set(false);
+                on_add(way);
+            })
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(way.glyph(), 16.0)))
+            .child(label(way.name(), Type::Step).flex_1().number_of_lines(1))
+            .child(way.keys().map(|keys| label(keys, Type::Micro).text_color(|| theme().muted_foreground)))
+    };
+    let list = move || {
+        view()
+            .w(px(tokens::floating(200.0)))
+            .p_1p5()
+            .gap_0p5()
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .child(each(move || ways.get(), |way: &Adding| *way, way))
+    };
+    dynamic(move || match ways.get().as_slice() {
+        [only] => {
+            let only = *only;
+            untracked(|| plus(only.says()).on_press(move || on_add(only)).into_element())
+        }
+        _ => untracked(|| {
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                    }
+                })
+                .placement(Placement::Top)
+                .align(Align::Start)
+                .offset(px(8.0))
+                .margin(px(tokens::MARGIN))
+                .trigger(plus("Attach").selected(move || listed.get()))
+                .child(dynamic(list))
+                .into_element()
+        }),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

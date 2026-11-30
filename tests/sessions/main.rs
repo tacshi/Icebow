@@ -147,6 +147,8 @@ const PANES: f32 = 1100.0;
 
 const LINE: &str = "label:Say what you want";
 
+const PLUS: &str = "label:/^Attach$/";
+
 const STOP: &str = "label:/^Stop$/";
 
 const LIVE: &str = "id:live-work";
@@ -1593,7 +1595,7 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.wait_for("id:inbox >> Nothing is running")?;
-    app.wait_for("label:Attach files")?;
+    app.wait_for(PLUS)?;
     let desk = bench.home.join("desk");
     std::fs::create_dir_all(&desk).unwrap();
     std::fs::write(desk.join("tide notes.txt"), "High water at 04:12.\n").unwrap();
@@ -1624,6 +1626,53 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     assert_eq!(app.screen().count("label:/^Picture: /")?, 1);
     app.wait_for("text:/desk[/\\\\]photos$/")?;
     assert_eq!(app.screen().count("label:Save photos")?, 0);
+    Ok(())
+}
+
+#[test]
+fn the_plus_attaches_files_and_a_folder_on_the_computer_and_photos_on_a_phone() -> Result<(), String> {
+    use nsh_core::file_dialog::{FileRequest, OpenDialogKind};
+    let bench = Bench::new("plus");
+    let _host = bench.host_with_agent();
+    let desk = bench.home.join("desk");
+    std::fs::create_dir_all(desk.join("photos")).unwrap();
+    std::fs::write(desk.join("tide notes.txt"), "High water at 04:12.\n").unwrap();
+    std::fs::write(desk.join("tide table.csv"), "day,high\nmon,04:12\n").unwrap();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.on_pick_paths(vec![desk.join("tide notes.txt")])?;
+    app.press(PLUS)?;
+    app.wait_for("label:Attach a folder")?;
+    assert_eq!(app.screen().count("label:Attach photos")?, 0);
+    app.press("label:Attach files")?;
+    app.wait_for("label:Attached: tide notes.txt")?;
+    app.on_pick_paths(vec![desk.join("photos")])?;
+    app.press(PLUS)?;
+    app.press("label:Attach a folder")?;
+    app.wait_for("label:Attached: photos")?;
+    let asked = |app: &Headless, kind: OpenDialogKind| {
+        let of = |request: &&FileRequest| matches!(request, FileRequest::OpenDialog(dialog) if dialog.kind == kind);
+        app.screen().file_requests().iter().filter(of).count()
+    };
+    assert_eq!((asked(&app, OpenDialogKind::Files), asked(&app, OpenDialogKind::Folders)), (1, 1));
+    app.on_pick_paths(vec![desk.join("tide table.csv")])?;
+    app.type_text(LINE, "Compare these")?;
+    app.press_key("mod+u")?;
+    app.wait_for("label:Attached: tide table.csv")?;
+    drop(app);
+    let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
+    let mut phone = bench.app(PANES);
+    phone.wait_for("Nothing here yet")?;
+    phone.on_pick(move |_| {
+        let data = nsh_core::ImageData::new(chart.clone());
+        vec![nsh_core::picker::PickedFile::new("IMG_0042.png", "image/png", data)]
+    });
+    phone.press(PLUS)?;
+    phone.wait_for("label:Attach files")?;
+    assert_eq!(phone.screen().count("label:Attach a folder")?, 0);
+    phone.press("label:Attach photos")?;
+    phone.wait_for("label:Attached: IMG_0042.png")?;
+    phone.wait_for("label:Look at IMG_0042.png")?;
     Ok(())
 }
 

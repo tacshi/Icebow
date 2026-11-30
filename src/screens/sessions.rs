@@ -19,10 +19,10 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, Going, ago, is_picture},
     ui::{
-        Act, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon, LEAST_AGENT,
-        Line, LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop, TILE, Taker,
-        Tone, Updates, Variant, Waiting, WherePicker, agent_chip, along_row, attach_button, away_mark, bar, button,
-        column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
+        Act, Adding, AgentMenu, Along, Choosable, Choosing, Computer, Face, Folder, FolderBrowser, Given, Icon,
+        LEAST_AGENT, Line, LineField, Listing, Offer, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size, Stop,
+        TILE, Taker, Tone, Updates, Variant, Waiting, WherePicker, add_menu, agent_chip, along_row, away_mark, bar,
+        button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
         in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
         open_in, pairing, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark, quoted,
         request_card, result_chip, result_frame, row, row_button, segmented, side_list, small_icon_button, stack,
@@ -1304,6 +1304,22 @@ fn scope(desk: Desk) -> impl IntoElement {
         .child(made)
 }
 
+fn ways_to_add(host: Host) -> Vec<Adding> {
+    match (is_desktop(), host.elsewhere()) {
+        (false, _) => vec![Adding::Photos, Adding::Files],
+        (true, false) => vec![Adding::Files, Adding::Folder],
+        (true, true) => vec![Adding::Files],
+    }
+}
+
+fn add(desk: Desk, way: Adding) {
+    match way {
+        Adding::Photos => desk.choose_photos(),
+        Adding::Files => desk.choose_files(),
+        Adding::Folder => desk.choose_folder(),
+    }
+}
+
 fn along(thing: desk::Along, several: bool) -> Along {
     let (key, name) = (thing.key().into(), thing.name());
     let (under, shown) = match thing {
@@ -1604,10 +1620,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                     desk.attach(given.found);
                     desk.paste(given.made, given.too_large);
                 })),
+                on_choose_files: Some(Box::new(move || desk.choose_files())),
                 takes_return: Some(Box::new(move || desk.take_offered())),
             }
             .build(
-                Some(attach_button().on_press(move || desk.choose_files())),
+                Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
                 Some(scope(desk)),
                 Some(terminal_button()),
             )

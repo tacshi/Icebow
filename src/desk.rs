@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use nsh_core::prelude::*;
+use nsh_core::{file_dialog::OpenDialog, picker::PickRequest, prelude::*};
 use tern_client::Link;
 use tern_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, SessionId, SessionSummary};
 
@@ -393,16 +393,24 @@ impl Desk {
         }
     }
 
+    fn names_taken(&self) -> Vec<String> {
+        let named = |file: &PathBuf| file.file_name().map(|name| name.to_string_lossy().into_owned());
+        self.shared.attached().iter().filter_map(named).collect()
+    }
+
     pub(crate) fn paste(&self, made: Vec<PastedFile>, too_large: Vec<PastedFile>) {
-        let named = |file: &std::path::PathBuf| file.file_name().map(|name| name.to_string_lossy().into_owned());
-        let mut taken: Vec<String> = self.shared.attached().iter().filter_map(named).collect();
         if let Some(file) = too_large.first() {
-            let name = pasted_name(file, &taken);
-            self.current().say(format!("{name} is too large to paste. Attach it as a file with the paper clip."));
+            let name = pasted_name(file, &self.names_taken());
+            self.current().say(format!("{name} is too large to paste. Attach it as a file from +."));
         }
+        self.keep(made);
+    }
+
+    fn keep(&self, made: Vec<PastedFile>) {
         if made.is_empty() {
             return;
         }
+        let mut taken = self.names_taken();
         let mut named = Vec::new();
         for file in made {
             let name = pasted_name(&file, &taken);
@@ -414,21 +422,42 @@ impl Desk {
             match off_thread(move || keep_pasted(&folder, named)).await {
                 Some(Ok(files)) => desk.attach(files),
                 Some(Err(why)) => desk.current().say(why),
-                None => desk.current().say("What was pasted could not be kept to attach it."),
+                None => desk.current().say("What was added could not be kept to attach it."),
             }
         };
         self.owner.run(|| drop(spawn(keeps)));
     }
 
-    pub(crate) fn choose_files(&self) {
+    fn choose(&self, asks: OpenDialog) {
         let desk = *self;
         let chooses = async move {
-            let asks = nsh_core::file_dialog::OpenDialog::files().multiple(true).title("Attach files");
-            match pick_paths(asks.button_label("Attach")).await {
+            match pick_paths(asks.multiple(true).button_label("Attach")).await {
                 Ok(Some(files)) => desk.attach(files),
                 Ok(None) => {}
                 Err(why) => desk.current().say(format!("The file chooser could not open: {why}")),
             }
+        };
+        self.owner.run(|| drop(spawn(chooses)));
+    }
+
+    pub(crate) fn choose_files(&self) {
+        self.choose(OpenDialog::files().title("Attach files"));
+    }
+
+    pub(crate) fn choose_folder(&self) {
+        self.choose(OpenDialog::folders().title("Attach folders"));
+    }
+
+    pub(crate) fn choose_photos(&self) {
+        let desk = *self;
+        let chooses = async move {
+            let picked = pick_images(PickRequest::new(true, 0)).await;
+            desk.keep(
+                picked
+                    .into_iter()
+                    .map(|file| PastedFile::new(file.name, file.mime, file.data.bytes().to_vec()))
+                    .collect(),
+            );
         };
         self.owner.run(|| drop(spawn(chooses)));
     }
