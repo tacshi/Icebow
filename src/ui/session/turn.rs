@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use nsh_base::{ButtonElement, TextViewElement, TextViewPart, TextViewParts, TextViewSelectionEvent, text_view, theme};
+use nsh_base::{
+    ButtonElement, TextViewElement, TextViewLinks, TextViewPart, TextViewParts, TextViewSelectionEvent, text_view,
+    theme,
+};
 use nsh_core::{ResizeMode, color::Rgba, element::ImageSrc, prelude::*, time::unix_ms};
 
 use crate::{
@@ -214,7 +217,11 @@ pub fn history(
     on_ask: impl Fn(SharedString) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> impl IntoElement {
-    provide_context(TextViewParts::new().part(TextViewPart::ListMarker, |s| s.tabular_nums()));
+    provide_context(
+        TextViewParts::new().part(TextViewPart::ListMarker, |s| s.tabular_nums()).part(TextViewPart::Link, |s| {
+            s.text_color(|| tokens::ink(Ink::Link)).text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
+        }),
+    );
     let keyed =
         move || blocks().into_iter().enumerate().map(|(at, block)| ((at, shape(&block)), block)).collect::<Vec<_>>();
     let block = move |block: ReadSignal<((usize, Shape), Block)>, _| {
@@ -471,25 +478,26 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(SharedString) + Copy + 'stat
     let marked = signal(None::<Marked>);
     let let_go = signal(None::<(f32, f32)>);
     let room = signal(f32::INFINITY);
-    let shown = shown.selectable(true).on_selection_change(move |event: &TextViewSelectionEvent| {
-        let words = SharedString::from(event.text.split_whitespace().collect::<Vec<_>>().join(" "));
-        match event.bounds {
-            Some(bounds) if !words.is_empty() => {
-                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
-                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
-                marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
+    let shown =
+        shown.links(TextViewLinks::Open).selectable(true).on_selection_change(move |event: &TextViewSelectionEvent| {
+            let words = SharedString::from(event.text.split_whitespace().collect::<Vec<_>>().join(" "));
+            match event.bounds {
+                Some(bounds) if !words.is_empty() => {
+                    let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
+                    let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+                    marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
+                }
+                _ => {
+                    let was = marked.get_untracked();
+                    spawn(async move {
+                        timer(LINGER).await;
+                        if marked.get_untracked() == was {
+                            marked.set(None);
+                        }
+                    });
+                }
             }
-            _ => {
-                let was = marked.get_untracked();
-                spawn(async move {
-                    timer(LINGER).await;
-                    if marked.get_untracked() == was {
-                        marked.set(None);
-                    }
-                });
-            }
-        }
-    });
+        });
     let ask = when(
         move || marked.with(Option::is_some),
         move || {

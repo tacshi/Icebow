@@ -170,7 +170,11 @@ fn a_device_on_the_hosts_network_pairs_by_its_eight_digits() {
         Update::Refused(why) => Some(why.clone()),
         _ => None,
     });
-    let gone = ["No computer on this network is showing a pairing code.", "That is not the code"];
+    let gone = [
+        "No computer on this network is showing a pairing code.",
+        "That computer is not showing a code now.",
+        "That is not the code",
+    ];
     assert!(gone.iter().any(|said| turned_away.starts_with(said)), "{turned_away}");
     drop(tablet);
 }

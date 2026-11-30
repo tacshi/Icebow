@@ -10,6 +10,7 @@ pub enum Ink {
     Live,
     LiveWash,
     Success,
+    Link,
 }
 
 fn role(name: &str, fallback: AdaptiveColor) -> AdaptiveColor {
@@ -25,6 +26,7 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::Live => role("live", theme().ring),
         Ink::LiveWash => role("live-wash", theme().muted),
         Ink::Success => role("success", theme().ring),
+        Ink::Link => role("link", theme().ring),
     }
 }
 

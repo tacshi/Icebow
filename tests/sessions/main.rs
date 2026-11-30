@@ -935,6 +935,20 @@ fn a_push_whose_ci_fails_shows_on_its_session_and_fixing_it_waits_in_the_line() 
 }
 
 #[test]
+fn a_link_in_what_was_said_opens_where_it_leads() -> Result<(), String> {
+    let bench = Bench::new("links");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Read [the pull request](https://github.com/ada/storefront/pull/7) again")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("text:the pull request >> nth=0")?;
+    let opened = app.screen().opened_urls().last().cloned().unwrap_or_default();
+    assert_eq!(opened, "https://github.com/ada/storefront/pull/7");
+    Ok(())
+}
+
+#[test]
 fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), String> {
     let bench = Bench::new("back");
     let host = bench.host_with_agent();
