@@ -150,7 +150,10 @@ impl TerminalEmulator for VtEmulator {
     }
 
     fn modes(&self) -> TerminalModes {
-        self.state.modes
+        TerminalModes {
+            alternate_screen: self.state.primary.is_some(),
+            ..self.state.modes
+        }
     }
 }
 
@@ -657,8 +660,11 @@ mod tests {
     #[test]
     fn alternate_screen_restores_the_primary() {
         let mut t = term(5, 2);
-        t.feed(b"shell\x1b[?1049h\x1b[2Jvim\x1b[?1049l");
+        t.feed(b"shell\x1b[?1049h\x1b[2Jvim");
+        assert!(t.modes().alternate_screen);
+        t.feed(b"\x1b[?1049l");
         assert_eq!(screen(&t)[0], "shell");
+        assert!(!t.modes().alternate_screen);
     }
 
     #[test]

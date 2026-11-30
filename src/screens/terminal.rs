@@ -298,6 +298,8 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
         .line_height(px(17.0))
         .cursor_class("bg-foreground/60")
         .accessibility_label("Terminal")
+        .leaves_on_escape(true)
+        .on_escape(move || shells.close())
         .flex_1()
         .px_2()
         .py_1()

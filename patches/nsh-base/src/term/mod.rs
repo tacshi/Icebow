@@ -65,6 +65,12 @@ pub struct TerminalProps {
     /// The style of the cursor, over `cursorClass`.
     #[prop(default)]
     pub cursor_style: Prop<Style>,
+    /// Escape leaves the terminal while the program is on the main screen
+    /// (a shell's prompt): it fires `Escape` for the app instead of going
+    /// to the program. A full-screen program on the alternate screen (vim,
+    /// less) still gets it. Default false: the program gets every Escape.
+    #[prop(default)]
+    pub leaves_on_escape: Prop<bool>,
 }
 
 /// The events of a [`Terminal`].
@@ -83,6 +89,9 @@ pub enum TerminalEvent {
     TitleChange(SharedString),
     /// The program rang the bell.
     Bell,
+    /// Escape was pressed at the main screen with `leavesOnEscape`: the
+    /// program got nothing, the app takes it (puts the terminal away).
+    Escape,
 }
 
 /// The methods of a [`Terminal`]'s ref.
@@ -318,7 +327,7 @@ impl Term {
         }
     }
 
-    fn bind_keys(&self) {
+    fn bind_keys(&self, leaves_on_escape: Prop<bool>) {
         let term = self.clone();
         effect(move || {
             if !term.focused.get() {
@@ -326,6 +335,9 @@ impl Term {
             }
             for (keys, bytes) in keys::bindings(apple_keys()) {
                 let term = term.clone();
+                let leaves = move |modes: TerminalModes| {
+                    keys == "escape" && !modes.alternate_screen && leaves_on_escape.get_untracked()
+                };
                 on_key_with(
                     keys,
                     KeyOptions {
@@ -336,7 +348,10 @@ impl Term {
                     },
                     move |_| {
                         let modes = term.emu.borrow().modes();
-                        term.send(&bytes.encode(modes));
+                        match leaves(modes) {
+                            true => term.cx.emit(TerminalEvent::Escape),
+                            false => term.send(&bytes.encode(modes)),
+                        }
                     },
                 );
             }
@@ -400,7 +415,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         sink_text: Rc::default(),
     };
     cx.methods(TerminalApi { term: term.clone() });
-    term.bind_keys();
+    term.bind_keys(props.leaves_on_escape);
 
     let family = move || font_family(props.font_family.get());
     let font = computed(move || font_css(&family(), props.font_size.get()));

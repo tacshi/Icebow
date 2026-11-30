@@ -123,6 +123,9 @@ pub struct TerminalModes {
     pub application_cursor: bool,
     /// Pastes are wrapped in `ESC [ 200~` … `ESC [ 201~` (mode 2004).
     pub bracketed_paste: bool,
+    /// The program draws on the alternate screen (modes 47, 1047, 1049): a
+    /// full-screen program such as vim or less, not a shell's prompt.
+    pub alternate_screen: bool,
 }
 
 /// What an emulator reports while it takes output.
