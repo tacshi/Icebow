@@ -213,13 +213,8 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks
     FROM sessions";
 
-fn attached_summary(files: &[HandedFile]) -> Option<Handed> {
-    let first = files.first()?;
-    Some(Handed {
-        files: files.len() as u32,
-        bytes: files.iter().map(|file| file.bytes).sum(),
-        name: first.name.clone(),
-    })
+fn summed(files: &[HandedFile]) -> Option<Handed> {
+    (!files.is_empty()).then(|| Handed { files: files.len() as u32, bytes: files.iter().map(|file| file.bytes).sum() })
 }
 
 fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
@@ -241,7 +236,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         attached: row
             .get::<_, Option<String>>(11)?
             .and_then(|kept| serde_json::from_str::<Vec<HandedFile>>(&kept).ok())
-            .and_then(|files| attached_summary(&files)),
+            .and_then(|files| summed(&files)),
         chosen: row.get::<_, Option<String>>(12)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         held: held_from(row.get(13)?)
             .iter()
@@ -740,9 +735,9 @@ impl Store {
         Ok(Some(event))
     }
 
-    pub(crate) fn handed(&mut self, session: &SessionId, handed: Option<&Handed>) -> Result<Option<Event>> {
+    pub(crate) fn handed(&mut self, session: &SessionId, files: &[HandedFile]) -> Result<Option<Event>> {
         let id = row(session)?;
-        let now = handed.map(serde_json::to_string).transpose()?;
+        let now = summed(files).map(|handed| serde_json::to_string(&handed)).transpose()?;
         let tx = self.db.transaction()?;
         if tx.execute("UPDATE sessions SET handed = ?2 WHERE id = ?1 AND handed IS NOT ?2", params![id, now])? == 0 {
             return Ok(None);

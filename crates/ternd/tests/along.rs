@@ -56,7 +56,7 @@ fn a_file_attached_on_the_hosts_own_screen_reaches_the_agent_and_is_said_in_the_
     sessions_when(&updates, done);
     assert_eq!(steps(&home, &session, 1)[0], "Attached tide notes.txt and photos");
     let attached = sessions_when(&updates, |sessions| sessions[0].attached.is_some()).remove(0).attached.unwrap();
-    assert_eq!((attached.files, attached.name.as_str()), (2, "tide notes.txt"));
+    assert_eq!(attached.files, 2);
     assert!(own.does(Call::Attached { session: session.clone() }));
     let (from, listed) = until(&updates, |update| match update {
         Update::Attached { from, files, .. } => Some((from.clone(), files.clone())),

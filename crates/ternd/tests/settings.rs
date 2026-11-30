@@ -213,7 +213,7 @@ fn a_session_hands_over_files_and_a_device_saves_them() {
     assert!(own.send("Build it and deliver the build", &[], None, None));
     let built = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].handed.is_some()).remove(0);
     let handed = built.handed.clone().unwrap();
-    assert_eq!((handed.files, handed.name.as_str(), handed.bytes), (1, "tide tables 1.txt", 17));
+    assert_eq!((handed.files, handed.bytes), (1, 17));
     assert!(own.does(Call::Files { session: built.id.clone() }));
     let (from, files) = until(&updates, |update| match update {
         Update::Files { session, from, files } if *session == built.id => Some((from.clone(), files.clone())),

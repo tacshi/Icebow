@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tern_proto::{Handed, HandedFile, Opener, SessionId};
+use tern_proto::{HandedFile, Opener, SessionId};
 
 use super::shared::{Change, Screen, Shared};
 use crate::{
@@ -78,12 +78,7 @@ impl Results {
 
     pub(super) fn look_handed(&self, session: &SessionId) {
         let files = self.handed_files(session);
-        let handed = files.first().map(|first| Handed {
-            files: files.len() as u32,
-            bytes: files.iter().map(|file| file.bytes).sum(),
-            name: first.name.clone(),
-        });
-        if let Ok(Some(event)) = self.store().handed(session, handed.as_ref()) {
+        if let Ok(Some(event)) = self.store().handed(session, &files) {
             self.tell(Change::Shell(event));
         }
     }

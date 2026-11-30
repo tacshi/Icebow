@@ -154,8 +154,6 @@ pub struct Handed {
     pub files: u32,
     #[serde(default)]
     pub bytes: u64,
-    #[serde(default)]
-    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
