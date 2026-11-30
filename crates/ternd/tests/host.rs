@@ -136,10 +136,22 @@ fn a_failed_queued_message_keeps_its_text_and_can_be_retried() {
     assert_eq!(failed[0].held[0].id, held.id);
     assert!(failed[0].held[0].error.is_some());
     std::fs::remove_file(outbox).unwrap();
-    assert!(device.does(Call::Release { session }));
+    assert!(device.does(Call::Release { session: session.clone() }));
     let done = sessions_when(&updates, |sessions| sessions[0].turns == 3 && sessions[0].state == SessionState::Done);
     assert!(done[0].held.is_empty());
     assert!(done[0].says.contains("Read the attachment"));
+    assert!(device.ask(Call::Watch { session: session.clone(), cursor: None }));
+    let steps = until(&updates, |update| match update {
+        Update::Steps { session: of, steps }
+            if *of == session
+                && steps.iter().any(|step| step.by == By::Answer && step.text.contains("Read the attachment")) =>
+        {
+            Some(steps.clone())
+        }
+        _ => None,
+    });
+    let said = steps.iter().filter(|step| step.by == By::Person && step.text == "Read the attachment").count();
+    assert_eq!(said, 1, "the turn that failed is not in the conversation: {steps:?}");
 }
 
 #[test]

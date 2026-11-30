@@ -120,6 +120,12 @@ pub(crate) struct Store {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(crate) struct Begun {
+    pub turn: u64,
+    pub said: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Taken<'a> {
     pub agent: &'a str,
     pub choice: &'a str,
@@ -553,19 +559,24 @@ impl Store {
         &mut self,
         session: &SessionId,
         message: &Value,
-        started_turn: Option<u64>,
+        begun: Option<Begun>,
         why: &str,
-    ) -> Result<Option<Event>> {
+    ) -> Result<Option<(Option<Timed>, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let mut held = held_in(&tx, id)?;
-        if let Some(turn) = started_turn {
-            // Admission committed, but dispatch failed before the agent took the message.
-            tx.execute(
-                "UPDATE sessions SET state = 'stopped', says = ?3, updated_ms = ?4
-                 WHERE id = ?1 AND turns = ?2 AND state = 'running'",
-                params![id, turn as i64, why, now_ms()],
-            )?;
+        let mut rewound = None;
+        if let Some(begun) = begun {
+            // Its turn began, but the agent never heard it: the turn is undone and the message waits again.
+            let turns: i64 = tx.query_row("SELECT turns FROM sessions WHERE id = ?1", [id], |row| row.get(0))?;
+            if turns as u64 == begun.turn {
+                tx.execute(
+                    "UPDATE sessions SET state = 'stopped', says = ?2, updated_ms = ?3
+                     WHERE id = ?1 AND state = 'running'",
+                    params![id, why, now_ms()],
+                )?;
+                rewound = Some(add(&tx, id, &Item::Rewound { to: begun.said })?.0);
+            }
             let mut message = message.clone();
             message["error"] = json!(why);
             held.insert(0, message);
@@ -575,7 +586,7 @@ impl Store {
         }
         let event = keep_held(&tx, id, &held)?;
         tx.commit()?;
-        Ok(Some(event))
+        Ok(Some((rewound, event)))
     }
 
     pub(crate) fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {

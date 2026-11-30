@@ -32,7 +32,7 @@ use crate::{
     files::{self, Worktree, ci},
     machine::terminals::{Terminals, run},
     projects,
-    store::{Landing, Left, Store, Taken, Timed},
+    store::{Begun, Landing, Left, Store, Taken, Timed},
 };
 
 const FOUND: usize = 6;
@@ -48,7 +48,7 @@ pub(super) struct Sent {
 
 struct QueueClaim<'a> {
     id: &'a str,
-    started_turn: Option<u64>,
+    begun: Option<Begun>,
 }
 
 impl Sent {
@@ -454,7 +454,7 @@ impl Sessions {
     pub(super) fn release(self: &Arc<Self>, session: &SessionId) -> Result<bool> {
         let Some(entry) = self.store().next_held(session)? else { return Ok(false) };
         let queued = entry["id"].as_str().context("The queued message has no ID.")?;
-        let mut claim = QueueClaim { id: queued, started_turn: None };
+        let mut claim = QueueClaim { id: queued, begun: None };
         let mut send = || {
             let sent = &entry["sent"];
             let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
@@ -468,7 +468,12 @@ impl Sessions {
         match send() {
             Ok(_) => Ok(true),
             Err(why) => {
-                if let Some(event) = self.store().held_error(session, &entry, claim.started_turn, &why.to_string())? {
+                if let Some((rewound, event)) =
+                    self.store().held_error(session, &entry, claim.begun, &why.to_string())?
+                {
+                    if let Some(timed) = rewound {
+                        self.tell(Change::Item { session: session.clone(), timed });
+                    }
                     self.tell(Change::Shell(event));
                 }
                 Err(why)
@@ -620,10 +625,10 @@ impl Sessions {
         else {
             bail!("That session is still going. Stop it first, or wait for it to finish.")
         };
-        if let (Some(claim), Event::Session { session, .. }) = (queued, &event) {
-            claim.started_turn = Some(session.turns);
-        }
         let place = timed.seq.0;
+        if let (Some(claim), Event::Session { session, .. }) = (queued, &event) {
+            claim.begun = Some(Begun { turn: session.turns, said: place });
+        }
         self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
         self.ci.pass_over(session);
