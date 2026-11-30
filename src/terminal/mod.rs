@@ -1,0 +1,307 @@
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+mod ghostty;
+mod layout;
+mod view;
+
+use std::collections::HashMap;
+
+use nsh_base::{Terminal, TerminalApi};
+use nsh_core::prelude::*;
+use tern_client::{Client, Update};
+use tern_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
+
+pub(crate) use self::layout::Across;
+use self::layout::{Divider, PaneId, Slot, TabHead, Tabs, Way};
+pub(crate) use self::view::{panel, toggle_keys};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Closed,
+    Float,
+    Full,
+}
+
+#[derive(Default)]
+struct Feed {
+    view: Option<ComponentRef<Terminal>>,
+    waiting: Vec<u8>,
+}
+
+impl Feed {
+    fn api(&self) -> Option<std::rc::Rc<TerminalApi>> {
+        self.view.and_then(|view| view.api::<TerminalApi>())
+    }
+
+    fn take(&mut self, data: &[u8], fresh: bool) {
+        match self.api() {
+            Some(api) => {
+                if fresh {
+                    api.reset();
+                }
+                api.write_bytes(data);
+            }
+            None => {
+                if fresh {
+                    self.waiting.clear();
+                }
+                self.waiting.extend_from_slice(data);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(api) = self.api().filter(|_| !self.waiting.is_empty()) {
+            api.reset();
+            api.write_bytes(&std::mem::take(&mut self.waiting));
+        }
+    }
+}
+
+pub(crate) fn emulators() {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+    provide_context(ghostty::factory());
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Shells {
+    client: Stored<Client>,
+    listed: Signal<Vec<Shell>>,
+    tabs: Signal<Tabs>,
+    mode: Signal<Mode>,
+    opens_as: Signal<Mode>,
+    rang: Signal<bool>,
+    float: Signal<Option<(f32, f32)>>,
+    feeds: Stored<HashMap<TerminalId, Feed>>,
+    pending: Stored<HashMap<PaneId, Start>>,
+}
+
+impl Shells {
+    pub(crate) fn new(client: Stored<Client>) -> Self {
+        Self {
+            client,
+            listed: signal(Vec::new()),
+            tabs: signal(Tabs::default()),
+            mode: signal(Mode::Closed),
+            opens_as: signal(Mode::Float),
+            rang: signal(false),
+            float: signal(None),
+            feeds: stored(HashMap::new()),
+            pending: stored(HashMap::new()),
+        }
+    }
+
+    fn change<R>(&self, how: impl FnOnce(&mut Tabs) -> R) -> R {
+        let mut tabs = self.tabs.get_untracked();
+        let out = how(&mut tabs);
+        self.tabs.set(tabs);
+        out
+    }
+
+    fn ask(&self, call: Call) {
+        self.client.with(|client| client.ask(call));
+    }
+
+    pub(crate) fn hear(&self, update: Update) {
+        match update {
+            Update::Terminals(shells) => {
+                self.feeds.with(|feeds| feeds.retain(|id, _| shells.iter().any(|shell| &shell.id == id)));
+                let mut tabs = self.tabs.get_untracked();
+                if tabs.known(&shells) {
+                    self.tabs.set(tabs);
+                }
+                self.listed.set(shells);
+            }
+            Update::TerminalOpened { shell, tag } => {
+                if !self.listed.with_untracked(|all| all.iter().any(|known| known.id == shell.id)) {
+                    self.listed.update(|all| all.push(shell.clone()));
+                }
+                let mut tabs = self.tabs.get_untracked();
+                if let Some(pane) = tag.as_deref().and_then(PaneId::of_tag) {
+                    self.pending.with(|pending| pending.remove(&pane));
+                    if !tabs.opened(pane, shell.id.clone()) {
+                        self.ask(Call::CloseTerminal { terminal: shell.id });
+                        return;
+                    }
+                }
+                tabs.known(&self.listed.get_untracked());
+                self.tabs.set(tabs);
+            }
+            Update::Output { terminal, data, fresh } => {
+                self.feeds.with(|feeds| feeds.entry(terminal).or_default().take(&data, fresh));
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn mode(&self) -> Mode {
+        self.mode.get()
+    }
+
+    fn float_size(&self) -> Option<(f32, f32)> {
+        self.float.get()
+    }
+
+    fn size_float(&self, width: f32, height: f32) {
+        self.float.set(Some((width, height)));
+    }
+
+    fn heads(&self) -> Vec<TabHead> {
+        self.tabs.with(Tabs::heads)
+    }
+
+    fn shown_tab(&self) -> usize {
+        self.tabs.with(Tabs::shown)
+    }
+
+    fn slots(&self) -> Vec<Slot> {
+        self.tabs.with(Tabs::slots)
+    }
+
+    fn dividers(&self) -> Vec<Divider> {
+        self.tabs.with(Tabs::dividers)
+    }
+
+    pub(crate) fn rang(&self) -> bool {
+        self.rang.get()
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.listed.with(|all| all.iter().filter(|shell| shell.ended.is_none()).count())
+    }
+
+    pub(crate) fn open(&self, start: Start) {
+        self.rang.set(false);
+        let mode = self.opens_as.get_untracked();
+        self.mode.set(mode);
+        if self.tabs.with_untracked(Tabs::is_empty) {
+            self.new_tab(start);
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.mode.set(Mode::Closed);
+    }
+
+    pub(crate) fn toggle_full(&self) {
+        let next = if self.mode.get_untracked() == Mode::Full { Mode::Float } else { Mode::Full };
+        self.opens_as.set(next);
+        self.mode.set(next);
+    }
+
+    pub(crate) fn new_tab(&self, start: Start) {
+        let pane = self.change(Tabs::new_tab);
+        self.start_in(pane, start);
+    }
+
+    pub(crate) fn split(&self, across: Across, start: Start) {
+        if let Some(pane) = self.change(|tabs| tabs.split(across)) {
+            self.start_in(pane, start);
+        }
+    }
+
+    fn start_in(&self, pane: PaneId, start: Start) {
+        self.pending.with(|pending| pending.insert(pane, start.clone()));
+        self.ask_to_open(pane, start);
+    }
+
+    fn ask_to_open(&self, pane: PaneId, start: Start) {
+        let Start { session, projects } = start;
+        let size = Cells { cols: 100, rows: 30 };
+        self.ask(Call::OpenTerminal { session, projects, size, tag: Some(pane.tag()) });
+    }
+
+    pub(crate) fn connected(&self) {
+        let waiting: Vec<(PaneId, Start)> =
+            self.pending.with(|pending| pending.iter().map(|(pane, start)| (*pane, start.clone())).collect());
+        for (pane, start) in waiting {
+            self.ask_to_open(pane, start);
+        }
+    }
+
+    pub(crate) fn close_pane(&self, pane: PaneId) {
+        self.pending.with(|pending| pending.remove(&pane));
+        if let Some(shell) = self.change(|tabs| tabs.close(pane)) {
+            self.ask(Call::CloseTerminal { terminal: shell });
+        }
+        if self.tabs.with_untracked(Tabs::is_empty) {
+            self.close();
+        }
+    }
+
+    pub(crate) fn close_tab(&self, at: usize) {
+        for shell in self.change(|tabs| tabs.close_tab(at)) {
+            self.ask(Call::CloseTerminal { terminal: shell });
+        }
+        if self.tabs.with_untracked(Tabs::is_empty) {
+            self.close();
+        }
+    }
+
+    pub(crate) fn show_tab(&self, at: usize) {
+        self.tabs.update(|tabs| tabs.show(at));
+    }
+
+    pub(crate) fn step_tab(&self, by: isize) {
+        self.tabs.update(|tabs| tabs.step_tab(by));
+    }
+
+    pub(crate) fn focus(&self, pane: PaneId) {
+        if self.tabs.with_untracked(|tabs| tabs.focused()) != Some(pane) {
+            self.tabs.update(|tabs| tabs.focus(pane));
+        }
+    }
+
+    pub(crate) fn go(&self, way: Way) {
+        self.tabs.update(|tabs| tabs.go(way));
+    }
+
+    pub(crate) fn resize_split(&self, path: &[bool], at: f32) {
+        self.tabs.update(|tabs| tabs.resize(path, at));
+    }
+
+    fn shell(&self, id: &TerminalId) -> Option<Shell> {
+        self.listed.with(|all| all.iter().find(|shell| &shell.id == id).cloned())
+    }
+
+    fn mounted(&self, id: &TerminalId, view: ComponentRef<Terminal>) {
+        self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().view = Some(view));
+        self.ask(Call::AttachTerminal { terminal: id.clone() });
+    }
+
+    fn laid_out(&self, id: &TerminalId) {
+        self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().flush());
+    }
+
+    fn unmounted(&self, id: &TerminalId) {
+        self.feeds.with(|feeds| {
+            if let Some(feed) = feeds.get_mut(id) {
+                feed.view = None;
+            }
+        });
+        if self.listed.with_untracked(|all| all.iter().any(|shell| &shell.id == id)) {
+            self.ask(Call::DetachTerminal { terminal: id.clone() });
+        }
+    }
+
+    fn typed(&self, id: &TerminalId, data: &str) {
+        self.ask(Call::Input { terminal: id.clone(), data: Bytes(data.as_bytes().to_vec()) });
+    }
+
+    fn sized(&self, id: &TerminalId, size: Cells) {
+        if size.usable() {
+            self.ask(Call::Resize { terminal: id.clone(), size });
+        }
+    }
+
+    fn bell(&self) {
+        if self.mode.get_untracked() == Mode::Closed {
+            self.rang.set(true);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Start {
+    pub session: Option<SessionId>,
+    pub projects: Vec<ProjectId>,
+}

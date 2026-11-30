@@ -20,10 +20,10 @@ pub(crate) use button::{
 pub(crate) use chip::{ResultKind, agent_chip, place_mark, result_chip, suggestion, where_chip};
 pub(crate) use devices::{Devices, Paired, pairing, screen_picture, secret_field};
 pub(crate) use gallery::gallery;
-pub(crate) use icons::Icon;
+pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, Shot, bar, column_list, feed, fold, following, for_form, frame, group, home, leave_room_underneath, listing,
-    notice, panes, pictures, result_frame, row, side_list, stack, stacked, toast, waiting,
+    notice, panes, pictures, result_frame, room_below, row, side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     AgentMenu, Along, Choosable, Choosing, Computer, Folder, FolderBrowser, Given, Line, LineField, Listing, Offer,
@@ -41,4 +41,5 @@ pub(crate) use settings::{
 };
 pub(crate) use status::{Tone, away_mark, project_mark};
 pub(crate) use text::path_line;
-pub(crate) use tokens::{Brand, compact};
+pub(crate) use text::{Type, label};
+pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner};

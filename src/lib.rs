@@ -7,6 +7,7 @@ mod notices;
 mod prefs;
 mod scanner;
 mod screens;
+mod terminal;
 mod timeline;
 mod ui;
 mod unlock;

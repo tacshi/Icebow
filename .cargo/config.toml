@@ -1,2 +1,11 @@
 [patch.crates-io]
 nsh-base = { path = "patches/nsh-base" }
+
+[env]
+GHOSTTY_VT_PREBUILT_MSVC = "1"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"

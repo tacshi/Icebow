@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, Bytes, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId, Seq, SessionId,
+    Area, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId, Seq,
+    SessionId, Shell, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,6 +39,15 @@ pub enum Frame {
     },
     Asking {
         asking: bool,
+    },
+    Output {
+        terminal: TerminalId,
+        data: Bytes,
+        #[serde(default, skip_serializing_if = "is_false")]
+        fresh: bool,
+    },
+    Terminals {
+        terminals: Vec<Shell>,
     },
     Bye {
         reason: String,
@@ -200,6 +210,28 @@ pub enum Call {
     Type { text: String },
     #[serde(rename = "screen.press")]
     Press { key: Key },
+    #[serde(rename = "terminals.list")]
+    Terminals {},
+    #[serde(rename = "terminals.open")]
+    OpenTerminal {
+        #[serde(default)]
+        session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        projects: Vec<ProjectId>,
+        size: Cells,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+    },
+    #[serde(rename = "terminals.attach")]
+    AttachTerminal { terminal: TerminalId },
+    #[serde(rename = "terminals.detach")]
+    DetachTerminal { terminal: TerminalId },
+    #[serde(rename = "terminals.input")]
+    Input { terminal: TerminalId, data: Bytes },
+    #[serde(rename = "terminals.resize")]
+    Resize { terminal: TerminalId, size: Cells },
+    #[serde(rename = "terminals.close")]
+    CloseTerminal { terminal: TerminalId },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

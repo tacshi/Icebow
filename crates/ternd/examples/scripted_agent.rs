@@ -22,6 +22,7 @@ struct Agent {
     predicts: bool,
     compacts: bool,
     tasks: bool,
+    terminals: bool,
 }
 
 const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -267,6 +268,17 @@ impl Agent {
         } else if asked.contains("lengthy") {
             self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c-1", "title": "Compact conversation", "kind": "think", "status": "in_progress" }));
         }
+        if asked.contains("run the tests") && self.terminals {
+            let shown = json!({ "terminal_info": { "terminal_id": "t-run" } });
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-run", "title": "Terminal", "kind": "execute", "rawInput": {}, "status": "pending", "_meta": shown }));
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-run", "title": "cargo test", "rawInput": { "command": "cargo test" } }));
+            let printed = json!({ "terminal_output_delta": { "terminal_id": "t-run", "data": "running 1 test
+test tides ... ok
+" } });
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-run", "_meta": printed }));
+            let ended = json!({ "terminal_exit": { "terminal_id": "t-run", "exit_code": 0, "signal": null } });
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-run", "status": "completed", "_meta": ended }));
+        }
         if asked.contains("note") {
             let notes = std::path::Path::new(&self.place).join("notes.txt");
             let before = std::fs::read_to_string(&notes).unwrap_or_default();
@@ -424,6 +436,7 @@ impl Agent {
                 self.compacts = params["clientCapabilities"]["session"]["compaction"].is_object();
                 let air = &params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"];
                 self.tasks = air.as_array().is_some_and(|all| all.iter().any(|said| said == "asyncTasks"));
+                self.terminals = params["clientCapabilities"]["_meta"]["terminal_output_delta"] == true;
                 self.hello(id);
             }
             Some("session/new") => {
@@ -515,6 +528,7 @@ fn main() {
         predicts: false,
         compacts: false,
         tasks: false,
+        terminals: false,
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };

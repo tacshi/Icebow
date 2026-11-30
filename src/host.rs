@@ -11,6 +11,7 @@ use tern_proto::{
 
 use crate::{
     looking::Looking,
+    terminal::{Shells, Start},
     timeline::{self, Block, Now},
 };
 
@@ -337,6 +338,7 @@ pub(crate) struct Host {
     now_ms: Signal<f64>,
     draft: Signal<String>,
     client: Stored<Client>,
+    shells: Shells,
     owner: Owner,
 }
 
@@ -353,7 +355,9 @@ impl Host {
         let client = Client::connect(place.host(), move |update| {
             let _ = heard.send(update);
         });
+        let client = stored(client);
         let host = Self {
+            shells: Shells::new(client),
             link: signal(Link::Connecting),
             sessions: signal(Vec::new()),
             projects: signal(Vec::new()),
@@ -396,7 +400,7 @@ impl Host {
             trying: signal(false),
             now_ms: signal(unix_ms()),
             draft: shared.draft,
-            client: stored(client),
+            client,
             owner: Owner::current(),
         };
         spawn(async move {
@@ -459,6 +463,9 @@ impl Host {
         match update {
             Update::Link(link) => {
                 let back = link == Link::Connected;
+                if back {
+                    self.shells.connected();
+                }
                 let known = link != Link::Connecting;
                 let let_go = link == Link::Unpaired;
                 self.link.set(link);
@@ -573,6 +580,7 @@ impl Host {
                 }
             }
             Update::Asking(asking) => self.asking.set(asking),
+            Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } => self.shells.hear(update),
             Update::Reach { .. } | Update::Joined { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => {
@@ -732,6 +740,15 @@ impl Host {
         if !self.ask(Call::StopTask { session: session.clone(), task: task.to_owned() }) {
             self.say("The host did not hear that.");
         }
+    }
+
+    pub(crate) fn shells(&self) -> Shells {
+        self.shells
+    }
+
+    pub(crate) fn shell_start(&self) -> Start {
+        let session = self.open.get_untracked().filter(|_| self.open_session().is_some());
+        Start { session, projects: self.chosen.get_untracked() }
     }
 
     pub(crate) fn open_session(&self) -> Option<SessionSummary> {

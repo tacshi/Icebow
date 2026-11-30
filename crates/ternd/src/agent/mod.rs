@@ -1,6 +1,7 @@
 mod acp;
 mod install;
 mod known;
+mod ran;
 mod shape;
 mod stand_in;
 mod tasks;
@@ -81,6 +82,7 @@ pub(crate) enum Did {
     Steers(bool),
     Tasks(Vec<Listed>),
     Woke(String),
+    Ran(String),
     Stopped,
     Failed(String),
 }

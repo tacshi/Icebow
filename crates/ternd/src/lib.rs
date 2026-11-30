@@ -12,11 +12,12 @@ mod server;
 mod store;
 mod vouch;
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
 
 pub use agent::{KnownAgent, Listing, serve_tools};
+use machine::terminals::Terminals;
 pub use machine::{editors::Editor, permissions::here as permissions, service::start as keep_running};
 
 #[derive(Debug, Clone)]
@@ -73,16 +74,25 @@ async fn asked_to_stop() -> Result<()> {
 
 pub async fn serve(config: Config) -> Result<()> {
     let door = tern_link::open_locally(&config.home, tern_link::Local::of_this_machine())?;
-    let host = host::Host::open(&config.home, config.pace, config.agent, config.agents, config.editors, config.tool)?;
+    let terminals = Arc::new(Terminals::default());
+    let host = host::Host::open(
+        &config.home,
+        config.pace,
+        config.agent,
+        config.agents,
+        config.editors,
+        config.tool,
+        terminals.clone(),
+    )?;
     host.keep_agents_up_to_date();
     host.disown_later();
     host.watch_prompts();
     host.watch_landings();
     host.watch_ci();
-    let link =
-        if config.link { Some(link::listen(host.clone(), &relays_of(config.relays, &host)).await?) } else { None };
+    let relays = relays_of(config.relays, &host);
+    let link = if config.link { Some(link::listen(host.clone(), terminals.clone(), &relays).await?) } else { None };
     let served = tokio::select! {
-        served = server::accept(door, host) => served,
+        served = server::accept(door, host, terminals) => served,
         stopped = asked_to_stop() => stopped,
     };
     if let Some(link) = link {
@@ -111,7 +121,9 @@ pub fn start(config: Config) -> Result<Running> {
         let runtime = runtime.enable_all().build().expect("a runtime");
         runtime.block_on(async move {
             let (agents, editors) = (config.agents, config.editors);
-            let opened = host::Host::open(&config.home, config.pace, config.agent, agents, editors, config.tool);
+            let terminals = Arc::new(Terminals::default());
+            let (home, tool) = (&config.home, config.tool);
+            let opened = host::Host::open(home, config.pace, config.agent, agents, editors, tool, terminals.clone());
             let Ok(host) = opened else { return };
             host.keep_agents_up_to_date();
             host.disown_later();
@@ -119,13 +131,13 @@ pub fn start(config: Config) -> Result<Running> {
             host.watch_landings();
             host.watch_ci();
             let link = if config.link {
-                link::listen(host.clone(), &relays_of(config.relays, &host)).await.ok()
+                link::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await.ok()
             } else {
                 None
             };
             let _ = ready.send(());
             tokio::select! {
-                _ = server::accept(door, host) => {}
+                _ = server::accept(door, host, terminals) => {}
                 _ = stopped => {}
             }
             if let Some(link) = link {

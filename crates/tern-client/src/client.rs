@@ -10,7 +10,7 @@ use std::{
 };
 
 use tern_link::{Code, DialError, Given, Invitation};
-use tern_proto::{Answer, Call, Frame, Hello, HostId, Item, Reader, Seq, SessionId, agree, encode};
+use tern_proto::{Answer, Call, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree, encode};
 
 use crate::{
     link::{By, Link, Printed, Step, Update},
@@ -39,6 +39,7 @@ struct Shared {
     code: Mutex<Option<String>>,
     next_id: AtomicU64,
     watched: Mutex<Vec<SessionId>>,
+    following: Mutex<Vec<TerminalId>>,
     asked: Mutex<Vec<u64>>,
     closed: AtomicBool,
 }
@@ -69,6 +70,14 @@ impl Shared {
         self.ask_with_id(call).map(|id| asked.push(id)).is_some()
     }
 
+    fn follow(&self, terminal: &TerminalId, following: bool) {
+        let mut all = self.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        all.retain(|kept| kept != terminal);
+        if following {
+            all.push(terminal.clone());
+        }
+    }
+
     fn watch(&self, session: &SessionId) {
         let mut watched = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !watched.contains(session) {
@@ -95,6 +104,7 @@ impl Client {
             code: Mutex::new(code),
             next_id: AtomicU64::new(1),
             watched: Mutex::new(Vec::new()),
+            following: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
         });
@@ -122,6 +132,14 @@ impl Client {
                 true
             }
             Call::Settle { .. } => self.shared.ask(call),
+            Call::AttachTerminal { ref terminal } => {
+                self.shared.follow(terminal, true);
+                self.shared.act(call)
+            }
+            Call::DetachTerminal { ref terminal } | Call::CloseTerminal { ref terminal } => {
+                self.shared.follow(terminal, false);
+                self.shared.act(call)
+            }
             call => self.shared.act(call),
         }
     }
@@ -263,6 +281,11 @@ impl Keeper {
         (self.hear)(Update::Link(Link::Connected));
         self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
         self.shared.act(Call::Devices {});
+        self.shared.act(Call::Terminals {});
+        let following = self.shared.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        for terminal in following {
+            self.shared.act(Call::AttachTerminal { terminal });
+        }
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         for session in watched {
             let cursor = self.timelines.get(&session).and_then(|timeline| timeline.cursor);
@@ -328,6 +351,10 @@ impl Keeper {
                 Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
                 Frame::Reach { reach } => self.moved(&reach),
                 Frame::Asking { asking } => (self.hear)(Update::Asking(asking)),
+                Frame::Output { terminal, data, fresh } => {
+                    (self.hear)(Update::Output { terminal, data: data.0, fresh })
+                }
+                Frame::Terminals { terminals } => (self.hear)(Update::Terminals(terminals)),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }
@@ -360,6 +387,14 @@ impl Keeper {
                         openers,
                         opener,
                     });
+                }
+                if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
+                    self.shared.follow(&shell.id, true);
+                    let tag = value["tag"].as_str().map(str::to_owned);
+                    (self.hear)(Update::TerminalOpened { shell, tag });
+                }
+                if let Ok(terminals) = serde_json::from_value(value["terminals"].clone()) {
+                    (self.hear)(Update::Terminals(terminals));
                 }
                 if let Ok(devices) = serde_json::from_value(value["devices"].clone()) {
                     (self.hear)(Update::Devices(devices));

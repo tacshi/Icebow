@@ -34,7 +34,7 @@ pub fn leave_room_underneath() {
     provide_context(Underneath(signal(0.0)));
 }
 
-fn room_below() -> impl Fn() -> f32 + Copy {
+pub fn room_below() -> impl Fn() -> f32 + Copy {
     let room = use_context::<Underneath>();
     move || room.map_or(0.0, |room| room.0.get())
 }

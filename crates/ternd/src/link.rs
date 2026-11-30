@@ -4,9 +4,9 @@ use anyhow::Result;
 use tern_link::{Gate, Hears, Listening, Relays, Says};
 use tern_proto::DeviceId;
 
-use crate::{host::Host, server};
+use crate::{host::Host, machine::terminals::Terminals, server};
 
-struct OnLink(Arc<Host>);
+struct OnLink(Arc<Host>, Arc<Terminals>);
 
 impl Gate for OnLink {
     fn trusts(&self, device: &DeviceId) -> bool {
@@ -18,8 +18,8 @@ impl Gate for OnLink {
     }
 
     fn speak(&self, device: DeviceId, hears: Hears, says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let host = self.0.clone();
-        Box::pin(async move { drop(server::serve(host, hears, says, device).await) })
+        let (host, terminals) = (self.0.clone(), self.1.clone());
+        Box::pin(async move { drop(server::serve(host, terminals, hears, says, device).await) })
     }
 
     fn opens(&self, device: &DeviceId, port: u16) -> bool {
@@ -27,8 +27,8 @@ impl Gate for OnLink {
     }
 }
 
-pub(crate) async fn listen(host: Arc<Host>, relays: &Relays) -> Result<Listening> {
-    let gate = Arc::new(OnLink(host.clone()));
+pub(crate) async fn listen(host: Arc<Host>, terminals: Arc<Terminals>, relays: &Relays) -> Result<Listening> {
+    let gate = Arc::new(OnLink(host.clone(), terminals));
     let listening = tern_link::listen(&host.home().join("host.key"), gate, relays).await?;
     host.linked(listening.linked());
     Ok(listening)

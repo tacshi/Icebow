@@ -23,7 +23,7 @@ use crate::{
     agent::{self, Agents, Ask, Did, KnownAgent, Start},
     attached::{self, Pointed},
     files::{self, How, Line, ci},
-    machine::{editors::Editor, screen},
+    machine::{editors::Editor, screen, terminals::Terminals},
     projects,
     router::{self, Told},
     store::{Failed, Landing, Left, Store, Taken, Timed},
@@ -107,6 +107,11 @@ fn tail(file: &Path, most: u64) -> Result<(String, bool)> {
     Ok((text, cut))
 }
 
+fn first_repository(mut folders: Vec<PathBuf>, is_repository: impl Fn(&Path) -> bool) -> PathBuf {
+    let at = folders.iter().position(|folder| is_repository(folder)).unwrap_or(0);
+    folders.swap_remove(at)
+}
+
 const LOOKING: Duration = Duration::from_secs(3);
 
 pub(crate) const MOST_HOPS: u32 = 3;
@@ -172,6 +177,7 @@ pub(crate) struct Host {
     disowning: AtomicBool,
     asking: AtomicBool,
     remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
+    terminals: Arc<Terminals>,
 }
 
 impl Host {
@@ -182,6 +188,7 @@ impl Host {
         agents: Vec<KnownAgent>,
         editors: Vec<Editor>,
         tool: Option<Vec<String>>,
+        terminals: Arc<Terminals>,
     ) -> Result<Arc<Self>> {
         let mut store = Store::open(&home.join("state.sqlite"))?;
         store.interrupt("Interrupted: the host stopped while this was running.")?;
@@ -205,6 +212,7 @@ impl Host {
             disowning: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             remotes: Mutex::new(HashMap::new()),
+            terminals,
         }))
     }
 
@@ -214,6 +222,18 @@ impl Host {
 
     fn live(&self) -> MutexGuard<'_, HashMap<SessionId, Live>> {
         self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn shell_folder(&self, session: Option<&SessionId>, chosen: &[ProjectId]) -> Result<PathBuf> {
+        if let Some(session) = session {
+            return Ok(first_repository(self.folders(session)?, |folder| folder.join(".git").exists()));
+        }
+        let known = self.store().projects()?;
+        let picked: Vec<&Project> = known.iter().filter(|project| chosen.contains(&project.id)).collect();
+        match picked.iter().find(|project| project.repository).or(picked.first()) {
+            Some(project) => Ok(PathBuf::from(&project.path)),
+            None => Ok(projects::home_dir().unwrap_or_else(|| self.home.clone())),
+        }
     }
 
     pub(crate) fn home(&self) -> &Path {
@@ -1108,6 +1128,9 @@ impl Host {
     }
 
     pub(crate) fn archive(&self, session: &SessionId, archived: bool) -> Result<()> {
+        if archived {
+            self.terminals.forget(session);
+        }
         if let Some(event) = self.store().archive(session, archived)? {
             self.tell(Change::Shell(event));
         }
@@ -1583,6 +1606,9 @@ impl Host {
                 let woke = self.store().woke(session, &agent::opening(says));
                 woke.map(|woke| woke.into_iter().for_each(|event| self.tell(Change::Shell(event))))
             }
+            Did::Ran(shown) => self.folders(session).map(|mut folders| {
+                self.terminals.agent_ran(session, &folders.swap_remove(0), &shown);
+            }),
             Did::Stopped => Ok(()),
             Did::Failed(why) => self.settle(session, SessionState::Stopped, &why).map(drop),
         };

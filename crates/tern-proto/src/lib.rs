@@ -9,6 +9,7 @@ mod permission;
 mod screen;
 mod session;
 mod settings;
+mod terminal;
 
 pub use base64::Bytes;
 pub use control::{Answer, Asker, Brought, Call, Frame, Item, PlanItem, PlanState, Saying};
@@ -26,5 +27,7 @@ pub use session::{
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,
 };
+
+pub use terminal::{Cells, Shell, TerminalId};
 
 pub const PROTOCOL: &str = "tern/2";

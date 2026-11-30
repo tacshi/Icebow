@@ -3,15 +3,22 @@ use std::{collections::HashMap, sync::Arc};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tern_link::{Hears, LocalDoor, Says};
-use tern_proto::{Answer, Call, DeviceId, Event, Frame, Hello, Reader, Seq, SessionId, agree, encode};
+use tern_proto::{
+    Answer, Bytes, Call, DeviceId, Event, Frame, Hello, Reader, Seq, SessionId, Shell, TerminalId, agree, encode,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::broadcast::error::RecvError,
+    sync::{
+        broadcast::{self, error::RecvError},
+        mpsc,
+    },
+    task::JoinHandle,
 };
 
 use crate::{
     errand::{self, Asked, Errands},
     host::{Change, Host, Screen},
+    machine::terminals::{Out, Terminals},
     machine::{
         permissions,
         screen::{self, Act},
@@ -19,11 +26,97 @@ use crate::{
     permit,
 };
 
-pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>) -> Result<()> {
+const SENT_AT_ONCE: usize = 256 * 1024;
+
+struct Following {
+    output: mpsc::UnboundedSender<Frame>,
+    heard: mpsc::UnboundedReceiver<Frame>,
+    tasks: HashMap<TerminalId, JoinHandle<()>>,
+}
+
+impl Default for Following {
+    fn default() -> Self {
+        let (output, heard) = mpsc::unbounded_channel();
+        Self { output, heard, tasks: HashMap::new() }
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.tasks.values().for_each(JoinHandle::abort);
+    }
+}
+
+impl Following {
+    fn follow(&mut self, terminals: Arc<Terminals>, id: TerminalId) -> Result<()> {
+        let mut watch = terminals.watch(&id)?;
+        let output = self.output.clone();
+        let task = tokio::spawn({
+            let id = id.clone();
+            async move {
+                let frame = |data, fresh| Frame::Output { terminal: id.clone(), data: Bytes(data), fresh };
+                if output.send(frame(std::mem::take(&mut watch.replay), true)).is_err() {
+                    return;
+                }
+                loop {
+                    let mut data = match watch.heard.recv().await {
+                        Ok(Out::Data(data)) => data.to_vec(),
+                        Ok(Out::Ended) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let Ok(again) = terminals.watch(&id) else { return };
+                            watch = again;
+                            if output.send(frame(std::mem::take(&mut watch.replay), true)).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    };
+                    while data.len() < SENT_AT_ONCE {
+                        match watch.heard.try_recv() {
+                            Ok(Out::Data(more)) => data.extend_from_slice(&more),
+                            _ => break,
+                        }
+                    }
+                    if output.send(frame(data, false)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        if let Some(before) = self.tasks.insert(id, task) {
+            before.abort();
+        }
+        Ok(())
+    }
+
+    async fn next(&mut self) -> Option<Frame> {
+        self.heard.recv().await
+    }
+
+    fn stop(&mut self, id: &TerminalId) {
+        if let Some(task) = self.tasks.remove(id) {
+            task.abort();
+        }
+    }
+
+    fn forget_closed(&mut self, open: &[Shell]) {
+        self.tasks.retain(|id, task| {
+            let kept = open.iter().any(|shell| &shell.id == id);
+            if !kept {
+                task.abort();
+            }
+            kept
+        });
+    }
+}
+
+pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Terminals>) -> Result<()> {
     let errands = Arc::new(Errands::default());
     door.answer(move |read, write| {
         let own = Connection {
             host: host.clone(),
+            terminals: terminals.clone(),
             read,
             write,
             device: None,
@@ -31,15 +124,23 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>) -> Result<()> {
             reader: Reader::default(),
             shell: None,
             watching: HashMap::new(),
+            following: Following::default(),
         };
         tokio::spawn(async move { drop(own.run().await) });
     })
     .await
 }
 
-pub(crate) async fn serve(host: Arc<Host>, read: Hears, write: Says, device: DeviceId) -> Result<()> {
+pub(crate) async fn serve(
+    host: Arc<Host>,
+    terminals: Arc<Terminals>,
+    read: Hears,
+    write: Says,
+    device: DeviceId,
+) -> Result<()> {
     let connection = Connection {
         host,
+        terminals,
         read,
         write,
         device: Some(device),
@@ -47,6 +148,7 @@ pub(crate) async fn serve(host: Arc<Host>, read: Hears, write: Says, device: Dev
         reader: Reader::default(),
         shell: None,
         watching: HashMap::new(),
+        following: Following::default(),
     };
     connection.run().await
 }
@@ -69,6 +171,7 @@ enum Incoming {
 
 struct Connection {
     host: Arc<Host>,
+    terminals: Arc<Terminals>,
     read: Hears,
     write: Says,
     device: Option<DeviceId>,
@@ -76,6 +179,7 @@ struct Connection {
     reader: Reader,
     shell: Option<Seq>,
     watching: HashMap<SessionId, Seq>,
+    following: Following,
 }
 
 impl Connection {
@@ -114,6 +218,7 @@ impl Connection {
             return self.send(&Frame::Bye { reason: reason.into() }).await;
         }
         let mut changes = self.host.listen();
+        let mut listing = self.terminals.listen();
         let (host, device) = (self.host.clone(), self.device.clone());
         let _present = device.as_ref().map(|device| {
             host.present(device, true);
@@ -158,6 +263,16 @@ impl Connection {
                         }
                     }
                     Incoming::Hello(_) | Incoming::Other => {}
+                },
+                output = self.following.next() => {
+                    if let Some(output) = output {
+                        self.send(&output).await?;
+                    }
+                }
+                listed = listing.recv() => match listed {
+                    Ok(terminals) => self.listed(terminals).await?,
+                    Err(RecvError::Lagged(_)) => self.listed(self.terminals.list()).await?,
+                    Err(RecvError::Closed) => {}
                 },
                 change = changes.recv() => match change {
                     Ok(change) => self.pass_on(change).await?,
@@ -345,7 +460,34 @@ impl Connection {
             Call::Click { display, x, y } => self.on_screen(Act::Click { display, x, y })?.await,
             Call::Type { text } => self.on_screen(Act::Type(text))?.await,
             Call::Press { key } => self.on_screen(Act::Press(key))?.await,
+            Call::Terminals {} => Ok(json!({ "terminals": self.terminals.list() })),
+            Call::OpenTerminal { session, projects, size, tag } => {
+                let folder = self.host.shell_folder(session.as_ref(), &projects)?;
+                let terminals = self.terminals.clone();
+                let opened = tokio::task::spawn_blocking(move || terminals.open(&folder, session, size)).await??;
+                self.following.follow(self.terminals.clone(), opened.id.clone())?;
+                Ok(json!({ "terminal": opened, "tag": tag }))
+            }
+            Call::AttachTerminal { terminal } => {
+                self.following.follow(self.terminals.clone(), terminal)?;
+                Ok(Value::Null)
+            }
+            Call::DetachTerminal { terminal } => {
+                self.following.stop(&terminal);
+                Ok(Value::Null)
+            }
+            Call::Input { terminal, data } => self.terminals.input(&terminal, &data.0).map(|()| Value::Null),
+            Call::Resize { terminal, size } => self.terminals.resize(&terminal, size).map(|()| Value::Null),
+            Call::CloseTerminal { terminal } => {
+                self.following.stop(&terminal);
+                self.terminals.close(&terminal).map(|()| Value::Null)
+            }
         }
+    }
+
+    async fn listed(&mut self, terminals: Vec<Shell>) -> Result<()> {
+        self.following.forget_closed(&terminals);
+        self.send(&Frame::Terminals { terminals }).await
     }
 
     fn on_screen(&self, act: Act) -> Result<impl Future<Output = Result<Value>> + use<>> {

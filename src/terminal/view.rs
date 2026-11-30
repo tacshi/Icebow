@@ -1,0 +1,466 @@
+use nsh_base::{TerminalEvent, theme};
+use nsh_core::{keymap::When, platform::Os, prelude::*};
+use tern_proto::{Cells, Shell, TerminalId};
+
+use super::{
+    Mode, Shells, Start,
+    layout::{Across, Divider, Rect, Slot, TabHead, Way},
+};
+use crate::ui::{
+    Corner, Icon, LineField, MARGIN, Type, compact, corner, foot_icon_button, icon, icon_of, label, room_below,
+};
+
+const WIDEST: f32 = 760.0;
+const TALLEST: f32 = 480.0;
+const HEAD: f32 = 34.0;
+const GRIP: f32 = 6.0;
+const BUTTON: f32 = 40.0;
+const NARROWEST: f32 = 320.0;
+const LOWEST: f32 = 180.0;
+const EDGE: f32 = 6.0;
+
+fn folder_name(folder: &str) -> String {
+    let trimmed = folder.trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(trimmed).to_owned()
+}
+
+fn tab_title(shell: Option<&Shell>, panes: usize) -> SharedString {
+    let named = match shell {
+        None => "Starting\u{2026}".to_owned(),
+        Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, folder_name(&shell.folder)),
+        Some(shell) => folder_name(&shell.folder),
+    };
+    let ended = shell.is_some_and(|shell| shell.ended.is_some());
+    match (panes, ended) {
+        (1, false) => named.into(),
+        (1, true) => format!("{named} (ended)").into(),
+        (n, _) => format!("{named} +{}", n - 1).into(),
+    }
+}
+
+pub(crate) fn toggle_keys(
+    shells: impl Fn() -> Shells + Copy + 'static,
+    start: impl Fn() -> Start + Copy + 'static,
+    field: LineField,
+) {
+    if !is_desktop() {
+        return;
+    }
+    let first = KeyOptions { over_focused: true, when: When::Always, ..KeyOptions::default() };
+    let toggle = move |_: &str| {
+        let shells = shells();
+        match untracked(|| shells.mode()) {
+            Mode::Closed => shells.open(start()),
+            _ => {
+                shells.close();
+                field.focus();
+            }
+        }
+    };
+    on_key_with("ctrl+`", first, toggle);
+    if os() == Os::MacOs {
+        on_key_with("mod+j", first, toggle);
+    }
+    let open = move || untracked(|| shells().mode()) != Mode::Closed;
+    let keys = [("ctrl+shift+left", Way::Left), ("ctrl+shift+right", Way::Right)];
+    let more = [("ctrl+shift+up", Way::Up), ("ctrl+shift+down", Way::Down)];
+    for (key, way) in keys.into_iter().chain(more) {
+        on_key_with(key, first, move |_| {
+            if open() {
+                shells().go(way);
+            }
+        });
+    }
+    let tabs = [("ctrl+pagedown", 1), ("ctrl+pageup", -1)];
+    for (key, by) in tabs {
+        on_key_with(key, first, move |_| {
+            if open() {
+                shells().step_tab(by);
+            }
+        });
+    }
+    let split = if os() == Os::MacOs { "mod+d" } else { "ctrl+shift+5" };
+    on_key_with(split, first, move |_| {
+        if open() {
+            shells().split(Across::Right, start());
+        }
+    });
+}
+
+fn launcher(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
+    let running = move || shells.count();
+    let dot = move || {
+        view()
+            .absolute()
+            .top(px(5.0))
+            .right(px(5.0))
+            .size(px(9.0))
+            .rounded_full()
+            .border_2()
+            .border_color(|| theme().background)
+            .bg(move || if shells.rang() { theme().primary } else { theme().ring })
+    };
+    let name = move || -> SharedString {
+        match running() {
+            0 => "Terminal".into(),
+            1 => "Terminal: 1 shell running".into(),
+            n => format!("Terminal: {n} shells running").into(),
+        }
+    };
+    nsh_base::button()
+        .size(px(BUTTON))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_md()
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .accessibility_label(move || Some(name()))
+        .test_id("terminal-button")
+        .on_press(move || shells.open(start()))
+        .child(icon(Icon::Terminal, 18.0))
+        .child(when(move || running() > 0 || shells.rang(), dot))
+}
+
+fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
+    let at = move || head.get().at;
+    let selected = move || shown() == at();
+    let title = move || {
+        let head = head.get();
+        let shell = head.shell.as_ref().and_then(|id| shells.shell(id));
+        tab_title(shell.as_ref(), head.panes)
+    };
+    let close = move || {
+        foot_icon_button(Icon::Close, || "Close this tab".into())
+            .size(px(20.0))
+            .on_press(move || shells.close_tab(at()))
+    };
+    let pinned = move || head.get().pinned;
+    let glyph = move || if pinned() { Icon::Agent } else { Icon::Terminal };
+    nsh_base::button()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(HEAD - 8.0))
+        .pl_2p5()
+        .pr_1()
+        .max_w(px(200.0))
+        .rounded(|| corner(Corner::Small))
+        .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
+        .style_when(selected, |s| s.bg(|| theme().muted))
+        .hover(|s| s.text_color(|| theme().foreground))
+        .accessibility_label(move || Some(title()))
+        .on_press(move || shells.show_tab(at()))
+        .style_when(pinned, |s| s.pr_2p5())
+        .child(icon_of(glyph, 12.0))
+        .child(label(title, Type::Meta).number_of_lines(1).flex_shrink(1.0))
+        .child(when(move || !pinned(), close))
+}
+
+fn head(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
+    let heads = move || shells.heads();
+    let shown = move || shells.shown_tab();
+    let full = move || shells.mode() == Mode::Full;
+    let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
+    let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown)))
+            .child(tool(Icon::Plus, "New shell").on_press(move || shells.new_tab(start()))),
+    );
+    let resize = dynamic(move || {
+        let (glyph, name) = if full() { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
+        untracked(|| tool(glyph, name).on_press(move || shells.toggle_full()))
+    });
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(HEAD))
+        .px_1p5()
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .child(tabs)
+        .child(tool(Icon::SideBySide, "Split right").on_press(move || shells.split(Across::Right, start())))
+        .child(tool(Icon::Stacked, "Split down").on_press(move || shells.split(Across::Down, start())))
+        .child(resize)
+        .child(tool(Icon::ChevronDown, "Hide the terminal").on_press(move || shells.close()))
+}
+
+fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl IntoElement {
+    let view_of = component_ref::<nsh_base::Terminal>();
+    shells.mounted(&id, view_of);
+    let gone = id.clone();
+    cleanup(move || shells.unmounted(&gone));
+    let wants_focus = move || {
+        let slot = slot.get_untracked();
+        slot.focused && slot.shown && untracked(|| shells.mode()) != Mode::Closed
+    };
+    let focus = move || {
+        if let Some(api) = view_of.api::<nsh_base::TerminalApi>() {
+            api.focus();
+        }
+    };
+    effect(move || {
+        let slot = slot.get();
+        if slot.focused && slot.shown && shells.mode() != Mode::Closed {
+            untracked(focus);
+        }
+    });
+    let (typing, sizing) = (id.clone(), id.clone());
+    nsh_base::terminal()
+        .component_ref(&view_of)
+        .scrollback(5000)
+        .font_size(px(13.0))
+        .line_height(px(17.0))
+        .cursor_class("bg-foreground/60")
+        .accessibility_label("Terminal")
+        .flex_1()
+        .px_2()
+        .py_1()
+        .on_data(move |data: &SharedString| {
+            if !shells.shell(&typing).is_some_and(|shell| shell.agent) {
+                shells.typed(&typing, data);
+            }
+        })
+        .on_resize(move |event: &TerminalEvent| {
+            if let TerminalEvent::Resize(cols, rows) = event {
+                shells.laid_out(&sizing);
+                let size =
+                    Cells { cols: (*cols).min(u16::MAX as u32) as u16, rows: (*rows).min(u16::MAX as u32) as u16 };
+                if slot.get_untracked().shown && untracked(|| shells.mode()) != Mode::Closed {
+                    shells.sized(&sizing, size);
+                }
+                if wants_focus() {
+                    focus();
+                }
+            }
+        })
+        .on_bell(move || shells.bell())
+}
+
+fn pane(shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> impl IntoElement {
+    let rect = move || slot.get().rect;
+    let several = computed(move || {
+        let slot = slot.get();
+        let agent = slot.shell.as_ref().and_then(|id| shells.shell(id)).is_some_and(|shell| shell.agent);
+        !agent && (slot.rect != Rect::WHOLE || slot.shell.is_none())
+    });
+    let several = move || several.get();
+    let shell = computed(move || slot.get().shell);
+    let (width, height) = (move || room.get().width.0, move || room.get().height.0);
+    let starting = || {
+        view()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .child(label("Starting a shell\u{2026}", Type::Meta).text_color(|| theme().muted_foreground))
+    };
+    view()
+        .absolute()
+        .left(move || px(rect().x * width()))
+        .top(move || px(rect().y * height()))
+        .w(move || px(rect().w * width()))
+        .h(move || px(rect().h * height()))
+        .overflow_hidden()
+        .style_when(move || !slot.get().shown, |s| s.hidden())
+        .style_when(move || rect().x > 0.0, |s| s.border_l(px(1.0)).border_color(|| theme().border))
+        .style_when(move || rect().y > 0.0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
+        .on_mouse_up(move |_: &MouseEvent| shells.focus(slot.get_untracked().pane))
+        .child(dynamic(move || match shell.get() {
+            Some(id) => untracked(|| shell_view(shells, id, slot).into_element()),
+            None => starting().into_element(),
+        }))
+        .child(when(several, move || {
+            view().absolute().top(px(4.0)).right(px(4.0)).child(
+                foot_icon_button(Icon::Close, || "Close this pane".into())
+                    .size(px(20.0))
+                    .on_press(move || shells.close_pane(slot.get_untracked().pane)),
+            )
+        }))
+}
+
+fn dragged(view: View, from: impl Fn() + 'static, by: impl Fn(Point<Points>) + 'static) -> View {
+    view.claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
+        .keep_touches(true)
+        .on_responder_grant(move |_: &ResponderEvent| from())
+        .on_responder_move(move |event: &ResponderEvent| by(event.gesture.delta))
+}
+
+fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>) -> impl IntoElement {
+    let (width, height) = (move || room.get().width.0, move || room.get().height.0);
+    let place = move || {
+        let Divider { across, within, at, .. } = divider.get();
+        match across {
+            Across::Right => {
+                ((within.x + within.w * at) * width() - GRIP / 2.0, within.y * height(), GRIP, within.h * height())
+            }
+            Across::Down => {
+                (within.x * width(), (within.y + within.h * at) * height() - GRIP / 2.0, within.w * width(), GRIP)
+            }
+        }
+    };
+    let began = signal(None::<Divider>);
+    let line = view()
+        .absolute()
+        .left(move || px(place().0))
+        .top(move || px(place().1))
+        .w(move || px(place().2))
+        .h(move || px(place().3))
+        .hover(|s| s.bg(|| theme().ring));
+    dragged(
+        line,
+        move || began.set(Some(divider.get_untracked())),
+        move |moved| {
+            let Some(Divider { path, across, within, at }) = began.get_untracked() else { return };
+            let (width, height) = untracked(|| (width(), height()));
+            let share = match across {
+                Across::Right => moved.x.0 / (within.w * width).max(1.0),
+                Across::Down => moved.y.0 / (within.h * height).max(1.0),
+            };
+            shells.resize_split(&path, at + share);
+        },
+    )
+}
+
+fn body(shells: Shells) -> impl IntoElement {
+    let room = signal(Size { width: Points(0.0), height: Points(0.0) });
+    let slots = move || shells.slots();
+    let dividers = move || shells.dividers();
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if room.get_untracked() != bounds.size {
+                room.set(bounds.size);
+            }
+        })
+        .child(each(slots, |slot: &Slot| slot.pane, move |slot, _| pane(shells, slot, room)))
+        .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)))
+}
+
+fn window_of(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
+    let below = room_below();
+    let filled = move || shells.mode() == Mode::Full || compact();
+    let widest = move || window().width.0 - 4.0 * MARGIN;
+    let tallest = move || window().height.0 - below() - 2.0 * HEAD - 2.0 * MARGIN;
+    let first =
+        move || ((window().width.0 * 0.6).clamp(360.0, WIDEST), (window().height.0 * 0.55).clamp(240.0, TALLEST));
+    let size = move || {
+        let (width, height) = shells.float_size().unwrap_or_else(first);
+        (width.clamp(NARROWEST, widest().max(NARROWEST)), height.clamp(LOWEST, tallest().max(LOWEST)))
+    };
+    let wide = move || size().0;
+    let tall = move || size().1;
+    let edge = move |across: bool, down: bool| {
+        let began = signal((0.0_f32, 0.0_f32));
+        let handle = view()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w(move || {
+                if across && !down {
+                    px(EDGE)
+                } else if down && !across {
+                    px(wide())
+                } else {
+                    px(3.0 * EDGE)
+                }
+            })
+            .h(move || {
+                if down && !across {
+                    px(EDGE)
+                } else if across && !down {
+                    px(tall())
+                } else {
+                    px(3.0 * EDGE)
+                }
+            })
+            .hover(|s| s.bg(|| theme().ring));
+        dragged(
+            handle,
+            move || began.set(untracked(size)),
+            move |moved| {
+                let (width, height) = began.get_untracked();
+                let width = if across { width - moved.x.0 } else { width };
+                let height = if down { height - moved.y.0 } else { height };
+                shells.size_float(width, height);
+            },
+        )
+    };
+    let edges = move || {
+        view()
+            .absolute()
+            .inset(px(0.0))
+            .pointer_events(PointerEvents::BoxNone)
+            .child(edge(true, false))
+            .child(edge(false, true))
+            .child(edge(true, true).test_id("terminal-resize"))
+    };
+    view()
+        .absolute()
+        .bg(|| theme().background)
+        .border_1()
+        .border_color(|| theme().border)
+        .overflow_hidden()
+        .style_when(move || shells.mode() == Mode::Closed, |s| s.hidden())
+        .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
+        .top(move || if filled() { Length::from(px(0.0)) } else { auto() })
+        .right(move || px(if filled() { 0.0 } else { 2.0 * MARGIN }))
+        .bottom(move || px(below() + if filled() { 0.0 } else { MARGIN }))
+        .w(move || if filled() { auto() } else { Length::from(px(wide())) })
+        .h(move || if filled() { auto() } else { Length::from(px(tall())) })
+        .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
+        .test_id("terminal")
+        .child(head(shells, start))
+        .child(body(shells))
+        .child(when(move || !filled(), edges))
+}
+
+pub(crate) fn panel(shells: Shells, start: impl Fn() -> Start + Copy + 'static) -> impl IntoElement {
+    let below = room_below();
+    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(shells, start)).child(when(
+        move || shells.mode() == Mode::Closed,
+        move || {
+            view()
+                .absolute()
+                .right(px(2.0 * MARGIN))
+                .bottom(move || px(below() + MARGIN))
+                .child(launcher(shells, start))
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(folder: &str, ended: Option<u32>) -> Shell {
+        Shell {
+            id: TerminalId("t1".into()),
+            title: "zsh".into(),
+            folder: folder.into(),
+            session: None,
+            ended,
+            cols: 80,
+            rows: 24,
+            agent: false,
+        }
+    }
+
+    #[test]
+    fn a_tab_is_named_by_its_folder_and_says_how_many_panes_more_and_when_it_ended() {
+        assert_eq!(tab_title(Some(&shell("/Users/ada/storefront/", None)), 1), "storefront");
+        assert_eq!(tab_title(Some(&shell(r"C:\Users\ada\receipts", None)), 3), "receipts +2");
+        assert_eq!(tab_title(Some(&shell("/Users/ada/notes", Some(0))), 1), "notes (ended)");
+        assert_eq!(tab_title(None, 1), "Starting\u{2026}");
+        let agent = Shell { agent: true, title: "Agent".into(), ..shell("/Users/ada/storefront", None) };
+        assert_eq!(tab_title(Some(&agent), 1), "Agent \u{b7} storefront");
+    }
+}

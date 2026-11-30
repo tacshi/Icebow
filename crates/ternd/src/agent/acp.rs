@@ -15,7 +15,9 @@ use tokio::{
 };
 
 use super::{
-    Ask, Did, Start, shape,
+    Ask, Did, Start,
+    ran::Ran,
+    shape,
     tasks::{Noticed, Tasks},
     tool,
 };
@@ -169,7 +171,11 @@ fn hello() -> Value {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "session": { "promptSuggestions": {}, "compaction": {} },
-            "_meta": { "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks"] } } }
+            "_meta": {
+                "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks"] } },
+                "terminal_output": true,
+                "terminal_output_delta": true
+            }
         },
         "clientInfo": { "name": "tern", "title": "Tern", "version": env!("CARGO_PKG_VERSION") }
     })
@@ -424,6 +430,7 @@ struct Runner<F> {
     session: Option<Session>,
     options: Vec<AgentOption>,
     tasks: Tasks,
+    ran: Ran,
     waiting: VecDeque<Said>,
     steering: HashMap<u64, Said>,
     follow: VecDeque<Said>,
@@ -551,6 +558,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     fn updated(&mut self, update: &Value) {
         let did = &self.did;
+        if let Some(shown) = self.ran.hear(update) {
+            did(self.last, Did::Ran(shown));
+        }
         match self.tasks.hear(update, now_ms()) {
             Noticed::Listed => did(self.last, Did::Tasks(self.tasks.listed())),
             Noticed::Woke(why) if matches!(self.doing, Doing::Idle | Doing::Guessing { asked: None, .. }) => {
@@ -761,6 +771,7 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
         session: None,
         options: Vec::new(),
         tasks: Tasks::default(),
+        ran: Ran::default(),
         waiting: VecDeque::new(),
         steering: HashMap::new(),
         follow: VecDeque::new(),

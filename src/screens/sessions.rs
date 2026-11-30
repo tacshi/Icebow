@@ -1577,8 +1577,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
         .child(over(|host| looked_at(host).into_element()))
+        .child(over(|host| crate::terminal::panel(host.shells(), move || host.shell_start()).into_element()))
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
+    crate::terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
     if panes() {
         let (bar, pane) = (top(desk, field, open, ways, cleared), pane(desk, field, cleared));
         let (groups, folds) = inbox(desk);
@@ -1596,6 +1598,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 }
 
 pub(crate) fn sessions() -> impl IntoElement {
+    crate::terminal::emulators();
     let desk = Desk::start();
     crate::notices::watch(desk);
     let open: Open = signal(None);
