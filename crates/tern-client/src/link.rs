@@ -44,6 +44,7 @@ pub enum Update {
     Link(Link),
     Host(String),
     Home(String),
+    ShowsScreen(bool),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     Steps { session: SessionId, steps: Vec<Step> },

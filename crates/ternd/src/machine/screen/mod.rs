@@ -10,6 +10,8 @@ use macos as system;
 
 const PROMPTS: Duration = Duration::from_secs(2);
 
+pub(crate) const SHOWN: bool = cfg!(target_os = "macos");
+
 pub(crate) enum Act {
     Look { display: usize, view: Option<Area>, width: u32 },
     Click { display: usize, x: f64, y: f64 },
@@ -28,7 +30,7 @@ pub(crate) async fn act(act: Act) -> Result<Option<Picture>> {
 }
 
 pub(crate) fn watch(heard: impl Fn(bool) -> bool + Send + 'static) {
-    if !cfg!(target_os = "macos") {
+    if !SHOWN {
         return;
     }
     tokio::spawn(async move {

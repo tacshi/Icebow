@@ -273,6 +273,7 @@ impl Keeper {
         let mut reader = Reader::default();
         match next(&mut stream, &mut reader)? {
             Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
+                (self.hear)(Update::ShowsScreen(theirs.shows_screen()));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     (self.hear)(Update::Home(home));

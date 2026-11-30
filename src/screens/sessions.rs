@@ -247,7 +247,7 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, cleared: Signal<boo
         },
     );
     let screen = when(
-        move || host().elsewhere() && host().connected(),
+        move || host().elsewhere() && host().connected() && host().shows_screen(),
         move || {
             let name =
                 move || SharedString::from(if host().asking() { "Screen: its system is asking" } else { "Screen" });

@@ -13,9 +13,22 @@ pub struct Hello {
     pub home: Option<String>,
 }
 
+const SCREEN: &str = "screen";
+
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
         Self { lowest: 2, highest: 2, build: build.into(), features: Vec::new(), name: None, home: None }
+    }
+
+    pub fn showing_screen(mut self, shows: bool) -> Self {
+        if shows {
+            self.features.push(SCREEN.into());
+        }
+        self
+    }
+
+    pub fn shows_screen(&self) -> bool {
+        self.features.iter().any(|feature| feature == SCREEN)
     }
 }
 
@@ -56,6 +69,15 @@ mod tests {
         assert_eq!(serde_json::from_value::<Hello>(wire).unwrap(), homed);
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
         assert_eq!(older.home, None);
+    }
+
+    #[test]
+    fn a_host_that_shows_its_screen_says_so_and_an_older_one_reads_as_not_showing_it() {
+        let wire = serde_json::to_value(Hello::ours("0.1.0").showing_screen(true)).unwrap();
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().shows_screen());
+        assert!(!Hello::ours("0.1.0").showing_screen(false).shows_screen());
+        let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
+        assert!(!older.shows_screen());
     }
 
     #[test]

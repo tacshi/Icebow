@@ -388,6 +388,7 @@ pub(crate) struct Host {
     asking: Signal<bool>,
     host_name: Signal<Option<SharedString>>,
     home: Signal<Option<String>>,
+    shows_screen: Signal<bool>,
     devices: Signal<Vec<Device>>,
     computers: Signal<Vec<Computer>>,
     invited: Signal<Option<Invitation>>,
@@ -452,6 +453,7 @@ impl Host {
             asking: signal(false),
             host_name: signal(None),
             home: signal(None),
+            shows_screen: signal(false),
             devices: signal(Vec::new()),
             computers: signal(Vec::new()),
             invited: signal(None),
@@ -555,6 +557,7 @@ impl Host {
             }
             Update::Host(name) => self.host_name.set(Some(name.into())),
             Update::Home(home) => self.home.set(Some(home)),
+            Update::ShowsScreen(shows) => self.shows_screen.set(shows),
             Update::Sessions(sessions) => {
                 self.now_ms.set(unix_ms());
                 let ended = |sessions: &Vec<SessionSummary>| {
@@ -1140,6 +1143,10 @@ impl Host {
 
     pub(crate) fn asking(&self) -> bool {
         self.asking.get()
+    }
+
+    pub(crate) fn shows_screen(&self) -> bool {
+        self.shows_screen.get()
     }
 
     pub(crate) fn see_whole_screen(&self, whole: bool) {

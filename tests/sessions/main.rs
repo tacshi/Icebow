@@ -1132,6 +1132,8 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_sessions() -> Resu
     app.wait_for("text:/^That is not the code the computer shows/")?;
     app.type_text("label:Pairing code", &digits)?;
     app.wait_for("Nothing here yet")?;
+    let screens = app.screen().count("label:/^Screen/")?;
+    assert_eq!(screens, usize::from(cfg!(target_os = "macos")), "only a Mac shows its screen");
     let named = tern_link::machine_name().expect("this machine has a name");
     app.press("label:Settings")?;
     app.press("text:/^Computers$/")?;
