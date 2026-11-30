@@ -161,18 +161,8 @@ pub fn settings_frame<B>(
         .child(under)
 }
 
-pub fn part_head(name: impl IntoReactive<SharedString>, about: impl IntoReactive<SharedString>) -> View {
-    if grouped() {
-        return view()
-            .px_4()
-            .pb_1()
-            .child(label(about, Type::Step).text_pretty().text_color(|| theme().muted_foreground));
-    }
-    view()
-        .gap_1()
-        .pb_2()
-        .child(label(name, Type::Head))
-        .child(label(about, Type::Body).text_pretty().text_color(|| theme().muted_foreground))
+pub fn part_head(name: impl IntoReactive<SharedString>) -> Option<View> {
+    (!grouped()).then(|| view().pb_2().child(label(name, Type::Head)))
 }
 
 pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M>) -> View {
@@ -198,20 +188,25 @@ pub fn setting<C>(
             .gap_3()
             .child(label(name, Type::Body).flex_1().min_w(px(0.0)))
             .child(view().flex_shrink_0().child(control));
-        let about = label(about, Type::Step).text_pretty().text_color(|| theme().muted_foreground);
-        return view().py_2().gap_1().child(named).child(about);
+        return view().py_2().gap_1().child(named).child(described(about));
     }
     let words = view()
         .flex_1()
         .min_w(px(0.0))
         .gap_0p5()
         .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
-        .child(label(about, Type::Step).text_pretty().text_color(|| theme().muted_foreground));
+        .child(described(about));
     if tokens::compact() {
         view().py_1p5().gap_2().child(words).child(view().child(control))
     } else {
         view().py_1p5().flex_row().items_center().gap_4().child(words).child(view().flex_shrink_0().child(control))
     }
+}
+
+fn described(about: impl IntoReactive<SharedString>) -> impl IntoElement {
+    let about = about.into_reactive();
+    let said = about.clone();
+    when(move || !said.get().is_empty(), move || note(about.clone()))
 }
 
 pub fn note(says: impl IntoReactive<SharedString>) -> Text {

@@ -38,13 +38,13 @@ impl AppIcon {
     }
 }
 
-pub(crate) fn shown_on() -> Option<&'static str> {
+pub(crate) fn can_change() -> bool {
     #[cfg(target_os = "macos")]
-    return Some("The Dock shows it while Tern is open.");
+    return true;
     #[cfg(target_os = "ios")]
-    return ios::offered().then_some("Your home screen shows it. iOS tells you when it changes.");
+    return ios::offered();
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    None
+    false
 }
 
 pub(crate) fn show(icon: AppIcon) {

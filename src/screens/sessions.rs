@@ -701,18 +701,7 @@ fn handed(host: Host) -> impl IntoElement {
             };
             let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
-            let here = this_device();
-            let words = SharedString::from(match (attached, phone) {
-                (true, true) => {
-                    format!("What was attached to what was said in this session. Save puts a file on this {here}.")
-                }
-                (true, false) => "What was attached to what was said in this session. Save puts a file in this \
-                                  computer\u{2019}s Downloads folder."
-                    .to_owned(),
-                (false, true) => format!("Save puts a file on this {here} and offers where it goes from there."),
-                (false, false) => "Save puts a file in this computer\u{2019}s Downloads folder.".to_owned(),
-            });
-            let list = feed(view().gap_1().pt_3().child(note(words)).child(view().child(each(files, known, file))));
+            let list = feed(view().pt_3().child(each(files, known, file)));
             let body = view().flex_1().child(list).child(waits);
             let all = when(
                 move || to_save().len() > 1,
@@ -1161,21 +1150,8 @@ fn nothing(desk: Desk, host: Host, field: LineField, showing: Showing) -> AnyEle
                     field.focus();
                 })
             };
-            let tries = view()
-                .gap_2()
-                .pt_2()
-                .child(note("Not sure what to say? Try one of these.").text_center())
-                .child(TRY.into_iter().map(offer).collect::<Vec<_>>());
-            notice(
-                "Nothing here yet",
-                if host.elsewhere() {
-                    "Say what you want in the line below. It keeps going on your host when you put this down."
-                } else {
-                    "Say what you want in the line below. It keeps going on this computer when you close this window."
-                },
-                tries,
-            )
-            .into_element()
+            let tries = view().gap_2().child(TRY.into_iter().map(offer).collect::<Vec<_>>());
+            home("Nothing here yet", tries).into_element()
         }
         Showing::NoHost => dynamic(move || match desk.start_failed() {
             Some(why) => untracked(|| {
@@ -1266,7 +1242,7 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>) 
 
 const RECENT_PROJECTS: usize = 3;
 
-fn start(desk: Desk, host: Host, field: LineField) -> impl IntoElement {
+fn start(desk: Desk, field: LineField) -> impl IntoElement {
     let projects = move || desk.recent_projects(RECENT_PROJECTS);
     let project = move |known: ReadSignal<(Host, tern_proto::Project)>, _| {
         let (there, known) = known.get_untracked();
@@ -1288,19 +1264,7 @@ fn start(desk: Desk, host: Host, field: LineField) -> impl IntoElement {
     let recent = view()
         .gap_5()
         .child(when(move || !projects().is_empty(), move || listing("Projects", each(projects, key, project))));
-    let words = move || {
-        let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let leaves = if phone { "when you put this down" } else { "when this window is closed" };
-        let on = match host.elsewhere() {
-            _ if desk.several() => "the computer whose folder you choose".into(),
-            true => host.host_name().unwrap_or_else(|| "your host".into()),
-            false => "this computer".into(),
-        };
-        SharedString::from(format!(
-            "It runs on {on} and keeps going {leaves}. A session that needs you comes to the top of the list."
-        ))
-    };
-    home("Say what you want", words, recent)
+    home("Say what you want", recent)
 }
 
 fn pane(desk: Desk, field: LineField) -> impl IntoElement {
@@ -1312,7 +1276,7 @@ fn pane(desk: Desk, field: LineField) -> impl IntoElement {
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
         untracked(|| match (open, showing) {
             (Some(id), _) => opened(desk, host, id, field).into_element(),
-            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, host, field).into_element(),
+            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, field).into_element(),
             (None, other) => nothing(desk, host, field, other),
         })
     })

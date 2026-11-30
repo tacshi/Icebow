@@ -369,7 +369,7 @@ fn choices() -> impl IntoElement {
         ))
         .child(group_of(
             "Name",
-            view().gap_2().child(note("What this computer is called on your other devices.")).child(kept_field(
+            kept_field(
                 "Computer name",
                 move || name.get(),
                 "This computer\u{2019}s name",
@@ -377,7 +377,7 @@ fn choices() -> impl IntoElement {
                 move |kept| {
                     name.set(kept.into());
                 },
-            )),
+            ),
         ))
         .child(group_of(
             "Computers",

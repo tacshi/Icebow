@@ -873,7 +873,7 @@ fn what_is_running_keeps_the_order_it_began_in() -> Result<(), String> {
 fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_and_stopped() -> Result<(), String> {
     let bench = Bench::new("background");
     let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Build it in the background and keep it")?;
     app.wait_for("text:/^Running in the background · Build the app$/ >> nth=0")?;
@@ -881,11 +881,13 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
     app.wait_for("id:inbox >> text:/^In the background$/")?;
     assert_eq!(app.screen().count("Nothing is running")?, 0);
     app.press("label:Details of what runs in the background")?;
-    app.wait_for("id:result >> text:Build the app")?;
-    app.wait_for("id:result >> text:/Linking/")?;
-    app.press("id:result >> text:/^Stop$/")?;
-    app.wait_for("id:result >> text:/^Stopped/")?;
-    app.press("label:Back to sessions")?;
+    app.wait_for("id:dialog >> text:/^Background Tasks$/")?;
+    app.wait_for("id:dialog >> text:Build the app")?;
+    app.wait_for("id:dialog >> text:/Linking/")?;
+    app.press("id:dialog >> text:/^Stop$/")?;
+    app.wait_for("id:dialog >> text:/^Stopped/")?;
+    app.press("id:dialog >> label:Close")?;
+    app.wait_for_gone("id:dialog", GONE)?;
     app.wait_for("text:/^Stopped in the background · Build the app$/")?;
     app.wait_for("id:inbox >> Nothing is running")?;
     Ok(())
@@ -895,16 +897,56 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
 fn a_watch_the_agent_left_says_only_the_agent_sees_it_and_stops_it() -> Result<(), String> {
     let bench = Bench::new("watching");
     let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Keep a watch on the deploy")?;
     app.wait_for("id:in-background")?;
     app.press("label:Details of what runs in the background")?;
-    app.wait_for("id:result >> text:/^Watching/")?;
-    app.wait_for("id:result >> text:What this one notices goes to the agent alone.")?;
-    app.wait_for("id:result >> text:Only the agent can stop it.")?;
-    assert_eq!(app.screen().count("id:result >> text:/^Stop$/")?, 0);
-    assert_eq!(app.screen().count("id:result >> text:/^Looking/")?, 0);
+    app.wait_for("id:dialog >> text:/^Watching/")?;
+    app.wait_for("id:dialog >> text:What this one notices goes to the agent alone.")?;
+    app.wait_for("id:dialog >> text:Only the agent can stop it.")?;
+    assert_eq!(app.screen().count("id:dialog >> text:/^Stop$/")?, 0);
+    assert_eq!(app.screen().count("id:dialog >> text:/^Looking/")?, 0);
+    Ok(())
+}
+
+#[test]
+fn what_runs_in_the_background_closes_with_escape_or_a_press_beside_it_and_its_session_stays() -> Result<(), String> {
+    let bench = Bench::new("closing");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Build it in the background and keep it")?;
+    app.wait_for("id:in-background")?;
+    app.press("label:Details of what runs in the background")?;
+    app.wait_for("id:dialog >> text:Build the app")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:dialog", GONE)?;
+    app.wait_for("id:in-background")?;
+    app.press("label:Details of what runs in the background")?;
+    app.wait_for("id:dialog >> text:Build the app")?;
+    app.press_at("id:backdrop", nsh_core::geometry::Point::new(Points(8.0), Points(8.0)))?;
+    app.wait_for_gone("id:dialog", GONE)?;
+    app.wait_for("id:in-background")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_touch_screen_what_runs_in_the_background_opens_as_a_sheet_half_the_screen_tall() -> Result<(), String> {
+    let bench = Bench::new("tasksheet");
+    let _host = bench.host_with_agent();
+    let mut app = bench.touch(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Build it in the background and keep it")?;
+    app.wait_for("id:in-background")?;
+    app.press("label:Details of what runs in the background")?;
+    app.wait_for("id:result >> text:Build the app")?;
+    assert_eq!(app.screen().sheet_detent("id:sheet")?, Some(nsh_core::SheetDetent::Medium));
+    assert!(app.screen().sheet_grabber("id:sheet")?);
+    assert_eq!(app.screen().count("id:dialog")?, 0);
+    app.press("label:Back to sessions")?;
+    app.wait_for_gone("id:sheet", GONE)?;
+    app.wait_for("id:in-background")?;
     Ok(())
 }
 
@@ -1219,13 +1261,13 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
-    app.wait_for("This computer, as your other devices know it.")?;
+    app.wait_for("text:/^Saved to Downloads$/")?;
     assert!(!app.screen().enabled("text:/^Save$/")?);
     app.clear("label:Computer name")?;
     app.type_text("label:Computer name", "The studio Mac")?;
     app.press("text:/^Save$/")?;
     app.press("text:/^Appearance$/")?;
-    app.wait_for("How Tern looks on this device.")?;
+    app.wait_for("text:/^Light or dark$/")?;
     app.press("text:/^Dark$/")?;
     let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
     assert_eq!(kept(), "appearance=dark\nicon=ink\n");
@@ -1244,7 +1286,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.press("text:/^About$/")?;
     app.wait_for("text:/^The studio Mac: Tern\u{2019}s host /")?;
     app.press("label:Close Settings")?;
-    app.wait_for_gone("How Tern looks on this device.", GONE)?;
+    app.wait_for_gone("text:/^Light or dark$/", GONE)?;
     app.wait_for("Nothing here yet")?;
     Ok(())
 }
@@ -1257,7 +1299,7 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
     app.press("text:/^Permissions$/")?;
-    app.wait_for("text:/^What this computer\u{2019}s system has to allow before an agent can use it/")?;
+    app.wait_for("text:/^What agents may do$/")?;
     if cfg!(windows) {
         app.wait_for("text:/^Mouse and keyboard$/")?;
         app.wait_for("Every agent Tern starts on this computer can do these.")?;
@@ -1417,7 +1459,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Where: No folder")?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
-    app.wait_for("text:/^The phones that see this computer/")?;
+    app.wait_for("text:/^Away from home$/")?;
     app.press("text:/^Add a computer/")?;
     app.wait_for("label:Pairing code")?;
     app.type_text("label:Pairing code", &digits)?;

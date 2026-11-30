@@ -143,7 +143,7 @@ for (const size of sizes) {
     await app.press("label:Details of what runs in the background");
     await eventually(app, "text:/Linking/");
     await app.screenshot(`out/history-${size.name}-details.png`);
-    await app.press("label:Back to sessions");
+    await app.press("label:Close");
     await app.type(said, "Now work steadily on the README");
     await app.press("label:Send");
     await eventually(app, "id:live-work");

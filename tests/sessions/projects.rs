@@ -57,7 +57,7 @@ fn a_project_is_removed_in_settings_and_not_from_the_picker() -> Result<(), Stri
     app.wait_for("text:/^No projects yet.$/")?;
     close_settings(&mut app)?;
     app.press("label:Where: No folder")?;
-    app.wait_for("text:/^No projects yet. A project/")?;
+    app.wait_for("text:/^No projects yet\\.$/")?;
     assert!(bench.home.join("code/storefront/.git").is_dir());
     Ok(())
 }

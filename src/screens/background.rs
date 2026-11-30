@@ -6,7 +6,7 @@ use tern_proto::{Task, TaskState};
 use crate::{
     host::Host,
     timeline,
-    ui::{Icon, listed as named_row, note, printout, result_frame, row_button},
+    ui::{Icon, dialog_frame, listed as named_row, note, printout, row_button},
 };
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -124,25 +124,9 @@ pub(super) fn background(host: Host) -> impl IntoElement {
                 let shown = when(chosen, move || printed(host, task));
                 view().child(pick).child(shown).into_element()
             };
-            let body = scroll().flex_1().child(
-                view()
-                    .px(px(16.0))
-                    .pt_3()
-                    .gap_1()
-                    .child(note(
-                        "What the agent left running while it went on. When something it waits for finishes, it \
-                         carries on by itself.",
-                    ))
-                    .child(each(tasks, |task: &Task| task.id.clone(), task_row)),
-            );
-            result_frame(
-                Icon::Terminal,
-                "In the background",
-                title,
-                move || host.close_background(),
-                None::<View>,
-                body,
-            )
+            let body =
+                view().px(px(16.0)).pt_3().pb_1().gap_1().child(each(tasks, |task: &Task| task.id.clone(), task_row));
+            dialog_frame("Background Tasks", title, move || host.close_background(), body)
         },
     )
 }

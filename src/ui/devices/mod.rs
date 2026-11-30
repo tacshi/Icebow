@@ -117,7 +117,7 @@ where
         let none = when(
             move || devices().is_empty(),
             || {
-                label("No other devices yet. A phone you add sees your sessions and can answer them.", Type::Step)
+                label("No other devices yet.", Type::Step)
                     .px_1p5()
                     .pb_1p5()
                     .text_pretty()

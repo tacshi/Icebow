@@ -9,7 +9,7 @@ use super::{
     motion,
     status::Tone,
     text::{STRONG, Type, heading, label},
-    tokens::{self, Corner},
+    tokens::{self, Corner, Ink},
 };
 
 pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
@@ -338,6 +338,44 @@ pub fn frame<B: IntoChild<T>, T, I, P, O, F, C>(
         .child(view().flex_1().px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(all))
 }
 
+fn result_tile(glyph: Icon) -> View {
+    view()
+        .size(px(28.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .child(icon(glyph, 15.0))
+}
+
+fn result_bar<L, T>(
+    lead: impl IntoChild<L>,
+    glyph: Option<Icon>,
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    tools: impl IntoChild<T>,
+) -> View {
+    let named = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
+        .child(label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .child(lead)
+        .child(glyph.map(result_tile))
+        .child(named)
+        .child(tools)
+}
+
 pub fn result_frame<T, B>(
     glyph: Icon,
     name: impl IntoReactive<SharedString>,
@@ -347,35 +385,11 @@ pub fn result_frame<T, B>(
     body: impl IntoChild<B>,
 ) -> AnyElement {
     if !is_desktop() {
-        return result_sheet(name, of, on_back, tools, body).into_element();
+        return result_sheet(name, of, on_back, tools, body, Vec::new()).into_element();
     }
     let opens = motion().entering(motion::result_opens());
-    let tile = view()
-        .size(px(28.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .child(icon(glyph, 15.0));
-    let named = view()
-        .flex_1()
-        .min_w(px(0.0))
-        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-        .child(label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
-    let bar = view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1p5()
-        .border_b(px(1.0))
-        .border_color(|| theme().border)
-        .child(icon_button(Icon::Back, "Back to sessions").on_press(on_back))
-        .child(tile)
-        .child(named)
-        .child(tools);
+    let back = icon_button(Icon::Back, "Back to sessions").on_press(on_back);
+    let bar = result_bar(back, Some(glyph), name, of, tools);
     view()
         .absolute()
         .inset(px(0.0))
@@ -395,6 +409,7 @@ fn result_sheet<T, B>(
     on_back: impl Fn() + Copy + 'static,
     tools: impl IntoChild<T>,
     body: impl IntoChild<B>,
+    rests: Vec<SheetDetent>,
 ) -> impl IntoElement {
     let name = name.into_reactive();
     let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
@@ -411,7 +426,68 @@ fn result_sheet<T, B>(
     let content =
         view().flex_1().min_h(px(0.0)).test_id("result").child(head).child(view().flex_1().min_h(px(0.0)).child(body));
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail([close])), on_back, content);
-    nsh_base::dialog().presentation(ModalPresentation::PageSheet).on_cancel(on_back).child(stack(page, None::<View>))
+    nsh_base::dialog()
+        .presentation(ModalPresentation::PageSheet)
+        .grabber(rests.len() > 1)
+        .detents(rests)
+        .test_id("sheet")
+        .on_cancel(on_back)
+        .child(stack(page, None::<View>))
+}
+
+const DIALOG: f32 = 520.0;
+
+pub fn dialog_frame<B>(
+    name: &'static str,
+    of: impl IntoReactive<SharedString>,
+    on_close: impl Fn() + Copy + 'static,
+    body: impl IntoChild<B>,
+) -> AnyElement {
+    if !is_desktop() {
+        let body = scroll().flex_1().child(body);
+        let rests = vec![SheetDetent::Medium, SheetDetent::Large];
+        return result_sheet(name, of, on_close, None::<View>, body, rests).into_element();
+    }
+    let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close);
+    let card = view()
+        .w(|| px(tokens::floating(DIALOG)))
+        .max_h(|| relative(if tokens::compact() { 0.85 } else { 0.8 }))
+        .overflow_hidden()
+        .rounded(|| tokens::corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_xl()
+        .test_id("dialog")
+        .child(result_bar(None::<View>, None, name, of, close).pl(px(tokens::inset())))
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(body));
+    let backdrop = overlay()
+        .inset_0()
+        .focusable(false)
+        .bg(|| tokens::ink(Ink::Scrim).opacity(0.45))
+        .test_id("backdrop")
+        .on_press(on_close);
+    let middle = view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p(px(tokens::MARGIN))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(card);
+    let room = overlay()
+        .inset_0()
+        .pt_safe_area()
+        .px_safe_area()
+        .pb_safe_area()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(middle);
+    nsh_base::dialog()
+        .label(name)
+        .animation(ModalAnimation::Fade)
+        .on_cancel(on_close)
+        .child(backdrop)
+        .child(room)
+        .into_element()
 }
 
 const INBOX: f32 = 300.0;
@@ -802,12 +878,8 @@ fn middle(content: View) -> View {
     view().flex_1().child(scrolling().child(middle))
 }
 
-pub fn home<M>(
-    title: impl IntoReactive<SharedString>,
-    words: impl IntoReactive<SharedString>,
-    recent: impl IntoChild<M>,
-) -> View {
-    middle(view().w_full().max_w(px(440.0)).gap_6().child(said(title, words)).child(recent))
+pub fn home<M>(title: impl IntoReactive<SharedString>, recent: impl IntoChild<M>) -> View {
+    middle(view().w_full().max_w(px(440.0)).gap_6().child(heading(title).text_center()).child(recent))
 }
 
 pub fn listing<M>(name: &'static str, rows: impl IntoChild<M>) -> View {

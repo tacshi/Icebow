@@ -77,25 +77,9 @@ fn general(own: Host) -> impl IntoElement {
         kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
     let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::host::downloads())));
     view()
-        .child(part_head("General", "This computer, as your other devices know it."))
-        .child(group_of(
-            "Name",
-            view()
-                .gap_2()
-                .child(note(
-                    "What this computer is called on your phone and on your other computers. Leave it empty to use \
-                     the name your system gives it.",
-                ))
-                .child(named),
-        ))
-        .child(group_of(
-            "Files",
-            setting(
-                "Saved to Downloads",
-                "A file a session hands over is saved to this computer\u{2019}s Downloads folder when you press Save.",
-                downloads,
-            ),
-        ))
+        .child(part_head("General"))
+        .child(group_of("Name", named))
+        .child(group_of("Files", setting("Saved to Downloads", "", downloads)))
 }
 
 fn appearance(desk: Desk) -> impl IntoElement {
@@ -114,16 +98,9 @@ fn appearance(desk: Desk) -> impl IntoElement {
     };
     let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
     view()
-        .child(part_head("Appearance", "How Tern looks on this device."))
-        .child(group_of(
-            "Theme",
-            setting(
-                "Light or dark",
-                "System follows this device: light by day and dark by night, if that is how it is set.",
-                segmented("Theme", looks, chosen, choose),
-            ),
-        ))
-        .child(app_icon::shown_on().map(|shown| app_icons(desk, shown)))
+        .child(part_head("Appearance"))
+        .child(group_of("Theme", setting("Light or dark", "", segmented("Theme", looks, chosen, choose))))
+        .child(app_icon::can_change().then(|| app_icons(desk)))
 }
 
 fn colours(icon: AppIcon) -> (Brand, Brand, Brand) {
@@ -135,14 +112,11 @@ fn colours(icon: AppIcon) -> (Brand, Brand, Brand) {
     }
 }
 
-fn app_icons(desk: Desk, shown: &'static str) -> impl IntoElement {
+fn app_icons(desk: Desk) -> impl IntoElement {
     let prefs = desk.prefs();
     let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), colours(icon))).to_vec();
     let choose = move |key: &str| prefs.set_icon(AppIcon::from_key(key).unwrap_or_default());
-    group_of(
-        "Icon",
-        view().gap_3().child(note(shown)).child(swatches("App icon", icons, move || prefs.icon().key(), choose)),
-    )
+    group_of("Icon", swatches("App icon", icons, move || prefs.icon().key(), choose))
 }
 
 fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
@@ -222,25 +196,14 @@ fn agent(desk: Desk) -> impl IntoElement {
         move || {
             group_of(
                 "Computer",
-                setting(
-                    "Computer",
-                    "Each computer has its own agent, and its own choices for it.",
-                    pick(|| "Computer".into(), all, move || shown.get().key(), choose),
-                ),
+                setting("Computer", "", pick(|| "Computer".into(), all, move || shown.get().key(), choose)),
             )
         },
     );
-    view()
-        .child(part_head(
-            "Agent",
-            "Tern does not do the work itself. It hands what you say to an agent installed on the computer, and \
-             shows you what the agent did.",
-        ))
-        .child(which)
-        .child(dynamic(move || {
-            let host = shown.get();
-            untracked(|| agent_on(host).into_element())
-        }))
+    view().child(part_head("Agent")).child(which).child(dynamic(move || {
+        let host = shown.get();
+        untracked(|| agent_on(host).into_element())
+    }))
 }
 
 fn agent_on(host: Host) -> impl IntoElement {
@@ -261,16 +224,13 @@ fn agent_on(host: Host) -> impl IntoElement {
         move || changes && settings().agent == AGENT_CUSTOM,
         move || {
             let command = move || SharedString::from(settings().command);
-            view().pt_2().gap_2().child(note("The command that starts it, as you would type it in a terminal.")).child(
-                kept_field("Agent command", command, "node /path/to/agent.js", true, move |command| {
-                    host.set("command", &command);
-                }),
-            )
+            view().pt_2().child(kept_field("Agent command", command, "node /path/to/agent.js", true, move |command| {
+                host.set("command", &command);
+            }))
         },
     );
     let whose = if changes {
-        "It is used from the next session you start. A session that is open keeps the agent it began with for a while."
-            .to_owned()
+        "It is used from the next session you start.".to_owned()
     } else {
         format!("This is chosen on the screen of {}.", called(host))
     };
@@ -338,23 +298,7 @@ fn agent_options(host: Host) -> impl IntoElement {
             })
         },
     );
-    let says = when(
-        move || !options().is_empty(),
-        move || {
-            note(move || {
-                SharedString::from(format!(
-                    "These are the agent\u{2019}s own, in its own words. What you choose is set before each turn, in \
-                     every session on {}.",
-                    called(host)
-                ))
-            })
-        },
-    );
-    view()
-        .gap_1()
-        .child(none)
-        .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row)))
-        .child(says)
+    view().gap_1().child(none).child(view().child(each(options, |option: &AgentOption| option.id.clone(), row)))
 }
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -394,24 +338,16 @@ fn permissions(host: Host) -> impl IntoElement {
     set_interval(LOOK_AGAIN, move || host.look_permissions());
     let says = move || SharedString::from(standing(host.permissions().as_ref(), &called(host)));
     let all = move || host.permissions().map(|stand| allowances_of(&stand, changes)).unwrap_or_default();
-    let asks = move || host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
-    let whose = SharedString::from(if changes {
-        "What you change in the system\u{2019}s settings shows here as you change it.".to_owned()
-    } else {
-        format!("These are allowed on the screen of {}.", called(host))
-    });
-    let about = format!(
-        "What {}\u{2019}s system has to allow before an agent can use it as you do: see the screen, use the mouse \
-         and keyboard, open every folder.",
-        called(host)
-    );
-    view().child(part_head("Permissions", SharedString::from(about))).child(group_of(
+    let elsewhere =
+        move || !changes && host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
+    let whose = SharedString::from(format!("These are allowed on the screen of {}.", called(host)));
+    view().child(part_head("Permissions")).child(group_of(
         "What agents may do",
         view()
             .gap_2()
             .child(note(says))
             .child(allowances("Permissions", all, move |key: &SharedString| host.allow(key)))
-            .child(when(asks, move || note(whose.clone()))),
+            .child(when(elsewhere, move || note(whose.clone()))),
     ))
 }
 
@@ -438,13 +374,7 @@ fn projects(desk: Desk) -> impl IntoElement {
         };
         group_of(move || host.computer_name(), listed.rows())
     };
-    view()
-        .child(part_head(
-            "Projects",
-            "The folders Tern works in, on each computer. Removing a project only takes it off Tern\u{2019}s list: \
-             the folder, and the sessions that worked in it, stay as they are.",
-        ))
-        .child(each(computers, |host: &Host| host.place().home().clone(), computer))
+    view().child(part_head("Projects")).child(each(computers, |host: &Host| host.place().home().clone(), computer))
 }
 
 fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
@@ -650,10 +580,7 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
         },
     );
     view()
-        .child(part_head(
-            "Devices",
-            "The phones that see this computer\u{2019}s sessions, and the other computers it is paired with.",
-        ))
+        .child(part_head("Devices"))
         .child(group_of("Phones and other devices", view().mx(px(-6.0)).child(devices.rows())))
         .child(group_of("Computers", computers(desk, open)))
         .child(group_of(
@@ -677,13 +604,7 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
 }
 
 fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
-    view()
-        .child(part_head(
-            "Computers",
-            "The computers whose sessions you see from this device. The work is done there, and goes on while this is \
-             in your pocket.",
-        ))
-        .child(group_of("Paired with this device", computers(desk, open)))
+    view().child(part_head("Computers")).child(group_of("Paired with this device", computers(desk, open)))
 }
 
 fn about(desk: Desk) -> impl IntoElement {
@@ -710,10 +631,7 @@ fn about(desk: Desk) -> impl IntoElement {
         },
     );
     view()
-        .child(part_head(
-            "About",
-            "Tern keeps your work on your own computers. It has no account, and sends nothing anywhere else.",
-        ))
+        .child(part_head("About"))
         .child(group_of("This device", setting("Tern", SharedString::from(format!("Version {app}.")), None::<View>)))
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
 }

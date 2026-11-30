@@ -133,15 +133,7 @@ where
             };
             let none = when(
                 move || computers().iter().all(|computer| computer.places.is_empty()),
-                || {
-                    muted(
-                        "No projects yet. A project is a folder you already have. Tern works in it where it is.",
-                        Type::Step,
-                    )
-                    .px_1p5()
-                    .pb_1p5()
-                    .text_pretty()
-                },
+                || muted("No projects yet.", Type::Step).px_1p5().pb_1p5().text_pretty(),
             );
             let on = when(several, move || {
                 muted(move || chosen().map(|computer| computer.name).unwrap_or_default(), Type::Meta)

@@ -27,7 +27,7 @@ for (const size of sizes) {
       await app.wait(900);
       await app.screenshot(`out/settings-${name}-hint.png`);
       await app.press("label:Settings");
-      await app.waitFor("This computer, as your other devices know it.");
+      await app.waitFor("text:/^Saved to Downloads$/");
       await app.screenshot(`out/settings-${name}-general.png`);
       for (const part of ["Appearance", "Agent", "Permissions", "Projects", "Devices", "About"]) {
         await app.press(`text:/^${part}$/ >> nth=0`);
