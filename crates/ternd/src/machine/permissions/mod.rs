@@ -23,8 +23,8 @@ pub fn here() -> Permissions {
     system::stand()
 }
 
-pub(crate) fn ask(id: &str) -> Result<()> {
-    system::ask(id)
+pub(crate) async fn ask(id: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || system::ask(&id)).await?
 }
 
 async fn checked_by(program: &Path) -> Option<Permissions> {

@@ -74,8 +74,6 @@ pub(crate) enum Change {
     Asking(bool),
 }
 
-const PROMPTS: Duration = Duration::from_secs(2);
-
 const OUTPUT_TAIL: u64 = 64 * 1024;
 
 const LANDINGS: Duration = Duration::from_secs(60);
@@ -668,19 +666,13 @@ impl Host {
     }
 
     pub(crate) fn watch_prompts(self: &Arc<Self>) {
-        if !screen::WATCHES {
-            return;
-        }
         let host = Arc::downgrade(self);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(PROMPTS).await;
-                let Some(host) = host.upgrade() else { return };
-                let asking = tokio::task::spawn_blocking(|| screen::prompt().is_some()).await.unwrap_or(false);
-                if host.asking.swap(asking, Ordering::AcqRel) != asking {
-                    host.tell(Change::Asking(asking));
-                }
+        screen::watch(move |asking| {
+            let Some(host) = host.upgrade() else { return false };
+            if host.asking.swap(asking, Ordering::AcqRel) != asking {
+                host.tell(Change::Asking(asking));
             }
+            true
         });
     }
 

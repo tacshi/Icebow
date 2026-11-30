@@ -12,7 +12,10 @@ use tokio::{
 use crate::{
     errand::{self, Asked, Errands},
     host::{Change, Host, Screen},
-    machine::{permissions, screen},
+    machine::{
+        permissions,
+        screen::{self, Act},
+    },
     permit,
 };
 
@@ -283,7 +286,7 @@ impl Connection {
             Call::Permissions {} => Ok(json!({ "permissions": permissions::stand(self.host.program()).await })),
             Call::Allow { permission } => {
                 self.own_screen("What the system allows is asked for")?;
-                tokio::task::spawn_blocking(move || permissions::ask(&permission)).await??;
+                permissions::ask(permission).await?;
                 Ok(json!({ "permissions": permissions::stand(self.host.program()).await }))
             }
             Call::Reach {} => {
@@ -337,34 +340,18 @@ impl Connection {
             Call::AddProject { path } => self.host.add_project(&path).map(|()| Value::Null),
             Call::Folders { path } => Ok(json!({ "listing": self.host.list_folders(path).await? })),
             Call::RemoveProject { project } => self.host.remove_project(&project).map(|()| Value::Null),
-            Call::Look { display, view, width } => {
-                self.on_link()?;
-                let picture = tokio::task::spawn_blocking(move || screen::look(display, view, width)).await??;
-                Ok(json!({ "picture": picture }))
-            }
-            Call::Click { display, x, y } => {
-                self.on_link()?;
-                tokio::task::spawn_blocking(move || screen::click(display, x, y)).await??;
-                Ok(Value::Null)
-            }
-            Call::Type { text } => {
-                self.on_link()?;
-                tokio::task::spawn_blocking(move || screen::type_text(&text)).await??;
-                Ok(Value::Null)
-            }
-            Call::Press { key } => {
-                self.on_link()?;
-                tokio::task::spawn_blocking(move || screen::press(key)).await??;
-                Ok(Value::Null)
-            }
+            Call::Look { display, view, width } => self.on_screen(Act::Look { display, view, width })?.await,
+            Call::Click { display, x, y } => self.on_screen(Act::Click { display, x, y })?.await,
+            Call::Type { text } => self.on_screen(Act::Type(text))?.await,
+            Call::Press { key } => self.on_screen(Act::Press(key))?.await,
         }
     }
 
-    fn on_link(&self) -> Result<()> {
+    fn on_screen(&self, act: Act) -> Result<impl Future<Output = Result<Value>> + use<>> {
         if self.screen() == Screen::Own {
             bail!("A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself.")
         }
-        Ok(())
+        Ok(async move { Ok(screen::act(act).await?.map_or(Value::Null, |picture| json!({ "picture": picture }))) })
     }
 
     fn screen(&self) -> Screen {

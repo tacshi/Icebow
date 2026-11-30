@@ -38,9 +38,9 @@ pub(crate) async fn need(
     why: &str,
     wait: u64,
 ) -> Result<String> {
-    let Some(needed) = allowed(host, permission).await else {
-        let known: Vec<String> =
-            permissions::here().needed.into_iter().map(|known| format!("{} ({})", known.id, known.name)).collect();
+    let stand = permissions::stand(host.program()).await;
+    let Some(needed) = stand.needed.iter().find(|known| known.id == permission).cloned() else {
+        let known: Vec<String> = stand.needed.iter().map(|known| format!("{} ({})", known.id, known.name)).collect();
         if known.is_empty() {
             bail!("This computer's system asks for nothing Tern can allow for its agents.")
         }
@@ -64,8 +64,7 @@ pub(crate) async fn need(
         }
         Err(_) => bail!("The session ended before the person answered."),
     }
-    let id = permission.to_owned();
-    tokio::task::spawn_blocking(move || permissions::ask(&id)).await??;
+    permissions::ask(permission.to_owned()).await?;
     let until = tokio::time::Instant::now() + Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
     loop {
         if allowed(host, permission).await.is_some_and(|now| now.allowed == Some(true)) {

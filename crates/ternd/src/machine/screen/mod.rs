@@ -1,32 +1,46 @@
+use std::time::Duration;
+
 use anyhow::Result;
-use tern_proto::{Area, Key, Picture, Prompt};
+use tern_proto::{Area, Key, Picture};
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 
-pub(crate) fn look(display: usize, view: Option<Area>, width: u32) -> Result<Picture> {
-    system::look(display, view, width)
+const PROMPTS: Duration = Duration::from_secs(2);
+
+pub(crate) enum Act {
+    Look { display: usize, view: Option<Area>, width: u32 },
+    Click { display: usize, x: f64, y: f64 },
+    Type(String),
+    Press(Key),
 }
 
-pub(crate) fn click(display: usize, x: f64, y: f64) -> Result<()> {
-    system::click(display, x, y)
+pub(crate) async fn act(act: Act) -> Result<Option<Picture>> {
+    tokio::task::spawn_blocking(move || match act {
+        Act::Look { display, view, width } => system::look(display, view, width).map(Some),
+        Act::Click { display, x, y } => system::click(display, x, y).map(|()| None),
+        Act::Type(text) => system::type_text(&text).map(|()| None),
+        Act::Press(key) => system::press(key).map(|()| None),
+    })
+    .await?
 }
 
-pub(crate) fn type_text(text: &str) -> Result<()> {
-    system::type_text(text)
+pub(crate) fn watch(heard: impl Fn(bool) -> bool + Send + 'static) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(PROMPTS).await;
+            let asking = tokio::task::spawn_blocking(|| system::prompt().is_some()).await.unwrap_or(false);
+            if !heard(asking) {
+                return;
+            }
+        }
+    });
 }
-
-pub(crate) fn press(key: Key) -> Result<()> {
-    system::press(key)
-}
-
-pub(crate) fn prompt() -> Option<Prompt> {
-    system::prompt()
-}
-
-pub(crate) const WATCHES: bool = cfg!(target_os = "macos");
 
 #[cfg(not(target_os = "macos"))]
 mod system {
