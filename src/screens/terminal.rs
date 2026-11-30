@@ -9,8 +9,8 @@ use crate::{
     host::Host,
     terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
     ui::{
-        Corner, Icon, LineField, MARGIN, Tone, Type, compact, corner, foot_icon_button, icon_of, label,
-        line_tool_button, rising, room_below,
+        Corner, Icon, LineField, MARGIN, Type, compact, corner, foot_icon_button, icon_of, label, line_tool_button,
+        rising, room_below,
     },
 };
 
@@ -103,7 +103,7 @@ pub(crate) fn toggle_keys(
 }
 
 /// The terminal's button in the Line, beside Send and as large: it opens the terminal, and puts it
-/// away while it is open, its dot saying shells run behind it or one rang.
+/// away while it is open.
 pub(crate) fn button(shells: Shells, start: impl Fn() -> Start + Copy + 'static, field: LineField) -> impl IntoElement {
     let open = move || shells.is_open();
     let glyph = move || if open() { Icon::ChevronDown } else { Icon::Terminal };
@@ -114,12 +114,7 @@ pub(crate) fn button(shells: Shells, start: impl Fn() -> Start + Copy + 'static,
             (false, n) => format!("Terminal: {n} shells running").into(),
         }
     };
-    let mark = move || match (open(), shells.rang(), shells.count()) {
-        (true, ..) | (false, false, 0) => None,
-        (false, true, _) => Some(Tone::Attention),
-        (false, false, _) => Some(Tone::Live),
-    };
-    line_tool_button(glyph, name, open, mark).test_id("terminal-button").on_press(move || {
+    line_tool_button(glyph, name, open).test_id("terminal-button").on_press(move || {
         if !shells.toggle(start()) && is_desktop() {
             field.focus();
         }
@@ -324,7 +319,6 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
                 }
             }
         })
-        .on_bell(move || shells.bell())
 }
 
 fn pane(shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> impl IntoElement {

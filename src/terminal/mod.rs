@@ -61,7 +61,6 @@ pub(crate) struct Shells {
     tabs: Signal<Tabs>,
     mode: Signal<Mode>,
     opens_as: Signal<Mode>,
-    rang: Signal<bool>,
     float: Signal<Option<(f32, f32)>>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
     pending: Stored<HashMap<PaneId, Opening>>,
@@ -84,7 +83,6 @@ impl Shells {
             tabs: signal(Tabs::default()),
             mode: signal(Mode::Closed),
             opens_as: signal(Mode::Float),
-            rang: signal(false),
             float: signal(None),
             feeds: stored(HashMap::new()),
             pending: stored(HashMap::new()),
@@ -192,10 +190,6 @@ impl Shells {
         self.tabs.with(Tabs::dividers)
     }
 
-    pub(crate) fn rang(&self) -> bool {
-        self.rang.get()
-    }
-
     pub(crate) fn count(&self) -> usize {
         let scope = self.scope.get();
         self.listed
@@ -233,7 +227,6 @@ impl Shells {
     }
 
     fn show(&self) {
-        self.rang.set(false);
         self.mode.set(self.opens_as.get_untracked());
     }
 
@@ -351,12 +344,6 @@ impl Shells {
     pub(crate) fn sized(&self, id: &TerminalId, size: Cells) {
         if size.usable() {
             self.ask(Call::Resize { terminal: id.clone(), size });
-        }
-    }
-
-    pub(crate) fn bell(&self) {
-        if self.mode.get_untracked() == Mode::Closed {
-            self.rang.set(true);
         }
     }
 }
