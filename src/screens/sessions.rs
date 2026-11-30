@@ -1118,7 +1118,6 @@ fn column(desk: Desk, field: LineField) -> impl IntoElement {
 }
 
 const RECENT_PROJECTS: usize = 3;
-const RECENT_SESSIONS: usize = 4;
 
 fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> impl IntoElement {
     let projects = move || desk.recent_projects(RECENT_PROJECTS);
@@ -1140,14 +1139,9 @@ fn start(desk: Desk, host: Host, field: LineField, cleared: Signal<bool>) -> imp
         view().px_1().child(row)
     };
     let key = |(host, project): &(Host, tern_proto::Project)| (host.key(), project.id.clone());
-    let sessions = move || desk.recent_sessions(RECENT_SESSIONS);
     let recent = view()
         .gap_5()
-        .child(when(move || !projects().is_empty(), move || listing("Projects", each(projects, key, project))))
-        .child(when(
-            move || !sessions().is_empty(),
-            move || listing("Recent", each(sessions, Listed::key, listed_row(desk))),
-        ));
+        .child(when(move || !projects().is_empty(), move || listing("Projects", each(projects, key, project))));
     let words = move || {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let leaves = if phone { "when you put this down" } else { "when this window is closed" };

@@ -550,13 +550,6 @@ impl Desk {
         self.hosts.get().iter().any(Host::has_sessions)
     }
 
-    pub(crate) fn recent_sessions(&self, most: usize) -> Vec<Listed> {
-        let mut all = self.sessions();
-        all.retain(|listed| !listed.session.archived);
-        all.truncate(most);
-        all
-    }
-
     pub(crate) fn open(&self, home: &std::path::Path, session: &SessionId) {
         let host = self.hosts.get_untracked().into_iter().find(|host| host.place().home() == home);
         if let Some(host) = host.filter(|host| !host.open_session().is_some_and(|open| open.id == *session)) {
