@@ -87,6 +87,10 @@ enum Toucher {
 }
 
 impl Ios {
+    pub(super) fn of_this_machine() -> Self {
+        Self::default()
+    }
+
     fn listed(&self) -> MutexGuard<'_, Listed> {
         held(&self.listed)
     }

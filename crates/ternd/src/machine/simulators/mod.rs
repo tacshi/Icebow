@@ -42,7 +42,7 @@ fn point(at: Spot, (width, height): (u32, u32)) -> (u32, u32) {
 
 impl Simulators {
     pub(crate) fn of_this_machine() -> Self {
-        Self { android: Android::of_this_machine(), ios: Ios::default() }
+        Self { android: Android::of_this_machine(), ios: Ios::of_this_machine() }
     }
 
     pub(crate) async fn running(&self) -> Vec<Simulator> {
@@ -83,10 +83,13 @@ mod ios {
     pub(super) const PREFIX: &str = "ios:";
     const ON_A_MAC: &str = "iOS simulators run on a Mac, and this host is not one.";
 
-    #[derive(Default)]
     pub(super) struct Ios;
 
     impl Ios {
+        pub(super) fn of_this_machine() -> Self {
+            Self
+        }
+
         pub(super) async fn running(&self) -> Vec<Simulator> {
             Vec::new()
         }
@@ -108,7 +111,7 @@ mod tests {
     #[tokio::test]
     async fn a_look_is_a_jpeg_no_wider_than_asked() {
         let adb = fake_adb("", "", android::tests::screen(40, 80)).await;
-        let simulators = Simulators { android: Android::at(adb.port), ios: Ios::default() };
+        let simulators = Simulators { android: Android::at(adb.port), ios: Ios::of_this_machine() };
         let pixel = SimulatorId("android:emulator-5554".into());
         let picture = simulators.look(&pixel, 20).await.unwrap();
         assert_eq!((picture.simulator, picture.width, picture.height), (pixel, 20, 40));
@@ -118,7 +121,7 @@ mod tests {
     #[tokio::test]
     async fn a_simulator_of_a_system_tern_does_not_know_is_reached_through_nothing() {
         let adb = fake_adb("", "", Vec::new()).await;
-        let simulators = Simulators { android: Android::at(adb.port), ios: Ios::default() };
+        let simulators = Simulators { android: Android::at(adb.port), ios: Ios::of_this_machine() };
         let other = SimulatorId("harmony:5A3C9F0E".into());
         assert!(simulators.look(&other, 400).await.unwrap_err().to_string().contains("not yet"));
         let tap = Touch::Tap { at: Spot { x: 0.5, y: 0.5 } };
