@@ -409,7 +409,8 @@ impl Keeper {
                     (printed["session"].as_str(), printed["task"].as_str(), printed["text"].as_str())
                 {
                     let (session, task, text) = (SessionId(session.to_owned()), task.to_owned(), text.to_owned());
-                    (self.hear)(Update::Printed(Printed { session, task, text, cut: printed["cut"] == true }));
+                    let (cut, unseen) = (printed["cut"] == true, printed["unseen"] == true);
+                    (self.hear)(Update::Printed(Printed { session, task, text, cut, unseen }));
                 }
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))

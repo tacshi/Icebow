@@ -18,8 +18,11 @@ fn lasted(task: &Task, now_ms: f64) -> String {
     lasted.map(|lasted| format!(" \u{00b7} {lasted}")).unwrap_or_default()
 }
 
+const WATCHES: &str = "monitor";
+
 fn under(task: &Task, now_ms: f64) -> SharedString {
     let how = match task.state {
+        TaskState::Running if task.kind == WATCHES => "Watching",
         TaskState::Running => "Running",
         TaskState::Paused => "Paused",
         TaskState::Completed => "Finished",
@@ -37,8 +40,10 @@ fn printed(host: Host, task: ReadSignal<Task>) -> impl IntoElement {
     spawn(async move {
         loop {
             timer(LOOK_AGAIN).await;
-            let chosen = host.background().is_some_and(|open| open.task.as_deref() == Some(watched.as_str()));
-            if !chosen || !task.with_untracked(timeline::live) {
+            let open = host.background();
+            let chosen = open.as_ref().is_some_and(|open| open.task.as_deref() == Some(watched.as_str()));
+            let unseen = open.and_then(|open| open.printed).is_some_and(|printed| printed.unseen);
+            if !chosen || unseen || !task.with_untracked(timeline::live) {
                 return;
             }
             host.look_at_task(Some(watched.clone()));
@@ -50,15 +55,18 @@ fn printed(host: Host, task: ReadSignal<Task>) -> impl IntoElement {
     let words = move || {
         SharedString::from(match shown() {
             None => "Looking\u{2026}",
+            Some(printed) if printed.unseen => "What this one notices goes to the agent alone.",
             Some(printed) if printed.text.trim().is_empty() => "Nothing printed yet.",
             Some(printed) if printed.cut => "The last of what it printed:",
             Some(_) => "What it printed:",
         })
     };
+    let alone = move || task.with(|task| timeline::live(task) && !task.can_stop);
     view()
         .gap_1p5()
         .pb_3()
         .child(note(words))
+        .child(when(alone, || note("Only the agent can stop it.")))
         .child(when(move || !text().trim().is_empty(), move || printout(move || SharedString::from(text()))))
 }
 

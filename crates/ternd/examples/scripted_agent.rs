@@ -220,6 +220,15 @@ impl Agent {
             self.background(id, asked.contains("keep"));
             return;
         }
+        if asked.contains("watch") && self.tasks {
+            self.update(json!({
+                "sessionUpdate": "async_task_spawned", "asyncTaskId": "watch-1", "name": "Deploy finishing",
+                "taskType": "monitor", "canStop": false
+            }));
+            self.says("Watching the deploy; I will say when it is done.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         if asked.contains("allow") {
             let call = json!({ "toolCallId": "t-ask", "title": "npm install lru-cache", "kind": "execute" });
             let options = json!([

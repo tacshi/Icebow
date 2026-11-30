@@ -419,6 +419,24 @@ fn a_background_task_is_stopped_on_its_own_or_with_its_session() {
 }
 
 #[test]
+fn what_a_watch_left_running_notices_is_the_agents_alone() {
+    let (_home, _host, device, updates, storefront) = bench("watch");
+    device.send("Keep a watch on the deploy", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let watching = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && in_background(known) == 1)
+    });
+    let task = &watching.iter().find(|known| known.id == session).unwrap().tasks[0];
+    assert_eq!((task.kind.as_str(), task.can_stop), ("monitor", false));
+    assert!(device.does(Call::TaskOutput { session: session.clone(), task: "watch-1".into() }));
+    let printed = until(&updates, |update| match update {
+        Update::Printed(printed) => Some(printed.clone()),
+        _ => None,
+    });
+    assert!(printed.unseen && printed.text.is_empty() && printed.task == "watch-1", "{printed:?}");
+}
+
+#[test]
 fn a_question_about_selected_words_carries_them_to_the_agent() {
     let (_home, _host, device, updates, storefront) = bench("about");
     device.send("First", std::slice::from_ref(&storefront.id), None, None);

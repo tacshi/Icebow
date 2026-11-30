@@ -70,4 +70,5 @@ pub struct Printed {
     pub task: String,
     pub text: String,
     pub cut: bool,
+    pub unseen: bool,
 }

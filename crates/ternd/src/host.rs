@@ -151,7 +151,7 @@ struct Live {
     asks: mpsc::UnboundedSender<Ask>,
     turn: u64,
     steers: bool,
-    outputs: HashMap<String, PathBuf>,
+    outputs: HashMap<String, Option<PathBuf>>,
 }
 
 pub(crate) struct Host {
@@ -1490,7 +1490,7 @@ impl Host {
                 Ok(())
             }
             Did::Tasks(listed) => {
-                let outputs = listed.iter().filter_map(|known| Some((known.task.id.clone(), known.output.clone()?)));
+                let outputs = listed.iter().map(|known| (known.task.id.clone(), known.output.clone()));
                 if let Some(live) = self.live().get_mut(session) {
                     live.outputs = outputs.collect();
                 }
@@ -1593,8 +1593,11 @@ impl Host {
     }
 
     pub(crate) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {
-        let kept = self.live().get(session).and_then(|live| live.outputs.get(task).cloned());
+        let kept = self.live().get(session).map(|live| live.outputs.get(task).cloned());
         let kept = kept.context("What that task printed is no longer kept: its agent has stopped.")?;
+        let Some(kept) = kept.context("That task is no longer listed.")? else {
+            return Ok(json!({ "printed": { "session": session, "task": task, "text": "", "unseen": true } }));
+        };
         let (text, cut) = tail(&kept, OUTPUT_TAIL)?;
         Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }))
     }

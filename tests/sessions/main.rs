@@ -758,6 +758,23 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
 }
 
 #[test]
+fn a_watch_the_agent_left_says_only_the_agent_sees_it_and_stops_it() -> Result<(), String> {
+    let bench = Bench::new("watching");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Keep a watch on the deploy")?;
+    app.wait_for("id:in-background")?;
+    app.press("label:Details of what runs in the background")?;
+    app.wait_for("id:result >> text:/^Watching/")?;
+    app.wait_for("id:result >> text:What this one notices goes to the agent alone.")?;
+    app.wait_for("id:result >> text:Only the agent can stop it.")?;
+    assert_eq!(app.screen().count("id:result >> text:/^Stop$/")?, 0);
+    assert_eq!(app.screen().count("id:result >> text:/^Looking/")?, 0);
+    Ok(())
+}
+
+#[test]
 fn an_agent_that_goes_on_by_itself_keeps_each_answer_in_its_session() -> Result<(), String> {
     let bench = Bench::new("onitsown");
     let _host = bench.host_with_agent();
