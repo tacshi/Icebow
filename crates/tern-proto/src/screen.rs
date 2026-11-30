@@ -10,12 +10,6 @@ pub struct Area {
     pub height: f64,
 }
 
-impl Area {
-    pub fn holds(&self, x: f64, y: f64) -> bool {
-        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Display {
     pub width: f64,
@@ -73,12 +67,5 @@ mod tests {
         let picture: Picture = serde_json::from_str(wire).unwrap();
         assert_eq!(picture.jpeg.0, vec![0xff, 0xd8, 0xff]);
         assert!(!picture.locked && picture.prompt.is_none() && !picture.displays[0].main);
-    }
-
-    #[test]
-    fn an_area_holds_its_top_left_and_not_its_far_edges() {
-        let area = Area { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
-        assert!(area.holds(10.0, 20.0) && area.holds(109.5, 69.5));
-        assert!(!area.holds(110.0, 30.0) && !area.holds(50.0, 70.0) && !area.holds(9.0, 30.0));
     }
 }

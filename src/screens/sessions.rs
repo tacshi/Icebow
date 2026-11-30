@@ -9,7 +9,7 @@ use tern_proto::{
 use super::{
     background,
     history::{Go, History},
-    looking,
+    looking, notices,
     settings::{self, Open},
 };
 use crate::{
@@ -1638,7 +1638,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 pub(crate) fn sessions() -> impl IntoElement {
     crate::terminal::emulators();
     let desk = Desk::start();
-    crate::notices::watch(desk);
+    notices::watch(desk);
     let open: Open = signal(None);
     let ways = Ways { desk, open, history: History::start(desk) };
     if is_desktop() {

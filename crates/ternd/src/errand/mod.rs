@@ -32,6 +32,10 @@ const YES: &str = "ask";
 const ALWAYS: &str = "always";
 const NO: &str = "no";
 
+fn over(state: ErrandState) -> bool {
+    matches!(state, ErrandState::Done | ErrandState::Refused | ErrandState::Failed)
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Asked {
     pub computer: String,
@@ -316,11 +320,8 @@ impl Errands {
                  no further from here. Say what is needed in your own answer instead."
             )
         }
-        let going = self
-            .lock()
-            .values()
-            .filter(|entry| entry.session == *session && !entry.now.borrow().state.is_over())
-            .count();
+        let going =
+            self.lock().values().filter(|entry| entry.session == *session && !over(entry.now.borrow().state)).count();
         if going >= MOST_GOING {
             bail!(
                 "This session has {MOST_GOING} pieces of work going in other sessions already: wait for one with \
@@ -378,7 +379,7 @@ impl Errands {
         let entry = entry.with_context(|| format!("There is no errand {id} on this host."))?;
         let wait = Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
         let mut now = entry.now.subscribe();
-        let over = now.wait_for(|errand| errand.state.is_over());
+        let over = now.wait_for(|errand| over(errand.state));
         drop(tokio::time::timeout(wait, over).await);
         Ok(entry.now.borrow().clone())
     }

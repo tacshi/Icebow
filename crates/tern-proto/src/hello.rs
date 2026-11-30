@@ -17,14 +17,6 @@ impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
         Self { lowest: 2, highest: 2, build: build.into(), features: Vec::new(), name: None, home: None }
     }
-
-    pub fn named(self, name: Option<String>) -> Self {
-        Self { name, ..self }
-    }
-
-    pub fn at_home(self, home: Option<String>) -> Self {
-        Self { home, ..self }
-    }
 }
 
 pub fn agree(ours: &Hello, theirs: &Hello) -> Option<u16> {
@@ -49,7 +41,7 @@ mod tests {
 
     #[test]
     fn a_peer_says_its_name_or_says_nothing_of_one() {
-        let named = Hello::ours("0.1.0").named(Some("Ada's Mac".into()));
+        let named = Hello { name: Some("Ada's Mac".into()), ..Hello::ours("0.1.0") };
         let wire = serde_json::to_value(&named).unwrap();
         assert_eq!(wire["name"], "Ada's Mac");
         assert_eq!(serde_json::from_value::<Hello>(wire).unwrap(), named);
@@ -58,7 +50,7 @@ mod tests {
 
     #[test]
     fn a_host_says_the_home_its_paths_are_written_under_and_an_older_one_reads_without_it() {
-        let homed = Hello::ours("0.1.0").at_home(Some("/Users/ada".into()));
+        let homed = Hello { home: Some("/Users/ada".into()), ..Hello::ours("0.1.0") };
         let wire = serde_json::to_value(&homed).unwrap();
         assert_eq!(wire["home"], "/Users/ada");
         assert_eq!(serde_json::from_value::<Hello>(wire).unwrap(), homed);

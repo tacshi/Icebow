@@ -1,6 +1,7 @@
 mod background;
 mod history;
 mod looking;
+mod notices;
 mod sessions;
 mod settings;
 

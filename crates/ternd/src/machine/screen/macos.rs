@@ -308,7 +308,7 @@ pub(super) fn prompt() -> Option<Prompt> {
             let on = all.iter().position(|(_, display)| {
                 let display =
                     Area { x: display.origin.x, y: display.origin.y, width: display.size.x, height: display.size.y };
-                display.holds(middle.0, middle.1)
+                holds(&display, middle.0, middle.1)
             })?;
             let display = all[on].1;
             let area = Area {
@@ -339,11 +339,15 @@ fn mouse(kind: u32, at: CGPoint) {
     post(unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, at, LEFT) });
 }
 
+fn holds(area: &Area, x: f64, y: f64) -> bool {
+    (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
+}
+
 pub(super) fn click(display: usize, x: f64, y: f64) -> Result<()> {
     may_move()?;
     let Some(&(_, bounds)) = displays().get(display) else { bail!("That computer has no such display.") };
     let on = Area { x: 0.0, y: 0.0, width: bounds.size.x, height: bounds.size.y };
-    if !on.holds(x, y) {
+    if !holds(&on, x, y) {
         bail!("That is not on the computer\u{2019}s screen.")
     }
     let at = CGPoint { x: bounds.origin.x + x, y: bounds.origin.y + y };
@@ -435,6 +439,13 @@ pub(super) fn press(key: Key) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_area_holds_its_top_left_and_not_its_far_edges() {
+        let area = Area { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
+        assert!(holds(&area, 10.0, 20.0) && holds(&area, 109.5, 69.5));
+        assert!(!holds(&area, 110.0, 30.0) && !holds(&area, 50.0, 70.0) && !holds(&area, 9.0, 30.0));
+    }
 
     #[test]
     fn a_password_is_typed_on_the_keys_it_is_written_with() {

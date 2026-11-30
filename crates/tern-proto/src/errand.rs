@@ -28,12 +28,6 @@ pub enum ErrandState {
     Unknown,
 }
 
-impl ErrandState {
-    pub fn is_over(self) -> bool {
-        matches!(self, ErrandState::Done | ErrandState::Refused | ErrandState::Failed)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Errand {
     pub id: String,

@@ -37,7 +37,7 @@ fn answer(arguments: &[String]) -> Result<String, String> {
             Ok(serde_json::to_string(&ternd::permissions()).expect("what is allowed is plain data"))
         }
         [command] if command == "hello" => {
-            Ok(serde_json::to_string(&Hello::ours(version).named(tern_link::machine_name()))
+            Ok(serde_json::to_string(&Hello { name: tern_link::machine_name(), ..Hello::ours(version) })
                 .expect("a hello is plain data"))
         }
         _ => Err(USAGE.to_owned()),
