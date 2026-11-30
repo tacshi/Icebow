@@ -177,17 +177,47 @@ fn runnable(shown: TextViewElement, on_run: impl Fn(SharedString) + Copy + 'stat
 enum Look {
     Words,
     Step,
-    Picture,
+    Pictures,
     Plan,
 }
 
-fn look(entry: &Entry) -> Look {
-    match entry {
-        Entry::Note(_) => Look::Words,
-        Entry::Step { .. } | Entry::Moment(_) => Look::Step,
-        Entry::Picture(_) => Look::Picture,
-        Entry::Plan(_) => Look::Plan,
+/// A line of a stretch of work: an entry, or the pictures that come one after another in it,
+/// shown together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Line {
+    Entry(Entry),
+    Pictures(Vec<Picture>),
+}
+
+impl Line {
+    fn look(&self) -> Look {
+        match self {
+            Line::Entry(Entry::Note(_)) => Look::Words,
+            Line::Entry(Entry::Step { .. } | Entry::Moment(_)) => Look::Step,
+            Line::Entry(Entry::Plan(_)) => Look::Plan,
+            Line::Entry(Entry::Picture(_)) | Line::Pictures(_) => Look::Pictures,
+        }
     }
+
+    fn words(&self) -> SharedString {
+        match self {
+            Line::Entry(Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. }) => words.clone(),
+            Line::Entry(Entry::Picture(_) | Entry::Plan(_)) | Line::Pictures(_) => SharedString::default(),
+        }
+    }
+}
+
+/// `shown` in lines, each run of pictures in one, keyed by where it starts.
+fn gathered(shown: Vec<(usize, Entry)>) -> Vec<(usize, Line)> {
+    let mut lines: Vec<(usize, Line)> = Vec::with_capacity(shown.len());
+    for (at, entry) in shown {
+        match (entry, lines.last_mut()) {
+            (Entry::Picture(picture), Some((_, Line::Pictures(run)))) => run.push(picture),
+            (Entry::Picture(picture), _) => lines.push((at, Line::Pictures(vec![picture]))),
+            (entry, _) => lines.push((at, Line::Entry(entry))),
+        }
+    }
+    lines
 }
 
 fn lines(
@@ -196,29 +226,29 @@ fn lines(
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
-    let keyed = move || all().into_iter().map(|(at, line)| ((at, look(&line)), line)).collect::<Vec<_>>();
-    let line = move |line: ReadSignal<((usize, Look), Entry)>, _| {
+    let keyed = move || gathered(all()).into_iter().map(|(at, line)| ((at, line.look()), line)).collect::<Vec<_>>();
+    let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
         let arrives = motion().entering(motion::line_arrives());
-        let words = move || {
-            line.with(|(_, line)| match line {
-                Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. } => words.clone(),
-                Entry::Picture(picture) => picture.name.clone(),
-                Entry::Plan(_) => SharedString::default(),
-            })
-        };
+        let words = move || line.with(|(_, line)| line.words());
         match line.with_untracked(|((_, look), _)| *look) {
             Look::Words => {
                 return view().bind_motion(&arrives).py_1().child(note(words, on_ask, on_run)).into_element();
             }
-            Look::Picture => {
-                let picture = move || {
-                    line.with(|(_, line)| if let Entry::Picture(picture) = line { Some(picture.clone()) } else { None })
+            Look::Pictures => {
+                let run = move || {
+                    line.with(|(_, line)| match line {
+                        Line::Pictures(run) => run.clone(),
+                        Line::Entry(_) => Vec::new(),
+                    })
                 };
-                return view().bind_motion(&arrives).py_1().child(shot(picture, on_look)).into_element();
+                return view().bind_motion(&arrives).py_1().child(shots(run, on_look)).into_element();
             }
             Look::Plan => {
                 let items = move || {
-                    line.with(|(_, line)| if let Entry::Plan(items) = line { items.clone() } else { Vec::new() })
+                    line.with(|(_, line)| match line {
+                        Line::Entry(Entry::Plan(items)) => items.clone(),
+                        Line::Entry(_) | Line::Pictures(_) => Vec::new(),
+                    })
                 };
                 return view()
                     .bind_motion(&arrives)
@@ -230,7 +260,7 @@ fn lines(
         }
         let times = move || {
             line.with(|(_, line)| match line {
-                Entry::Step { times, .. } if *times > 1 => SharedString::from(format!("\u{00d7}{times}")),
+                Line::Entry(Entry::Step { times, .. }) if *times > 1 => SharedString::from(format!("\u{00d7}{times}")),
                 _ => SharedString::default(),
             })
         };
@@ -249,23 +279,35 @@ fn lines(
             .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
             .into_element()
     };
-    view().gap_1().child(each(keyed, |keyed: &((usize, Look), Entry)| keyed.0, line))
+    view().gap_1().child(each(keyed, |keyed: &((usize, Look), Line)| keyed.0, line))
 }
 
 const SHOT: f32 = 200.0;
 
-fn shot(
-    picture: impl Fn() -> Option<Picture> + Copy + 'static,
+/// Pictures side by side on one row, each the row's whole height and as wide as its shape; a row
+/// wider than the column scrolls across.
+fn shots(
+    run: impl Fn() -> Vec<Picture> + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
-) -> ButtonElement {
-    let ratio = signal(None::<f32>);
-    let name = move || picture().map(|picture| picture.name).unwrap_or_default();
-    let address = move || ImageSrc::from(picture().map(|picture| picture.address).unwrap_or_default());
-    let look = move || {
-        if let Some(picture) = picture() {
-            on_look(vec![(picture.name, picture.address)], 0);
-        }
+) -> impl IntoElement {
+    let keyed = move || run().into_iter().enumerate().collect::<Vec<_>>();
+    let one = move |picture: ReadSignal<(usize, Picture)>, _| {
+        let at = picture.with_untracked(|(at, _)| *at);
+        let look = move || on_look(run().into_iter().map(|picture| (picture.name, picture.address)).collect(), at);
+        shot(move || picture.with(|(_, picture)| picture.clone()), look)
     };
+    let row = view().flex_row().gap_1p5().child(each(
+        keyed,
+        |(at, picture): &(usize, Picture)| (*at, picture.address.clone()),
+        one,
+    ));
+    scroll().horizontal().child(row)
+}
+
+fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'static) -> ButtonElement {
+    let ratio = signal(None::<f32>);
+    let name = move || picture().name;
+    let address = move || ImageSrc::from(picture().address);
     let loaded = move |size: &Size<DevicePixels>| {
         let (wide, tall) = (size.width.0 as f32, size.height.0 as f32);
         if wide > 0.0 && tall > 0.0 {
@@ -274,14 +316,12 @@ fn shot(
     };
     let seen = image(address)
         .h(px(SHOT))
-        .max_w(relative(1.0))
         .aspect_ratio(move || ratio.get().unwrap_or(WIDE))
         .object_fit(ResizeMode::Contain)
         .fade_duration(180.0)
         .on_load(loaded);
     nsh_base::button()
-        .self_start()
-        .max_w(relative(1.0))
+        .flex_shrink_0()
         .rounded(|| tokens::corner(Corner::Medium))
         .overflow_hidden()
         .border_1()
@@ -981,5 +1021,35 @@ mod tests {
         assert_eq!(summed(&work(Stands::Stopped, 1_000, 13_000, 1)), "Stopped after 12s \u{00b7} 1 step");
         assert_eq!(summed(&work(Stands::Done, 0, 13_000, 0)), "Worked");
         assert_eq!(summed(&work(Stands::Live, 1_000, 0, 2)), "Working \u{00b7} 2 steps");
+    }
+
+    #[test]
+    fn pictures_one_after_another_go_on_one_line_where_the_first_began() {
+        let picture = |name: &str| Picture { name: name.to_owned().into(), address: format!("http://h/{name}").into() };
+        let step = |text: &str| Entry::Step { text: text.to_owned().into(), times: 1 };
+        let note = Entry::Note("Checking the phone.".into());
+        let entries = vec![
+            note.clone(),
+            step("Read phone.png"),
+            Entry::Picture(picture("phone.png")),
+            step("Read tablet.png"),
+            Entry::Picture(picture("tablet.png")),
+            Entry::Note("And the Mac.".into()),
+            Entry::Picture(picture("mac.png")),
+        ];
+        let work = Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Done };
+        let folded = gathered(work.shown(false));
+        assert_eq!(
+            folded,
+            [
+                (0, Line::Entry(note.clone())),
+                (2, Line::Pictures(vec![picture("phone.png"), picture("tablet.png")])),
+                (5, Line::Entry(Entry::Note("And the Mac.".into()))),
+                (6, Line::Pictures(vec![picture("mac.png")])),
+            ]
+        );
+        let open = gathered(work.shown(true));
+        assert_eq!(open[2], (2, Line::Pictures(vec![picture("phone.png")])), "a step shown between parts them");
+        assert_eq!(open[4], (4, Line::Pictures(vec![picture("tablet.png")])));
     }
 }
