@@ -344,6 +344,14 @@ impl Connection {
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": self.errands()?.standing(&errand, wait).await? }))
             }
+            Call::Claim { session, what, why, wait } => {
+                let asking = self.errands()?.asking(&session);
+                Ok(json!({ "told": self.host.claim(&session, &what, &why, wait, &asking).await? }))
+            }
+            Call::ReleaseClaim { session, what } => {
+                self.errands()?;
+                Ok(json!({ "told": self.host.release_claim(&session, what.as_deref())? }))
+            }
             Call::Look { display, view, width } => self.on_screen(Act::Look { display, view, width })?.await,
             Call::Click { display, x, y } => self.on_screen(Act::Click { display, x, y })?.await,
             Call::Type { text } => self.on_screen(Act::Type(text))?.await,

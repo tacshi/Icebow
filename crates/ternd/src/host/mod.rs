@@ -4,6 +4,7 @@
 
 mod branches;
 mod ci_watch;
+mod claims;
 mod pairing;
 mod results;
 mod sessions;
@@ -29,8 +30,8 @@ use tern_proto::{
 use tokio::sync::{broadcast, oneshot};
 
 use self::{
-    ci_watch::CiWatch, pairing::Pairing, results::Results, sessions::Sessions, setup::Setup, shared::Shared,
-    simulators::Simulators,
+    ci_watch::CiWatch, claims::Claims, pairing::Pairing, results::Results, sessions::Sessions, setup::Setup,
+    shared::Shared, simulators::Simulators,
 };
 pub(crate) use self::{
     sessions::MOST_HOPS,
@@ -50,6 +51,7 @@ pub(crate) struct Host {
     results: Arc<Results>,
     ci: Arc<CiWatch>,
     simulators: Arc<Simulators>,
+    claims: Arc<Claims>,
     asking: AtomicBool,
 }
 
@@ -78,7 +80,9 @@ impl Host {
         let simulators = Simulators::new(shared.clone());
         let sessions =
             Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
-        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, simulators, asking: AtomicBool::new(false) }))
+        let claims = Claims::new(shared.clone(), sessions.clone());
+        let asking = AtomicBool::new(false);
+        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, simulators, claims, asking }))
     }
 
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
@@ -302,6 +306,25 @@ impl Host {
 
     pub(crate) fn program(&self) -> Option<&Path> {
         self.sessions.program()
+    }
+
+    /// Gives `what` to the session's agent, so that no other session here uses it until its turn
+    /// ends, waiting up to `wait` seconds while another holds it; what the sessions it works for
+    /// (`asking`) hold is its own too. Says how it stands, in words for the agent.
+    pub(crate) async fn claim(
+        &self,
+        session: &SessionId,
+        what: &str,
+        why: &str,
+        wait: u64,
+        asking: &[SessionId],
+    ) -> Result<String> {
+        self.claims.claim(session, what, why, wait, asking).await
+    }
+
+    /// Lets go of what the session's agent claimed: `what`, or else all of it.
+    pub(crate) fn release_claim(&self, session: &SessionId, what: Option<&str>) -> Result<String> {
+        self.claims.release(session, what)
     }
 
     pub(crate) fn shell_folder(&self, session: Option<&SessionId>, chosen: &[ProjectId]) -> Result<PathBuf> {

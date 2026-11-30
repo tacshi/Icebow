@@ -483,6 +483,7 @@ fn gone(id: &SessionId) -> SessionSummary {
         ci: None,
         forks: false,
         worktree_branch: None,
+        claims: Vec::new(),
     }
 }
 
@@ -854,6 +855,7 @@ fn face(desk: Desk, host: Host, of: impl Fn() -> SessionSummary + Copy + 'static
             says,
             when: when_line(&session, host.now_ms()),
             settles: acts(&session).iter().any(|act| act.key == SETTLE),
+            holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
         }
     }
 }

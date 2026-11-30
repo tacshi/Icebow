@@ -619,6 +619,7 @@ fn face(session: ReadSignal<SampleWork>) -> impl Fn() -> Face + Copy {
             says: session.says.clone(),
             when: session.when.clone(),
             settles: false,
+            holds: SharedString::default(),
         })
     }
 }

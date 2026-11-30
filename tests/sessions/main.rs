@@ -1578,6 +1578,18 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     Ok(())
 }
 
+#[test]
+fn a_session_holding_a_claim_says_what_it_holds_in_the_list() -> Result<(), String> {
+    let bench = Bench::new("claim");
+    let _host = computer(&bench.home, true);
+    let mut app = bench.app(PANES);
+    app.wait_for("text:/^No folder$/")?;
+    say(&mut app, r#"and hold on: use tern.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
+    app.wait_for("id:inbox >> label:/ \u{00b7} scripted_agent \u{00b7} holds iOS simulator$/")?;
+    app.wait_for("id:inbox >> text:/^\u{00b7} holds iOS simulator$/")?;
+    Ok(())
+}
+
 fn file_address(path: &std::path::Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/").replace(' ', "%20");
     if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }

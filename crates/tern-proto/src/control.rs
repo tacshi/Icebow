@@ -219,6 +219,21 @@ pub enum Call {
     },
     #[serde(rename = "errands.computers")]
     Survey {},
+    #[serde(rename = "claims.take")]
+    Claim {
+        session: SessionId,
+        what: String,
+        #[serde(default)]
+        why: String,
+        #[serde(default)]
+        wait: u64,
+    },
+    #[serde(rename = "claims.release")]
+    ReleaseClaim {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what: Option<String>,
+    },
     #[serde(rename = "errands.wait")]
     AwaitErrand {
         errand: String,

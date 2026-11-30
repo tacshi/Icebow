@@ -12,7 +12,8 @@ struct Agent {
     more: usize,
     outbox: Option<String>,
     tools: Option<(String, Vec<String>)>,
-    errand: Option<(String, Value)>,
+    errands: Vec<(String, Value)>,
+    holds_on: bool,
     resumed: bool,
     turns: u32,
     waiting: Option<Value>,
@@ -143,7 +144,9 @@ fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value) -
         return Err(format!("Tern\u{2019}s tools offer no {tool}."));
     }
     call("tools/call", json!({ "name": "list_computers", "arguments": {} }))?;
-    given["seconds"] = json!(1);
+    if given["seconds"].is_null() {
+        given["seconds"] = json!(1);
+    }
     let mut said = call("tools/call", json!({ "name": tool, "arguments": given }))?;
     loop {
         let errand = &said["_meta"]["tern"];
@@ -192,17 +195,26 @@ impl Agent {
         });
     }
 
+    /// Uses each of Tern's tools it was told to, in turn, then ends its turn, or else holds on
+    /// until it is stopped.
     fn run_errand(&mut self, prompt: &Value) {
-        let Some((tool, given)) = self.errand.take() else { return };
-        let named = format!("mcp__tern__{tool}");
-        self.tool("t-errand", "other", &named, &named);
-        let came = match &self.tools {
-            Some((program, arguments)) => use_tool(program, arguments, &tool, given),
-            None => Err("I was given no tools of Tern\u{2019}s.".to_owned()),
-        };
-        match came {
-            Ok(said) => self.says(&format!("**Asked.** {said}")),
-            Err(why) => self.says(&format!("**Could not ask.** {why}")),
+        for (at, (tool, given)) in std::mem::take(&mut self.errands).into_iter().enumerate() {
+            let named = format!("mcp__tern__{tool}");
+            let id = if at == 0 { "t-errand".to_owned() } else { format!("t-errand-{at}") };
+            self.tool(&id, "other", &named, &named);
+            let came = match &self.tools {
+                Some((program, arguments)) => use_tool(program, arguments, &tool, given),
+                None => Err("I was given no tools of Tern\u{2019}s.".to_owned()),
+            };
+            let between = if at == 0 { "" } else { "\n\n" };
+            match came {
+                Ok(said) => self.says(&format!("{between}**Asked.** {said}")),
+                Err(why) => self.says(&format!("{between}**Could not ask.** {why}")),
+            }
+        }
+        if std::mem::take(&mut self.holds_on) {
+            self.waiting = Some(prompt.clone());
+            return;
         }
         answer(prompt, json!({ "stopReason": "end_turn" }));
     }
@@ -243,13 +255,18 @@ impl Agent {
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
                 ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))
             });
-        let used = said.split_once("use tern.").and_then(|(_, rest)| {
-            let line = rest.lines().next()?;
-            let (tool, given) = line.split_once(' ')?;
+        let used = said.lines().filter_map(|line| {
+            let (_, rest) = line.split_once("use tern.")?;
+            let (tool, given) = rest.split_once(' ')?;
             Some((tool.to_owned(), serde_json::from_str::<Value>(given.trim()).ok()?))
         });
-        if let Some((tool, given)) = delegated.or(used) {
-            self.errand = Some((tool.clone(), given.clone()));
+        let errands: Vec<(String, Value)> = match delegated {
+            Some(delegated) => vec![delegated],
+            None => used.collect(),
+        };
+        if let Some((tool, given)) = errands.first().cloned() {
+            self.errands = errands;
+            self.holds_on = said.contains("and hold on");
             let title = format!("mcp__tern__{tool}");
             let call = json!({ "toolCallId": "t-errand", "title": title, "kind": "other", "rawInput": given });
             let options = json!([
@@ -608,7 +625,7 @@ test tides ... ok
                 if allowed {
                     return self.run_errand(&prompt);
                 }
-                self.errand = None;
+                self.errands.clear();
                 self.says("I was not allowed Tern\u{2019}s tool.");
                 answer(&prompt, json!({ "stopReason": "end_turn" }));
             }
@@ -634,7 +651,8 @@ fn main() {
         more: 0,
         outbox: None,
         tools: None,
-        errand: None,
+        errands: Vec::new(),
+        holds_on: false,
         resumed: false,
         turns: 0,
         waiting: None,

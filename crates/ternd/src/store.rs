@@ -7,8 +7,8 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use tern_proto::{
-    Changes, Choice, Chosen, Ci, CiState, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Point, Project,
-    ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
+    Changes, Choice, Chosen, Ci, CiState, Claim, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Point,
+    Project, ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
 };
 
 use crate::{files::Worktree, projects::Folder};
@@ -82,7 +82,22 @@ CREATE TABLE IF NOT EXISTS items (
     body TEXT NOT NULL,
     at_ms INTEGER NOT NULL,
     PRIMARY KEY (session_id, seq)
-);";
+);
+-- What a working session holds that only one session here uses at a time, by its name as compared
+-- (any case, any spacing), with the words it was first claimed in and why.
+CREATE TABLE IF NOT EXISTS claims (
+    name TEXT PRIMARY KEY,
+    session_id INTEGER NOT NULL,
+    what TEXT NOT NULL,
+    why TEXT NOT NULL,
+    since_ms INTEGER NOT NULL
+);
+-- A claim lasts as long as its session's turn: however the turn ends, what it held is let go.
+CREATE TRIGGER IF NOT EXISTS claims_end_with_the_turn AFTER UPDATE OF state ON sessions
+WHEN NEW.state IN ('done', 'stopped')
+BEGIN
+    DELETE FROM claims WHERE session_id = NEW.id;
+END;";
 
 const AFRESH: &str = "
 DROP TABLE IF EXISTS items;
@@ -221,7 +236,9 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
     settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
     created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks,
-    (SELECT branch FROM session_projects WHERE session_id = sessions.id ORDER BY position LIMIT 1)
+    (SELECT branch FROM session_projects WHERE session_id = sessions.id ORDER BY position LIMIT 1),
+    (SELECT json_group_array(json_object('what', what, 'why', why, 'since_ms', since_ms))
+        FROM (SELECT what, why, since_ms FROM claims WHERE session_id = sessions.id ORDER BY since_ms))
     FROM sessions";
 
 fn summed(files: &[HandedFile]) -> Option<Handed> {
@@ -267,7 +284,44 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         tasks: row.get::<_, Option<String>>(19)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         ci: ci_from(row.get(20)?),
         worktree_branch: row.get(23)?,
+        claims: row.get::<_, Option<String>>(24)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
     })
+}
+
+/// A claim's name as claims are compared: two sessions asking for "iOS Simulator" and "ios  simulator"
+/// ask for the same thing.
+fn claim_name(what: &str) -> String {
+    what.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn holding(row: &rusqlite::Row<'_>) -> rusqlite::Result<Holding> {
+    Ok(Holding {
+        session: SessionId(format!("w{}", row.get::<_, i64>(0)?)),
+        title: row.get(1)?,
+        claim: Claim { what: row.get(2)?, why: row.get(3)?, since_ms: row.get::<_, i64>(4)? as u64 },
+    })
+}
+
+const HOLDING: &str = "SELECT claims.session_id, sessions.title, claims.what, claims.why, claims.since_ms
+    FROM claims JOIN sessions ON sessions.id = claims.session_id";
+
+/// A claim and the session holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Holding {
+    pub session: SessionId,
+    pub title: String,
+    pub claim: Claim,
+}
+
+/// What asking for a claim came to.
+#[derive(Debug)]
+pub(crate) enum Claimed {
+    /// It is the session's now, and its summary says so.
+    Taken(Event),
+    /// The session held it already.
+    Kept,
+    /// Another session holds it.
+    By(Holding),
 }
 
 fn as_it_stands(items: Vec<Timed>) -> Vec<Timed> {
@@ -1323,6 +1377,57 @@ impl Store {
         Ok(Some(event))
     }
 
+    /// Gives `what` to the session if no other session holds it. Only a session that is working
+    /// holds anything, and only until its turn ends.
+    pub(crate) fn claim(&mut self, session: &SessionId, what: &str, why: &str) -> Result<Claimed> {
+        let id = row(session)?;
+        let name = claim_name(what);
+        let tx = self.db.transaction()?;
+        let held = tx.query_row(&format!("{HOLDING} WHERE claims.name = ?1"), [&name], holding).optional()?;
+        match held {
+            Some(held) if held.session == *session => return Ok(Claimed::Kept),
+            Some(held) => return Ok(Claimed::By(held)),
+            None => {}
+        }
+        let working = tx
+            .query_row("SELECT state IN ('running', 'waiting') FROM sessions WHERE id = ?1", [id], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if !working {
+            bail!("Only a session that is working holds a claim, and this one is not.")
+        }
+        tx.execute(
+            "INSERT INTO claims (name, session_id, what, why, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![name, id, what.split_whitespace().collect::<Vec<_>>().join(" "), why.trim(), now_ms()],
+        )?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Claimed::Taken(event))
+    }
+
+    /// Lets go of the claim named, or else of all the session holds: gives the words each was
+    /// claimed in, and the session's summary when it changed.
+    pub(crate) fn release(&mut self, session: &SessionId, what: Option<&str>) -> Result<(Vec<String>, Option<Event>)> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let gone = tx
+            .prepare("DELETE FROM claims WHERE session_id = ?1 AND (?2 IS NULL OR name = ?2) RETURNING what")?
+            .query_map(params![id, what.map(claim_name)], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if gone.is_empty() {
+            return Ok((gone, None));
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok((gone, Some(event)))
+    }
+
+    /// Every claim held on this computer, the oldest first.
+    pub(crate) fn claims(&self) -> Result<Vec<Holding>> {
+        let mut all = self.db.prepare(&format!("{HOLDING} ORDER BY claims.since_ms, claims.name"))?;
+        Ok(all.query_map([], holding)?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub(crate) fn interrupt(&mut self, says: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         let changed = tx.execute(
@@ -1400,6 +1505,43 @@ mod tests {
             panic!("a session that starts says so")
         };
         *session
+    }
+
+    #[test]
+    fn a_claim_belongs_to_one_session_whatever_its_case_and_spacing_until_its_turn_ends() {
+        let (folder, mut store) = fresh("claims");
+        let (first, second) = (begun(&mut store, "Run the UI tests"), begun(&mut store, "Take screenshots"));
+        let Claimed::Taken(Event::Session { session, .. }) =
+            store.claim(&first.id, "iOS  Simulator", "UI tests").unwrap()
+        else {
+            panic!("what nobody holds is taken")
+        };
+        assert_eq!(session.claims[0].what, "iOS Simulator");
+        assert!(matches!(store.claim(&first.id, "ios simulator", "again").unwrap(), Claimed::Kept));
+        let Claimed::By(held) = store.claim(&second.id, " IOS simulator ", "screenshots").unwrap() else {
+            panic!("what another session holds is not taken")
+        };
+        assert_eq!(
+            (held.session, held.title.as_str(), held.claim.why.as_str()),
+            (first.id.clone(), "Run the UI tests", "UI tests")
+        );
+        store.settle(&first.id, SessionState::Done, "Done").unwrap();
+        assert!(store.claims().unwrap().is_empty(), "a claim ends with its turn");
+        assert!(matches!(store.claim(&second.id, "iOS simulator", "screenshots").unwrap(), Claimed::Taken(_)));
+        store.settle(&second.id, SessionState::Done, "Done").unwrap();
+        assert!(store.claim(&second.id, "iOS simulator", "later").is_err(), "a session holds nothing between turns");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn what_was_claimed_is_let_go_when_the_host_starts_again() {
+        let (folder, mut store) = fresh("claims-restart");
+        let working = begun(&mut store, "Push main");
+        assert!(matches!(store.claim(&working.id, "pushing main", "release").unwrap(), Claimed::Taken(_)));
+        store.interrupt("Interrupted").unwrap();
+        assert!(store.claims().unwrap().is_empty());
+        assert!(store.summary(&working.id).unwrap().unwrap().claims.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

@@ -55,6 +55,11 @@ const OTHERS: &str = "Tern's tools also reach this person's other sessions and p
 session on any of those computers with the folders and agent you name, to build, run or check something there, and \
 message a session and hear its answer. Files those sessions hand back arrive in the folder named next. The folder:";
 
+const CLAIMS: &str = "Other sessions may be working on this computer at the same time. Before something only one \
+session here should do at a time (driving the simulator or the screen, a build that shares a target folder, pushing \
+a branch), claim it with tern's claim tool, and release it with release_claim once done: claim waits while another \
+session holds it.";
+
 const DRAWS: &str = "Tern shows pictures in the conversation: when one explains something better than words, draw \
 it with tern's draw tool.";
 
@@ -276,7 +281,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
     }
     let mut told = format!("{TOLD} {WAITS} {HANDS} {}", start.outbox.display());
     if start.tool.is_some() {
-        told = format!("{told} {OTHERS} {} {DRAWS}", start.inbox.display());
+        told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS}", start.inbox.display());
         if cfg!(target_os = "macos") {
             told = format!("{told} {ALLOWED}");
         }

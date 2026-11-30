@@ -146,6 +146,7 @@ fn door_of(host: &Host, to: &Computer) -> tern_client::Host {
 
 struct Entry {
     session: SessionId,
+    here: bool,
     now: watch::Sender<Errand>,
 }
 
@@ -351,7 +352,8 @@ impl Errands {
             answer: None,
             files: Vec::new(),
         };
-        let entry = Arc::new(Entry { session: session.clone(), now: watch::channel(first).0 });
+        let here = matches!(place, Place::Here);
+        let entry = Arc::new(Entry { session: session.clone(), here, now: watch::channel(first).0 });
         self.lock().insert(id.clone(), entry.clone());
         let aim = Aim {
             place,
@@ -368,6 +370,25 @@ impl Errands {
         };
         tokio::spawn(run(host.clone(), entry, aim, text.to_owned(), from));
         Ok(id)
+    }
+
+    /// The sessions on this computer that `session` works for now: those whose errand to it, or to
+    /// a session working for them, is still going.
+    pub(crate) fn asking(&self, session: &SessionId) -> Vec<SessionId> {
+        let all = self.lock();
+        let mut found: Vec<SessionId> = Vec::new();
+        let mut next = vec![session.clone()];
+        while let Some(of) = next.pop() {
+            for entry in all.values().filter(|entry| entry.here) {
+                let now = entry.now.borrow();
+                let to_it = !over(now.state) && now.session.as_ref() == Some(&of);
+                if to_it && entry.session != *session && !found.contains(&entry.session) {
+                    found.push(entry.session.clone());
+                    next.push(entry.session.clone());
+                }
+            }
+        }
+        found
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Entry>>> {

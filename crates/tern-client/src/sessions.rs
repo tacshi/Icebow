@@ -101,6 +101,7 @@ mod tests {
             ci: None,
             forks: false,
             worktree_branch: None,
+            claims: Vec::new(),
         }
     }
 

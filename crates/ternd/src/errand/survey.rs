@@ -37,7 +37,13 @@ fn described(
         agents: settings.agents.iter().filter(|agent| agent.found).map(|agent| agent.name.clone()).collect(),
         usual: settings.taking.clone(),
         projects,
-        sessions: sessions.into_iter().filter(|session| !session.archived).take(MOST_SESSIONS).collect(),
+        sessions: sessions
+            .into_iter()
+            .filter(|session| !session.archived)
+            .enumerate()
+            .filter(|(at, session)| *at < MOST_SESSIONS || !session.claims.is_empty())
+            .map(|(_, session)| session)
+            .collect(),
     }
 }
 

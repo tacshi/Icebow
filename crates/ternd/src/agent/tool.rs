@@ -12,16 +12,20 @@ const LIST: &str = "list_computers";
 const START: &str = "start_session";
 const MESSAGE: &str = "message_session";
 const WAIT: &str = "wait_for_session";
+const CLAIM: &str = "claim";
+const RELEASE: &str = "release_claim";
 const ALLOW: &str = "ask_to_allow";
 const DRAW: &str = "draw";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 6] = [
+const BUSY: [(&str, &str); 8] = [
     (LIST, "Looking at your computers\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
     (WAIT, "Waiting for another session\u{2026}"),
+    (CLAIM, "Claiming it\u{2026}"),
+    (RELEASE, "Letting it go\u{2026}"),
     (ALLOW, "Asking you to allow it\u{2026}"),
     (DRAW, "Drawing\u{2026}"),
 ];
@@ -149,6 +153,47 @@ fn tools() -> Value {
             }
         },
         {
+            "name": CLAIM,
+            "description": "Claims something only one session on this computer should use at a time, before you \
+                            use it: driving the simulator or the screen, a build that shares a target folder, \
+                            pushing a branch. Other sessions may be working here at the same time. If another \
+                            session holds it, this waits for it to be let go, and returns after `seconds` saying \
+                            who holds it and why. Once yours, it stays yours until your turn ends or you release \
+                            it with release_claim; the answer also says what other sessions hold.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "what": {
+                        "type": "string",
+                        "description": "The thing, in a few plain words, as another session would call it: \
+                                        \"iOS simulator\", \"the screen\", \"Tern's target folder\", \
+                                        \"pushing main in Tern\". Case and spacing do not count."
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": "What you are doing with it, in one short sentence, for the sessions \
+                                        waiting for it and the person."
+                    },
+                    "seconds": seconds
+                },
+                "required": ["what", "why"]
+            }
+        },
+        {
+            "name": RELEASE,
+            "description": "Lets go of something you claimed, as soon as you are done with it, so that a session \
+                            waiting for it goes on. What you hold is let go anyway when your turn ends.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "what": {
+                        "type": "string",
+                        "description": "What you claimed. Leave it out to let go of everything you hold."
+                    }
+                }
+            }
+        },
+        {
             "name": ALLOW,
             "description": "Asks the person to let this computer's agents do something its system asks a person \
                             about first: see the screen (\"screen\"), use the mouse and keyboard and read other \
@@ -198,6 +243,11 @@ fn tools() -> Value {
             }
         }
     ])
+}
+
+/// What ternd said back in words, for a call that answers so.
+fn words(answer: Value) -> String {
+    answer["told"].as_str().unwrap_or_default().to_owned()
 }
 
 fn told(errand: &Errand) -> String {
@@ -276,6 +326,17 @@ fn listed(computers: &[Described]) -> String {
                     format!("  - {} \u{201c}{title}\u{201d} ({}{by}): {says}", session.id.0, standing(session.state))
                 }));
             }
+            let claims: Vec<String> = computer
+                .sessions
+                .iter()
+                .flat_map(|session| {
+                    session.claims.iter().map(|claim| format!("  - {}, by {}: {}", claim.what, session.id.0, claim.why))
+                })
+                .collect();
+            if !claims.is_empty() {
+                told.push(format!("  Claimed, for one session at a time ({CLAIM} waits for them):"));
+                told.extend(claims);
+            }
             all.push(told.join("\n"));
             continue;
         };
@@ -329,6 +390,19 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             errand(tern_client::ask_once(home, asked(text("message")?, Some(to), Vec::new(), None))?)
         }
         WAIT => errand(tern_client::ask_once(home, Call::AwaitErrand { errand: text("errand")?, wait })?),
+        CLAIM => {
+            let claim = Call::Claim {
+                session: session.clone(),
+                what: text("what")?,
+                why: maybe("why").unwrap_or_default(),
+                wait,
+            };
+            Ok((words(tern_client::ask_once(home, claim)?), None))
+        }
+        RELEASE => {
+            let release = Call::ReleaseClaim { session: session.clone(), what: maybe("what") };
+            Ok((words(tern_client::ask_once(home, release)?), None))
+        }
         ALLOW => {
             let need = Call::Need {
                 session: session.clone(),
@@ -336,13 +410,11 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
                 why: maybe("why").unwrap_or_default(),
                 wait,
             };
-            let told = tern_client::ask_once(home, need)?;
-            Ok((told["told"].as_str().unwrap_or_default().to_owned(), None))
+            Ok((words(tern_client::ask_once(home, need)?), None))
         }
         DRAW => {
             let draw = Call::Draw { session: session.clone(), title: text("title")?, svg: text("svg")? };
-            let told = tern_client::ask_once(home, draw)?;
-            Ok((told["told"].as_str().unwrap_or_default().to_owned(), None))
+            Ok((words(tern_client::ask_once(home, draw)?), None))
         }
         other => Err(format!("Tern has no tool called {other}.")),
     }
@@ -421,7 +493,7 @@ mod tests {
         let listed = answer(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), none).unwrap();
         let names: Vec<&str> =
             listed["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
-        assert_eq!(names, [LIST, START, MESSAGE, ALLOW, DRAW, WAIT]);
+        assert_eq!(names, [LIST, START, MESSAGE, CLAIM, RELEASE, ALLOW, DRAW, WAIT]);
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
@@ -480,6 +552,8 @@ mod tests {
         assert_eq!(titled(" mcp__tern__list_computers "), Some("Looking at your computers\u{2026}"));
         assert_eq!(titled("mcp.tern.draw"), Some("Drawing\u{2026}"));
         assert_eq!(titled("tern/wait_for_session"), Some("Waiting for another session\u{2026}"));
+        assert_eq!(titled("mcp__tern__claim"), Some("Claiming it\u{2026}"));
+        assert_eq!(titled("mcp__tern__release_claim"), Some("Letting it go\u{2026}"));
         for not_ours in ["echo mcp__tern__start_session", "start_session", "mcp__terns__draw", "mcp__tern__drawing"] {
             assert_eq!(titled(not_ours), None, "{not_ours}");
         }
@@ -544,6 +618,7 @@ mod tests {
             ci: None,
             forks: false,
             worktree_branch: None,
+            claims: Vec::new(),
         };
         let mac = Described {
             name: "The Mac".into(),

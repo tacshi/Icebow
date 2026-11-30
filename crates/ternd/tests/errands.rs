@@ -463,3 +463,122 @@ fn a_message_to_a_session_finishing_its_turn_is_taken_in_that_turn_and_brings_ba
     let said = last_message(&home, &asking);
     assert!(said.contains("Its agent said:\n\n**Looked.** This is turn 3"), "{said}");
 }
+
+fn find(sessions: &[SessionSummary], id: &SessionId) -> SessionSummary {
+    sessions.iter().find(|session| session.id == *id).cloned().expect("the session is listed")
+}
+
+fn holding(updates: &Receiver<Update>) -> SessionSummary {
+    let all = sessions_when(updates, |sessions| sessions.iter().any(|session| !session.claims.is_empty()));
+    all.into_iter().find(|session| !session.claims.is_empty()).unwrap()
+}
+
+#[test]
+fn a_claim_waits_while_another_session_holds_it_and_is_had_once_that_turn_ends() {
+    let (home, _host, own, updates) = on_its_own("claim-wait");
+    let first = serde_json::json!({ "what": "iOS  Simulator", "why": "Running the UI tests" });
+    assert!(own.send(&format!("use tern.claim {first}\nand hold on"), &[], None, None));
+    let holder = holding(&updates);
+    assert_eq!(
+        (holder.claims[0].what.as_str(), holder.claims[0].why.as_str()),
+        ("iOS Simulator", "Running the UI tests")
+    );
+    let second = serde_json::json!({ "what": "ios simulator", "why": "Taking screenshots", "seconds": 60 });
+    assert!(own.send(&format!("use tern.claim {second}"), &[], None, None));
+    let waiting = |sessions: &[SessionSummary]| {
+        sessions.iter().any(|session| session.says.starts_with("Waiting for ios simulator, held by \u{201c}"))
+    };
+    let all = sessions_when(&updates, waiting);
+    let waiter = all.iter().find(|session| session.id != holder.id).unwrap().id.clone();
+    assert!(own.stop(&holder.id));
+    let all = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id == waiter && session.state == SessionState::Done)
+    });
+    assert!(find(&all, &holder.id).claims.is_empty(), "a stopped session lets go of what it held");
+    assert!(find(&all, &waiter).claims.is_empty(), "a claim goes with the turn that made it");
+    let said = last_message(&home, &waiter);
+    assert!(said.starts_with("**Asked.** ios simulator is yours until your turn ends"), "{said}");
+    let theirs = steps(&home, &waiter, 2);
+    assert_eq!(theirs[1], "Claimed ios simulator", "{theirs:?}");
+}
+
+#[test]
+fn a_claim_held_elsewhere_says_who_holds_it_and_why_and_is_listed_with_the_computer() {
+    let (home, _host, own, updates) = on_its_own("claim-held");
+    let first = serde_json::json!({ "what": "the screen", "why": "Clicking through Settings" });
+    assert!(own.send(&format!("use tern.claim {first}\nand hold on"), &[], None, None));
+    let holder = holding(&updates);
+    let second = serde_json::json!({ "what": "The Screen", "why": "Looking", "seconds": 1 });
+    assert!(own.send(&format!("use tern.claim {second}"), &[], None, None));
+    let all = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id != holder.id && session.state == SessionState::Done)
+    });
+    let waiter = all.iter().find(|session| session.id != holder.id).unwrap().id.clone();
+    let said = last_message(&home, &waiter);
+    let held = format!("The Screen is held by session {} \u{201c}", holder.id.0);
+    assert!(said.starts_with(&format!("**Asked.** {held}")), "{said}");
+    assert!(said.contains("for under a minute: Clicking through Settings. Call claim again"), "{said}");
+    assert!(own.send("use tern.list_computers {}", &[], None, None));
+    let all = sessions_when(&updates, |sessions| {
+        sessions.iter().filter(|session| session.id != holder.id && session.state == SessionState::Done).count() == 2
+    });
+    let lister = all.iter().find(|session| session.id != holder.id && session.id != waiter).unwrap().id.clone();
+    let said = last_message(&home, &lister);
+    let listed =
+        format!("Claimed, for one session at a time (claim waits for them):\n  - the screen, by {}", holder.id.0);
+    assert!(said.contains(&listed), "{said}");
+}
+
+#[test]
+fn an_agent_lets_go_of_what_it_claimed_and_another_session_has_it_at_once() {
+    let (home, _host, own, updates) = on_its_own("claim-release");
+    let claim = serde_json::json!({ "what": "Tern's target folder", "why": "Building" });
+    let again = serde_json::json!({ "what": "tern's TARGET folder", "why": "Building" });
+    let release = serde_json::json!({ "what": "Tern's target folder" });
+    let script =
+        format!("use tern.claim {claim}\nuse tern.claim {again}\nuse tern.release_claim {release}\nand hold on");
+    assert!(own.send(&script, &[], None, None));
+    let released = sessions_when(&updates, |sessions| {
+        sessions.first().is_some_and(|session| session.says == "Released Tern's target folder")
+    });
+    let holder = released[0].clone();
+    assert_eq!((holder.state, holder.claims.len()), (SessionState::Running, 0));
+    let (reader, heard) = device(&home);
+    connected(&heard);
+    assert!(reader.watch(&holder.id));
+    let mine = until(&heard, |update| match update {
+        Update::Steps { session, steps } if *session == holder.id => {
+            let claims = |text: &&str| text.starts_with("Claimed") || text.starts_with("Released");
+            let mine: Vec<&str> = steps.iter().map(|step| step.text.as_str()).filter(claims).collect();
+            (mine.len() == 2).then(|| mine.join(" / "))
+        }
+        _ => None,
+    });
+    assert_eq!(mine, "Claimed Tern's target folder / Released Tern's target folder");
+    let next = serde_json::json!({ "what": "tern's target folder", "why": "Testing", "seconds": 1 });
+    assert!(own.send(&format!("use tern.claim {next}"), &[], None, None));
+    let all = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id != holder.id && session.state == SessionState::Done)
+    });
+    let next = all.iter().find(|session| session.id != holder.id).unwrap().id.clone();
+    let said = last_message(&home, &next);
+    assert!(said.starts_with("**Asked.** tern's target folder is yours"), "{said}");
+    assert!(own.stop(&holder.id));
+}
+
+#[test]
+fn a_session_doing_work_for_the_holder_uses_what_the_holder_claimed() {
+    let (home, _host, own, updates) = on_its_own("claim-for");
+    let claim = serde_json::json!({ "what": "iOS simulator", "why": "Testing the app" });
+    let theirs = serde_json::json!({ "what": "iOS simulator", "why": "Running the tests", "seconds": 5 });
+    let start = serde_json::json!({ "request": format!("use tern.claim {theirs}") });
+    assert!(own.send(&format!("use tern.claim {claim}\nuse tern.start_session {start}"), &[], None, None));
+    let (asking, request) = asked(&updates);
+    assert!(own.choose(&asking, &request.id, "ask"));
+    let all = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id == asking && session.state == SessionState::Done)
+    });
+    let helper = all.iter().find(|session| session.id != asking).unwrap().id.clone();
+    let said = last_message(&home, &helper);
+    assert!(said.contains("so it holds it for you too: go ahead without a claim of your own"), "{said}");
+}

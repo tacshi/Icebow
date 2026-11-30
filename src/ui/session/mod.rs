@@ -28,6 +28,8 @@ pub struct Face {
     pub says: SharedString,
     pub when: SharedString,
     pub settles: bool,
+    /// What it holds that only one session at a time uses, as its agent claimed it.
+    pub holds: SharedString,
 }
 
 pub struct SessionRow<Of>(pub Of);
@@ -73,6 +75,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             });
         let (projects, agent) =
             (move || face.with(|face| face.place.clone()), move || face.with(|face| face.agent.clone()));
+        let holds = move || face.with(|face| face.holds.clone());
         let row = nsh_base::button()
             .items_stretch()
             .px_2p5()
@@ -86,7 +89,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .focus_visible(focus_ring)
             .on_press(on_press)
             .child(head)
-            .child(view().pl(px(UNDER_TITLE)).child(place(projects, agent)).child(sentence));
+            .child(view().pl(px(UNDER_TITLE)).child(place(projects, agent, holds)).child(sentence));
         let settle = when(settles, move || {
             small_icon_button(Icon::Settle, || "Settle".into())
                 .absolute()
@@ -110,6 +113,7 @@ pub fn unfolded<D>(detail: impl IntoChild<D>) -> View {
 fn place(
     projects: impl Fn() -> SharedString + Copy + 'static,
     agent: impl Fn() -> SharedString + Copy + 'static,
+    holds: impl Fn() -> SharedString + Copy + 'static,
 ) -> View {
     let folders = label(projects, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0));
     let by = when(
@@ -125,9 +129,22 @@ fn place(
                 .child(icon_of(move || Icon::of_agent(&agent()), 12.0))
         },
     );
-    let spoken = move || match agent() {
-        agent if agent.is_empty() => projects(),
-        agent => format!("{} \u{00b7} {agent}", projects()).into(),
+    let held = when(
+        move || !holds().is_empty(),
+        move || {
+            let holds = move || SharedString::from(format!("\u{00b7} holds {}", holds()));
+            label(holds, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
+        },
+    );
+    let spoken = move || {
+        let by = match agent() {
+            agent if agent.is_empty() => projects(),
+            agent => format!("{} \u{00b7} {agent}", projects()).into(),
+        };
+        match holds() {
+            holds if holds.is_empty() => by,
+            holds => format!("{by} \u{00b7} holds {holds}").into(),
+        }
     };
     let place = view()
         .flex_row()
@@ -139,7 +156,8 @@ fn place(
         .accessible(true)
         .label(spoken)
         .child(folders)
-        .child(by);
+        .child(by)
+        .child(held);
     view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(place)
 }
 
