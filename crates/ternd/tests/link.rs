@@ -356,18 +356,38 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     let door: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
     let key = format!("/open/{}", original.split_once("/open/").unwrap().1);
 
-    let Ok(line) = tern_link::dial(&phone_home) else { panic!("the paired phone could not dial") };
-    let here = (line.result_port)(door).unwrap();
+    let doors = tern_link::Doors::default();
+    let dial = || {
+        let Ok(mut line) = tern_link::dial(&phone_home) else { panic!("the paired phone could not dial") };
+        doors.go(line.way.take().expect("a way to the host's results"));
+        line
+    };
+    let line = dial();
+    let here = doors.to(door).unwrap();
     let opened = get(here, &format!("127.0.0.1:{here}"), &key);
     assert!(opened.starts_with("HTTP/1.1 303"), "{opened}");
     assert!(opened.contains("Set-Cookie: tern-"), "{opened}");
     let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let occupied = other.local_addr().unwrap().port();
-    let mapped = (line.result_port)(occupied).unwrap();
+    let mapped = doors.to(occupied).unwrap();
     assert_ne!(mapped, occupied);
     assert_eq!(get(mapped, &format!("127.0.0.1:{mapped}"), "/"), "");
     other.set_nonblocking(true).unwrap();
     assert_eq!(other.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+
+    (line.hang_up)();
+    let asked = std::thread::spawn({
+        let key = key.clone();
+        move || get(here, &format!("127.0.0.1:{here}"), &key)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let line = dial();
+    let waited = asked.join().unwrap();
+    assert!(waited.starts_with("HTTP/1.1 303"), "{waited}");
+    assert_eq!(doors.to(door).unwrap(), here);
+    doors.reopen();
+    let reopened = get(here, &format!("127.0.0.1:{here}"), &key);
+    assert!(reopened.starts_with("HTTP/1.1 303"), "{reopened}");
     (line.hang_up)();
     drop(phone);
 }

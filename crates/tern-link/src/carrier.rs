@@ -2,6 +2,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::Path,
     str::FromStr,
+    sync::OnceLock,
 };
 
 use anyhow::{Context, Result};
@@ -12,6 +13,18 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tern_proto::HostId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("tern-link")
+            .enable_all()
+            .build()
+            .expect("a runtime for the link")
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Relays {

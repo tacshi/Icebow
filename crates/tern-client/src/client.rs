@@ -6,10 +6,10 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use tern_link::{Code, DialError, Given, Invitation};
+use tern_link::{Code, DialError, Doors, Given, Invitation, Line};
 use tern_proto::{Answer, Call, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree, encode};
 
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
 };
 
 const RETRY: Duration = Duration::from_millis(1000);
+const ANSWERS: Duration = Duration::from_secs(3);
 
 pub(crate) const VERSIONS: &str = "This app and this host speak different versions of Tern. Update the older one.";
 
@@ -31,7 +32,6 @@ pub enum Host {
 struct Out {
     write: Box<dyn Write + Send>,
     hang_up: Box<dyn Fn() + Send + Sync>,
-    result_port: Box<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>,
 }
 
 struct Shared {
@@ -42,6 +42,9 @@ struct Shared {
     following: Mutex<Vec<TerminalId>>,
     asked: Mutex<Vec<u64>>,
     closed: AtomicBool,
+    doors: Doors,
+    heard: AtomicU64,
+    again: AtomicBool,
 }
 
 impl Shared {
@@ -77,6 +80,29 @@ impl Shared {
             self.ask(Call::Watch { session: session.clone(), cursor: None });
         }
     }
+
+    fn hang_up(&self, again: bool) {
+        let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        if let Some(out) = out {
+            self.again.store(again, Ordering::Relaxed);
+            (out.hang_up)();
+        }
+    }
+
+    fn look_again(&self) {
+        let heard = self.heard.load(Ordering::Relaxed);
+        if !self.ask(Call::Devices {}) {
+            return;
+        }
+        let asked = Instant::now();
+        while asked.elapsed() < ANSWERS {
+            if self.heard.load(Ordering::Relaxed) != heard {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.hang_up(true);
+    }
 }
 
 pub struct Client {
@@ -98,6 +124,9 @@ impl Client {
             following: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
+            doors: Doors::default(),
+            heard: AtomicU64::new(0),
+            again: AtomicBool::new(false),
         });
         let keeper = Keeper {
             host: host.clone(),
@@ -139,20 +168,22 @@ impl Client {
 impl Client {
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::Relaxed);
-        self.hang_up();
+        self.shared.hang_up(false);
     }
 
     pub fn forget(&self) {
         if let Host::Linked { home, .. } = &self.host {
             tern_link::unpair(home);
-            self.hang_up();
+            self.shared.hang_up(false);
         }
     }
 
-    fn hang_up(&self) {
-        if let Some(out) = self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
-            (out.hang_up)();
-        }
+    pub fn awake(&self) {
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            shared.doors.reopen();
+            shared.look_again();
+        });
     }
 }
 
@@ -215,20 +246,21 @@ impl Keeper {
             if self.closed() {
                 return;
             }
+            let again = self.shared.again.swap(false, Ordering::Relaxed);
+            let link = if again { Link::Connecting } else { link };
             if last.as_ref() != Some(&link) {
                 (self.hear)(Update::Link(link.clone()));
                 last = Some(link);
             }
-            std::thread::sleep(RETRY);
+            if !again {
+                std::thread::sleep(RETRY);
+            }
         }
     }
 
-    fn reach(&mut self) -> Result<(Box<dyn Read + Send>, Out), Link> {
+    fn reach(&mut self) -> Result<Line, Link> {
         match &self.host {
-            Host::Here(home) => {
-                let line = tern_link::reach_locally(home).map_err(|_| Link::NoHost)?;
-                Ok((line.read, Out { write: line.write, hang_up: line.hang_up, result_port: line.result_port }))
-            }
+            Host::Here(home) => tern_link::reach_locally(home).map_err(|_| Link::NoHost),
             Host::Linked { home, name, .. } => {
                 let code = self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
                 if let Some(code) = code {
@@ -239,9 +271,7 @@ impl Keeper {
                 }
                 self.dialed = tern_link::host_of(home);
                 match tern_link::dial(home) {
-                    Ok(line) => {
-                        Ok((line.read, Out { write: line.write, hang_up: line.hang_up, result_port: line.result_port }))
-                    }
+                    Ok(line) => Ok(line),
                     Err(DialError::Unpaired) => {
                         self.sessions = Sessions::default();
                         self.timelines.clear();
@@ -256,10 +286,14 @@ impl Keeper {
 
     fn connection(&mut self) -> Result<Link, String> {
         let gone = |_| "The connection to the host was lost.".to_owned();
-        let (mut stream, mut out) = match self.reach() {
-            Ok(reached) => reached,
+        let Line { read: mut stream, write, hang_up, way } = match self.reach() {
+            Ok(line) => line,
             Err(link) => return Ok(link),
         };
+        if let Some(way) = way {
+            self.shared.doors.go(way);
+        }
+        let mut out = Out { write, hang_up };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
         out.write.write_all(&encode(&hello)).map_err(gone)?;
@@ -277,6 +311,7 @@ impl Keeper {
         }
         self.shared.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
         *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(out);
+        self.shared.heard.fetch_add(1, Ordering::Relaxed);
         (self.hear)(Update::Link(Link::Connected));
         self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
         self.shared.act(Call::Devices {});
@@ -291,7 +326,9 @@ impl Keeper {
             self.shared.ask(Call::Watch { session, cursor });
         }
         loop {
-            match next(&mut stream, &mut reader)? {
+            let frame = next(&mut stream, &mut reader)?;
+            self.shared.heard.fetch_add(1, Ordering::Relaxed);
+            match frame {
                 Frame::Event(event) => match self.sessions.hear(event) {
                     Heard::Sessions => (self.hear)(Update::Sessions(self.sessions.list().to_vec())),
                     Heard::Projects => (self.hear)(Update::Projects(self.sessions.projects().to_vec())),
@@ -377,8 +414,11 @@ impl Keeper {
     fn result_address(&mut self, address: &str) -> Option<String> {
         let resolve = || {
             let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
-            let out = self.shared.out.lock().unwrap_or_else(|e| e.into_inner());
-            let port = (out.as_ref()?.result_port)(port.parse().ok()?).ok()?;
+            let port = port.parse().ok()?;
+            let port = match &self.host {
+                Host::Here(_) => port,
+                Host::Linked { .. } => self.shared.doors.to(port).ok()?,
+            };
             Some(format!("http://127.0.0.1:{port}/{path}"))
         };
         let reached = resolve();

@@ -1,6 +1,11 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use nsh_core::{file_dialog::OpenDialog, platform::Idiom, prelude::*, time::unix_ms};
+use nsh_core::{
+    file_dialog::OpenDialog,
+    platform::{Idiom, Lifecycle},
+    prelude::*,
+    time::unix_ms,
+};
 use tern_client::{By, Client, Link, Printed, Step, Update};
 use tern_link::{Given, Invitation};
 use tern_proto::{
@@ -352,6 +357,20 @@ pub(crate) struct Background {
     pub printed: Option<Printed>,
 }
 
+fn awake_on_return(client: Stored<Client>) {
+    let away = stored(false);
+    effect(move || match lifecycle() {
+        Lifecycle::Background => away.with(|away| *away = true),
+        Lifecycle::Active if away.replace(false) => client.with(|client| client.awake()),
+        Lifecycle::Active | Lifecycle::Inactive => {}
+    });
+    effect(move || {
+        if wake_count() > 0 {
+            client.with(|client| client.awake());
+        }
+    });
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
@@ -481,6 +500,7 @@ impl Host {
                 host.now_ms.set(unix_ms());
             }
         });
+        awake_on_return(client);
         host
     }
 
@@ -559,6 +579,9 @@ impl Host {
                 if back {
                     self.ask(Call::Settings {});
                     self.ask(Call::Computers {});
+                    for session in self.sent_along.with_untracked(|all| all.keys().cloned().collect::<Vec<_>>()) {
+                        self.ask(Call::Attached { session });
+                    }
                 }
             }
             Update::Host(name) => self.host_name.set(Some(name.into())),

@@ -18,8 +18,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     Code, Given, Relays,
-    carrier::{self, ALPN, Open, address, endpoint, identity, name_of, relays_of, send_open},
-    dial::{keep, runtime},
+    carrier::{self, ALPN, Open, address, endpoint, identity, name_of, relays_of, runtime, send_open},
+    dial::keep,
     nearby::{self, Heard},
 };
 
