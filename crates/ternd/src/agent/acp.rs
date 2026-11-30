@@ -79,7 +79,13 @@ impl Wire {
     fn start(command: &[String], folder: Option<&Path>) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
         let mut child = Command::new(program);
-        child.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        child
+            .args(arguments)
+            .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
         if let Some(folder) = folder {
             child.current_dir(folder);
         }
