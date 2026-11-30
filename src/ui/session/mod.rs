@@ -242,6 +242,30 @@ pub fn request_card<M>(
     choices: impl IntoChild<M>,
     means: Vec<SharedString>,
 ) -> View {
+    card(label(title, Type::Body).font_weight(STRONG), command, place, choices, means)
+}
+
+/// What Tern itself offers, like watching the CI of a push: a request card with a cross in its
+/// corner, so the person can ignore it and leave things as they are.
+pub fn offer_card<M>(
+    title: impl IntoReactive<SharedString>,
+    command: impl IntoReactive<SharedString>,
+    place: impl IntoReactive<SharedString>,
+    choices: impl IntoChild<M>,
+    on_ignore: impl Fn() + 'static,
+) -> View {
+    let title = label(title, Type::Body).font_weight(STRONG).pr(px(tokens::small()));
+    let ignore = small_icon_button(Icon::Close, || "Ignore".into()).absolute().top_2().right_2().on_press(on_ignore);
+    card(title, command, place, choices, Vec::new()).relative().child(ignore)
+}
+
+fn card<M>(
+    title: impl IntoElement,
+    command: impl IntoReactive<SharedString>,
+    place: impl IntoReactive<SharedString>,
+    choices: impl IntoChild<M>,
+    means: Vec<SharedString>,
+) -> View {
     let arrives = motion().entering(motion::request_arrives());
     let choices = view().gap_2().child(choices);
     let choices = if tokens::compact() { choices } else { choices.flex_row().flex_wrap() };
@@ -256,7 +280,7 @@ pub fn request_card<M>(
         .gap_3()
         .rounded(|| tokens::corner(Corner::Large))
         .bg(|| tokens::ink(Ink::AttentionWash))
-        .child(label(title, Type::Body).font_weight(STRONG))
+        .child(title)
         .child(code_tile(command).bg(|| theme().card))
         .child(label(place, Type::Meta).text_color(|| theme().muted_foreground))
         .child(view().gap_2().child(choices).child(means))

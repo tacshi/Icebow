@@ -31,7 +31,9 @@ pub(crate) use line::{
     WherePicker, add_menu, along_row, offer_list,
 };
 pub(crate) use open::open_in;
-pub(crate) use session::{Act, Face, SessionRow, Waiting, offering, picture, request_card, unfolded, waiting_list};
+pub(crate) use session::{
+    Act, Face, SessionRow, Waiting, offer_card, offering, picture, request_card, unfolded, waiting_list,
+};
 pub(crate) use session::{
     plan::plan_card,
     turn::{history, in_background, printout},

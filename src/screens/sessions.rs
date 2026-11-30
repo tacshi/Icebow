@@ -23,10 +23,10 @@ use crate::{
         LEAST_AGENT, Line, LineField, Listing, Offer, PageBar, Pick, Place, ResultKind, SessionRow, Shot, Shown, Size,
         Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
         button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
-        in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_list, offering,
-        open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, plan_card, project_mark,
-        quoted, request_card, result_chip, result_frame, row, row_button, search_field, segmented, side_list,
-        small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button, waiting,
+        in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_card, offer_list,
+        offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, plan_card,
+        project_mark, quoted, request_card, result_chip, result_frame, row, row_button, search_field, segmented,
+        side_list, small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button, waiting,
         waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
@@ -934,9 +934,8 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         move || {
             let pushed = offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
             let watch = button(Variant::Primary, Size::Md, "Watch CI").on_press(move || host.watch_ci(&id(), true));
-            let no = button(Variant::Default, Size::Md, "No").on_press(move || host.watch_ci(&id(), false));
             let what = "Tern asks GitHub how its checks went, says if they fail, and offers to fix them.";
-            request_card("Watch the CI of this push?", pushed, what, vec![watch, no], Vec::new())
+            offer_card("Watch the CI of this push?", pushed, what, watch, move || host.watch_ci(&id(), false))
         },
     );
     let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
