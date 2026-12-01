@@ -356,6 +356,10 @@ impl Desk {
     }
 
     pub(crate) fn show(&self, host: &Host) {
+        let before = untracked(|| self.current());
+        if before != *host {
+            before.stop_looking();
+        }
         self.shown.set(host.place().home().clone());
     }
 
@@ -805,7 +809,7 @@ impl Desk {
     }
 
     pub(crate) fn pairing(&self) -> bool {
-        self.pairing.get()
+        self.pairing.get() || (!self.own && !self.first().has_host() && self.first().trying())
     }
 }
 

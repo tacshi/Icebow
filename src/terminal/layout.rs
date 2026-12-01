@@ -303,6 +303,14 @@ impl Tabs {
         shell
     }
 
+    pub(crate) fn has_pane(&self, pane: PaneId) -> bool {
+        self.tabs.iter().any(|tab| {
+            let mut all = Vec::new();
+            tab.root.panes(Rect::WHOLE, &mut all);
+            all.iter().any(|(id, ..)| *id == pane)
+        })
+    }
+
     pub(crate) fn close_tab(&mut self, at: usize) -> Vec<TerminalId> {
         let Some(tab) = self.tabs.get(at).filter(|tab| !tab.pinned) else { return Vec::new() };
         let mut all = Vec::new();

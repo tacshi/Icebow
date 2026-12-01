@@ -53,27 +53,41 @@ impl Results {
     }
 
     pub(super) fn outbox(&self, session: &SessionId) -> Result<PathBuf> {
+        anyhow::ensure!(attached::valid_session(session), "That is not a session on this host.");
         let outbox = self.shared.home().join("handed").join(&session.0);
         std::fs::create_dir_all(&outbox).with_context(|| format!("could not make {}", outbox.display()))?;
         Ok(outbox)
     }
 
     pub(super) fn inbox(&self, session: &SessionId) -> Result<PathBuf> {
+        anyhow::ensure!(attached::valid_session(session), "That is not a session on this host.");
         let inbox = self.shared.home().join("received").join(&session.0);
         std::fs::create_dir_all(&inbox).with_context(|| format!("could not make {}", inbox.display()))?;
         Ok(inbox)
     }
 
     pub(super) fn handed_files(&self, session: &SessionId) -> Vec<HandedFile> {
+        if !attached::valid_session(session) {
+            return Vec::new();
+        }
         let Ok(kept) = std::fs::read_dir(self.shared.home().join("handed").join(&session.0)) else { return Vec::new() };
         let file = |entry: std::fs::DirEntry| {
-            let about = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            let kind = entry.file_type().ok()?;
+            if !kind.is_file() {
+                return None;
+            }
+            let about = std::fs::symlink_metadata(entry.path()).ok().filter(std::fs::Metadata::is_file)?;
             let name = entry.file_name().to_string_lossy().into_owned();
             Some(HandedFile { name, bytes: about.len(), at: String::new(), place: String::new() })
         };
         let mut files: Vec<HandedFile> = kept.flatten().filter_map(file).collect();
         files.sort_by(|a, b| a.name.cmp(&b.name));
         files
+    }
+
+    pub(super) fn close_doors(&self, session: &SessionId) {
+        self.doors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|(of, _), _| of != session);
+        self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
     }
 
     pub(super) fn look_handed(&self, session: &SessionId) {
@@ -84,6 +98,7 @@ impl Results {
     }
 
     fn files_door(self: &Arc<Self>, session: &SessionId) -> Result<String> {
+        anyhow::ensure!(attached::valid_session(session), "That session is no longer on this host.");
         let mut doors = self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(door) = doors.get(session) {
             return Ok(door.files());
@@ -95,7 +110,9 @@ impl Results {
             match name.split_once('/') {
                 None => {
                     host.handed_files(&of).iter().any(|file| file.name == *name).then_some(())?;
-                    Some(Told::File(host.shared.home().join("handed").join(&of.0).join(name)))
+                    let file = host.shared.home().join("handed").join(&of.0).join(name);
+                    std::fs::symlink_metadata(&file).ok().filter(std::fs::Metadata::is_file)?;
+                    Some(Told::File(file))
                 }
                 Some((at, name)) => {
                     if let Some(shown) = attached::shown_file(host.shared.home(), &of, at, name) {
@@ -117,6 +134,9 @@ impl Results {
     }
 
     pub(super) fn open_files(self: &Arc<Self>, session: &SessionId) -> Result<String> {
+        if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
+            bail!("That session is no longer on this host.")
+        }
         if self.handed_files(session).is_empty() {
             bail!("That session has handed over no files.")
         }
@@ -128,6 +148,9 @@ impl Results {
     }
 
     pub(super) fn open_attached(self: &Arc<Self>, session: &SessionId) -> Result<String> {
+        if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
+            bail!("That session is no longer on this host.")
+        }
         if self.attached_files(session).is_empty()
             && !attached::any_shown(self.shared.home(), session)
             && !self.store().has_inherited_pictures(session)?

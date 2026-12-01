@@ -101,6 +101,8 @@ if [[ "$MODE" == debug ]]; then
       [[ -n "$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")" ]] || break
       sleep 0.1
     done
+    HOSTS="$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")"
+    [[ -z "$HOSTS" ]] || kill -KILL $HOSTS 2>/dev/null || true
   fi
   rm -rf "$DEBUG_APP"
   ditto "$APP" "$DEBUG_APP"
@@ -119,7 +121,7 @@ quiet diskutil image create from --volumeName "$APP_NAME" --format UDZO "$STAGE"
 if [[ "$IDENTITY" != - ]]; then
   quiet codesign --force --sign "$IDENTITY" --timestamp "$DMG"
   echo "Notarizing $(basename "$DMG")"
-  NOTARIZED="$(xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY" --wait --output-format json 2>>"$LOG")"
+  NOTARIZED="$(xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY" --wait --output-format json 2>>"$LOG" || true)"
   echo "$NOTARIZED" >>"$LOG"
   if ! grep -q '"status"[[:space:]]*:[[:space:]]*"Accepted"' <<<"$NOTARIZED"; then
     SUBMISSION="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$NOTARIZED" | head -n 1)"

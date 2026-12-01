@@ -104,8 +104,16 @@ fn pattern(computers: &[SharedString]) -> String {
     if computers.is_empty() {
         return id;
     }
-    let names: Vec<String> = computers.iter().map(|name| escaped(name)).collect();
-    format!(r"{id}(?: on (?P<{ON}>(?i:{}))\b)?", names.join("|"))
+    let mut ordered: Vec<&str> = computers.iter().map(SharedString::as_str).collect();
+    ordered.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let names: Vec<String> = ordered
+        .into_iter()
+        .map(|name| {
+            let suffix = if name.chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_') { r"\b" } else { "" };
+            format!("{}{suffix}", escaped(name))
+        })
+        .collect();
+    format!(r"{id}(?: on (?P<{ON}>(?i:{})))?", names.join("|"))
 }
 
 /// `name` matched as it is, in a regular expression.
@@ -362,6 +370,15 @@ mod tests {
     #[test]
     fn a_computer_is_named_as_it_is_written() {
         assert_eq!(escaped("Rocky's Mac (2)"), r"Rocky's Mac \(2\)");
-        assert!(pattern(&["A.B".into()]).ends_with(r"(?: on (?P<on>(?i:A\.B))\b)?"));
+        assert!(pattern(&["A.B".into()]).ends_with(r"(?: on (?P<on>(?i:A\.B\b)))?"));
+        let document = read(
+            "w7 on Rocky's Mac (2) is done, and w8 on Mac Studio too.",
+            &["Mac", "Mac Studio", "Rocky's Mac (2)"],
+            &[("w7", Some("Rocky's Mac (2)")), ("w8", Some("Mac Studio"))],
+        );
+        assert_eq!(
+            shown(&document),
+            ["[w7* @Rocky's Mac (2)] on Rocky's Mac (2) is done, and [w8* @Mac Studio] on Mac Studio too."]
+        );
     }
 }

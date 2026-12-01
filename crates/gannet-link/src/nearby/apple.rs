@@ -83,8 +83,20 @@ fn answers(asked: &[Asked], mut until: impl FnMut() -> Instant) {
             ready if ready <= 0 => return,
             _ => {}
         }
-        for ready in waiting.iter_mut().filter(|waiting| waiting.revents & libc::POLLIN != 0) {
-            ready.revents = 0;
+        for ready in waiting.iter_mut() {
+            let revents = std::mem::replace(&mut ready.revents, 0);
+            if revents == 0 {
+                continue;
+            }
+            if revents & (libc::POLLERR | libc::POLLNVAL) != 0
+                || (revents & libc::POLLHUP != 0 && revents & libc::POLLIN == 0)
+            {
+                ready.fd = -1;
+                continue;
+            }
+            if revents & libc::POLLIN == 0 {
+                continue;
+            }
             let Some(asked) = asked.iter().find(|asked| unsafe { DNSServiceRefSockFD(asked.0) } == ready.fd) else {
                 continue;
             };
@@ -243,11 +255,10 @@ pub(super) fn look(
     quiet: Duration,
 ) -> Result<Vec<Vec<(String, String)>>, super::NotAllowed> {
     let Ok(kind) = CString::new(super::SERVICE) else { return Ok(Vec::new()) };
-    let mut browsing = Browsing::default();
+    let browsing = std::cell::UnsafeCell::new(Browsing::default());
     let mut service = ptr::null_mut();
-    let error = unsafe {
-        DNSServiceBrowse(&mut service, 0, 0, kind.as_ptr(), ptr::null(), browsed, (&raw mut browsing).cast())
-    };
+    let error =
+        unsafe { DNSServiceBrowse(&mut service, 0, 0, kind.as_ptr(), ptr::null(), browsed, browsing.get().cast()) };
     if error == NOT_ALLOWED {
         return Err(super::NotAllowed);
     }
@@ -256,13 +267,13 @@ pub(super) fn look(
     }
     let asked = Asked(service);
     let (started, deadline) = (Instant::now(), Instant::now() + longest);
-    let heard = &raw const browsing;
-    answers(std::slice::from_ref(&asked), || match unsafe { ((*heard).last, (*heard).refused) } {
+    answers(std::slice::from_ref(&asked), || match unsafe { ((*browsing.get()).last, (*browsing.get()).refused) } {
         (_, true) => Instant::now(),
         (Some(last), false) => (last + quiet).max(started + least).min(deadline),
         (None, false) => deadline,
     });
     drop(asked);
+    let browsing = browsing.into_inner();
     if browsing.refused && browsing.found.is_empty() {
         return Err(super::NotAllowed);
     }

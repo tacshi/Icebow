@@ -10,7 +10,7 @@ name = "Gannet"
 path = "src/main.rs"
 
 [workspace]
-exclude = ["patches/nsh-base", "patches/nsh-platform-ios"]
+exclude = ["patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios"]
 members = [
     "crates/gannet-proto",
     "crates/gannet-link",

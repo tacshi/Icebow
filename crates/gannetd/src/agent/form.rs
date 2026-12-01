@@ -261,7 +261,7 @@ impl Form {
                 Kind::One => picked.first().map(|pick| json!(pick)),
                 Kind::Many => (!picked.is_empty()).then(|| json!(picked)),
                 Kind::Words => (!written.is_empty()).then(|| json!(written)),
-                Kind::Number => written.parse::<f64>().ok().map(|number| json!(number)),
+                Kind::Number => written.parse::<f64>().ok().filter(|n| n.is_finite()).map(|number| json!(number)),
                 Kind::Whole => written.parse::<i64>().ok().map(|number| json!(number)),
                 Kind::YesNo => picked.first().map(|pick| json!(*pick == "true")),
             };

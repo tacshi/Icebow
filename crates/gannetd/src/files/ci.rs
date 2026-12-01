@@ -51,7 +51,12 @@ fn seen(runs: &[Value]) -> Seen {
 }
 
 fn run_of(url: &str) -> &str {
-    url.rsplit_once("/runs/").map_or("", |(_, run)| run.split('/').next().unwrap_or_default())
+    url.rsplit_once("/runs/")
+        .map_or("", |(_, run)| run.split('/').next().unwrap_or_default())
+        .split('?')
+        .next()
+        .filter(|run| !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or_default()
 }
 
 async fn look(folder: &Path, commit: &str) -> Option<Seen> {
@@ -119,16 +124,19 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
+const MOST_MISSED: u8 = 3;
+
 pub(crate) struct Watch {
     ci: Ci,
     folder: PathBuf,
     looked: bool,
     over: bool,
+    missed: u8,
 }
 
 impl Watch {
     pub(crate) fn new(ci: Ci, folder: PathBuf) -> Self {
-        Watch { ci, folder, looked: false, over: false }
+        Watch { ci, folder, looked: false, over: false, missed: 0 }
     }
 
     pub(crate) fn commit(&self) -> &str {
@@ -144,16 +152,24 @@ impl Watch {
         let (ci, folder) = (&self.ci, &self.folder);
         let waited = now_ms().saturating_sub(ci.since_ms);
         let heard = match look(folder, &ci.commit).await {
-            None => None,
-            Some(Seen::Nothing) if waited < APPEARS_WITHIN => Some(ci.clone()),
-            Some(Seen::Nothing | Seen::Cancelled) => None,
-            Some(Seen::Running(url)) if waited < WATCHED_FOR => Some(Ci { url, ..ci.clone() }),
-            Some(Seen::Running(_)) => None,
-            Some(Seen::Passed(url)) => Some(Ci { state: CiState::Passed, url, ..ci.clone() }),
-            Some(Seen::Failed(runs)) => {
-                let failed = failed_jobs(folder, &runs).await;
-                let url = runs.first().cloned().unwrap_or_default();
-                Some(Ci { state: CiState::Failed, failed, url, ..ci.clone() })
+            None => {
+                self.missed = self.missed.saturating_add(1);
+                if self.missed < MOST_MISSED && waited < WATCHED_FOR { Some(ci.clone()) } else { None }
+            }
+            Some(seen) => {
+                self.missed = 0;
+                match seen {
+                    Seen::Nothing if waited < APPEARS_WITHIN => Some(ci.clone()),
+                    Seen::Nothing | Seen::Cancelled => None,
+                    Seen::Running(url) if waited < WATCHED_FOR => Some(Ci { url, ..ci.clone() }),
+                    Seen::Running(_) => None,
+                    Seen::Passed(url) => Some(Ci { state: CiState::Passed, url, ..ci.clone() }),
+                    Seen::Failed(runs) => {
+                        let failed = failed_jobs(folder, &runs).await;
+                        let url = runs.first().cloned().unwrap_or_default();
+                        Some(Ci { state: CiState::Failed, failed, url, ..ci.clone() })
+                    }
+                }
             }
         };
         self.over = heard.as_ref().is_none_or(|heard| heard.state != CiState::Running);

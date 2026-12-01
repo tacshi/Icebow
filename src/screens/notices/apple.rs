@@ -52,40 +52,18 @@ impl ForeignNotificationHandler for Hears {
 }
 
 pub(super) fn listen(heard: UnboundedSender<Heard>) {
-    DispatchQueue::main().exec_async(move || set_foreign_handler(Hears(heard)));
+    DispatchQueue::main().exec_async(move || {
+        set_foreign_handler(Hears(heard));
+        register_categories();
+    });
 }
 
-fn center() -> Option<Retained<AnyObject>> {
-    NSBundle::mainBundle().bundleIdentifier()?;
-    let class = AnyClass::get(c"UNUserNotificationCenter")?;
-    Some(unsafe { msg_send![class, currentNotificationCenter] })
-}
-
-fn text(words: &str) -> Retained<NSString> {
-    NSString::from_str(words)
-}
-
-pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
-    let classes = (
-        center(),
-        AnyClass::get(c"UNMutableNotificationContent"),
-        AnyClass::get(c"UNNotificationRequest"),
-        AnyClass::get(c"UNNotificationSound"),
-        AnyClass::get(c"UNNotificationAction"),
-        AnyClass::get(c"UNNotificationCategory"),
-    );
-    let (Some(center), Some(content), Some(request), Some(sound), Some(action), Some(category)) = classes else {
-        return false;
+fn register_categories() {
+    let (Some(center), Some(action), Some(category)) =
+        (center(), AnyClass::get(c"UNNotificationAction"), AnyClass::get(c"UNNotificationCategory"))
+    else {
+        return;
     };
-    let home = answers.home.to_string_lossy();
-    let values = [home.as_ref(), &answers.session.0, &answers.request, &answers.allow, &answers.deny];
-    let (keys, values): (Vec<Retained<NSString>>, Vec<Retained<NSString>>) =
-        KEYS.iter().zip(values).map(|(key, value)| (text(key), text(value))).unzip();
-    let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
-    let values: Vec<&AnyObject> = values.iter().map(|value| value.as_ref()).collect();
-    let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
-    // SAFETY: documented classes, factory methods and properties of the
-    // UserNotifications framework, which the center being there has loaded.
     unsafe {
         let allow: Retained<AnyObject> =
             msg_send![action, actionWithIdentifier: &*text(ALLOWS), title: &*text(ALLOW), options: UNLOCKED];
@@ -105,6 +83,39 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
             options: 0_usize
         ];
         let () = msg_send![&*center, setNotificationCategories: &*NSSet::<AnyObject>::from_retained_slice(&[asks])];
+    }
+}
+
+fn center() -> Option<Retained<AnyObject>> {
+    NSBundle::mainBundle().bundleIdentifier()?;
+    let class = AnyClass::get(c"UNUserNotificationCenter")?;
+    Some(unsafe { msg_send![class, currentNotificationCenter] })
+}
+
+fn text(words: &str) -> Retained<NSString> {
+    NSString::from_str(words)
+}
+
+pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
+    let classes = (
+        center(),
+        AnyClass::get(c"UNMutableNotificationContent"),
+        AnyClass::get(c"UNNotificationRequest"),
+        AnyClass::get(c"UNNotificationSound"),
+    );
+    let (Some(center), Some(content), Some(request), Some(sound)) = classes else {
+        return false;
+    };
+    let home = answers.home.to_string_lossy();
+    let values = [home.as_ref(), &answers.session.0, &answers.request, &answers.allow, &answers.deny];
+    let (keys, values): (Vec<Retained<NSString>>, Vec<Retained<NSString>>) =
+        KEYS.iter().zip(values).map(|(key, value)| (text(key), text(value))).unzip();
+    let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+    let values: Vec<&AnyObject> = values.iter().map(|value| value.as_ref()).collect();
+    let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
+    // SAFETY: documented classes, factory methods and properties of the
+    // UserNotifications framework, which the center being there has loaded.
+    unsafe {
         let content: Retained<AnyObject> = msg_send![content, new];
         let () = msg_send![&*content, setTitle: &*text(&notice.title)];
         let () = msg_send![&*content, setBody: &*text(&notice.body)];

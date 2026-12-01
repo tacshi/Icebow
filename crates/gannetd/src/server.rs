@@ -27,16 +27,17 @@ use crate::{
 };
 
 const SENT_AT_ONCE: usize = 256 * 1024;
+const OUTPUT_QUEUE: usize = 32;
 
 struct Following {
-    output: mpsc::UnboundedSender<Frame>,
-    heard: mpsc::UnboundedReceiver<Frame>,
+    output: mpsc::Sender<Frame>,
+    heard: mpsc::Receiver<Frame>,
     tasks: HashMap<TerminalId, JoinHandle<()>>,
 }
 
 impl Default for Following {
     fn default() -> Self {
-        let (output, heard) = mpsc::unbounded_channel();
+        let (output, heard) = mpsc::channel(OUTPUT_QUEUE);
         Self { output, heard, tasks: HashMap::new() }
     }
 }
@@ -55,7 +56,7 @@ impl Following {
             let id = id.clone();
             async move {
                 let frame = |data, fresh| Frame::Output { terminal: id.clone(), data: Bytes(data), fresh };
-                if output.send(frame(std::mem::take(&mut watch.replay), true)).is_err() {
+                if output.send(frame(std::mem::take(&mut watch.replay), true)).await.is_err() {
                     return;
                 }
                 loop {
@@ -65,7 +66,7 @@ impl Following {
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             let Ok(again) = terminals.watch(&id) else { return };
                             watch = again;
-                            if output.send(frame(std::mem::take(&mut watch.replay), true)).is_err() {
+                            if output.send(frame(std::mem::take(&mut watch.replay), true)).await.is_err() {
                                 return;
                             }
                             continue;
@@ -78,8 +79,16 @@ impl Following {
                             _ => break,
                         }
                     }
-                    if output.send(frame(data, false)).is_err() {
-                        return;
+                    match output.try_send(frame(data, false)) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            let Ok(again) = terminals.watch(&id) else { return };
+                            watch = again;
+                            if output.send(frame(std::mem::take(&mut watch.replay), true)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => return,
                     }
                 }
             }
@@ -195,7 +204,29 @@ impl Connection {
             self.write.write_all(&wire).await?;
             return Ok(());
         }
-        let Frame::Event(_) = frame else { bail!("This response exceeds the protocol frame limit.") };
+        match frame {
+            Frame::Event(_) => {}
+            Frame::Res { id, .. } => {
+                let refused =
+                    Frame::Res { id: *id, answer: Answer::Error("This response is too large to send.".into()) };
+                self.write.write_all(&encode(&serde_json::to_value(refused)?)).await?;
+                return Ok(());
+            }
+            Frame::Item { session, seq, at, .. } => {
+                let fallback = Frame::Item {
+                    session: session.clone(),
+                    seq: *seq,
+                    at: *at,
+                    item: gannet_proto::Item::Step {
+                        text: "An item in this session was too large to send.".into(),
+                        moment: true,
+                    },
+                };
+                self.write.write_all(&encode(&serde_json::to_value(fallback)?)).await?;
+                return Ok(());
+            }
+            _ => bail!("This response exceeds the protocol frame limit."),
+        }
         if !self.event_parts {
             let bye = Frame::Bye { reason: "Update this app to read the host's session history.".into() };
             self.write.write_all(&encode(&serde_json::to_value(bye)?)).await?;
@@ -268,6 +299,7 @@ impl Connection {
                 }
             });
         }
+        let mut in_flight: tokio::task::JoinSet<(u64, Result<Value>)> = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 reach = &mut told, if telling => {
@@ -276,15 +308,32 @@ impl Connection {
                         self.send(&Frame::Reach { reach }).await?;
                     }
                 }
-                incoming = Self::next(&mut self.read, &mut self.reader) => match incoming? {
-                    Incoming::Closed => return Ok(()),
-                    Incoming::Asked { id, call } => {
-                        self.check_access()?;
-                        let answer = match self.answer(*call).await {
+                answered = in_flight.join_next(), if !in_flight.is_empty() => {
+                    if let Some(Ok((id, answered))) = answered {
+                        let answer = match answered {
                             Ok(value) => Answer::Ok(value),
                             Err(why) => Answer::Error(why.to_string()),
                         };
                         self.send(&Frame::Res { id, answer }).await?;
+                    }
+                }
+                incoming = Self::next(&mut self.read, &mut self.reader) => match incoming? {
+                    Incoming::Closed => return Ok(()),
+                    Incoming::Asked { id, call } => {
+                        self.check_access()?;
+                        if self.spawns(&call) {
+                            let (host, device, errands, screen) =
+                                (self.host.clone(), self.device.clone(), self.errands.clone(), self.screen());
+                            in_flight.spawn(async move {
+                                (id, Self::answer_async(host, device, errands, screen, *call).await)
+                            });
+                        } else {
+                            let answer = match self.answer(*call).await {
+                                Ok(value) => Answer::Ok(value),
+                                Err(why) => Answer::Error(why.to_string()),
+                            };
+                            self.send(&Frame::Res { id, answer }).await?;
+                        }
                     }
                     Incoming::Unknown(value) => {
                         if let (Some("req"), Some(id)) = (value["frame"].as_str(), value["id"].as_u64()) {
@@ -318,6 +367,87 @@ impl Connection {
             bail!("This device was removed from the host.")
         }
         Ok(())
+    }
+
+    fn spawns(&self, call: &Call) -> bool {
+        matches!(
+            call,
+            Call::Need { .. }
+                | Call::Permissions {}
+                | Call::Allow { .. }
+                | Call::Errand { .. }
+                | Call::Survey {}
+                | Call::AwaitErrand { .. }
+                | Call::Claim { .. }
+                | Call::Look { .. }
+                | Call::Click { .. }
+                | Call::Type { .. }
+                | Call::Press { .. }
+                | Call::Rewind { .. }
+                | Call::Invite {}
+                | Call::Reach {}
+                | Call::Introduce { .. }
+                | Call::LookAtSimulator { .. }
+                | Call::TouchSimulator { .. }
+                | Call::Folders { .. }
+                | Call::OpenIn { .. }
+                | Call::Patch { .. }
+        )
+    }
+
+    async fn answer_async(
+        host: Arc<Host>,
+        device: Option<DeviceId>,
+        errands: Option<Arc<Errands>>,
+        screen: Screen,
+        call: Call,
+    ) -> Result<Value> {
+        let errands_only = || match &errands {
+            Some(errands) => Ok(errands.clone()),
+            None => bail!("An agent passes work to another session from the machine its host is on."),
+        };
+        let on_screen = |act: Act| async move {
+            if screen == Screen::Own {
+                bail!("A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself.")
+            }
+            Ok(screen::act(act).await?.map_or(Value::Null, |picture| json!({ "picture": picture })))
+        };
+        match call {
+            Call::Need { session, permission, why, wait } => {
+                errands_only()?;
+                Ok(json!({ "told": permit::need(&host, &session, &permission, &why, wait).await? }))
+            }
+            Call::Permissions {} => Ok(json!({ "permissions": permissions::stand(host.program()).await })),
+            Call::Allow { permission } => {
+                if screen == Screen::Elsewhere {
+                    bail!("What the system allows is asked for on the host's own screen.")
+                }
+                permissions::ask(permission).await?;
+                Ok(json!({ "permissions": permissions::stand(host.program()).await }))
+            }
+            Call::Errand { session, computer, text, to, folders, agent, wait } => {
+                let errands = errands_only()?;
+                let asked = Asked { computer, to, folders, agent, text };
+                let errand = errands.ask(&host, &session, asked)?;
+                Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
+            }
+            Call::Survey {} => {
+                errands_only()?;
+                Ok(json!({ "computers": errand::survey(&host).await }))
+            }
+            Call::AwaitErrand { errand, wait } => {
+                Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))
+            }
+            Call::Claim { session, what, why, wait } => {
+                let asking = errands_only()?.asking(&session);
+                Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
+            }
+            Call::Look { display, view, width } => on_screen(Act::Look { display, view, width }).await,
+            Call::Click { display, x, y } => on_screen(Act::Click { display, x, y }).await,
+            Call::Type { text } => on_screen(Act::Type(text)).await,
+            Call::Press { key } => on_screen(Act::Press(key)).await,
+            call => host.answer(call, device.as_ref()).await,
+        }
     }
 
     async fn answer(&mut self, call: Call) -> Result<Value> {

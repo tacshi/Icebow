@@ -29,7 +29,7 @@ struct Waiting<T>(Mutex<Vec<(usize, mpsc::Sender<T>)>>);
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 static NAMES: Waiting<String> = Waiting(Mutex::new(Vec::new()));
 static SAID: Waiting<super::Said> = Waiting(Mutex::new(Vec::new()));
-static DONE: Waiting<()> = Waiting(Mutex::new(Vec::new()));
+static DONE: Waiting<u32> = Waiting(Mutex::new(Vec::new()));
 
 impl<T> Waiting<T> {
     fn waiting(&self) -> MutexGuard<'_, Vec<(usize, mpsc::Sender<T>)>> {
@@ -73,8 +73,8 @@ fn named(before: &str) -> String {
     format!("{before}.{}.local", super::SERVICE)
 }
 
-unsafe extern "system" fn registered(_status: u32, context: *const c_void, _record: *const DNS_SERVICE_INSTANCE) {
-    DONE.tell(context as usize, ());
+unsafe extern "system" fn registered(status: u32, context: *const c_void, _record: *const DNS_SERVICE_INSTANCE) {
+    DONE.tell(context as usize, status);
 }
 
 pub(super) struct Announced {
@@ -99,7 +99,7 @@ impl Drop for Announced {
     fn drop(&mut self) {
         let (number, done) = DONE.add();
         let asked = unsafe { DnsServiceDeRegister(&asking(self.record, number), ptr::null_mut()) };
-        if asked as i32 == DNS_REQUEST_PENDING && done.recv_timeout(TAKEN_BACK).is_ok() {
+        if asked as i32 != DNS_REQUEST_PENDING || done.recv_timeout(TAKEN_BACK).is_ok() {
             unsafe { DnsServiceFreeInstance(self.record) };
         }
         DONE.end(number);
@@ -142,13 +142,21 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
     }
     let (number, done) = DONE.add();
     let asked = unsafe { DnsServiceRegister(&asking(record, number), ptr::null_mut()) };
-    let _ = done.recv_timeout(RESOLVE);
-    DONE.end(number);
     if asked as i32 != DNS_REQUEST_PENDING {
+        DONE.end(number);
         unsafe { DnsServiceFreeInstance(record) };
         return None;
     }
-    Some(Announced { record })
+    let result = done.recv_timeout(RESOLVE);
+    DONE.end(number);
+    match result {
+        Ok(0) => Some(Announced { record }),
+        Ok(_) => {
+            unsafe { DnsServiceFreeInstance(record) };
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 unsafe extern "system" fn browsed(status: u32, context: *const c_void, records: *const DNS_RECORDW) {

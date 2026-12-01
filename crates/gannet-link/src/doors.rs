@@ -85,8 +85,13 @@ impl Drop for Doors {
 }
 
 async fn serve(listener: tokio::net::TcpListener, remote: u16, local: u16, way: watch::Receiver<Option<Connection>>) {
-    while let Ok((here, _)) = listener.accept().await {
-        tokio::spawn(carry(here, remote, local, way.clone()));
+    loop {
+        match listener.accept().await {
+            Ok((here, _)) => {
+                tokio::spawn(carry(here, remote, local, way.clone()));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
     }
 }
 

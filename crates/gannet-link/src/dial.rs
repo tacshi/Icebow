@@ -70,7 +70,7 @@ pub fn keep_host_name(home: &Path, name: &str) {
 
 pub(crate) fn keep(home: &Path, host: &HostId, reach: &[String]) -> anyhow::Result<()> {
     let paired = Paired { host: host.clone(), reach: reach.to_vec() };
-    std::fs::write(kept(home), serde_json::to_vec(&paired)?)?;
+    crate::carrier::write_private(&kept(home), &serde_json::to_vec(&paired)?)?;
     Ok(())
 }
 

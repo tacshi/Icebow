@@ -138,7 +138,9 @@ impl FaceId {
         let face = *self;
         spawn(async move {
             match off_thread(move || unlock::keep(&computer, &password)).await {
-                Some(Ok(())) => face.kept.set(true),
+                Some(Ok(())) => {
+                    let _ = face.kept.try_set(true);
+                }
                 Some(Err(why)) => face.host.say(why),
                 None => {}
             }
@@ -150,7 +152,11 @@ impl FaceId {
         let face = *self;
         spawn(async move {
             match off_thread(move || unlock::recall(&computer, "Unlock your computer")).await {
-                Some(Ok(Some(password))) => face.host.type_on_screen(password),
+                Some(Ok(Some(password))) => {
+                    if face.host.looking().is_some() {
+                        face.host.type_on_screen(password);
+                    }
+                }
                 Some(Err(why)) => face.host.say(why),
                 Some(Ok(None)) | None => {}
             }

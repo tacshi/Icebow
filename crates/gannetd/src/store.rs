@@ -38,10 +38,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     agent_choice TEXT,
     hops INTEGER NOT NULL DEFAULT 0,
     created_ms INTEGER NOT NULL DEFAULT 0,
-    tasks TEXT
+    tasks TEXT,
+    ci TEXT,
+    ci_folder TEXT,
+    ci_told INTEGER NOT NULL DEFAULT 0,
+    asked TEXT,
+    forks INTEGER NOT NULL DEFAULT 0
 );
 -- The devices this host trusts, each by its own key on the link.
-CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
 -- What a person chose for this host, by name: where they open results.
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- A session's repositories as each turn found them and left them: the snapshots its Changes
@@ -103,7 +108,10 @@ CREATE TRIGGER IF NOT EXISTS claims_end_with_the_turn AFTER UPDATE OF state ON s
 WHEN NEW.state IN ('done', 'stopped')
 BEGIN
     DELETE FROM claims WHERE session_id = NEW.id;
-END;";
+END;
+CREATE INDEX IF NOT EXISTS claims_by_session ON claims (session_id);
+CREATE INDEX IF NOT EXISTS turns_by_path ON turns (path);
+CREATE INDEX IF NOT EXISTS session_projects_by_path ON session_projects (path);";
 
 const AFRESH: &str = "
 DROP TABLE IF EXISTS items;
@@ -464,48 +472,54 @@ impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut db = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
-        if kept_before_sessions(&db)? {
-            db.execute_batch(AFRESH)?;
+        db.pragma_update(None, "busy_timeout", 5000)?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        {
+            let tx = db.transaction()?;
+            if kept_before_sessions(&tx)? {
+                tx.execute_batch(AFRESH)?;
+            }
+            tx.execute_batch(SCHEMA)?;
+            for (column, kind) in [
+                ("agent_session", "TEXT"),
+                ("settled", "INTEGER NOT NULL DEFAULT 0"),
+                ("next", "TEXT"),
+                ("request", "TEXT"),
+                ("turns", "INTEGER NOT NULL DEFAULT 0"),
+                ("changes", "TEXT"),
+                ("handed", "TEXT"),
+                ("attached", "TEXT"),
+                ("chosen", "TEXT"),
+                ("held", "TEXT"),
+                ("agent", "TEXT"),
+                ("since_ms", "INTEGER NOT NULL DEFAULT 0"),
+                ("archived", "INTEGER NOT NULL DEFAULT 0"),
+                ("agent_choice", "TEXT"),
+                ("hops", "INTEGER NOT NULL DEFAULT 0"),
+                ("created_ms", "INTEGER NOT NULL DEFAULT 0"),
+                ("tasks", "TEXT"),
+                ("ci", "TEXT"),
+                ("ci_folder", "TEXT"),
+                ("ci_told", "INTEGER NOT NULL DEFAULT 0"),
+                ("asked", "TEXT"),
+                ("forks", "INTEGER NOT NULL DEFAULT 0"),
+            ] {
+                add_column(&tx, "sessions", column, kind)?;
+            }
+            for (column, kind) in [("branch", "TEXT"), ("head", "TEXT")] {
+                add_column(&tx, "turns", column, kind)?;
+            }
+            for column in ["origin", "branch"] {
+                add_column(&tx, "session_projects", column, "TEXT")?;
+            }
+            tx.execute_batch(
+                "UPDATE sessions SET created_ms = coalesce(
+                     (SELECT min(at_ms) FROM items WHERE items.session_id = sessions.id), since_ms, updated_ms)
+                 WHERE created_ms = 0",
+            )?;
+            add_column(&tx, "devices", "given", "TEXT")?;
+            tx.commit()?;
         }
-        db.execute_batch(SCHEMA)?;
-        for (column, kind) in [
-            ("agent_session", "TEXT"),
-            ("settled", "INTEGER NOT NULL DEFAULT 0"),
-            ("next", "TEXT"),
-            ("request", "TEXT"),
-            ("turns", "INTEGER NOT NULL DEFAULT 0"),
-            ("changes", "TEXT"),
-            ("handed", "TEXT"),
-            ("attached", "TEXT"),
-            ("chosen", "TEXT"),
-            ("held", "TEXT"),
-            ("agent", "TEXT"),
-            ("since_ms", "INTEGER NOT NULL DEFAULT 0"),
-            ("archived", "INTEGER NOT NULL DEFAULT 0"),
-            ("agent_choice", "TEXT"),
-            ("hops", "INTEGER NOT NULL DEFAULT 0"),
-            ("created_ms", "INTEGER NOT NULL DEFAULT 0"),
-            ("tasks", "TEXT"),
-            ("ci", "TEXT"),
-            ("ci_folder", "TEXT"),
-            ("ci_told", "INTEGER NOT NULL DEFAULT 0"),
-            ("asked", "TEXT"),
-            ("forks", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            add_column(&db, "sessions", column, kind)?;
-        }
-        for (column, kind) in [("branch", "TEXT"), ("head", "TEXT")] {
-            add_column(&db, "turns", column, kind)?;
-        }
-        for column in ["origin", "branch"] {
-            add_column(&db, "session_projects", column, "TEXT")?;
-        }
-        db.execute_batch(
-            "UPDATE sessions SET created_ms = coalesce(
-                 (SELECT min(at_ms) FROM items WHERE items.session_id = sessions.id), since_ms, updated_ms)
-             WHERE created_ms = 0",
-        )?;
-        add_column(&db, "devices", "given", "TEXT")?;
         restore_fork_pictures(&mut db)?;
         Ok(Self { db, branches: HashMap::new() })
     }
@@ -560,8 +574,14 @@ impl Store {
 
     pub(crate) fn remove_project(&mut self, id: &ProjectId) -> Result<Option<Event>> {
         let tx = self.db.transaction()?;
-        if tx.execute("DELETE FROM projects WHERE id = ?1", [project_row(id)?])? == 0 {
+        let row = project_row(id)?;
+        let path: Option<String> =
+            tx.query_row("SELECT path FROM projects WHERE id = ?1", [row], |r| r.get(0)).optional()?;
+        if tx.execute("DELETE FROM projects WHERE id = ?1", [row])? == 0 {
             return Ok(None);
+        }
+        if let Some(path) = path {
+            self.branches.remove(&path);
         }
         let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
         tx.commit()?;

@@ -149,8 +149,14 @@ impl Host {
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
             Call::OpenPr { session, open } => match self.ci.open_pr(&session, open)? {
-                Some(text) => {
-                    Ok(sessions.send(&Saying { text, session: Some(session), ..Saying::default() }, screen)?.answer())
+                Some((text, offered)) => {
+                    match sessions.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen) {
+                        Ok(sent) => Ok(sent.answer()),
+                        Err(why) => {
+                            self.ci.restore_pr(&session, &offered);
+                            Err(why)
+                        }
+                    }
                 }
                 None => Ok(Value::Null),
             },

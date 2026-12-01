@@ -1,6 +1,7 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 
 use anyhow::{Context, Result, bail};
@@ -10,6 +11,20 @@ use serde_json::{Value, json};
 const MOST: u64 = 2 * 1024 * 1024 * 1024;
 const SHOWN: &str = "shown";
 const LAST_WORDS: usize = 6000;
+
+pub(crate) fn valid_session(session: &SessionId) -> bool {
+    session
+        .0
+        .strip_prefix('w')
+        .and_then(|rest| (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())).then_some(rest))
+        .and_then(|rest| rest.parse::<i64>().ok())
+        .is_some_and(|n| n > 0)
+}
+
+fn put_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 pub(crate) fn folder(home: &Path) -> PathBuf {
     home.join("attached")
@@ -34,7 +49,7 @@ pub(crate) fn taken(home: &Path, files: &[String], own: bool) -> Result<Vec<Path
     let take = |named: &String| {
         let gone = || format!("{named} is not there to attach.");
         let path = resolved(named).with_context(gone)?;
-        if path.starts_with(&kept) {
+        if path.starts_with(&kept) && path != kept && path.is_file() {
             return Ok(path);
         }
         if !own {
@@ -55,6 +70,7 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
     if !plain(name) {
         bail!("A file is attached by its own name, with no folder before it.")
     }
+    let _guard = put_lock().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (id, into) = match id {
         None => fresh(home)?,
         Some(id) if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
@@ -62,19 +78,23 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
         }
         Some(_) => bail!("That is not a file this host began to take."),
     };
-    if !into.is_dir() {
+    if !std::fs::symlink_metadata(&into).is_ok_and(|meta| meta.is_dir()) {
         bail!("That is not a file this host began to take.")
     }
     let path = into.join(name);
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && !meta.is_file()
+    {
+        bail!("That is not a file this host can attach.")
+    }
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     let here = file.metadata()?.len();
     if here != at {
         bail!("A part of {name} arrived out of its place. Attach it again.")
     }
-    let now = here + data.len() as u64;
-    if now > MOST {
+    let Some(now) = here.checked_add(data.len() as u64).filter(|&now| now <= MOST) else {
         bail!("{name} is too large to attach: a file is 2 GB at most.")
-    }
+    };
     file.write_all(data)?;
     Ok(json!({ "id": id, "path": path, "bytes": now }))
 }
@@ -97,8 +117,8 @@ pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
     })
 }
 
-fn shown_folder(home: &Path, session: &SessionId) -> PathBuf {
-    home.join(SHOWN).join(&session.0)
+fn shown_folder(home: &Path, session: &SessionId) -> Option<PathBuf> {
+    valid_session(session).then(|| home.join(SHOWN).join(&session.0))
 }
 
 fn own(home: &Path, read: &str) -> bool {
@@ -124,7 +144,7 @@ pub(crate) fn keep_shown(
     if read.is_some_and(|read| own(home, read)) {
         return Ok(None);
     }
-    let folder = shown_folder(home, session);
+    let Some(folder) = shown_folder(home, session) else { return Ok(None) };
     std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
     let stem = read.and_then(|read| Path::new(read).file_stem());
     let stem = stem.map(|stem| stem.to_string_lossy().into_owned()).filter(|stem| plain(stem));
@@ -136,16 +156,23 @@ pub(crate) fn keep_shown(
 }
 
 pub(crate) fn shown_file(home: &Path, session: &SessionId, at: &str, name: &str) -> Option<PathBuf> {
-    (at == SHOWN && plain(name)).then(|| shown_folder(home, session).join(name)).filter(|path| path.is_file())
+    (at == SHOWN && plain(name))
+        .then(|| shown_folder(home, session).map(|folder| folder.join(name)))
+        .flatten()
+        .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
 }
 
 pub(crate) fn any_shown(home: &Path, session: &SessionId) -> bool {
-    std::fs::read_dir(shown_folder(home, session)).is_ok_and(|mut all| all.next().is_some())
+    let Some(folder) = shown_folder(home, session) else { return false };
+    std::fs::read_dir(folder)
+        .is_ok_and(|all| all.flatten().any(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())))
 }
 
 pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {
     let made = at.len() == 16 && at.bytes().all(|byte| byte.is_ascii_hexdigit());
-    (made && plain(name)).then(|| folder(home).join(at).join(name))
+    (made && plain(name))
+        .then(|| folder(home).join(at).join(name))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
 }
 
 pub(crate) fn address(path: &Path) -> String {
@@ -178,11 +205,13 @@ pub(crate) fn path_at(written: &str) -> Option<PathBuf> {
     }
     let path = String::from_utf8(bytes).ok()?;
     let local = machine.is_empty() || machine.eq_ignore_ascii_case("localhost");
-    let path = match (cfg!(windows), local) {
-        (false, true) => path,
-        (false, false) => return None,
-        (true, true) => path.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':'))?.replace('/', "\\"),
-        (true, false) => format!(r"\\{machine}{}", path.replace('/', "\\")),
+    if !local {
+        return None;
+    }
+    let path = if cfg!(windows) {
+        path.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':'))?.replace('/', "\\")
+    } else {
+        path
     };
     Some(PathBuf::from(path))
 }
@@ -370,6 +399,13 @@ mod tests {
         assert_eq!(refused.to_string(), "A file is sent to the host before it is attached.");
         let climbs = format!("{}/../desk/shot one.png", folder(&home).display());
         assert!(taken(&home, &[climbs], false).is_err());
+        assert!(taken(&home, &[named(&folder(&home))], false).is_err());
+        assert!(valid_session(&SessionId("w1".into())));
+        assert!(valid_session(&SessionId("w42".into())));
+        assert!(!valid_session(&SessionId("..".into())));
+        assert!(!valid_session(&SessionId("/etc".into())));
+        assert!(!valid_session(&SessionId("w0".into())));
+        assert!(!valid_session(&SessionId("w1/../w2".into())));
         let missing = taken(&home, &[named(&desk.join("gone.png"))], true).unwrap_err();
         assert!(missing.to_string().ends_with("gone.png is not there to attach."), "{missing}");
     }

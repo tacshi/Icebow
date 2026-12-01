@@ -54,7 +54,7 @@ fn inside(view: Area, width: f64, height: f64) -> Option<Area> {
 }
 
 pub(crate) fn watch(heard: impl Fn(bool) -> bool + Send + 'static) {
-    if !shown() {
+    if !cfg!(target_os = "macos") || !shown() {
         return;
     }
     tokio::spawn(async move {

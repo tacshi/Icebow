@@ -35,8 +35,11 @@ mod windows {
                     std::ptr::from_ref(&limits).cast(),
                     size,
                 );
+                if limited == 0 {
+                    return None;
+                }
                 let opened = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, process);
-                if limited == 0 || opened.is_null() {
+                if opened.is_null() {
                     return None;
                 }
                 let assigned = AssignProcessToJobObject(job, opened);

@@ -129,7 +129,7 @@ pub(crate) fn changed(folder: &Path, before: &str, after: &str) -> Result<Vec<Ch
     let between = |what: &str| out(git(folder).args(["diff", "--no-renames", what, "-z", before, after]));
     let named = between("--name-status")?;
     let counted = between("--numstat")?;
-    let lines: Vec<(String, Option<(u32, u32)>)> = counted
+    let lines: std::collections::HashMap<String, Option<(u32, u32)>> = counted
         .split(|byte| *byte == 0)
         .filter_map(|file| {
             let file = String::from_utf8_lossy(file);
@@ -146,7 +146,7 @@ pub(crate) fn changed(folder: &Path, before: &str, after: &str) -> Result<Vec<Ch
             "D" => How::Removed,
             _ => How::Changed,
         };
-        let lines = lines.iter().find(|(counted, _)| *counted == path).and_then(|(_, lines)| *lines);
+        let lines = lines.get(path.as_ref()).and_then(|lines| *lines);
         files.push(Changed { path: path.into_owned(), how, lines });
     }
     Ok(files)

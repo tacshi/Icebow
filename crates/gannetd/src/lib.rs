@@ -127,14 +127,26 @@ pub fn start(config: Config) -> Result<Running> {
             let terminals = Arc::new(Terminals::default());
             let (home, tool) = (&config.home, config.tool);
             let opened = host::Host::open(home, config.pace, config.agent, agents, editors, tool, terminals.clone());
-            let Ok(host) = opened else { return };
+            let host = match opened {
+                Ok(host) => host,
+                Err(why) => {
+                    let _ = ready.send(Err(why));
+                    return;
+                }
+            };
             host.begin();
             let link = if config.link {
-                link::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await.ok()
+                match link::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await {
+                    Ok(listening) => Some(listening),
+                    Err(why) => {
+                        eprintln!("gannetd: link could not listen: {why:#}");
+                        None
+                    }
+                }
             } else {
                 None
             };
-            let _ = ready.send(());
+            let _ = ready.send(Ok(()));
             tokio::select! {
                 _ = server::accept(door, host, terminals) => {}
                 _ = stopped => {}
@@ -144,8 +156,17 @@ pub fn start(config: Config) -> Result<Running> {
             }
         });
     });
-    let _ = is_ready.recv();
-    Ok(Running { stop: Some(stop), thread: Some(thread) })
+    match is_ready.recv() {
+        Ok(Ok(())) => Ok(Running { stop: Some(stop), thread: Some(thread) }),
+        Ok(Err(why)) => {
+            let _ = thread.join();
+            Err(why)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            anyhow::bail!("The host stopped before it could start.")
+        }
+    }
 }
 
 impl Drop for Running {

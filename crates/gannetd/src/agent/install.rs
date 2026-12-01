@@ -33,21 +33,47 @@ impl Installed {
     }
 }
 
-pub(crate) struct Registry(Value);
+pub(crate) struct Registry {
+    listed: Value,
+    local: bool,
+}
+
+fn curl_proto(address: &str, allow_file: bool) -> Result<&'static str> {
+    if address.starts_with("https://") {
+        Ok("=https")
+    } else if allow_file && address.starts_with("file://") {
+        Ok("=file")
+    } else {
+        bail!("Gannet only downloads agents over https://.")
+    }
+}
 
 impl Registry {
     pub(crate) async fn read(address: &str) -> Result<Registry> {
+        let local = address.starts_with("file://");
+        let proto = curl_proto(address, local)?;
         let mut curl = Command::new("curl");
-        curl.args(["--fail", "--silent", "--show-error", "--location", "--max-time"])
-            .arg(READING.as_secs().to_string())
-            .arg(address);
+        curl.args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            proto,
+            "--proto-redir",
+            proto,
+            "--max-time",
+        ])
+        .arg(READING.as_secs().to_string())
+        .arg("--")
+        .arg(address);
         let said = run(curl, READING, "curl").await.context("Gannet could not read the list of agents to install")?;
         let listed = serde_json::from_slice(&said).context("The list of agents to install could not be read")?;
-        Ok(Registry(listed))
+        Ok(Registry { listed, local })
     }
 
     pub(crate) fn offered(&self, id: &str) -> Option<Offered> {
-        let agents = self.0["agents"].as_array()?;
+        let agents = self.listed["agents"].as_array()?;
         let agent = agents.iter().find(|agent| agent["id"].as_str() == Some(id))?;
         let version = agent["version"].as_str()?.to_owned();
         let ways = &agent["distribution"];
@@ -58,6 +84,7 @@ impl Registry {
                 sha256: built["sha256"].as_str()?.to_ascii_lowercase(),
                 program: built["cmd"].as_str()?.to_owned(),
                 args: args(built),
+                local: self.local,
             })
         });
         let npm = || {
@@ -76,14 +103,15 @@ pub(crate) struct Offered {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Get {
-    Archive { address: String, sha256: String, program: String, args: Vec<String> },
+    Archive { address: String, sha256: String, program: String, args: Vec<String>, local: bool },
     Npm { package: String, args: Vec<String> },
 }
 
 impl Offered {
     pub(crate) async fn install(&self, folder: &Path, program: &str, called: &str) -> Result<Installed> {
         let Some(get) = &self.get else { bail!("There is no {called} for this kind of computer to install.") };
-        if self.version.starts_with('.')
+        if self.version.is_empty()
+            || self.version.starts_with('.')
             || !self.version.chars().all(|c| c.is_ascii_alphanumeric() || ".-+_".contains(c))
         {
             bail!("The list of agents to install gives {called} a version Gannet cannot use.")
@@ -93,8 +121,8 @@ impl Offered {
         let _ = tokio::fs::remove_dir_all(&partial).await;
         tokio::fs::create_dir_all(&partial).await.context("Gannet could not make a folder for it")?;
         let fetched = match get {
-            Get::Archive { address, sha256, program, args } => {
-                unpack(address, sha256, program, &partial, called).await.map(|program| (program, args.clone()))
+            Get::Archive { address, sha256, program, args, local } => {
+                unpack(address, sha256, program, &partial, called, *local).await.map(|program| (program, args.clone()))
             }
             Get::Npm { package, args } => {
                 npm_install(package, program, &partial, called).await.map(|program| (program, args.clone()))
@@ -120,21 +148,36 @@ impl Offered {
 }
 
 pub(crate) fn newer(a: &str, b: &str) -> bool {
-    let read = |version: &str| {
+    fn read(version: &str) -> (Vec<u64>, bool, &str) {
         let version = version.trim().trim_start_matches('v');
+        let version = version.split_once('+').map_or(version, |(before_build, _)| before_build);
         let (release, before) = version.split_once('-').map_or((version, None), |(release, tag)| (release, Some(tag)));
-        let numbers: Vec<u64> = release.split(['.', '+']).map_while(|part| part.parse().ok()).collect();
-        (numbers, before.is_none())
-    };
+        let numbers: Vec<u64> = release.split('.').map_while(|part| part.parse().ok()).collect();
+        (numbers, before.is_none(), before.unwrap_or(""))
+    }
     read(a) > read(b)
 }
 
 pub(super) fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let endings: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
     std::env::split_paths(&path)
         .flat_map(|folder| endings.iter().map(move |ending| folder.join(format!("{name}{ending}"))))
-        .find(|program| program.is_file())
+        .find(|program| is_executable(program))
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    true
 }
 
 fn this_computer() -> Option<&'static str> {
@@ -165,16 +208,37 @@ async fn run(mut command: Command, within: Duration, who: &str) -> Result<Vec<u8
     Ok(output.stdout)
 }
 
-async fn unpack(address: &str, sha256: &str, program: &str, into: &Path, called: &str) -> Result<PathBuf> {
+async fn unpack(
+    address: &str,
+    sha256: &str,
+    program: &str,
+    into: &Path,
+    called: &str,
+    allow_file: bool,
+) -> Result<PathBuf> {
+    let proto = curl_proto(address, allow_file)?;
     let within =
         inside(program).with_context(|| format!("The list of agents to install names no program of {called}'s"))?;
-    let archive = into.join(if address.ends_with(".zip") { "download.zip" } else { "download.tar.gz" });
+    let path_part = address.split(['?', '#']).next().unwrap_or(address);
+    let is_zip = path_part.ends_with(".zip");
+    let archive = into.join(if is_zip { "download.zip" } else { "download.tar.gz" });
     let mut curl = Command::new("curl");
-    curl.args(["--fail", "--silent", "--show-error", "--location", "--max-time"])
-        .arg(INSTALLING.as_secs().to_string())
-        .arg("--output")
-        .arg(&archive)
-        .arg(address);
+    curl.args([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        proto,
+        "--proto-redir",
+        proto,
+        "--max-time",
+    ])
+    .arg(INSTALLING.as_secs().to_string())
+    .arg("--output")
+    .arg(&archive)
+    .arg("--")
+    .arg(address);
     run(curl, INSTALLING, "curl").await.with_context(|| format!("Gannet could not download {called}"))?;
     let hashed = {
         let archive = archive.clone();
@@ -188,25 +252,37 @@ async fn unpack(address: &str, sha256: &str, program: &str, into: &Path, called:
     if hashed != sha256 {
         bail!("What was downloaded is not the {called} the list of agents names, so it was not installed.")
     }
-    let mut tar = Command::new("tar");
-    tar.arg("-xf").arg(&archive).arg("-C").arg(into);
-    run(tar, INSTALLING, "tar").await.with_context(|| format!("Gannet could not unpack {called}"))?;
+    if cfg!(target_os = "linux") && is_zip {
+        let mut unzip = Command::new("unzip");
+        unzip.args(["-q", "-o"]).arg(&archive).arg("-d").arg(into);
+        run(unzip, INSTALLING, "unzip").await.with_context(|| format!("Gannet could not unpack {called}"))?;
+    } else {
+        let mut tar = Command::new("tar");
+        tar.arg("-xf").arg(&archive).arg("-C").arg(into);
+        run(tar, INSTALLING, "tar").await.with_context(|| format!("Gannet could not unpack {called}"))?;
+    }
     let _ = tokio::fs::remove_file(&archive).await;
     let program = into.join(&within);
-    if !program.is_file() {
+    let canonical_into = std::fs::canonicalize(into)?;
+    let canonical_program = std::fs::canonicalize(&program)
+        .with_context(|| format!("{called} was downloaded, and its program was not in it."))?;
+    if !canonical_program.starts_with(&canonical_into) || !canonical_program.is_file() {
         bail!("{called} was downloaded, and its program was not in it.")
     }
-    runnable(&program)?;
+    runnable(&canonical_program)?;
     Ok(within)
 }
 
 async fn npm_install(package: &str, program: &str, into: &Path, called: &str) -> Result<PathBuf> {
+    if package.is_empty() || package.starts_with('-') {
+        bail!("The list of agents to install gives {called} a package name Gannet cannot use.")
+    }
     let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
     let Some(npm) = on_path(npm) else {
         bail!("Installing {called} takes npm, which comes with Node.js. Install Node.js, then try again.")
     };
     let mut install = Command::new(npm);
-    install.args(["install", "--global", "--no-fund", "--no-audit", "--prefix"]).arg(into).arg(package);
+    install.args(["install", "--global", "--no-fund", "--no-audit", "--prefix"]).arg(into).arg("--").arg(package);
     run(install, INSTALLING, "npm").await.with_context(|| format!("npm could not install {called}"))?;
     let within = if cfg!(windows) { PathBuf::from(format!("{program}.cmd")) } else { Path::new("bin").join(program) };
     if !into.join(&within).exists() {
@@ -270,6 +346,8 @@ mod tests {
         assert!(newer("2.0.0", "1.99.99"));
         assert!(newer("1.2.0", "1.2.0-beta.1"));
         assert!(!newer("1.2.0-beta.1", "1.2.0"));
+        assert!(newer("1.2.0-beta.2", "1.2.0-beta.1"));
+        assert!(!newer("1.2.0+2", "1.2.0+1"));
         assert!(!newer("0.113.0", "0.113.0"));
         assert!(!newer("0.112.0", "0.113.0"));
         assert!(newer("v1.0.1", "1.0.0"));
@@ -287,20 +365,24 @@ mod tests {
     #[test]
     fn the_registry_offers_an_archive_for_this_computer_before_a_package() {
         let target = this_computer().expect("a computer the registry builds for");
-        let registry = Registry(json!({ "agents": [
+        let registry = Registry {
+            listed: json!({ "agents": [
             { "id": "both", "version": "1.0.0", "distribution": {
                 "binary": { target: { "archive": "https://example.com/a.zip", "cmd": "./a", "sha256": "AB12" } },
                 "npx": { "package": "a@1.0.0" } } },
             { "id": "package", "version": "2.0.0", "distribution": { "npx": { "package": "b@2.0.0", "args": ["--acp"] } } },
             { "id": "unchecked", "version": "3.0.0", "distribution": {
                 "binary": { target: { "archive": "https://example.com/c.zip", "cmd": "./c" } } } },
-        ] }));
+        ] }),
+            local: false,
+        };
         let both = registry.offered("both").unwrap();
         let archive = Get::Archive {
             address: "https://example.com/a.zip".into(),
             sha256: "ab12".into(),
             program: "./a".into(),
             args: vec![],
+            local: false,
         };
         assert_eq!(both, Offered { version: "1.0.0".into(), get: Some(archive) });
         let package = registry.offered("package").unwrap();

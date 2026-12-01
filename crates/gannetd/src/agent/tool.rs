@@ -34,19 +34,45 @@ fn busy(tool: &str) -> Option<&'static str> {
     BUSY.iter().find(|(name, _)| *name == tool).map(|(_, busy)| *busy)
 }
 
-fn named(name: &str) -> Option<&'static str> {
+fn named(name: &str, require_mcp: bool) -> Option<&'static str> {
     let name = name.trim();
-    let served = ["mcp__", "mcp.", "mcp/", "mcp_"].into_iter().find_map(|mcp| name.strip_prefix(mcp)).unwrap_or(name);
+    let mcp = ["mcp__", "mcp.", "mcp/", "mcp_"].into_iter().find_map(|prefix| name.strip_prefix(prefix));
+    let (served, has_mcp) = match mcp {
+        Some(served) => (served, true),
+        None if require_mcp => return None,
+        None => (name, false),
+    };
     let rest = served.strip_prefix(SERVER)?;
-    busy(["__", ".", "/", ": ", "_"].into_iter().find_map(|gap| rest.strip_prefix(gap))?)
+    let gaps: &[&str] = if has_mcp { &["__", ".", "/", ": ", "_"] } else { &["__", ".", "/", ": "] };
+    busy(gaps.iter().find_map(|gap| rest.strip_prefix(gap))?)
+}
+
+fn own_inner(call: &Value, strict: bool) -> Option<&'static str> {
+    let from_meta = |pair: &Value| pair["tool"].as_str().filter(|_| pair["server"] == SERVER).and_then(busy);
+    if let Some(found) = from_meta(&call["_meta"]["jetbrains"]["air"]["mcp"]) {
+        return Some(found);
+    }
+    let is_mcp = call["_meta"]["is_mcp_tool_call"] == true;
+    let explicit = [call["name"].as_str(), call["_meta"]["claudeCode"]["toolName"].as_str()];
+    let has_explicit = explicit.iter().any(Option::is_some);
+    if (is_mcp || (!strict && !has_explicit))
+        && let Some(found) = from_meta(&call["rawInput"])
+    {
+        return Some(found);
+    }
+    if has_explicit {
+        return explicit.into_iter().flatten().find_map(|name| named(name, false));
+    }
+    let require_mcp = strict || (call["kind"].as_str() == Some("execute") && !is_mcp);
+    call["title"].as_str().and_then(|title| named(title, require_mcp))
 }
 
 pub(super) fn own(call: &Value) -> Option<&'static str> {
-    let pairs = [&call["_meta"]["jetbrains"]["air"]["mcp"], &call["rawInput"]];
-    let served = pairs.into_iter().find_map(|pair| pair["tool"].as_str().filter(|_| pair["server"] == SERVER));
-    let served = served.and_then(busy);
-    let names = [&call["name"], &call["_meta"]["claudeCode"]["toolName"], &call["title"]];
-    served.or_else(|| names.into_iter().filter_map(Value::as_str).find_map(named))
+    own_inner(call, false)
+}
+
+pub(super) fn auto_allow(call: &Value) -> Option<&'static str> {
+    own_inner(call, true)
 }
 
 const CALL_IDS: [&str; 1] = ["claudecode/toolUseId"];
@@ -606,6 +632,16 @@ mod tests {
         }
         assert_eq!(own(&json!({ "title": "gannet: draw" })), Some("Drawing\u{2026}"));
         assert_eq!(own(&codex_review), None);
+        // Shell/execute calls or spoofed rawInput must never be mistaken for Gannet's own MCP tools.
+        assert_eq!(own(&json!({ "name": "Bash", "kind": "execute", "title": "gannet/draw" })), None);
+        assert_eq!(own(&json!({ "name": "Bash", "kind": "execute", "title": "gannet: draw" })), None);
+        assert_eq!(own(&json!({ "kind": "execute", "title": "gannet/draw" })), None);
+        assert_eq!(own(&json!({ "name": "other_tool", "rawInput": { "server": "gannet", "tool": "draw" } })), None);
+        assert_eq!(auto_allow(&json!({ "title": "gannet/draw" })), None);
+        assert_eq!(auto_allow(&json!({ "title": "gannet: draw" })), None);
+        for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20] {
+            assert_eq!(auto_allow(told), Some("Drawing\u{2026}"), "{told}");
+        }
     }
 
     #[test]

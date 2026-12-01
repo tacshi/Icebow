@@ -28,15 +28,26 @@ pub(super) async fn run(pace: Duration, mut asks: UnboundedReceiver<Ask>, did: i
             continue;
         };
         let report = |what| did(number, what);
-        tokio::select! {
-            () = turn(&text, pace, &report) => next = asks.recv().await,
-            asked = asks.recv() => {
-                report(Did::Stopped);
-                next = asked.filter(|ask| *ask != Ask::Stop);
-                if next.is_none() {
-                    next = asks.recv().await;
-                }
+        let mut pending: Option<Ask> = None;
+        let run_turn = turn(&text, pace, &report);
+        tokio::pin!(run_turn);
+        loop {
+            tokio::select! {
+                () = &mut run_turn => break,
+                asked = asks.recv() => match asked {
+                    None | Some(Ask::Stop) => {
+                        report(Did::Stopped);
+                        break;
+                    }
+                    Some(other) => {
+                        pending = Some(other);
+                    }
+                },
             }
         }
+        next = match pending {
+            Some(ask) => Some(ask),
+            None => asks.recv().await,
+        };
     }
 }

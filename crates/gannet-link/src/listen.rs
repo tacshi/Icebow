@@ -41,6 +41,9 @@ pub trait Gate: Send + Sync + 'static {
 pub type Reached = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
 
 const RELAY_WAIT: Duration = Duration::from_secs(6);
+const OPEN_WAIT: Duration = Duration::from_secs(10);
+const UNTRUSTED_STREAMS: usize = 4;
+const TRUSTED_STREAMS: usize = 128;
 
 #[derive(Clone)]
 pub struct Linked {
@@ -126,9 +129,16 @@ impl ProtocolHandler for Door {
         let device = DeviceId(carrier::name_of(connection.remote_id()));
         let id = connection.stable_id();
         self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
+        let cap = if self.gate.trusts(&device) { TRUSTED_STREAMS } else { UNTRUSTED_STREAMS };
+        let limit = Arc::new(tokio::sync::Semaphore::new(cap));
         while let Ok((send, recv)) = connection.accept_bi().await {
+            let Ok(permit) = limit.clone().try_acquire_owned() else {
+                connection.close(0u32.into(), b"too many streams");
+                break;
+            };
             let (door, device, connection) = (self.clone(), device.clone(), connection.clone());
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = door.stream(&connection, device, send, recv).await;
             });
         }
@@ -145,7 +155,22 @@ impl Door {
         mut send: SendStream,
         mut recv: RecvStream,
     ) -> Result<()> {
-        match carrier::recv_open(&mut recv).await? {
+        let open = match tokio::time::timeout(OPEN_WAIT, carrier::recv_open(&mut recv)).await {
+            Ok(Ok(open)) => open,
+            Ok(Err(why)) => {
+                if !self.gate.trusts(&device) {
+                    connection.close(0u32.into(), b"bad header");
+                }
+                return Err(why);
+            }
+            Err(_) => {
+                if !self.gate.trusts(&device) {
+                    connection.close(0u32.into(), b"timed out");
+                }
+                bail!("a stream did not say what it wants in time");
+            }
+        };
+        match open {
             Open::Control {} => {
                 if !self.gate.trusts(&device) {
                     send.write_all(&[0]).await?;
@@ -165,6 +190,9 @@ impl Door {
             }
             Open::Tcp { port } => {
                 if !self.gate.opens(&device, port) {
+                    if !self.gate.trusts(&device) {
+                        connection.close(0u32.into(), b"untrusted");
+                    }
                     bail!("that port is not open to this device");
                 }
                 let mut result =

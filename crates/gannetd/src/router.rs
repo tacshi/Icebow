@@ -8,6 +8,7 @@ use tokio::{
 
 const HEAD: usize = 16 * 1024;
 const SLOW: Duration = Duration::from_secs(10);
+const SERVING: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Told {
@@ -19,10 +20,17 @@ pub(crate) const GET: &str = "/get";
 
 pub(crate) type Answers = Arc<dyn Fn(&str, &HashMap<String, String>) -> Option<Told> + Send + Sync>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Door {
     port: u16,
     key: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl Door {
@@ -64,16 +72,21 @@ pub(crate) fn open(page: &'static str, answers: Answers) -> Result<Door> {
     let port = listener.local_addr()?.port();
     let listener = TcpListener::from_std(listener)?;
     let served = Arc::new(Served { port, key: secret()?, pass: secret()?, token: secret()?, page, answers });
-    let door = Door { port, key: served.key.clone() };
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let served = served.clone();
-            tokio::spawn(async move {
-                let _ = serve(stream, &served).await;
-            });
+    let key = served.key.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let served = served.clone();
+                    tokio::spawn(async move {
+                        let _ = serve(stream, &served).await;
+                    });
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
         }
     });
-    Ok(door)
+    Ok(Door { port, key, task })
 }
 
 struct Reply {
@@ -92,8 +105,8 @@ impl Reply {
 
     async fn file(path: PathBuf) -> Self {
         let opened = async {
+            let about = tokio::fs::symlink_metadata(&path).await.ok().filter(std::fs::Metadata::is_file)?;
             let file = tokio::fs::File::open(&path).await.ok()?;
-            let about = file.metadata().await.ok().filter(std::fs::Metadata::is_file)?;
             Some((file, about.len()))
         };
         let Some(file) = opened.await else { return Self::plain("404 Not Found") };
@@ -119,7 +132,7 @@ impl Reply {
     }
 }
 
-fn unescaped(text: &str) -> String {
+fn unescaped(text: &str, plus_as_space: bool) -> String {
     let bytes = text.as_bytes();
     let (mut plain, mut at) = (Vec::with_capacity(bytes.len()), 0);
     while at < bytes.len() {
@@ -129,7 +142,7 @@ fn unescaped(text: &str) -> String {
                 plain.push((high * 16 + low) as u8);
                 at += 3;
             }
-            (b'+', ..) => {
+            (b'+', ..) if plus_as_space => {
                 plain.push(b' ');
                 at += 1;
             }
@@ -146,7 +159,7 @@ fn asked(query: &str) -> HashMap<String, String> {
     query
         .split('&')
         .filter_map(|pair| pair.split_once('='))
-        .map(|(name, value)| (unescaped(name), unescaped(value)))
+        .map(|(name, value)| (unescaped(name, true), unescaped(value, true)))
         .collect()
 }
 
@@ -154,6 +167,10 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
     let mut headers = [httparse::EMPTY_HEADER; 48];
     let mut request = httparse::Request::new(&mut headers);
     let Ok(httparse::Status::Complete(_)) = request.parse(head) else { return Reply::plain("400 Bad Request") };
+    let count = |name: &str| request.headers.iter().filter(|header| header.name.eq_ignore_ascii_case(name)).count();
+    if count("host") != 1 || count("origin") > 1 {
+        return Reply::plain("400 Bad Request");
+    }
     let header = |name: &str| {
         request
             .headers
@@ -184,7 +201,7 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
         if !same(key, &served.key) {
             return Reply::plain("404 Not Found");
         }
-        let (answers, named) = (served.answers.clone(), HashMap::from([("name".to_owned(), unescaped(name))]));
+        let (answers, named) = (served.answers.clone(), HashMap::from([("name".to_owned(), unescaped(name, false))]));
         let found = tokio::task::spawn_blocking(move || answers(GET, &named)).await.ok().flatten();
         return match found {
             Some(Told::File(file)) => Reply::file(file).await,
@@ -200,7 +217,7 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
         return Reply::plain("403 Forbidden");
     }
     if path == "/" {
-        let nonce = secret().unwrap_or_default();
+        let Ok(nonce) = secret() else { return Reply::plain("500 Internal Server Error") };
         let rules = format!(
             "Content-Security-Policy: default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
              connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -263,7 +280,10 @@ async fn serve(mut stream: TcpStream, served: &Served) -> std::io::Result<()> {
     sent.push_str("\r\n");
     stream.write_all(sent.as_bytes()).await?;
     match reply.file.as_mut() {
-        Some((file, _)) => drop(tokio::io::copy(file, &mut stream).await?),
+        Some((file, length)) => {
+            let mut limited = file.take(*length);
+            let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, &mut stream)).await;
+        }
         None => stream.write_all(&reply.body).await?,
     }
     stream.shutdown().await

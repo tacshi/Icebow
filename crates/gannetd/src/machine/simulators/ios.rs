@@ -228,6 +228,13 @@ async fn screenshot(udid: &str, primary: bool) -> Result<Rgb> {
     static TAKEN: AtomicU64 = AtomicU64::new(0);
     let taken = TAKEN.fetch_add(1, Ordering::Relaxed);
     let file = std::env::temp_dir().join(format!("gannet-simulator-{}-{taken}.bmp", std::process::id()));
+    struct RemoveOnDrop(std::path::PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = RemoveOnDrop(file.clone());
     let path = file.to_string_lossy();
     let mut args = vec!["io", udid, "screenshot", "--type=bmp"];
     if primary {
@@ -235,12 +242,11 @@ async fn screenshot(udid: &str, primary: bool) -> Result<Rgb> {
     }
     args.push(&path);
     let made = simctl(&args, CAPTURE).await;
-    let read = match made {
-        Ok(_) => tokio::fs::read(&file).await.map_err(anyhow::Error::from),
-        Err(why) => Err(why),
+    let raw = match made {
+        Ok(_) => tokio::fs::read(&file).await.map_err(anyhow::Error::from)?,
+        Err(why) => return Err(why),
     };
-    let _ = tokio::fs::remove_file(&file).await;
-    let raw = read?;
+    drop(_cleanup);
     tokio::task::spawn_blocking(move || bitmap(&raw)).await?
 }
 
@@ -325,11 +331,17 @@ fn bitmap(raw: &[u8]) -> Result<Rgb> {
         bail!("The simulator\u{2019}s picture of its screen is in a form Gannet does not read.")
     };
     let rows = height.unsigned_abs() as usize;
-    let row = width * 4;
-    let Some(pixels) = raw.get(start..start + row * rows).filter(|_| rows > 0) else {
+    let row = width.checked_mul(4).context("The simulator\u{2019}s picture is too large.")?;
+    let total = row.checked_mul(rows).context("The simulator\u{2019}s picture is too large.")?;
+    let end = start.checked_add(total).context("The simulator\u{2019}s picture is too large.")?;
+    let Some(pixels) = raw.get(start..end).filter(|_| rows > 0) else {
         bail!("The simulator\u{2019}s picture of its screen was cut short.")
     };
-    let mut data = Vec::with_capacity(width * rows * 3);
+    let out_len = width
+        .checked_mul(rows)
+        .and_then(|n| n.checked_mul(3))
+        .context("The simulator\u{2019}s picture is too large.")?;
+    let mut data = Vec::with_capacity(out_len);
     for y in 0..rows {
         let from = if height < 0 { y } else { rows - 1 - y };
         for [blue, green, red, _] in pixels[from * row..(from + 1) * row].as_chunks::<4>().0 {

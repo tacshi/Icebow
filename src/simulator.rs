@@ -95,9 +95,14 @@ impl Simulators {
     pub(crate) fn hear(&self, update: Update) {
         match update {
             Update::Simulators(running) => {
+                let before = self.current_untracked().map(|current| current.id);
                 self.running.set(running);
-                if self.current_untracked().is_none() {
+                let after = self.current_untracked().map(|current| current.id);
+                if after.is_none() {
                     self.close();
+                } else if after != before {
+                    self.seen.update(Seen::lost);
+                    self.look();
                 }
             }
             Update::SimulatorPicture(picture) => {
@@ -105,6 +110,11 @@ impl Simulators {
                 if wanted && self.mode.get_untracked() != Mode::Closed {
                     self.seen.update(|seen| seen.shown(*picture));
                     self.look_in(AGAIN);
+                } else if !wanted {
+                    self.seen.update(|seen| seen.waiting = false);
+                    if self.mode.get_untracked() != Mode::Closed {
+                        self.look();
+                    }
                 }
             }
             _ => {}
@@ -140,7 +150,8 @@ impl Simulators {
     }
 
     pub(crate) fn size(&self) -> Option<(f64, f64)> {
-        self.seen.with(|seen| seen.size)
+        let current = self.current().map(|current| current.id);
+        self.seen.with(|seen| current.is_some_and(|current| seen.of(&current)).then_some(seen.size).flatten())
     }
 
     pub(crate) fn refusal(&self) -> Option<SharedString> {
