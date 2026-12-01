@@ -14,6 +14,7 @@ const WORKING: &str = "Working\u{2026}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
     Step(String),
+    Moment(String),
     Said(String),
     Picture(super::Picture),
     Plan(Vec<PlanItem>),
@@ -121,6 +122,21 @@ fn line(text: &str, most: usize) -> String {
     format!("{}…", kept.trim_end_matches([',', ';', ':', '.']))
 }
 
+/// What the agent's adapter tells of its own, such as a plugin it could not update, as a moment of
+/// the work: it is not the agent's words, and it does not cut them where it lands among them.
+fn notice(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "notice" {
+        return None;
+    }
+    let text = |key: &str| update[key].as_str().map(str::trim).filter(|text| !text.is_empty());
+    let told = match (text("title"), text("description")) {
+        (Some(title), Some(about)) => format!("{}: {about}", title.trim_end_matches(':')),
+        (Some(told), None) | (None, Some(told)) => told.to_owned(),
+        (None, None) => return None,
+    };
+    Some(line(&told.replace("**", "").replace('`', ""), STEP))
+}
+
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
     if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
@@ -157,7 +173,9 @@ impl Turn {
         let planned = self.planned(update);
         let pictures = self.pictures(update);
         let busy = self.busy(update, step.is_some());
-        said.into_iter().chain(planned).chain(step.map(Shown::Step)).chain(pictures).chain(busy).collect()
+        let noticed = notice(update).map(Shown::Moment);
+        let steps = step.map(Shown::Step).into_iter().chain(noticed);
+        said.into_iter().chain(planned).chain(steps).chain(pictures).chain(busy).collect()
     }
 
     fn busy(&mut self, update: &Value, stepped: bool) -> Option<Shown> {
@@ -868,6 +886,22 @@ mod tests {
         );
         let called_off = json!({ "sessionUpdate": "compaction_update", "compactionId": "c4", "status": "cancelled" });
         assert_eq!(turn.step(&called_off), None);
+    }
+
+    #[test]
+    fn a_notice_is_a_moment_of_the_work_and_never_part_of_the_agents_words() {
+        let mut turn = Turn::default();
+        let says =
+            |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+        turn.shown(&says("I found two places "));
+        let warned = json!({ "sessionUpdate": "notice", "severity": "warning", "title": "Codex could not update marketplace `brooks-lint-marketplace`: git clone timed out after 30s" });
+        let moment = "Codex could not update marketplace brooks-lint-marketplace: git clone timed out after 30s";
+        assert_eq!(turn.shown(&warned), [Shown::Moment(moment.into())]);
+        turn.shown(&says("where the code breaks a promise."));
+        assert_eq!(turn.message(), "I found two places where the code breaks a promise.");
+        let told = json!({ "sessionUpdate": "notice", "severity": "info", "title": "Model rerouted:", "description": "Switched to gpt-5.5-mini." });
+        assert_eq!(turn.shown(&told), [Shown::Moment("Model rerouted: Switched to gpt-5.5-mini.".into())]);
+        assert_eq!(turn.shown(&json!({ "sessionUpdate": "notice", "severity": "info", "title": " " })), []);
     }
 
     #[test]

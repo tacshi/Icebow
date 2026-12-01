@@ -219,7 +219,7 @@ fn hello() -> Value {
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
-            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {} },
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
             "_meta": {
                 "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
                 "terminal_output": true,
@@ -403,6 +403,7 @@ fn now_ms() -> u64 {
 fn did_of(shown: shape::Shown) -> Did {
     match shown {
         shape::Shown::Step(step) => Did::Step(step),
+        shape::Shown::Moment(moment) => Did::Moment(moment),
         shape::Shown::Said(words) => Did::Said(words),
         shape::Shown::Picture(picture) => Did::Picture(picture),
         shape::Shown::Plan(items) => Did::Plan(items),

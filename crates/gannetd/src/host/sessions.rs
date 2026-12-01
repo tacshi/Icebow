@@ -849,6 +849,7 @@ impl Sessions {
         }
         let _ = match did {
             Did::Step(text) => self.record(session, Item::Step { text: text.clone(), moment: false }, Some(&text)),
+            Did::Moment(text) => self.record(session, Item::Step { text, moment: true }, None),
             Did::Said(text) => {
                 let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
                 self.record(session, Item::Note { text }, says.as_deref())
