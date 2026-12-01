@@ -10,7 +10,9 @@ use gannet_client::{Client, Link, Update};
 use gannet_proto::{Call, ProjectId, Quote, Saying, SessionId, SessionSummary};
 use gannetd::{Config, Running};
 
-pub const SOON: Duration = Duration::from_secs(5);
+/// How long a test waits for what comes next before it fails: long enough for a slow runner, as
+/// Windows on CI is, to start a program; a test that passes waits no longer than it must.
+pub const SOON: Duration = Duration::from_secs(20);
 
 pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     let until = std::time::Instant::now() + SOON;
