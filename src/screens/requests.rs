@@ -208,6 +208,20 @@ mod tests {
         let alone = [offered("Allow every edit for the rest of this host", ChoiceKind::AllowAlways)];
         let whole = "Always allow: Allow every edit for the rest of this host";
         assert_eq!(names(&alone), [("Always allow".into(), Some(whole.into()))]);
+        let lets = "let it run gh api and head commands without asking, for the rest of this session";
+        let antigravity = [
+            offered("Allow", ChoiceKind::AllowOnce),
+            offered(&format!("Allow, and {lets}"), ChoiceKind::AllowAlways),
+            offered("Deny", ChoiceKind::RejectOnce),
+        ];
+        assert_eq!(
+            names(&antigravity),
+            [
+                ("Allow".into(), None),
+                ("Allow, always".into(), Some(format!("Allow, always: {lets}"))),
+                ("Deny".into(), None)
+            ]
+        );
     }
 
     #[test]
