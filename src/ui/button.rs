@@ -369,8 +369,8 @@ pub fn commit_icon_button(
 
 /// A tool that opens a panel and puts it away (the terminal, the simulator), drawn where its
 /// panel comes from: in the window's bar, as the bar's other buttons are, filled while its panel
-/// is open; in the Line, round and as large as its commit button, its glyph turning to a chevron
-/// that puts the panel away.
+/// is open; in the Line, its bare glyph in a round button as large as its commit button, turning
+/// to a chevron that puts the panel away.
 pub fn tool_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,
@@ -393,8 +393,6 @@ pub fn tool_button(
     square(nsh_base::button())
         .size(px(side))
         .rounded(move || px(side / 2.0))
-        .border_1()
-        .border_color(|| theme().border)
         .text_color(|| theme().muted_foreground)
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .style_when(open, |s| s.text_color(|| theme().foreground))

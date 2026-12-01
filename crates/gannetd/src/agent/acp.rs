@@ -31,35 +31,38 @@ const OPEN: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
 const TOLD: &str = "You are working inside Gannet: a person hands you work from any of their devices, often a \
-phone, and follows it there. Gannet shows them your steps, your last message of a turn in full as Markdown, and every \
-file you change, by itself; the first sentence of that message is how the work is summed up in their list. Files \
+phone, and follows it there. Gannet shows them your last message of a turn in full as Markdown, whose first sentence \
+is how their list sums up the work, and your steps and every file you change, so you need not repeat those. Files \
 they attach reach you as paths on this computer, and work of theirs they point at as a few lines after what they \
 said. Your own tools, commands, skills and settings work here as anywhere.";
 
-const WAITS: &str = "The person is often away from this computer and waits on what you run, so keep the wait for \
-the whole request short, not only each step. Before anything that may take minutes (a build from scratch, a fresh \
-checkout or copy, a full test run, a long download), look at what it costs here first (the size of what you would \
-copy, a build that already exists, how long the last one took), take the shortest way to the same answer (what is \
-already built, only the tests that cover the change), and say how long it will take, why, and what it buys, then go \
-on: they can stop or redirect you from any device. When work handed over by another session plans something slow, \
-question it before you start. When a step runs well past what you said, tell the person why and what is left.";
+const WAITS: &str = "The person's time is precious: keep the total wait short, not just each step. Run only the \
+tests covering your change; the full suite, especially in Rust, only when the change spans most of the code or \
+they ask. Before a step that may take minutes, check its cost here (what is already built, how long it took last \
+time) and take the shortest way to the same answer. Say how long, why, and what it buys, then go on: they can stop \
+or redirect you from any device. If it runs well past that, say why and what is left. Question slow plans handed \
+over by another session before starting.";
+
+const TIDIES: &str = "Once work is merged cleanly, tidy up after it: delete its remote branch and any worktree or \
+branch you made here for it, leaving the session's own worktree to Gannet, which removes it once the work lands. \
+Remove only what holds nothing unmerged or uncommitted, never a branch the person chose; if in doubt, leave it and \
+say so.";
 
 const HANDS: &str = "To hand them a file (a build, an export, a report), copy it into the folder named next: Gannet \
 offers it on whichever device they hold. The folder:";
 
-const OTHERS: &str = "Gannet's tools also reach this person's other sessions and paired computers: list them, start a \
+const OTHERS: &str = "Gannet's tools also reach the person's other sessions and paired computers: list them, start a \
 session on any of those computers with the folders and agent you name, to build, run or check something there, and \
-message a session and hear its answer. When you write about a session, name it by its id, as w7, and one on another \
-computer with that computer's name, as w7 on The studio PC: Gannet shows the person which session each is. Files \
-those sessions hand back arrive in the folder named next. The folder:";
+message a session and hear its answer. Name a session you write about by its id, as w7, and one on another computer \
+with that computer's name too, as w7 on The studio PC: Gannet shows the person which session each is. Files those \
+sessions hand back arrive in the folder named next. The folder:";
 
-const CLAIMS: &str = "Other sessions may be working on this computer at the same time. Before something only one \
-session here should do at a time (driving the simulator or the screen, a build that shares a target folder, pushing \
-a branch), claim it with gannet's claim tool, and release it with release_claim once done: claim waits while another \
-session holds it.";
+const CLAIMS: &str = "Other sessions may be working on this computer too. Before something only one session should do \
+at a time (driving the simulator or the screen, a build that shares a target folder, pushing a branch), claim it with \
+gannet's claim tool, which waits while another session holds it, and release it with release_claim once done.";
 
-const DRAWS: &str = "Gannet shows pictures in the conversation: when one explains something better than words, draw \
-it with gannet's draw tool.";
+const DRAWS: &str = "When a picture explains something better than words, draw it with gannet's draw tool: Gannet \
+shows it in the conversation.";
 
 const ALLOWED: &str = "When macOS refuses you the screen, the mouse and keyboard, or a protected folder, gannet's \
 ask_to_allow asks the person for it on the device they hold.";
@@ -407,7 +410,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
-    let mut told = format!("{TOLD} {WAITS} {HANDS} {}", start.outbox.display());
+    let mut told = format!("{TOLD} {WAITS} {TIDIES} {HANDS} {}", start.outbox.display());
     if start.tool.is_some() {
         told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS}", start.inbox.display());
         if cfg!(target_os = "macos") {
