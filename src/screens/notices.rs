@@ -86,7 +86,7 @@ fn answers(listed: &Listed) -> Option<Answers> {
         home,
         session,
         request: request.id.clone(),
-        allow: choice(ChoiceKind::AllowOnce)?,
+        allow: super::requests::lead(request)?.id.clone(),
         deny: choice(ChoiceKind::RejectOnce)?,
     })
 }

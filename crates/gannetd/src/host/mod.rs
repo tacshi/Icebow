@@ -131,6 +131,7 @@ impl Host {
             Call::Settle { session } => sessions.settle_seen(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
             Call::Choose { session, request, choice } => sessions.choose(&session, &request, &choice).map(done),
+            Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
             Call::Stop { session } => sessions.stop(&session).map(done),
             Call::Fork { session, before } => sessions.fork(&session, before).await,
             Call::Rewind { session, to, then } => sessions.rewind(&session, to, then, screen).await,

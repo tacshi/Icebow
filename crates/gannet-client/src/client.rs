@@ -403,6 +403,7 @@ impl Keeper {
                             Item::Plan { items } => {
                                 timeline.steps.push(Step { plan: items, ..step(String::new(), By::Plan) });
                             }
+                            Item::Proposal { text } => timeline.steps.push(step(text, By::Proposal)),
                             Item::Picture { file } => {
                                 timeline.steps.push(Step { files: vec![file.clone()], ..step(file.name, By::Picture) });
                             }

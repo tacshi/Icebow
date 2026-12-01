@@ -108,6 +108,59 @@ fn dropped(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
+/// The words quoted to go with the next message, each with what the person said about them, and
+/// a button that leaves it out.
+pub fn quotes_going(quotes: Signal<Vec<Quote>>) -> impl IntoElement {
+    let one = move |quote: ReadSignal<Quote>, _| {
+        let gone = quote.with_untracked(|quote| quote.words.clone());
+        let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let said = move || SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words))));
+        let reply = move || SharedString::from(quote.with(|quote| flat(&quote.reply)));
+        let replied = move || quote.with(|quote| !quote.reply.trim().is_empty());
+        let name = move || {
+            quote.with(|quote| match quote.reply.trim() {
+                "" => SharedString::from(format!("Quoted: {}", quote.words)),
+                reply => SharedString::from(format!("Quoted: {}, with your reply: {reply}", quote.words)),
+            })
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .pl_2p5()
+            .pr_0p5()
+            .rounded(|| tokens::corner(Corner::Small))
+            .bg(|| theme().muted)
+            .accessible(true)
+            .label(name)
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Quote, 13.0)))
+            .child(
+                label(said, Type::Step)
+                    .number_of_lines(1)
+                    .flex_grow(move || if replied() { 0.0_f32 } else { 1.0 })
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(when(replied, move || {
+                label(reply, Type::Step)
+                    .number_of_lines(1)
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(|| theme().foreground)
+            }))
+            .child(
+                small_icon_button(Icon::Close, || "Ask without this".into())
+                    .on_press(move || quotes.update(|quotes| quotes.retain(|kept| kept.words != gone))),
+            )
+    };
+    when(
+        move || quotes.with(|quotes| !quotes.is_empty()),
+        move || view().gap_1().child(each(move || quotes.get(), |quote: &Quote| quote.words.clone(), one)),
+    )
+}
+
 impl<Predicts, Asks, Ready, Send> Line<Predicts, Asks, Ready, Send>
 where
     Predicts: Fn() -> Option<SharedString> + Copy + 'static,
@@ -288,55 +341,7 @@ where
                 .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| theme().muted)),
             None => line,
         };
-        let one = move |quote: ReadSignal<Quote>, _| {
-            let gone = quote.with_untracked(|quote| quote.words.clone());
-            let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
-            let said =
-                move || SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words))));
-            let reply = move || SharedString::from(quote.with(|quote| flat(&quote.reply)));
-            let replied = move || quote.with(|quote| !quote.reply.trim().is_empty());
-            let name = move || {
-                quote.with(|quote| match quote.reply.trim() {
-                    "" => SharedString::from(format!("Quoted: {}", quote.words)),
-                    reply => SharedString::from(format!("Quoted: {}, with your reply: {reply}", quote.words)),
-                })
-            };
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .pl_2p5()
-                .pr_0p5()
-                .rounded(|| tokens::corner(Corner::Small))
-                .bg(|| theme().muted)
-                .accessible(true)
-                .label(name)
-                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Quote, 13.0)))
-                .child(
-                    label(said, Type::Step)
-                        .number_of_lines(1)
-                        .flex_grow(move || if replied() { 0.0_f32 } else { 1.0 })
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(when(replied, move || {
-                    label(reply, Type::Step)
-                        .number_of_lines(1)
-                        .flex_grow(1.0)
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .text_color(|| theme().foreground)
-                }))
-                .child(
-                    small_icon_button(Icon::Close, || "Ask without this".into())
-                        .on_press(move || quotes.update(|quotes| quotes.retain(|kept| kept.words != gone))),
-                )
-        };
-        let about = when(
-            move || quotes.with(|quotes| !quotes.is_empty()),
-            move || view().gap_1().child(each(move || quotes.get(), |quote: &Quote| quote.words.clone(), one)),
-        );
+        let about = quotes_going(quotes);
         let controls =
             view().flex_row().items_center().gap_1().child(adds).child(view().flex_1()).child(tools).child(commit);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);

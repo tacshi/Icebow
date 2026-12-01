@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use gannet_proto::{Choice, ChoiceKind, Request, SessionId, SessionState};
+use gannet_proto::{Choice, ChoiceKind, QuestionAnswer, Request, SessionId, SessionState};
 use tokio::sync::oneshot;
 
 use super::shared::{Change, Shared};
@@ -21,6 +21,36 @@ pub(super) enum Answer {
     Agent,
     /// Gannet asked, for one of its own tools: the call that asked hears the answer.
     Caller(oneshot::Sender<String>),
+}
+
+/// What the person answers with: one of the choices, or their answers to the questions.
+#[derive(Clone, Copy)]
+pub(super) enum Given<'a> {
+    Choice(&'a str),
+    Answers(&'a [QuestionAnswer]),
+}
+
+/// How the person's answers to `questions` read as a step of the session: each in quotes, what they
+/// picked as the options are named, then what they wrote.
+fn answered(questions: &[gannet_proto::Question], answers: &[QuestionAnswer]) -> String {
+    let said: Vec<String> = questions
+        .iter()
+        .filter_map(|question| {
+            let answer = answers.iter().find(|answer| answer.question == question.id)?;
+            let named = |picked: &String| {
+                let option = question.options.iter().find(|option| option.value == *picked);
+                option.map_or_else(|| picked.clone(), |option| option.name.clone())
+            };
+            let mut parts: Vec<String> = answer.picked.iter().map(named).collect();
+            parts.extend(Some(answer.written.trim().to_owned()).filter(|written| !written.is_empty()));
+            (!parts.is_empty()).then(|| format!("\u{201c}{}\u{201d}", parts.join(", ")))
+        })
+        .collect();
+    match said.as_slice() {
+        [] => "You answered nothing".to_owned(),
+        [one] => format!("You answered {one}"),
+        [before @ .., last] => format!("You answered {} and {last}", before.join(", ")),
+    }
 }
 
 /// The person's answer, and who is to hear it.
@@ -106,17 +136,25 @@ impl Asking {
 
     /// Takes the person's answer to what the session shows, and shows what it asks next. An
     /// "always" to a question Gannet asked answers those behind it that offer the same "always".
-    pub(super) fn answer(&self, session: &SessionId, request: &str, choice: &str) -> Result<Answered> {
+    pub(super) fn answer(&self, session: &SessionId, request: &str, given: Given<'_>) -> Result<Answered> {
         let mut asked = self.lock();
         let asking = asked
             .get_mut(session)
             .filter(|asking| asking.questions.front().is_some_and(|shown| shown.request.id == request));
         let Some(asking) = asking else { bail!("That has already been answered.") };
         let shown = &asking.questions[0];
-        let chosen = shown.request.choices.iter().find(|offered| offered.id == choice).cloned();
-        let chosen = chosen.context("That is not one of the choices.")?;
-        let always =
-            (matches!(shown.answer, Answer::Caller(_)) && chosen.kind == ChoiceKind::AllowAlways).then_some(&chosen);
+        let (said, chosen) = match given {
+            Given::Choice(choice) => {
+                let chosen = shown.request.choices.iter().find(|offered| offered.id == choice).cloned();
+                let chosen = chosen.context("That is not one of the choices.")?;
+                (format!("You chose \u{201c}{}\u{201d}", chosen.name), Some(chosen))
+            }
+            Given::Answers(_) if shown.request.questions.is_empty() => bail!("That asks for a choice, not answers."),
+            Given::Answers(answers) => (answered(&shown.request.questions, answers), None),
+        };
+        let always = chosen
+            .as_ref()
+            .filter(|chosen| matches!(shown.answer, Answer::Caller(_)) && chosen.kind == ChoiceKind::AllowAlways);
         let answered_too = |question: &Question| always.is_some_and(|always| offers(question, always));
         let next = asking.questions.iter().skip(1).find(|question| !answered_too(question));
         let next = next.map(|next| (&next.request, waiting_on(&next.request)));
@@ -125,7 +163,7 @@ impl Asking {
             (None, After::GoesOn) => Then::GoesOn,
             (None, After::Rests(said)) => Then::Rests(said),
         };
-        let Some((timed, event)) = self.shared.store().answer(session, request, choice, then)? else {
+        let Some((kept, event)) = self.shared.store().answer(session, request, &said, then)? else {
             bail!("That has already been answered.")
         };
         let mut questions = std::mem::take(&mut asking.questions).into_iter();
@@ -144,7 +182,9 @@ impl Asking {
             asked.remove(session);
         }
         drop(asked);
-        self.shared.tell(Change::Item { session: session.clone(), timed });
+        for timed in kept {
+            self.shared.tell(Change::Item { session: session.clone(), timed });
+        }
         self.shared.tell(Change::Shell(event));
         Ok(Answered { to, also, rests })
     }
@@ -186,5 +226,18 @@ impl Asking {
     /// Whether the session waits on what it asks with no turn running.
     pub(super) fn resting(&self, session: &SessionId) -> bool {
         self.lock().get(session).is_some_and(|asking| matches!(asking.after, After::Rests(_)))
+    }
+
+    /// The agent's plan, when that is what the session asks now, as its agent asks or as Gannet asks
+    /// for it: its request's id, and the choice that sends the agent back to planning.
+    pub(super) fn plan_shown(&self, session: &SessionId) -> Option<(String, String)> {
+        let asked = self.lock();
+        let request = &asked.get(session)?.questions.front()?.request;
+        request.plan.as_ref()?;
+        let back = request
+            .choices
+            .iter()
+            .find(|offered| matches!(offered.kind, ChoiceKind::RejectOnce | ChoiceKind::RejectAlways))?;
+        Some((request.id.clone(), back.id.clone()))
     }
 }

@@ -8,6 +8,7 @@ use nsh_base::{
 use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms};
 
 use super::{
+    asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
     mention::{self, Naming},
 };
@@ -188,6 +189,7 @@ enum Look {
     Step,
     Pictures,
     Plan,
+    Proposal,
 }
 
 /// A line of a stretch of work: an entry, or the pictures that come one after another in it,
@@ -204,13 +206,16 @@ impl Line {
             Line::Entry(Entry::Note(_)) => Look::Words,
             Line::Entry(Entry::Step { .. } | Entry::Moment(_)) => Look::Step,
             Line::Entry(Entry::Plan(_)) => Look::Plan,
+            Line::Entry(Entry::Proposal(_)) => Look::Proposal,
             Line::Entry(Entry::Picture(_)) | Line::Pictures(_) => Look::Pictures,
         }
     }
 
     fn words(&self) -> SharedString {
         match self {
-            Line::Entry(Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. }) => words.clone(),
+            Line::Entry(
+                Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. } | Entry::Proposal(words),
+            ) => words.clone(),
             Line::Entry(Entry::Picture(_) | Entry::Plan(_)) | Line::Pictures(_) => SharedString::default(),
         }
     }
@@ -234,6 +239,7 @@ fn lines(
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
+    on_read: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
     let keyed = move || gathered(all()).into_iter().map(|(at, line)| ((at, line.look()), line)).collect::<Vec<_>>();
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
@@ -264,6 +270,10 @@ fn lines(
                     .py_1()
                     .child(super::plan::plan_card(items, false, false))
                     .into_element();
+            }
+            Look::Proposal => {
+                let read = move || on_read(words());
+                return view().bind_motion(&arrives).py_1().child(plan_tile(words, read)).into_element();
             }
             Look::Step => {}
         }
@@ -427,6 +437,7 @@ fn work(
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
+    on_read: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
     let open = signal(false);
     let live = computed(move || stretch().stands == Stands::Live);
@@ -436,7 +447,7 @@ fn work(
     view()
         .gap_1p5()
         .child(head(stretch, open))
-        .child(when(move || any.get(), move || lines(shown, on_ask, on_look, on_run)))
+        .child(when(move || any.get(), move || lines(shown, on_ask, on_look, on_run, on_read)))
         .child(when(live, move || going(stretch)))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }
@@ -473,6 +484,8 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
     all.into_iter().map(|picture| (picture.name, picture.address)).collect()
 }
 
+/// A session's conversation: what was said, the work done, the answers. `on_read` opens a plan its
+/// agent asked to have approved, kept where the person answered it.
 pub fn history(
     blocks: impl Fn() -> Vec<Block> + Copy + 'static,
     sessions: Option<Naming>,
@@ -480,6 +493,7 @@ pub fn history(
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
+    on_read: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
     let now = every(MINUTES);
     let on_look = move |shown: Vec<(SharedString, SharedString)>, at: usize| {
@@ -495,14 +509,7 @@ pub fn history(
     if let Some(sessions) = sessions {
         provide_context(sessions);
     }
-    provide_context(
-        TextViewParts::new()
-            .part(TextViewPart::ListMarker, |s| s.tabular_nums())
-            .part(TextViewPart::Strong, |s| s.font_weight(STRONG))
-            .part(TextViewPart::Link, |s| {
-                s.text_color(|| tokens::ink(Ink::Link)).text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
-            }),
-    );
+    provide_context(parts());
     let keyed =
         move || blocks().into_iter().enumerate().map(|(at, block)| ((at, shape(&block)), block)).collect::<Vec<_>>();
     let block = move |block: ReadSignal<((usize, Shape), Block)>, _| {
@@ -547,7 +554,7 @@ pub fn history(
                         _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done, busy: None },
                     })
                 };
-                work(shown, on_ask, on_look, on_run).into_element()
+                work(shown, on_ask, on_look, on_run, on_read).into_element()
             }
         }
     };
@@ -561,6 +568,27 @@ pub fn history(
         })
         .on_mouse_up(move |_: &MouseEvent| held.set(false))
         .child(each(keyed, |keyed: &((usize, Shape), Block)| keyed.0, block))
+}
+
+/// How the agent's Markdown is drawn: its list numbers lined up, its bold, its links.
+fn parts() -> TextViewParts {
+    TextViewParts::new()
+        .part(TextViewPart::ListMarker, |s| s.tabular_nums())
+        .part(TextViewPart::Strong, |s| s.font_weight(STRONG))
+        .part(TextViewPart::Link, |s| {
+            s.text_color(|| tokens::ink(Ink::Link)).text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
+        })
+}
+
+/// The agent's words to read on their own, as the plan it asks to carry out: drawn as its answers
+/// are, and quoted as they are.
+pub fn reading(
+    words: impl Fn() -> SharedString + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
+) -> View {
+    provide_context(parts());
+    answer(words, on_ask, on_run)
 }
 
 pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {

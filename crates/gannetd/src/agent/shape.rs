@@ -18,6 +18,8 @@ pub(super) enum Shown {
     Said(String),
     Picture(super::Picture),
     Plan(Vec<PlanItem>),
+    /// A plan the agent wrote for the person to review.
+    Proposal(String),
     Busy(Option<String>),
 }
 
@@ -30,6 +32,7 @@ struct Call {
     shown: bool,
     read: Option<String>,
     pictured: usize,
+    proposed: bool,
 }
 
 #[derive(Default)]
@@ -148,6 +151,15 @@ fn steps_planned(update: &Value) -> Option<Value> {
     })
 }
 
+/// The plan Antigravity writes for the person to review, its implementation plan: a file of its
+/// own it asks for their feedback on, before it asks in words for their approval.
+fn proposed(update: &Value) -> Option<String> {
+    let input = &update["rawInput"];
+    let asks = input["ArtifactMetadata"]["RequestFeedback"] == true && input["ArtifactMetadata"]["UserFacing"] == true;
+    let plan = input["Content"].as_str().map(str::trim).filter(|plan| asks && !plan.is_empty())?;
+    Some(plan.to_owned())
+}
+
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
     if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
@@ -184,11 +196,19 @@ impl Turn {
         };
         let said = if went_on { self.said() } else { None };
         let planned = self.planned(update);
+        let proposal = self.proposal(update);
         let pictures = self.pictures(update);
         let busy = self.busy(update, step.is_some());
         let noticed = notice(update).map(Shown::Moment);
         let steps = step.map(Shown::Step).into_iter().chain(noticed);
-        said.into_iter().chain(planned).chain(steps).chain(pictures).chain(busy).collect()
+        said.into_iter().chain(planned).chain(proposal).chain(steps).chain(pictures).chain(busy).collect()
+    }
+
+    /// A plan the agent wrote for the person to review, once written, and once only.
+    fn proposal(&mut self, update: &Value) -> Option<Shown> {
+        let plan = proposed(update).filter(|_| update["status"] == "completed")?;
+        let call = self.calls.get_mut(update["toolCallId"].as_str()?)?;
+        (!std::mem::replace(&mut call.proposed, true)).then_some(Shown::Proposal(plan))
     }
 
     fn busy(&mut self, update: &Value, stepped: bool) -> Option<Shown> {
@@ -341,6 +361,8 @@ impl Turn {
                         || update["rawInput"].as_object().is_some_and(|input| !input.is_empty()));
                 let waits = kind == "tool_call_update" && call.kind == "execute" && call.purpose.is_none();
                 let going = matches!(update["status"].as_str(), Some("in_progress" | "completed" | "failed"));
+                // A plan written for the person to review shows as itself, not as the file written.
+                call.shown |= proposed(update).is_some();
                 if call.shown || !(going || named && !waits) {
                     return None;
                 }
@@ -384,21 +406,103 @@ pub(crate) fn opening(message: &str) -> String {
     line(&plain[..cut], SENTENCE)
 }
 
+const ASKS: &str = "It asks to be allowed this.";
+const PLANNED: &str = "It has a plan for you to approve.";
+
+/// Claude's choice on a plan that carries it out in auto mode, which asks the person only before
+/// what looks risky. Claude puts each choice for this once first, so "manually approve edits"
+/// would lead; Gannet offers auto mode first instead.
+const AUTO_MODE: &str = "exit-plan-auto";
+
+/// What a plan is called: its first line, without the marks of a heading.
+fn plan_name(plan: &str) -> Option<String> {
+    let first = plan.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let plain = first.trim_start_matches('#').trim().replace("**", "").replace('`', "");
+    let plain = match plain.get(..5) {
+        Some(lead) if lead.eq_ignore_ascii_case("plan:") => plain[5..].trim(),
+        _ => plain.as_str(),
+    };
+    Some(line(plain, STEP)).filter(|name| !name.is_empty())
+}
+
 pub(super) fn request(params: &Value, nth: u32) -> Request {
     let call = &params["toolCall"];
-    let choices = params["options"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|option| {
-        Some(Choice {
-            id: option["optionId"].as_str()?.to_owned(),
-            name: option["name"].as_str()?.to_owned(),
-            kind: serde_json::from_value(option["kind"].clone()).unwrap_or(ChoiceKind::Other),
+    let mut choices: Vec<Choice> = params["options"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|option| {
+            Some(Choice {
+                id: option["optionId"].as_str()?.to_owned(),
+                name: option["name"].as_str()?.to_owned(),
+                kind: serde_json::from_value(option["kind"].clone()).unwrap_or(ChoiceKind::Other),
+            })
         })
-    });
-    let purpose = call["rawInput"]["description"].as_str().map(str::trim).filter(|said| !said.is_empty());
+        .collect();
+    let plan = call["rawInput"]["plan"].as_str().map(str::trim).filter(|plan| !plan.is_empty()).map(str::to_owned);
+    if plan.is_some()
+        && let Some(auto) = choices.iter().position(|choice| choice.id == AUTO_MODE)
+    {
+        choices[..=auto].rotate_right(1);
+    }
+    let named = call["title"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned);
+    // What the call is for, as Claude and Codex describe it, and Antigravity sums it up.
+    let purpose = ["description", "toolSummary"]
+        .iter()
+        .find_map(|said| call["rawInput"][said].as_str().map(str::trim).filter(|said| !said.is_empty()));
+    let (title, what) = match plan.as_deref() {
+        Some(plan) => (PLANNED.to_owned(), plan_name(plan).or(named)),
+        None => (purpose.map_or_else(|| ASKS.to_owned(), |said| line(said, SENTENCE)), named),
+    };
     Request {
         id: call["toolCallId"].as_str().map_or_else(|| format!("r{nth}"), str::to_owned),
-        title: purpose.map_or_else(|| "It asks to be allowed this.".to_owned(), |said| line(said, SENTENCE)),
-        what: call["title"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned),
-        choices: choices.collect(),
+        title,
+        what,
+        choices,
+        plan,
+        questions: Vec::new(),
+    }
+}
+
+/// The option through which the agent plans, while it is set to plan: as Antigravity's mode is.
+pub(super) fn planning(options: &[AgentOption]) -> Option<&AgentOption> {
+    let plans = |value: &str| value.to_lowercase().contains("plan");
+    options
+        .iter()
+        .find(|option| plans(&option.current) && option.choices.iter().any(|choice| choice.value == option.current))
+}
+
+/// The choice on a plan put to the person for an agent that asks only in words: no to keep it
+/// planning.
+pub(super) const KEEP_PLANNING: &str = "keep-planning";
+
+/// A plan the agent wrote for the person to approve and asked about only in words, put to them as
+/// an agent that asks would put it: each yes leaves planning for one of the agent's other modes,
+/// auto mode first, which the choice's id names; no keeps it planning.
+pub(super) fn approval(plan: &str, modes: &AgentOption, turn: u64) -> Request {
+    let yes = |offered: &OptionChoice| {
+        let flat = offered.value.to_lowercase().replace(['-', '_'], "");
+        let (rank, name, kind) = match flat.as_str() {
+            "auto" => (0, "Yes, and use auto mode".to_owned(), ChoiceKind::AllowAlways),
+            "acceptedits" => (1, "Yes, and auto-accept edits".to_owned(), ChoiceKind::AllowAlways),
+            "default" => (2, "Yes, manually approve edits".to_owned(), ChoiceKind::AllowOnce),
+            _ => (3, format!("Yes, in {} mode", offered.name.to_lowercase()), ChoiceKind::AllowAlways),
+        };
+        (rank, Choice { id: offered.value.clone(), name, kind })
+    };
+    let mut yeses: Vec<(u8, Choice)> =
+        modes.choices.iter().filter(|offered| offered.value != modes.current).map(yes).collect();
+    yeses.sort_by_key(|(rank, _)| *rank);
+    let no =
+        Choice { id: KEEP_PLANNING.to_owned(), name: "No, keep planning".to_owned(), kind: ChoiceKind::RejectOnce };
+    Request {
+        id: format!("plan-{turn}"),
+        title: PLANNED.to_owned(),
+        what: plan_name(plan),
+        choices: yeses.into_iter().map(|(_, yes)| yes).chain([no]).collect(),
+        plan: Some(plan.to_owned()),
+        questions: Vec::new(),
     }
 }
 
@@ -968,7 +1072,110 @@ mod tests {
         let kinds: Vec<_> = request.choices.iter().map(|choice| choice.kind).collect();
         assert_eq!(kinds, [ChoiceKind::AllowOnce, ChoiceKind::AllowAlways, ChoiceKind::RejectOnce, ChoiceKind::Other]);
         assert_eq!(request.choices[1].name, "Yes, and allow access to repo-a/ and echo y * commands");
+        let antigravity = json!({
+            "toolCall": { "sessionUpdate": "tool_call", "toolCallId": "call_9233697534692621528", "name": "run_command",
+                "status": "pending", "kind": "execute", "title": "ls -la",
+                "rawInput": { "CommandLine": "ls -la", "WaitMsBeforeAsync": 5000, "toolSummary": "List workspace directory contents" } },
+            "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "deny", "name": "Deny", "kind": "reject_once" }]
+        });
+        let agy = super::request(&antigravity, 2);
+        assert_eq!((agy.title.as_str(), agy.what.as_deref()), ("List workspace directory contents", Some("ls -la")));
         let bare = super::request(&json!({ "options": [] }), 4);
         assert_eq!((bare.id.as_str(), bare.title.as_str(), bare.what), ("r4", "It asks to be allowed this.", None));
+    }
+
+    #[test]
+    fn antigravitys_modes_answer_the_plan_it_asks_about_in_words_auto_mode_first() {
+        let mode =
+            |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), about: String::new() };
+        let modes = AgentOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            choices: vec![
+                mode("default", "Default"),
+                mode("accept-edits", "Accept Edits"),
+                mode("auto", "Auto"),
+                mode("plan", "Plan"),
+            ],
+            current: "plan".into(),
+            ..AgentOption::default()
+        };
+        assert_eq!(planning(std::slice::from_ref(&modes)).map(|option| option.id.as_str()), Some("mode"));
+        let asked = approval("# Plan: Add notes.md\n\nOne line.", &modes, 3);
+        let offered: Vec<(&str, &str, ChoiceKind)> =
+            asked.choices.iter().map(|choice| (choice.id.as_str(), choice.name.as_str(), choice.kind)).collect();
+        assert_eq!(
+            offered,
+            [
+                ("auto", "Yes, and use auto mode", ChoiceKind::AllowAlways),
+                ("accept-edits", "Yes, and auto-accept edits", ChoiceKind::AllowAlways),
+                ("default", "Yes, manually approve edits", ChoiceKind::AllowOnce),
+                (KEEP_PLANNING, "No, keep planning", ChoiceKind::RejectOnce)
+            ]
+        );
+        assert_eq!(
+            (asked.id.as_str(), asked.title.as_str(), asked.what.as_deref()),
+            ("plan-3", PLANNED, Some("Add notes.md"))
+        );
+        let working = AgentOption { current: "default".into(), ..modes };
+        assert!(planning(&[working]).is_none(), "out of plan mode, a plan written is only kept");
+    }
+
+    #[test]
+    fn the_plan_antigravity_writes_for_review_is_kept_once_written_and_is_no_step() {
+        // As agy 1.5.20 writes its plan in plan mode, then asks for approval in words.
+        let plan = "# Add `notes.md` to Workspace\n\n## Goal Description\nCreate a new file named `notes.md`.\n";
+        let input = json!({ "ArtifactMetadata": { "RequestFeedback": true, "Summary": "Implementation plan to create notes.md", "UserFacing": true },
+            "Content": plan, "Overwrite": true, "Path": "/Users/ada/.gemini/antigravity-cli/brain/03ca/implementation_plan.md" });
+        let write = |status: &str| {
+            json!({ "sessionUpdate": if status == "in_progress" { "tool_call" } else { "tool_call_update" },
+                "toolCallId": "call_2544", "name": "write_file", "status": status, "kind": "edit",
+                "title": "File ../../../Users/ada/.gemini/antigravity-cli/brain/03ca/implementation_plan.md", "rawInput": input })
+        };
+        let mut turn = Turn::default();
+        let shown: Vec<Shown> = [write("in_progress"), write("completed"), write("completed")]
+            .iter()
+            .flat_map(|update| turn.shown(update))
+            .filter(|shown| !matches!(shown, Shown::Busy(_)))
+            .collect();
+        assert_eq!(shown, [Shown::Proposal(plan.trim().to_owned())]);
+        let walkthrough = json!({ "sessionUpdate": "tool_call", "toolCallId": "call_9", "name": "write_file", "status": "completed",
+            "kind": "edit", "title": "File walkthrough.md",
+            "rawInput": { "ArtifactMetadata": { "RequestFeedback": false, "UserFacing": true }, "Content": "Done." } });
+        assert_eq!(Turn::default().shown(&walkthrough)[0], Shown::Step("File walkthrough.md".to_owned()));
+    }
+
+    #[test]
+    fn a_plan_to_approve_comes_whole_named_by_its_first_line_with_auto_mode_first() {
+        let plan = "# Plan: Fix the **Tuesday** times\n\n1. Read the tide tables\n2. Fix Tuesday\n";
+        let claude = json!({
+            "toolCall": { "toolCallId": "toolu_01Plan", "title": "Approve Plan", "rawInput": { "plan": plan } },
+            "options": [
+                { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
+                { "optionId": "exit-plan-clear-auto", "name": "Yes, clear context and use auto mode", "kind": "allow_always" },
+                { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
+                { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
+                { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" }
+            ]
+        });
+        let asked = request(&claude, 1);
+        assert_eq!(asked.plan.as_deref(), Some(plan.trim()));
+        assert_eq!((asked.title.as_str(), asked.what.as_deref()), (PLANNED, Some("Fix the Tuesday times")));
+        let ids: Vec<&str> = asked.choices.iter().map(|choice| choice.id.as_str()).collect();
+        assert_eq!(ids, ["exit-plan-auto", "exit-plan-default", "exit-plan-clear-auto", "exit-plan-bypass", "reject"]);
+        let codex = json!({
+            "toolCall": { "toolCallId": "plan-review:i1", "title": "Implement this plan?", "kind": "switch_mode",
+                "rawInput": { "plan": "Rename the field, then run the tests." } },
+            "options": [
+                { "optionId": "implement_plan", "name": "Yes, implement this plan", "kind": "allow_once" },
+                { "optionId": "revise_plan", "name": "No, and tell Codex what to do differently", "kind": "reject_once" }
+            ]
+        });
+        let asked = request(&codex, 2);
+        assert_eq!(asked.what.as_deref(), Some("Rename the field, then run the tests."));
+        assert_eq!(asked.choices[0].id, "implement_plan");
+        let empty = json!({ "toolCall": { "title": "Approve Plan", "rawInput": { "plan": "  " } }, "options": [] });
+        let asked = request(&empty, 3);
+        assert_eq!((asked.plan, asked.title.as_str(), asked.what.as_deref()), (None, ASKS, Some("Approve Plan")));
     }
 }

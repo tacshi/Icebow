@@ -1285,15 +1285,16 @@ impl Store {
         Ok(Some((event, (state == "done").then_some(said))))
     }
 
-    /// Takes the person's answer to what the session shows, and keeps it as a step of the session.
-    /// Then the session does what `then` says.
+    /// Takes the person's answer to what the session shows, as `said` reads, and keeps it as a step
+    /// of the session, after the plan it answers, if it asked to have one approved, so that the plan
+    /// stays in the conversation. Then the session does what `then` says.
     pub(crate) fn answer(
         &mut self,
         session: &SessionId,
         request: &str,
-        choice: &str,
+        said: &str,
         then: Then<'_>,
-    ) -> Result<Option<(Timed, Event)>> {
+    ) -> Result<Option<(Vec<Timed>, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let asked: Option<String> = tx
@@ -1302,25 +1303,22 @@ impl Store {
             .flatten();
         let asked =
             asked.and_then(|asked| serde_json::from_str::<Request>(&asked).ok()).filter(|asked| asked.id == request);
-        let Some(asked) = asked else { return Ok(None) };
-        let chosen = asked
-            .choices
-            .into_iter()
-            .find(|offered| offered.id == choice)
-            .context("That is not one of the choices.")?;
+        let Some(answered) = asked else { return Ok(None) };
         let (state, asked, says) = match then {
             Then::Asks(next, says) => ("waiting", Some(serde_json::to_string(next)?), says.to_owned()),
-            Then::GoesOn => ("running", None, format!("You chose \u{201c}{}\u{201d}. Going on", chosen.name)),
+            Then::GoesOn => ("running", None, format!("{said}. Going on")),
             Then::Rests(says) => ("done", None, says.to_owned()),
         };
-        let place = tx.query_row(
-            "UPDATE sessions SET state = ?2, request = ?3, says = ?4, updated_ms = ?5, items = items + 1
+        let kept: Vec<Item> = answered.plan.map(|text| Item::Proposal { text }).into_iter().collect();
+        let items: Vec<Item> = kept.into_iter().chain([Item::Step { text: said.to_owned(), moment: true }]).collect();
+        let last = tx.query_row(
+            "UPDATE sessions SET state = ?2, request = ?3, says = ?4, updated_ms = ?5, items = items + ?6
              WHERE id = ?1 RETURNING items",
-            params![id, state, asked, says, now_ms()],
+            params![id, state, asked, says, now_ms(), items.len() as i64],
             seq,
         )?;
-        let step = Item::Step { text: format!("You chose \u{201c}{}\u{201d}", chosen.name), moment: true };
-        let timed = put(&tx, id, place, &step)?;
+        let first = last.0 + 1 - items.len() as u64;
+        let timed = (first..).zip(&items).map(|(place, item)| put(&tx, id, Seq(place), item)).collect::<Result<_>>()?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((timed, event)))
