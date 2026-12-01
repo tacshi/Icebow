@@ -37,7 +37,7 @@ fn one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
     label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
 }
 
-const BRANCH_MOST: f32 = 96.0;
+const BRANCH_MOST: f32 = 168.0;
 
 fn place_named(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
@@ -75,7 +75,10 @@ pub fn where_chip(
         let (folders, branch, on) = (chosen(&names()), spoken_branch(branch()), spoken_on(computer()));
         format!("Where: {folders}{branch}{on}").into()
     };
-    line_chip(Some(icon(Icon::Folder, 14.0)), place_named(computer, names, branch), spoken)
+    menu_chip(Some(icon(Icon::Folder, 14.0)), place_named(computer, names, branch), spoken)
+        .max_w(px(WHERE_MOST))
+        .bg(|| theme().background.opacity(BACKED))
+        .backdrop_blur(px(8.0))
 }
 
 fn unpraised(model: &str) -> &str {
@@ -90,6 +93,7 @@ fn unpraised(model: &str) -> &str {
     }
 }
 
+/// The agent and its model, flat in the Line beside its `+`, as the Line's other controls are.
 pub fn agent_chip(
     agent: impl Fn() -> SharedString + Copy + 'static,
     model: impl Fn() -> SharedString + Copy + 'static,
@@ -99,7 +103,9 @@ pub fn agent_chip(
         model => SharedString::from(unpraised(&model).to_owned()),
     };
     let spoken = agent_spoken(agent, model);
-    line_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), one_line(says), spoken).min_w(px(LEAST_AGENT))
+    menu_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), one_line(says), spoken)
+        .min_w(px(LEAST_AGENT))
+        .max_w(px(AGENT_MOST))
 }
 
 pub fn agent_spoken(
@@ -112,11 +118,14 @@ pub fn agent_spoken(
     }
 }
 
-pub const LEAST_AGENT: f32 = 92.0;
+const LEAST_AGENT: f32 = 92.0;
+const AGENT_MOST: f32 = 280.0;
+const WHERE_MOST: f32 = 360.0;
 
 const BACKED: f32 = 0.88;
 
-fn line_chip<D>(
+/// A chip that opens a menu: its glyph, what it says, and a chevron.
+fn menu_chip<D>(
     lead: Option<Svg>,
     body: impl IntoChild<D>,
     spoken: impl Fn() -> SharedString + 'static,
@@ -126,14 +135,11 @@ fn line_chip<D>(
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
-        .max_w(px(280.0))
         .items_center()
         .gap_1p5()
         .pl_2()
         .pr_1p5()
         .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().background.opacity(BACKED))
-        .backdrop_blur(px(8.0))
         .text_color(|| theme().muted_foreground)
         .transition_all()
         .duration(motion::INSTANT)
@@ -183,8 +189,9 @@ pub fn worktree_check(
         .child(label("Worktree", Type::Step).number_of_lines(1))
 }
 
+/// Where the open session runs: its folders and its branch. Its computer goes unsaid, as the
+/// session's row in the list names it.
 pub fn place_mark(
-    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
     branch: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> View {
@@ -193,7 +200,7 @@ pub fn place_mark(
             [] => "Runs in no folder".to_owned(),
             several => format!("Runs in {}", chosen(several)),
         };
-        SharedString::from(format!("{folders}{}{}", spoken_branch(branch()), spoken_on(computer())))
+        SharedString::from(format!("{folders}{}", spoken_branch(branch())))
     };
     view()
         .h(px(tokens::small()))
@@ -211,7 +218,7 @@ pub fn place_mark(
         .accessible(true)
         .label(says)
         .child(icon(Icon::Folder, 14.0))
-        .child(place_named(computer, names, branch))
+        .child(place_named(|| None, names, branch))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
