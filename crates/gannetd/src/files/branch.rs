@@ -1,7 +1,11 @@
 use std::{
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
+
+use anyhow::{Context, Result};
+use gannet_proto::{Branches, ProjectId};
 
 use super::{git, github::BranchPr, out, word};
 
@@ -93,6 +97,47 @@ pub(super) fn trunk(folder: &Path) -> Option<String> {
     ["main", "master", "trunk"].into_iter().find(named).map(str::to_owned)
 }
 
+/// Where a new branch from the trunk starts: the remote's trunk when it holds the one here, as it
+/// does once fetched past it, or else the trunk here.
+pub(super) fn trunk_base(folder: &Path) -> Option<String> {
+    let trunk = trunk(folder)?;
+    let (here, there) = (format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}"));
+    let known = |name: &str| succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", name]));
+    match (known(&here), known(&there)) {
+        (true, true) if succeeds(git(folder).args(["merge-base", "--is-ancestor", &here, &there])) => Some(there),
+        (true, _) => Some(here),
+        (false, true) => Some(there),
+        (false, false) => None,
+    }
+}
+
+const FETCHES_FOR: Duration = Duration::from_secs(10);
+const LOOKS_FOR: Duration = Duration::from_secs(3);
+
+/// What a project's repository says about its branches, to choose where a new session's work goes.
+/// Its trunk is fetched first, so a new branch from it starts from what the remote has now; one
+/// with no remote, or one that does not answer in time, is left as it was.
+pub(crate) async fn branches(project: ProjectId, folder: &Path) -> Result<Branches> {
+    fetch_trunk(folder).await;
+    let folder = folder.to_path_buf();
+    let looked = tokio::task::spawn_blocking(move || Branches {
+        project,
+        current: checked_out(&folder),
+        trunk: trunk(&folder),
+        own_work: Branch::of_its_own(&folder).is_some(),
+    });
+    let looked = tokio::time::timeout(LOOKS_FOR, looked).await;
+    Ok(looked.context("The repository did not say its branches in time.")??)
+}
+
+async fn fetch_trunk(folder: &Path) {
+    let here = folder.to_path_buf();
+    let Ok(Some(trunk)) = tokio::task::spawn_blocking(move || trunk(&here)).await else { return };
+    let mut fetch = tokio::process::Command::from(git(folder));
+    fetch.args(["fetch", "--quiet", "origin", &trunk]).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    let _ = tokio::time::timeout(FETCHES_FOR, fetch.status()).await;
+}
+
 fn in_trunk(folder: &Path, head: &str, trunk: &str) -> bool {
     let targets = [format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}")];
     targets.iter().filter(|target| succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", target]))).any(
@@ -180,6 +225,25 @@ mod tests {
         assert_eq!(on_branch(&apart).as_deref(), Some("gannet/w7"));
         assert_eq!(checked_out(&home), None, "a folder that is no repository has no branch");
         assert_eq!(on_branch(&home), None);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_branch_from_the_trunk_starts_from_the_remotes_when_it_holds_the_one_here_and_else_from_this_one() {
+        let (home, repo) = repository("trunk-base");
+        let run = |args: &[&str]| {
+            let done = git(&repo).args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]).args(args).output();
+            assert!(done.unwrap().status.success(), "git {args:?}");
+        };
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "with no remote, the trunk here");
+        run(&["commit", "--quiet", "--allow-empty", "-m", "fetched"]);
+        run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run(&["reset", "--quiet", "--hard", "HEAD~1"]);
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/remotes/origin/main"), "the remote's, ahead");
+        run(&["commit", "--quiet", "--allow-empty", "-m", "only here"]);
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "the one here, gone its own way");
+        run(&["switch", "--quiet", "-c", "tide-fix"]);
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "whatever the folder has checked out");
         let _ = std::fs::remove_dir_all(home);
     }
 }

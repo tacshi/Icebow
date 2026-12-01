@@ -3,9 +3,9 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 use gannet_client::{By, Client, Link, Printed, Step, Update};
 use gannet_link::{Given, Invitation};
 use gannet_proto::{
-    AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing, Found,
-    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, QuestionAnswer,
-    Quote, Request, Saying, SessionId, SessionState, SessionSummary,
+    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Chosen, Computer, Device,
+    DeviceId, FolderListing, Found, FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions,
+    Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId, SessionState, SessionSummary,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -416,7 +416,9 @@ pub(crate) struct Host {
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
     agent: Signal<Option<String>>,
-    worktree: Signal<Option<bool>>,
+    branching: Signal<Option<Branching>>,
+    branches: Signal<Option<Branches>>,
+    chooses_branches: Signal<bool>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
     found: Signal<Option<Found>>,
@@ -487,7 +489,9 @@ impl Host {
             projects: signal(Vec::new()),
             chosen: signal(Vec::new()),
             agent: signal(None),
-            worktree: signal(None),
+            branching: signal(None),
+            branches: signal(None),
+            chooses_branches: signal(false),
             adding: signal(false),
             listing: signal(None),
             found: signal(None),
@@ -550,6 +554,7 @@ impl Host {
             }
         });
         awake_on_return(client, host.ended);
+        host.ask_branches_when_chosen();
         host
     }
 
@@ -592,7 +597,8 @@ impl Host {
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
         self.agent.set(None);
-        self.worktree.set(None);
+        self.branching.set(None);
+        self.branches.set(None);
         self.adding.set(false);
         self.listing.set(None);
         self.found.set(None);
@@ -659,6 +665,7 @@ impl Host {
             Update::Host(name) => self.host_name.set(Some(name.into())),
             Update::Home(home) => self.home.set(Some(home)),
             Update::ShowsScreen(shows) => self.shows_screen.set(shows),
+            Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
             Update::Sessions(sessions) => {
                 self.now_ms.set(unix_ms());
                 let ended = |sessions: &Vec<SessionSummary>| {
@@ -720,6 +727,7 @@ impl Host {
             }
             Update::Sent { .. } | Update::Delivery { .. } => {}
             Update::Folders(listing) => self.listing.set(Some(listing)),
+            Update::Branches(branches) => self.branches.set(Some(branches)),
             Update::Found(found) => self.found.set(Some(found)),
             Update::Patched(patched) => self.patched.set(Some(*patched)),
             Update::Opened { session, url, openers, opener } => {
@@ -1377,16 +1385,72 @@ impl Host {
         self.projects.with(|all| all.iter().map(|project| (project.clone(), chosen.contains(&project.id))).collect())
     }
 
-    pub(crate) fn can_work_apart(&self) -> bool {
+    /// Whether where the next session's work goes is to be chosen: one is to start, in a repository.
+    pub(crate) fn can_branch(&self) -> bool {
         self.open.get().is_none() && !self.chosen_repositories().is_empty()
     }
 
-    pub(crate) fn works_apart(&self) -> bool {
-        self.worktree.get().unwrap_or_else(|| self.others_there())
+    /// Whether this host takes a chosen branch, or only the tick of a worktree, as older ones do.
+    pub(crate) fn chooses_branches(&self) -> bool {
+        self.chooses_branches.get()
     }
 
-    pub(crate) fn work_apart(&self, apart: bool) {
-        self.worktree.set(Some(apart));
+    /// Where the next session's work goes: as chosen, or else in the folder itself, unless another
+    /// session is busy there. Then it goes on a new branch: from the one checked out when that holds
+    /// work of its own, or else from the trunk.
+    pub(crate) fn branching(&self) -> Branching {
+        self.branching.get().unwrap_or_else(|| {
+            if !self.others_there() {
+                return Branching::Here;
+            }
+            let own = self.branches().is_some_and(|branches| branches.own_work);
+            Branching::New { from: if own { Base::Current } else { Base::Trunk } }
+        })
+    }
+
+    pub(crate) fn choose_branching(&self, branching: Branching) {
+        self.branching.set(Some(branching));
+    }
+
+    /// What the first repository chosen says of its branches, once it has said it.
+    pub(crate) fn branches(&self) -> Option<Branches> {
+        let (first, _) = self.first_repository()?;
+        self.branches.with(|branches| branches.clone().filter(|branches| branches.project == first))
+    }
+
+    /// The first repository chosen, with the branch it has checked out.
+    fn first_repository(&self) -> Option<(ProjectId, Option<String>)> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| {
+            let repository = |id: &ProjectId| all.iter().find(|project| project.id == *id && project.repository);
+            chosen.iter().find_map(repository).map(|project| (project.id.clone(), project.branch.clone()))
+        })
+    }
+
+    /// Asks the first repository chosen about its branches again, as when its menu opens: work
+    /// committed since may have given its branch work of its own.
+    pub(crate) fn look_branches(&self) {
+        if let Some((project, _)) = untracked(|| self.branches_asked()) {
+            self.ask(Call::Branches { project });
+        }
+    }
+
+    /// Asks the first repository chosen about its branches whenever another is chosen or it
+    /// switches, so the next session's default knows whether its branch has work of its own.
+    fn ask_branches_when_chosen(self) {
+        let host = self;
+        let asked = computed(move || host.branches_asked());
+        effect(move || {
+            if let Some((project, _)) = asked.get()
+                && !host.ended.get_untracked()
+            {
+                untracked(|| host.ask(Call::Branches { project }));
+            }
+        });
+    }
+
+    fn branches_asked(&self) -> Option<(ProjectId, Option<String>)> {
+        self.chooses_branches.get().then(|| self.first_repository()).flatten()
     }
 
     fn others_there(&self) -> bool {
@@ -1625,8 +1689,8 @@ impl Host {
             }
         };
         let agent = if open.is_none() { self.agent.get_untracked() } else { None };
-        let worktree = untracked(|| self.can_work_apart() && self.works_apart());
-        self.worktree.set(None);
+        let branching = untracked(|| self.can_branch().then(|| self.branching()));
+        self.branching.set(None);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
                 text,
@@ -1638,7 +1702,8 @@ impl Host {
                 brought,
                 chosen: preferred,
                 agent,
-                worktree,
+                worktree: matches!(branching, Some(Branching::New { .. })),
+                branching,
                 ..Saying::default()
             };
             match (editing, open) {

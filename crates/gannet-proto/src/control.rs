@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId, Ran, Seq,
-    SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
+    Area, Branching, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId,
+    Ran, Seq, SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +141,8 @@ pub enum Call {
         #[serde(default)]
         path: Option<String>,
     },
+    #[serde(rename = "projects.branches")]
+    Branches { project: ProjectId },
     #[serde(rename = "devices.invite")]
     Invite {},
     #[serde(rename = "devices.list")]
@@ -409,6 +411,9 @@ pub struct Saying {
     pub ran: Option<Ran>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub worktree: bool,
+    /// Where a new session's work goes. An older app leaves it out and ticks `worktree` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branching: Option<Branching>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,6 +553,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::Base;
 
     fn wire(frame: &Frame) -> Value {
         serde_json::to_value(frame).unwrap()
@@ -565,6 +571,22 @@ mod tests {
         let json = json!({ "frame": "req", "id": 7, "method": "sessions.send", "params": params });
         assert_eq!(wire(&frame), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+
+    #[test]
+    fn where_a_new_sessions_work_goes_is_said_beside_the_worktree_an_older_app_ticks() {
+        let from_main = Saying {
+            text: "Fix the test".into(),
+            worktree: true,
+            branching: Some(Branching::New { from: Base::Trunk }),
+            ..Saying::default()
+        };
+        let params = serde_json::to_value(&from_main).unwrap();
+        assert_eq!(params["branching"], json!({ "kind": "new", "from": "trunk" }));
+        assert_eq!(params["worktree"], true);
+        assert_eq!(serde_json::from_value::<Saying>(params).unwrap(), from_main);
+        let older: Saying = serde_json::from_value(json!({ "text": "Fix the test", "worktree": true })).unwrap();
+        assert_eq!((older.worktree, older.branching), (true, None));
     }
 
     #[test]

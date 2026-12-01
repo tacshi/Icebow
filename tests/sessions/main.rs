@@ -151,7 +151,7 @@ impl Bench {
     }
 }
 
-fn git(folder: &std::path::Path, args: &[&str]) {
+fn git(folder: &std::path::Path, args: &[&str]) -> String {
     let done = std::process::Command::new("git")
         .arg("-C")
         .arg(folder)
@@ -160,6 +160,18 @@ fn git(folder: &std::path::Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    String::from_utf8_lossy(&done.stdout).trim().to_owned()
+}
+
+const ON_MAIN: &str = "label:Branch: main, in the folder itself";
+const NEW_FROM_MAIN: &str = "label:Branch: a new one from main, in a folder of its own";
+
+/// Says the next session’s work goes on a new branch from main, in a folder of its own.
+fn from_main(app: &mut Headless) -> Result<(), String> {
+    app.press("label:/^Branch: /")?;
+    app.wait_for("label:A new branch from main")?;
+    app.press("label:A new branch from main")?;
+    app.wait_for(NEW_FROM_MAIN)
 }
 
 const PHONE: f32 = 390.0;
@@ -746,7 +758,7 @@ fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said
     std::fs::write(folder.join("src/moon.rs"), "fn moon() {}\n").unwrap();
     app.wait_for("label:Work in tides")?;
     app.press("label:Work in tides")?;
-    app.wait_for("label:Where: tides, branch main")?;
+    app.wait_for(ON_MAIN)?;
     app.type_text(LINE, "Read @mo")?;
     app.wait_for("label:Point at moon.rs")?;
     app.press("label:Point at moon.rs")?;
@@ -1017,11 +1029,11 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.press("label:Where: No folder")?;
     app.wait_for("label:tide-tables")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Where: tide-tables, branch main")?;
+    app.wait_for(ON_MAIN)?;
     say(&mut app, "Please note it")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     app.wait_for("label:Runs in tide-tables, branch main")?;
-    assert_eq!(app.screen().count("label:Where: tide-tables, branch main")?, 0);
+    assert_eq!(app.screen().count("label:/^(Where|Branch): /")?, 0);
     app.wait_for("label:Changes, 2 files")?;
     app.wait_for("text:/^2 files$/")?;
     app.press("label:Changes, 2 files")?;
@@ -1081,7 +1093,7 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     app.press("label:Where: No folder")?;
     app.wait_for("label:tide-tables")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Where: tide-tables, branch main")?;
+    app.wait_for(ON_MAIN)?;
     say(&mut app, "Please note it")?;
     app.wait_for("label:Changes, 2 files")?;
     app.press("label:Changes, 2 files")?;

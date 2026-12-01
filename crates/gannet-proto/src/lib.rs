@@ -1,4 +1,5 @@
 mod base64;
+mod branch;
 mod control;
 mod errand;
 mod folder;
@@ -13,6 +14,7 @@ mod simulator;
 mod terminal;
 
 pub use base64::Bytes;
+pub use branch::{Base, Branches, Branching};
 pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
