@@ -18,6 +18,7 @@ struct Agent {
     turns: u32,
     waiting: Option<Value>,
     finishing: bool,
+    switching: bool,
     model: String,
     mode: String,
     predicts: bool,
@@ -308,6 +309,12 @@ impl Agent {
             self.tool("t-fix", "edit", "Edit", "Edit tides.csv");
             self.update(plan("completed", "in_progress"));
         }
+        if asked.contains("until the model changes") {
+            self.tool("t-slow", "execute", "Terminal", "sleep 600");
+            self.waiting = Some(id.clone());
+            self.switching = true;
+            return;
+        }
         if asked.contains("slow") || asked.contains("steadily") {
             self.tool("t-slow", "execute", "Terminal", "sleep 600");
             self.waiting = Some(id.clone());
@@ -552,6 +559,13 @@ test tides ... ok
                     }
                 }
                 answer(id, json!({ "configOptions": config_options(&self.model, &self.mode) }));
+                if params["configId"] == "model"
+                    && std::mem::take(&mut self.switching)
+                    && let Some(prompt) = self.waiting.take()
+                {
+                    self.says(&format!("**Switched.** Model {} from here on.", self.model));
+                    answer(&prompt, json!({ "stopReason": "end_turn" }));
+                }
             }
             Some("session/resume")
                 if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
@@ -657,6 +671,7 @@ fn main() {
         turns: 0,
         waiting: None,
         finishing: false,
+        switching: false,
         model: "default".to_owned(),
         mode: "ask".to_owned(),
         predicts: false,

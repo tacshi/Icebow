@@ -77,6 +77,8 @@ struct Wire {
     log: Option<std::fs::File>,
     images: bool,
     steers: bool,
+    /// Answers to other requests that came while a call waited for its own, heard next.
+    strays: VecDeque<(u64, Result<Value, String>)>,
 }
 
 enum Heard {
@@ -104,7 +106,7 @@ impl Wire {
         let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
         let log = std::env::var_os("GANNET_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
-        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steers: false })
+        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steers: false, strays: VecDeque::new() })
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -131,6 +133,13 @@ impl Wire {
     }
 
     async fn hear(&mut self) -> Result<Heard> {
+        match self.strays.pop_front() {
+            Some((id, result)) => Ok(Heard::Answer { id, result }),
+            None => self.read().await,
+        }
+    }
+
+    async fn read(&mut self) -> Result<Heard> {
         loop {
             let Some(line) = self.lines.next_line().await? else { bail!("The agent stopped unexpectedly.") };
             self.note("<-", &line);
@@ -182,11 +191,12 @@ impl Wire {
         let asked = self.request(method, params).await?;
         let answer = async {
             loop {
-                match self.hear().await? {
+                match self.read().await? {
                     Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::msg),
+                    Heard::Answer { id, result } => self.strays.push_back((id, result)),
                     Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
                     Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
-                    Heard::Answer { .. } | Heard::Told { .. } => {}
+                    Heard::Told { .. } => {}
                 }
             }
         };
@@ -318,29 +328,17 @@ fn refused(reason: &str) -> String {
     }
 }
 
-async fn settle(wire: &mut Wire, session: &str, options: &mut Vec<AgentOption>, chosen: &[(String, String)]) -> bool {
-    let mut changed = false;
-    for (id, value) in chosen {
-        let offered = options.iter().find(|option| option.id == *id);
-        let wanted = offered.is_some_and(|option| {
-            option.current != *value && option.choices.iter().any(|choice| choice.value == *value)
-        });
-        if !wanted {
-            continue;
-        }
-        let params = json!({ "sessionId": session, "configId": id, "value": value });
-        let Ok(now) = wire.call("session/set_config_option", params, HELLO).await else { continue };
-        match shape::options(&now) {
-            said if said.is_empty() => {
-                for option in options.iter_mut().filter(|option| option.id == *id) {
-                    option.current.clone_from(value);
-                }
-            }
-            said => *options = said,
-        }
-        changed = true;
-    }
-    changed
+/// One of the agent's own options being set in its session, whose answer is awaited.
+struct Choosing {
+    asked: u64,
+    option: String,
+    value: String,
+}
+
+fn wanted(options: &[AgentOption], option: &str, value: &str) -> bool {
+    let offered = options.iter().find(|offered| offered.id == option);
+    offered
+        .is_some_and(|offered| offered.current != value && offered.choices.iter().any(|choice| choice.value == value))
 }
 
 async fn decline(wire: &mut Wire, id: Value, params: &Value) -> Result<()> {
@@ -364,7 +362,6 @@ struct Said {
     of: Option<u64>,
     text: String,
     files: Vec<std::path::PathBuf>,
-    chosen: Vec<(String, String)>,
     wakes: bool,
 }
 
@@ -513,6 +510,9 @@ struct Runner<F> {
     did: F,
     session: Option<Session>,
     options: Vec<AgentOption>,
+    /// What the person chose of the agent's options and its session does not have yet, in order.
+    chosen: VecDeque<(String, String)>,
+    choosing: Option<Choosing>,
     tasks: Tasks,
     ran: Ran,
     waiting: VecDeque<Said>,
@@ -528,12 +528,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn go(&mut self, asks: &mut UnboundedReceiver<Ask>) -> Result<()> {
         loop {
             if matches!(self.doing, Doing::Idle)
+                && self.choosing.is_none()
                 && let Some(said) = self.waiting.pop_front()
             {
                 self.begin(said).await?;
                 continue;
             }
-            if !self.open && matches!(self.doing, Doing::Idle) && !self.tasks.busy() {
+            if !self.open && matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.choosing.is_none() {
                 return Ok(());
             }
             let quiet = matches!(self.doing, Doing::Idle) && !self.tasks.busy();
@@ -574,6 +575,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     fn lost(&mut self) {
         self.session = None;
+        self.choosing = None;
         self.doing = Doing::Idle;
         self.steering.clear();
         self.follow.clear();
@@ -646,13 +648,50 @@ impl<F: Fn(u64, Did)> Runner<F> {
         Err(refused("busy"))
     }
 
+    /// Asks the agent's session for the next of what was chosen that it does not have yet. It is
+    /// not waited for, so a choice reaches the agent while it works, as a model chosen in Claude
+    /// Code answers from its next request on; a turn begins once what was chosen is set.
+    async fn choose(&mut self) {
+        if self.choosing.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else { return };
+        while let Some((option, value)) = self.chosen.pop_front() {
+            if !wanted(&self.options, &option, &value) {
+                continue;
+            }
+            let params = json!({ "sessionId": session.id, "configId": option, "value": value });
+            if let Ok(asked) = session.wire.request("session/set_config_option", params).await {
+                self.choosing = Some(Choosing { asked, option, value });
+            }
+            return;
+        }
+    }
+
+    async fn chose(&mut self, choosing: Choosing, result: Result<Value, String>) {
+        if let Ok(now) = result {
+            match shape::options(&now) {
+                said if said.is_empty() => {
+                    for option in self.options.iter_mut().filter(|option| option.id == choosing.option) {
+                        option.current = choosing.value.clone();
+                    }
+                }
+                said => self.options = said,
+            }
+            (self.did)(self.last, Did::Offers(self.options.clone()));
+        }
+        self.choose().await;
+    }
+
     async fn begin(&mut self, said: Said) -> Result<()> {
         self.last = said.turn;
         self.opened().await?;
-        let session = self.session.as_mut().context("an agent session was just opened")?;
-        if settle(&mut session.wire, &session.id, &mut self.options, &said.chosen).await {
-            (self.did)(said.turn, Did::Offers(self.options.clone()));
+        self.choose().await;
+        if self.choosing.is_some() {
+            self.waiting.push_front(said);
+            return Ok(());
         }
+        let session = self.session.as_mut().context("an agent session was just opened")?;
         if said.wakes {
             (self.did)(said.turn, Did::Woke(String::new()));
         }
@@ -771,6 +810,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn answered(&mut self, id: u64, result: Result<Value, String>) -> Result<()> {
+        if let Some(choosing) = self.choosing.take_if(|choosing| choosing.asked == id) {
+            self.chose(choosing, result).await;
+            return Ok(());
+        }
         if let Some(said) = self.steering.remove(&id) {
             if result.as_ref().is_ok_and(|said| said["outcome"] == "injected") {
                 return self.go_on().await;
@@ -831,7 +874,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
             Ask::Turn { turn, of, text, files, chosen } => {
-                self.queue(Said { turn, of, text, files, chosen, wakes: false }).await
+                self.chosen = chosen.into();
+                self.queue(Said { turn, of, text, files, wakes: false }).await
+            }
+            Ask::Choose(chosen) => {
+                self.chosen = chosen.into();
+                self.choose().await;
+                Ok(())
             }
             Ask::Rewind { turn, cursor } => {
                 self.last = turn;
@@ -840,7 +889,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             Ask::Steer { turn, text, files } => {
-                let said = Said { turn, of: None, text, files, chosen: Vec::new(), wakes: true };
+                let said = Said { turn, of: None, text, files, wakes: true };
                 match (&self.doing, self.session.as_mut()) {
                     (Doing::Prompted { .. }, Some(session)) if session.wire.steers => {
                         let steering = json!({ "idleBehavior": "promptRequired" });
@@ -901,6 +950,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        if !self.working() {
+            for said in std::mem::take(&mut self.waiting) {
+                (self.did)(said.turn, Did::Stopped);
+            }
+        }
         let Some(session) = self.session.as_mut() else { return Ok(()) };
         for task in self.tasks.stoppable() {
             session.wire.request(STOP_TASK, json!({ "sessionId": session.id, "asyncTaskId": task })).await?;
@@ -930,6 +984,8 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
         did,
         session: None,
         options: Vec::new(),
+        chosen: VecDeque::new(),
+        choosing: None,
         tasks: Tasks::default(),
         ran: Ran::default(),
         waiting: VecDeque::new(),

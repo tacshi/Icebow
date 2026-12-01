@@ -351,6 +351,52 @@ fn a_session_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_
     });
 }
 
+#[test]
+fn a_model_chosen_for_a_session_reaches_its_agent_at_once_even_while_it_works() {
+    let home = home("at-once");
+    let _host = common::host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.send("Work until the model changes", &[], None, None));
+    let session = until(&updates, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    });
+    let underway = |steps: &[gannet_client::Step]| steps.iter().any(|step| step.text == "Run sleep 600");
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps } if *of == session && underway(steps) => Some(()),
+        _ => None,
+    });
+    assert!(own.does(Call::Prefer { session: session.clone(), option: "model".into(), value: "large".into() }));
+    let said = until(&updates, |update| match update {
+        Update::Message { session: of, text, .. } if *of == session => Some(text.clone()),
+        _ => None,
+    });
+    assert!(said.ends_with("Model large from here on."), "{said}");
+    sessions_when(&updates, ended);
+    assert!(own.does(Call::Settings {}));
+    assert_eq!(settings(&updates).options[0].current, "large");
+}
+
+#[test]
+fn a_session_begun_before_its_agent_was_set_up_goes_on_with_that_agent() {
+    let home = home("settings-later");
+    let _host = common::host(&home, 0);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(set("agent", AGENT_CUSTOM)));
+    settings(&updates);
+    assert!(own.send("Look around", &[], None, None));
+    let first = sessions_when(&updates, ended).remove(0);
+    assert!(first.says.starts_with("Nothing was done") && first.agent.is_empty(), "{first:?}");
+    assert!(own.does(set("command", &serde_json::to_string(&scripted_agent()).unwrap())));
+    settings_where(&updates, |settings| settings.taking.as_deref() == Some("scripted_agent"));
+    assert!(own.send("Look again", &[], Some(&first.id), None));
+    let went_on = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].says != first.says).remove(0);
+    assert!(went_on.says.starts_with("Looked."), "{}", went_on.says);
+    assert_eq!((went_on.id, went_on.agent.as_str()), (first.id, "scripted_agent"));
+}
+
 #[cfg(unix)]
 fn this_computer() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {

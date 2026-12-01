@@ -181,6 +181,8 @@ impl Sessions {
         self.tool.as_ref()?.first().map(Path::new)
     }
 
+    /// What the person chose of the agent's own options for a session, which its agent is told at
+    /// once if it is running, even in the middle of a turn.
     pub(super) fn prefer(&self, session: &SessionId, option: &str, value: &str) -> Result<()> {
         let agent = self.setup.taking_for(session).map(|(agent, _)| agent).unwrap_or_default();
         self.setup.offered(&agent, option, value)?;
@@ -188,7 +190,23 @@ impl Sessions {
         if let Some(event) = self.store().prefer(session, option, value)? {
             self.tell(Change::Shell(event));
         }
+        let chosen = self.chosen(session, &agent)?;
+        if let Some(live) = self.live().get(session).filter(|live| !live.name.is_empty()) {
+            let _ = live.asks.send(Ask::Choose(chosen));
+        }
         Ok(())
+    }
+
+    /// Each of the agent's options as the session has it: its own choice, else what Settings has.
+    fn chosen(&self, session: &SessionId, agent: &str) -> Result<Vec<(String, String)>> {
+        let own = self.store().preferred(session)?;
+        let chosen = |option: gannet_proto::AgentOption| {
+            let offers = |value: &String| option.choices.iter().any(|choice| choice.value == *value);
+            let for_this = own.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
+            let value = for_this.filter(offers).or(Some(option.chosen).filter(|value| !value.is_empty()))?;
+            Some((option.id, value))
+        };
+        Ok(self.setup.options_of(agent).into_iter().filter_map(chosen).collect())
     }
 
     pub(super) fn snapshot(&self) -> Result<Event> {
@@ -631,7 +649,7 @@ impl Sessions {
         for worktree in self.store().worktrees(session)? {
             worktree.make()?;
         }
-        let live = self.live().get(session).map(|agent| agent.name.clone());
+        let live = self.live().get(session).map(|agent| agent.name.clone()).filter(|name| !name.is_empty());
         let agent = live.or_else(|| self.setup.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
         let Some((timed, event)) =
@@ -662,18 +680,7 @@ impl Sessions {
     fn ask(self: &Arc<Self>, session: &SessionId, text: &str, files: Vec<PathBuf>, of: Option<u64>) -> Result<()> {
         let turn = self.store().turn(session)?;
         let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
-        let own = self.store().preferred(session)?;
-        let chosen: Vec<(String, String)> = self
-            .setup
-            .options_of(&agent)
-            .into_iter()
-            .filter_map(|option| {
-                let offers = |value: &String| option.choices.iter().any(|choice| choice.value == *value);
-                let for_this = own.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
-                let value = for_this.filter(offers).or(Some(option.chosen).filter(|value| !value.is_empty()))?;
-                Some((option.id, value))
-            })
-            .collect();
+        let chosen = self.chosen(session, &agent)?;
         self.hand(session, turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen })
     }
 
@@ -682,7 +689,9 @@ impl Sessions {
         let taking = self.setup.taking_for(session);
         let agent = taking.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
         let mut live = self.live();
-        if let Some(agent) = live.get_mut(session) {
+        // The stand-in that answered while no agent was there gives way to one found since.
+        let stood_in = |running: &&mut Live| running.name.is_empty() && taking.is_some();
+        if let Some(agent) = live.get_mut(session).filter(|running| !stood_in(running)) {
             agent.turn = turn;
             if agent.asks.send(ask.clone()).is_ok() {
                 return Ok(());

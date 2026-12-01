@@ -61,6 +61,7 @@ pub(crate) struct Start {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
     Turn { turn: u64, of: Option<u64>, text: String, files: Vec<PathBuf>, chosen: Vec<(String, String)> },
+    Choose(Vec<(String, String)>),
     Steer { turn: u64, text: String, files: Vec<PathBuf> },
     Stop,
     Answer { request: String, choice: String },
