@@ -4,7 +4,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
     button::focus_ring,
-    icons::{Icon, data_url, icon, icon_of},
+    icons::{Icon, icon, icon_of},
     motion,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
@@ -219,7 +219,6 @@ pub enum ResultKind {
     Changes,
     File,
     Attached,
-    Page { left: f32, kept: bool },
     Ci(CiState),
 }
 
@@ -236,29 +235,6 @@ fn ci_mark(state: CiState) -> View {
     }
 }
 
-fn life_ring(left: f32, kept: bool, side: f32) -> View {
-    const R: f32 = 13.5;
-    let around = 2.0 * std::f32::consts::PI * R;
-    let shown = if kept { 1.0 } else { left.clamp(0.0, 1.0) };
-    let circle = |dash: String| {
-        data_url(&format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"><circle cx="16" cy="16" r="{R}" transform="rotate(-90 16 16)" {dash}/></svg>"#
-        ))
-    };
-    let arc = circle(format!(r#"stroke-dasharray="{:.2} {:.2}""#, around * shown, around));
-    let color = move || match (kept, left < 0.08) {
-        (true, _) => tokens::ink(Ink::Attention),
-        (false, true) => theme().destructive,
-        (false, false) => tokens::ink(Ink::Live),
-    };
-    view()
-        .size(px(side))
-        .flex_shrink_0()
-        .relative()
-        .child(svg(circle(String::new())).absolute().size(px(side)).text_color(|| theme().border))
-        .child(svg(arc).absolute().size(px(side)).text_color(color))
-}
-
 pub fn result_chip(
     kind: ResultKind,
     name: &'static str,
@@ -269,7 +245,6 @@ pub fn result_chip(
         ResultKind::Changes => icon(Icon::Changes, 13.0).into_element(),
         ResultKind::File => icon(Icon::File, 13.0).into_element(),
         ResultKind::Attached => icon(Icon::Attach, 13.0).into_element(),
-        ResultKind::Page { left, kept } => life_ring(left, kept, 14.0).into_element(),
         ResultKind::Ci(state) => ci_mark(state).into_element(),
     };
     nsh_base::button()

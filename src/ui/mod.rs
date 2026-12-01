@@ -1,7 +1,6 @@
 mod button;
 mod chip;
 mod devices;
-mod gallery;
 mod icons;
 mod layout;
 mod line;
@@ -19,7 +18,6 @@ pub(crate) use button::{
 };
 pub(crate) use chip::{LEAST_AGENT, ResultKind, place_mark, result_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, glance, pairing, screen_picture, secret_field};
-pub(crate) use gallery::gallery;
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
     BAR, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, fold, following, for_form, frame, group,

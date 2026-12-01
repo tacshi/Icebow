@@ -913,31 +913,6 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
     )
 }
 
-pub fn page<M>(content: impl IntoChild<M>) -> View {
-    let inset = tokens::inset();
-    view().flex_1().bg(|| theme().background).text_color(|| theme().foreground).child(
-        scroll().flex_1().test_id("page").child(
-            view()
-                .p_safe_area()
-                .items_center()
-                .child(view().w_full().max_w(px(tokens::COLUMN)).px(px(inset)).py_6().gap_8().child(content)),
-        ),
-    )
-}
-
-pub fn section<M>(title: &'static str, content: impl IntoChild<M>) -> View {
-    view()
-        .gap_3()
-        .child(
-            label(title, Type::Meta)
-                .font_weight(STRONG)
-                .uppercase()
-                .letter_spacing(px(0.6))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(content)
-}
-
 pub fn row<M>(content: impl IntoChild<M>) -> View {
     view().flex_row().flex_wrap().items_center().gap_2().child(content)
 }
