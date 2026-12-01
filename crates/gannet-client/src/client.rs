@@ -50,20 +50,25 @@ struct Shared {
 }
 
 impl Shared {
-    fn ask(&self, call: Call) -> bool {
-        self.ask_with_id(call).is_some()
+    fn ask_with_id(&self, id: u64, call: Call) -> bool {
+        let Ok(value) = serde_json::to_value(Frame::Req { id, call }) else { return false };
+        let mut out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        out.as_mut().is_some_and(|out| out.write.write_all(&encode(&value)).is_ok())
     }
 
-    fn ask_with_id(&self, call: Call) -> Option<u64> {
+    fn ask(&self, call: Call) -> bool {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let value = serde_json::to_value(Frame::Req { id, call }).ok()?;
-        let mut out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        out.as_mut()?.write.write_all(&encode(&value)).ok().map(|()| id)
+        self.ask_with_id(id, call)
     }
 
     fn act(&self, call: Call) -> bool {
-        let mut asked = self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ask_with_id(call).map(|id| asked.push(id)).is_some()
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(id);
+        if self.ask_with_id(id, call) {
+            return true;
+        }
+        self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|kept| *kept != id);
+        false
     }
 
     fn follow(&self, terminal: &TerminalId, following: bool) {
@@ -293,29 +298,41 @@ impl Keeper {
     }
 
     fn connection(&mut self) -> Result<Link, String> {
-        let gone = |_| "The connection to the host was lost.".to_owned();
         let Line { read: mut stream, write, hang_up, way } = match self.reach() {
             Ok(line) => line,
             Err(link) => return Ok(link),
         };
-        if let Some(way) = way {
-            self.shared.doors.go(way);
-        }
         let mut out = Out { write, hang_up };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
-        out.write.write_all(&encode(&hello)).map_err(gone)?;
+        if out.write.write_all(&encode(&hello)).is_err() {
+            (out.hang_up)();
+            return Err("The connection to the host was lost.".to_owned());
+        }
         let mut reader = Reader::default();
-        match next(&mut stream, &mut reader)? {
-            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
+        match next(&mut stream, &mut reader) {
+            Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
+                if let Some(way) = way {
+                    self.shared.doors.go(way);
+                }
                 (self.hear)(Update::ShowsScreen(theirs.shows_screen()));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     (self.hear)(Update::Home(home));
                 }
             }
-            Frame::Bye { reason } => return Err(reason),
-            _ => return Err(VERSIONS.into()),
+            Ok(Frame::Bye { reason }) => {
+                (out.hang_up)();
+                return Err(reason);
+            }
+            Ok(_) => {
+                (out.hang_up)();
+                return Err(VERSIONS.into());
+            }
+            Err(why) => {
+                (out.hang_up)();
+                return Err(why);
+            }
         }
         self.shared.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
         *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(out);
@@ -445,6 +462,9 @@ impl Keeper {
     fn result_address(&mut self, address: &str) -> Option<String> {
         let resolve = || {
             let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
+            if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+                return None;
+            }
             let port = port.parse().ok()?;
             let port = match &self.host {
                 Host::Here(_) => port,
@@ -570,6 +590,8 @@ impl Keeper {
     }
 }
 
+const MAX_EVENT: usize = 64 * 1024 * 1024;
+
 pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, String> {
     let mut event = String::new();
     let mut chunk = [0u8; 4096];
@@ -577,6 +599,9 @@ pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, 
         if let Some(value) = reader.next_frame().map_err(|e| e.to_string())? {
             match serde_json::from_value(value) {
                 Ok(Frame::EventPart { text, last }) => {
+                    if event.len().saturating_add(text.len()) > MAX_EVENT {
+                        return Err("A paged event from the host is too large.".into());
+                    }
                     event.push_str(&text);
                     if last {
                         return serde_json::from_str(&event).map(Frame::Event).map_err(|e| e.to_string());

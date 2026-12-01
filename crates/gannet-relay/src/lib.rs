@@ -86,7 +86,10 @@ pub async fn serve(relay: Relay, started: impl FnOnce(&str)) -> Result<()> {
 pub async fn serve(relay: Relay, started: impl FnOnce(&str)) -> Result<()> {
     let (mut server, address) = relay.spawn().await?;
     started(&address);
-    let _ = server.join().await;
+    tokio::select! {
+        _ = server.join() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
     server.shutdown().await.context("the relay did not stop cleanly")
 }
 

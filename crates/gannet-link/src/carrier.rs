@@ -107,21 +107,51 @@ pub(crate) async fn recv_open(recv: &mut RecvStream) -> Result<Open> {
     Ok(serde_json::from_slice(&body)?)
 }
 
+pub fn valid_host(host: &HostId) -> bool {
+    EndpointId::from_str(&host.0).is_ok()
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(folder) = path.parent()
+        && !folder.exists()
+    {
+        std::fs::create_dir_all(folder).with_context(|| format!("could not make {}", folder.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::{
+            io::Write,
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        };
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("could not write {}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes).with_context(|| format!("could not write {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes).with_context(|| format!("could not write {}", path.display()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn identity(path: &Path) -> Result<SecretKey> {
     if let Ok(kept) = std::fs::read_to_string(path) {
         return SecretKey::from_str(kept.trim()).ok().with_context(|| format!("{} is not a key", path.display()));
     }
     let key = SecretKey::generate();
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).with_context(|| format!("could not make {}", folder.display()))?;
-    }
     let hex: String = key.to_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
-    std::fs::write(path, hex).with_context(|| format!("could not write {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_private(path, hex.as_bytes())?;
     Ok(key)
 }
 

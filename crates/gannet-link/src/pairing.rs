@@ -111,24 +111,41 @@ impl Offers {
         *self.offered() = None;
     }
 
-    fn try_one(&self, far: bool, near: bool) -> Result<Password, u8> {
+    fn try_one(&self, far: bool, near: bool) -> Result<(Password, String), u8> {
         let mut offered = self.offered();
         let Some(offer) = offered.as_mut().filter(|offer| offer.until > Instant::now()) else {
             return Err(NOTHING_OFFERED);
         };
         if far {
-            return Ok(password(true, &offer.secret));
+            return Ok((password(true, &offer.secret), offer.secret.clone()));
         }
         let Some(code) = offer.code.as_ref() else { return Err(NOTHING_OFFERED) };
         if !near {
             return Err(NOT_FROM_HERE);
         }
+        if offer.tries == 0 {
+            offer.code = None;
+            offer.announced = None;
+            return Err(NOTHING_OFFERED);
+        }
         offer.tries -= 1;
-        Ok(password(false, code.digits()))
+        let digits = code.digits().to_owned();
+        if offer.tries == 0 {
+            offer.code = None;
+            offer.announced = None;
+        }
+        Ok((password(false, &digits), offer.secret.clone()))
     }
 
-    fn tried(&self, paired: bool) -> u8 {
+    fn is_active(&self, secret: &str) -> bool {
+        self.offered().as_ref().is_some_and(|offer| offer.secret == secret && offer.until > Instant::now())
+    }
+
+    fn tried(&self, secret: &str, paired: bool) -> u8 {
         let mut offered = self.offered();
+        if offered.as_ref().is_none_or(|offer| offer.secret != secret) {
+            return 0;
+        }
         if paired {
             *offered = None;
             return 0;
@@ -161,9 +178,9 @@ impl Offers {
         (mut send, mut recv): (SendStream, RecvStream),
         admit: impl AsyncFnOnce() -> Option<Vec<String>>,
     ) -> anyhow::Result<()> {
-        let theirs = recv_bytes(&mut recv).await?;
-        let password = match self.try_one(far, near(connection)) {
-            Ok(password) => password,
+        let theirs = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv)).await.context("pairing timed out")??;
+        let (password, secret) = match self.try_one(far, near(connection)) {
+            Ok(tried) => tried,
             Err(said) => {
                 send.write_all(&[said]).await?;
                 send.finish()?;
@@ -173,16 +190,17 @@ impl Offers {
         let (device_side, host_side) = sides(device, host);
         let (spake, ours) = Spake2::<Ed25519Group>::start_b(&password, &device_side, &host_side);
         let Ok(key) = spake.finish(&theirs) else {
-            self.tried(false);
+            self.tried(&secret, false);
             anyhow::bail!("a pairing message that is not one");
         };
         send.write_all(&[GO_ON]).await?;
         send_bytes(&mut send, &ours).await?;
         send.write_all(&proof(&key, HOST)).await?;
         let mut given = [0; 32];
-        let proved = recv.read_exact(&mut given).await.is_ok() && proves(&key, DEVICE, &given);
-        let reach = if proved { admit().await } else { None };
-        let left = self.tried(reach.is_some());
+        let heard = tokio::time::timeout(PATIENCE, recv.read_exact(&mut given)).await;
+        let proved = matches!(heard, Ok(Ok(_))) && proves(&key, DEVICE, &given);
+        let reach = if proved && self.is_active(&secret) { admit().await } else { None };
+        let left = self.tried(&secret, reach.is_some());
         match reach {
             Some(reach) => {
                 send.write_all(&[1]).await?;
@@ -235,26 +253,47 @@ async fn ask(
     send_open(&mut send, open).await.map_err(gone)?;
     let (spake, ours) = Spake2::<Ed25519Group>::start_a(password, &sides.0, &sides.1);
     send_bytes(&mut send, &ours).await.map_err(gone)?;
-    match recv.read_u8().await.map_err(|_| PairError::Unreachable)? {
+    let reply =
+        tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
+    match reply {
         GO_ON => {}
         NOT_FROM_HERE => return Err(PairError::NotFromHere),
         _ => return Err(PairError::NothingOffered),
     }
-    let theirs = recv_bytes(&mut recv).await.map_err(gone)?;
+    let theirs = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv))
+        .await
+        .map_err(|_| PairError::Unreachable)?
+        .map_err(gone)?;
     let mut given = [0; 32];
-    recv.read_exact(&mut given).await.map_err(|_| PairError::Unreachable)?;
-    let key = spake.finish(&theirs).unwrap_or_default();
+    tokio::time::timeout(PATIENCE, recv.read_exact(&mut given))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(PairError::Unreachable)?;
+    let Ok(key) = spake.finish(&theirs) else {
+        connection.close(0u32.into(), b"paired");
+        return Err(PairError::Unreachable);
+    };
+    if key.is_empty() {
+        connection.close(0u32.into(), b"paired");
+        return Err(PairError::Unreachable);
+    }
     send.write_all(&proof(&key, DEVICE)).await.map_err(|_| PairError::Unreachable)?;
     let host_proved = proves(&key, HOST, &given);
-    let taken = recv.read_u8().await.map_err(|_| PairError::Unreachable)?;
+    let taken =
+        tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
     let far = matches!(open, Open::Pair { far: true, .. });
     let answer = if taken == 1 && host_proved {
-        let reach = recv_bytes(&mut recv).await.map_err(gone)?;
+        let reach = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv))
+            .await
+            .map_err(|_| PairError::Unreachable)?
+            .map_err(gone)?;
         serde_json::from_slice(&reach).map_err(|_| PairError::Unreachable)
     } else if far {
         Err(PairError::NothingOffered)
     } else {
-        Err(PairError::Wrong { left: recv.read_u8().await.unwrap_or(0) })
+        let left = tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).unwrap_or(0);
+        Err(PairError::Wrong { left })
     };
     connection.close(0u32.into(), b"paired");
     answer
@@ -379,20 +418,39 @@ mod tests {
             offers.make(&HostId("host".into()), &[]);
             assert_eq!(offers.try_one(false, false).err(), Some(NOT_FROM_HERE));
             for left in [2, 1, 0] {
-                assert!(offers.try_one(false, true).is_ok());
-                assert_eq!(offers.tried(false), left);
+                let (_, secret) = offers.try_one(false, true).unwrap();
+                assert_eq!(offers.tried(&secret, false), left);
             }
             assert_eq!(offers.try_one(false, true).err(), Some(NOTHING_OFFERED));
-            assert!(offers.try_one(true, false).is_ok());
-            assert_eq!(offers.tried(true), 0);
+            let (_, secret) = offers.try_one(true, false).unwrap();
+            assert_eq!(offers.tried(&secret, true), 0);
             assert_eq!(offers.try_one(true, false).err(), Some(NOTHING_OFFERED));
             offers.make(&HostId("host".into()), &[]);
-            assert!(offers.try_one(false, true).is_ok());
-            offers.tried(true);
+            let (_, secret) = offers.try_one(false, true).unwrap();
+            offers.tried(&secret, true);
             assert_eq!(offers.try_one(true, true).err(), Some(NOTHING_OFFERED));
             offers.make(&HostId("host".into()), &[]);
             offers.end();
             assert_eq!(offers.try_one(true, true).err(), Some(NOTHING_OFFERED));
+        });
+    }
+
+    #[test]
+    fn concurrent_attempts_cannot_underflow_or_clobber_a_newer_offer() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let offers = Arc::new(Offers::default());
+            offers.make(&HostId("host".into()), &[]);
+            let (_, s1) = offers.try_one(false, true).unwrap();
+            let (_, s2) = offers.try_one(false, true).unwrap();
+            let (_, s3) = offers.try_one(false, true).unwrap();
+            assert_eq!(offers.try_one(false, true).err(), Some(NOTHING_OFFERED));
+            // A fresh offer must not be invalidated when stale attempts finish.
+            offers.make(&HostId("host".into()), &[]);
+            assert_eq!(offers.tried(&s1, true), 0);
+            assert_eq!(offers.tried(&s2, false), 0);
+            assert_eq!(offers.tried(&s3, false), 0);
+            assert!(offers.try_one(false, true).is_ok());
         });
     }
 }

@@ -17,10 +17,16 @@ struct Asking {
     asked: u64,
 }
 
+impl Drop for Asking {
+    fn drop(&mut self) {
+        (self.line.hang_up)();
+    }
+}
+
 impl Asking {
     fn open(host: &Host) -> Result<Self, String> {
         let gone = |_| "The connection to the host was lost.".to_owned();
-        let mut line = match host {
+        let line = match host {
             Host::Here(home) => gannet_link::reach_locally(home)
                 .map_err(|_| "Gannet\u{2019}s host is not running on this computer.".to_owned())?,
             Host::Linked { home, .. } => gannet_link::dial(home).map_err(|why| match why {
@@ -29,12 +35,12 @@ impl Asking {
                 _ => "That computer did not answer. It may be asleep, or on another network.".to_owned(),
             })?,
         };
+        let mut asking = Self { line, reader: Reader::default(), asked: 0 };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
-        line.write.write_all(&encode(&hello)).map_err(gone)?;
-        let mut reader = Reader::default();
-        match next(&mut *line.read, &mut reader)? {
-            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => Ok(Self { line, reader, asked: 0 }),
+        asking.line.write.write_all(&encode(&hello)).map_err(gone)?;
+        match next(&mut *asking.line.read, &mut asking.reader)? {
+            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => Ok(asking),
             Frame::Bye { reason } => Err(reason),
             _ => Err(VERSIONS.into()),
         }

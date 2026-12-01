@@ -15,11 +15,26 @@ pub(crate) fn kept(home: &Path) -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the relay could not make a token: {why}"))?;
     let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
-    std::fs::write(&path, &token).with_context(|| format!("could not write {}", path.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::{
+            io::Write,
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        };
+        let _ = std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("could not write {}", path.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(token.as_bytes()).with_context(|| format!("could not write {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, &token).with_context(|| format!("could not write {}", path.display()))?;
     }
     Ok(token)
 }

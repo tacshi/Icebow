@@ -70,6 +70,7 @@ fn program_file() -> Option<PathBuf> {
 
 pub fn other(home: &Path, host: &HostId) -> PathBuf {
     let name: String = host.0.chars().filter(char::is_ascii_alphanumeric).collect();
+    let name = if name.is_empty() { "_invalid" } else { &name };
     home.join("hosts").join(name)
 }
 
@@ -176,7 +177,13 @@ impl LocalDoor {
             Listener::Socket(listener) => {
                 let listener = tokio::net::UnixListener::from_std(listener)?;
                 loop {
-                    let (stream, _) = listener.accept().await?;
+                    let (stream, _) = match listener.accept().await {
+                        Ok(accepted) => accepted,
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    };
                     let (read, write) = stream.into_split();
                     speak(Box::new(read), Box::new(write));
                 }
@@ -185,7 +192,13 @@ impl LocalDoor {
                 let listener = tokio::net::TcpListener::from_std(listener)?;
                 let speak = std::sync::Arc::new(speak);
                 loop {
-                    let (mut stream, _) = listener.accept().await?;
+                    let (mut stream, _) = match listener.accept().await {
+                        Ok(accepted) => accepted,
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    };
                     let (speak, secret) = (speak.clone(), secret.clone());
                     tokio::spawn(async move {
                         let mut said = vec![0; secret.len()];
@@ -222,6 +235,9 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
     stream.write_all(kept.secret.as_bytes())?;
     let mut taken = [0];
     stream.read_exact(&mut taken)?;
+    if taken[0] != 1 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not a Gannet host"));
+    }
     stream.set_read_timeout(None)?;
     let (write, end) = (stream.try_clone()?, stream.try_clone()?);
     Ok(Line {

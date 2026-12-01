@@ -1,11 +1,15 @@
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    net::TcpStream,
+    net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     time::Duration,
 };
 
 const ANSWERS: Duration = Duration::from_secs(20);
+const TRANSFERS: Duration = Duration::from_secs(60);
+const MAX_HEADER_LINE: usize = 8192;
+const MAX_HEADERS: usize = 100;
+const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
 
 fn escaped(name: &str) -> String {
     let mut escaped = String::with_capacity(name.len());
@@ -39,33 +43,48 @@ fn destinations<'a>(folder: &'a Path, name: &str) -> impl Iterator<Item = PathBu
 pub fn save(from: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
     let rest = from.strip_prefix("http://").ok_or("That is not where a host serves files.")?;
     let (at, path) = rest.split_once('/').ok_or("That is not where a host serves files.")?;
+    let addr: SocketAddr = at.parse().map_err(|_| "That is not where a host serves files.".to_owned())?;
+    if !addr.ip().is_loopback() || path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err("That is not where a host serves files.".to_owned());
+    }
     let gone = |_| "The host could not be reached for that file.".to_owned();
-    let mut stream = TcpStream::connect(at).map_err(gone)?;
+    let mut stream = TcpStream::connect_timeout(&addr, ANSWERS).map_err(gone)?;
     stream.set_read_timeout(Some(ANSWERS)).map_err(gone)?;
+    stream.set_write_timeout(Some(ANSWERS)).map_err(gone)?;
     let request = format!("GET /{path}{} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n\r\n", escaped(name));
     stream.write_all(request.as_bytes()).map_err(gone)?;
     let mut reply = BufReader::new(stream);
-    let mut status = String::new();
-    reply.read_line(&mut status).map_err(gone)?;
+    let status = read_line_capped(&mut reply).map_err(gone)?;
     if status.split_whitespace().nth(1) != Some("200") {
         return Err("The host no longer has that file.".to_owned());
     }
     let saved = |why: io::Error| format!("{name} could not be saved: {why}.");
     let length = length_of(&mut reply).map_err(saved)?;
-    reply.get_ref().set_read_timeout(None).map_err(gone)?;
+    if length > MAX_DOWNLOAD {
+        return Err(format!("{name} is too large to save."));
+    }
+    reply.get_ref().set_read_timeout(Some(TRANSFERS)).map_err(gone)?;
     keep(reply, length, folder, name).map_err(saved)
+}
+
+fn read_line_capped(reply: &mut impl BufRead) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    let read = reply.take(MAX_HEADER_LINE as u64 + 1).read_until(b'\n', &mut bytes)?;
+    if read > MAX_HEADER_LINE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "header line too long"));
+    }
+    String::from_utf8(bytes).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))
 }
 
 fn length_of(reply: &mut impl BufRead) -> io::Result<u64> {
     let mut length = None;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if reply.read_line(&mut line)? == 0 {
+    for _ in 0..MAX_HEADERS {
+        let line = read_line_capped(reply)?;
+        if line.is_empty() {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete response headers"));
         }
         if line == "\r\n" || line == "\n" {
-            break;
+            return length.ok_or_else(|| io::Error::other("missing Content-Length"));
         }
         if let Some((header, value)) = line.split_once(':')
             && header.eq_ignore_ascii_case("Content-Length")
@@ -76,7 +95,7 @@ fn length_of(reply: &mut impl BufRead) -> io::Result<u64> {
             }
         }
     }
-    length.ok_or_else(|| io::Error::other("missing Content-Length"))
+    Err(io::Error::new(io::ErrorKind::InvalidData, "too many response headers"))
 }
 
 fn keep(body: impl Read, length: u64, folder: &Path, name: &str) -> io::Result<PathBuf> {

@@ -9,7 +9,7 @@ mod pairing;
 mod result;
 mod ticket;
 
-pub use carrier::Relays;
+pub use carrier::{Relays, valid_host};
 pub use code::Code;
 pub use dial::{
     DialError, Line, device_of, dial, host_name, host_of, keep_host_name, keep_reach, keep_screen, own_host, pair_with,
