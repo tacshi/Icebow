@@ -275,6 +275,89 @@ fn an_agent_starts_a_session_on_its_own_computer_in_two_folders_with_another_age
     assert!(mine[2].starts_with("The new session finished: Looked."), "{mine:?}");
 }
 
+/// Has the agent ask for two sessions on its own computer at once, "Look around" and "Tidy up",
+/// and hold on once the person is being asked for both: the session that asks, and what it shows.
+fn two_at_once(own: &Client, updates: &Receiver<Update>) -> (SessionId, Request) {
+    let look = serde_json::json!({ "request": "Look around", "seconds": 1 });
+    let tidy = serde_json::json!({ "request": "Tidy up", "seconds": 1 });
+    let said =
+        format!("use gannet.start_session {look}\nuse gannet.start_session {tidy}\nwithout waiting, and hold on");
+    assert!(own.send(&said, &[], None, None));
+    let (asking, first) = asked(updates);
+    assert_eq!(first.what.as_deref(), Some("Look around"));
+    let mut answers = 0;
+    let second_told = until(updates, |update| match update {
+        Update::Saying { session, text } if *session == asking && text.starts_with("**Asked.**") => {
+            answers += 1;
+            (answers == 2).then(|| text.clone())
+        }
+        _ => None,
+    });
+    assert!(second_told.contains("The person is being asked whether to allow this"), "{second_told}");
+    (asking, first)
+}
+
+fn both_done(sessions: &[SessionSummary]) -> bool {
+    ["Look around", "Tidy up"]
+        .iter()
+        .all(|title| sessions.iter().any(|known| known.title == *title && known.state == SessionState::Done))
+}
+
+#[test]
+fn what_gannet_asks_for_an_agent_while_it_asks_already_waits_its_turn_and_each_goes_on_once_allowed() {
+    let (_home, _host, own, updates) = on_its_own("errand-both");
+    let (asking, first) = two_at_once(&own, &updates);
+    assert!(own.choose(&asking, &first.id, "ask"));
+    let next = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == asking && known.request.as_ref().is_some_and(|it| it.id != first.id))
+    });
+    let second = find(&next, &asking).request.unwrap();
+    assert_eq!(second.what.as_deref(), Some("Tidy up"));
+    assert!(own.choose(&asking, &second.id, "ask"));
+    sessions_when(&updates, both_done);
+}
+
+#[test]
+fn always_for_a_computer_answers_what_waits_behind_it_for_that_computer_too() {
+    let (_home, _host, own, updates) = on_its_own("errand-always");
+    let (asking, first) = two_at_once(&own, &updates);
+    assert!(own.choose(&asking, &first.id, "always"));
+    let mut asked_again = false;
+    let done = until(&updates, |update| match update {
+        Update::Sessions(sessions) => {
+            let shown = sessions.iter().find(|known| known.id == asking).and_then(|known| known.request.as_ref());
+            asked_again |= shown.is_some_and(|it| it.id != first.id);
+            both_done(sessions).then(|| sessions.clone())
+        }
+        _ => None,
+    });
+    assert!(!asked_again, "the person was asked again about the same computer");
+    assert_eq!(find(&done, &asking).request, None);
+}
+
+#[test]
+fn what_gannet_asks_for_an_agent_stays_after_its_turn_and_the_session_rests_once_it_is_answered() {
+    let (_home, _host, own, updates) = on_its_own("errand-after");
+    let look = serde_json::json!({ "request": "Look around", "seconds": 1 });
+    assert!(own.send(&format!("use gannet.start_session {look}\nwithout waiting"), &[], None, None));
+    let (asking, request) = asked(&updates);
+    let last = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if *session == asking => Some(text.clone()),
+        _ => None,
+    });
+    assert!(last.contains("The person is being asked whether to allow this"), "{last}");
+    let after = sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == asking));
+    assert_eq!(find(&after, &asking).state, SessionState::Waiting);
+    assert!(own.choose(&asking, &request.id, "ask"));
+    let done = sessions_when(&updates, |sessions| {
+        let rests = sessions.iter().any(|known| known.id == asking && known.state == SessionState::Done);
+        rests && sessions.iter().any(|known| known.title == "Look around" && known.state == SessionState::Done)
+    });
+    let rested = find(&done, &asking);
+    assert!(rested.says.starts_with("Asked."), "{}", rested.says);
+    assert_eq!(rested.request, None);
+}
+
 #[test]
 fn an_agent_messages_a_session_that_is_there_and_hears_its_answer() {
     let (home, _host, own, updates) = on_its_own("errand-message");

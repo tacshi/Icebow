@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    Changes, Choice, Chosen, Ci, CiState, Claim, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Point,
-    Project, ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
+    Changes, Chosen, Ci, CiState, Claim, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Point, Project,
+    ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -145,6 +145,17 @@ pub(crate) struct Taken<'a> {
     pub agent: &'a str,
     pub choice: &'a str,
     pub hops: u32,
+}
+
+/// What a session does once the person has answered what it showed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Then<'a> {
+    /// It shows what it asks next, saying these words.
+    Asks(&'a Request, &'a str),
+    /// Its turn goes on.
+    GoesOn,
+    /// It rests, saying these words.
+    Rests(&'a str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1094,8 +1105,9 @@ impl Store {
         let tx = self.db.transaction()?;
         let place = tx
             .query_row(
-                "UPDATE sessions SET items = items + 1, says = coalesce(?2, says), updated_ms = ?3
-                 WHERE id = ?1 AND state = 'running' RETURNING items",
+                "UPDATE sessions SET items = items + 1, updated_ms = ?3,
+                 says = CASE state WHEN 'waiting' THEN says ELSE coalesce(?2, says) END
+                 WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms()],
                 seq,
             )
@@ -1125,28 +1137,42 @@ impl Store {
         Ok(Some((timed, event)))
     }
 
-    pub(crate) fn ask(&mut self, session: &SessionId, request: &Request, says: &str) -> Result<Option<Event>> {
+    /// Shows the person what a session asks, and it waits for the answer. A session that had
+    /// finished waits too: what it said is given back, to say again once it is answered. None for
+    /// a session that was stopped.
+    pub(crate) fn ask(
+        &mut self,
+        session: &SessionId,
+        request: &Request,
+        says: &str,
+    ) -> Result<Option<(Event, Option<String>)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
-        let now = tx.execute(
-            "UPDATE sessions SET state = 'waiting', request = ?2, says = ?3, updated_ms = ?4
-             WHERE id = ?1 AND state = 'running'",
+        let before: Option<(String, String)> = tx
+            .query_row("SELECT state, says FROM sessions WHERE id = ?1 AND state IN ('running', 'done')", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let Some((state, said)) = before else { return Ok(None) };
+        tx.execute(
+            "UPDATE sessions SET state = 'waiting', request = ?2, says = ?3, updated_ms = ?4, settled = 0, archived = 0
+             WHERE id = ?1",
             params![id, serde_json::to_string(request)?, says, now_ms()],
         )?;
-        if now == 0 {
-            return Ok(None);
-        }
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(Some(event))
+        Ok(Some((event, (state == "done").then_some(said))))
     }
 
+    /// Takes the person's answer to what the session shows, and keeps it as a step of the session.
+    /// Then the session does what `then` says.
     pub(crate) fn answer(
         &mut self,
         session: &SessionId,
         request: &str,
         choice: &str,
-    ) -> Result<Option<(Choice, Event)>> {
+        then: Then<'_>,
+    ) -> Result<Option<(Timed, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let asked: Option<String> = tx
@@ -1161,13 +1187,22 @@ impl Store {
             .into_iter()
             .find(|offered| offered.id == choice)
             .context("That is not one of the choices.")?;
-        tx.execute(
-            "UPDATE sessions SET state = 'running', request = NULL, says = ?2, updated_ms = ?3 WHERE id = ?1",
-            params![id, format!("You chose \u{201c}{}\u{201d}. Going on", chosen.name), now_ms()],
+        let (state, asked, says) = match then {
+            Then::Asks(next, says) => ("waiting", Some(serde_json::to_string(next)?), says.to_owned()),
+            Then::GoesOn => ("running", None, format!("You chose \u{201c}{}\u{201d}. Going on", chosen.name)),
+            Then::Rests(says) => ("done", None, says.to_owned()),
+        };
+        let place = tx.query_row(
+            "UPDATE sessions SET state = ?2, request = ?3, says = ?4, updated_ms = ?5, items = items + 1
+             WHERE id = ?1 RETURNING items",
+            params![id, state, asked, says, now_ms()],
+            seq,
         )?;
+        let step = Item::Step { text: format!("You chose \u{201c}{}\u{201d}", chosen.name), moment: true };
+        let timed = put(&tx, id, place, &step)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(Some((chosen, event)))
+        Ok(Some((timed, event)))
     }
 
     pub(crate) fn offer_ci(&mut self, session: &SessionId, ci: &Ci, folder: &Path) -> Result<Event> {

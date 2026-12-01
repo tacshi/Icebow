@@ -1,0 +1,190 @@
+//! What sessions ask the person: their agents' questions, and those Gannet asks for its own tools.
+//! A session shows them one at a time, in the order asked, and waits while it asks, whether or not
+//! a turn is running: a question stays until the person answers it or the session is stopped. A
+//! session whose turn has ended rests once it is answered, saying again what it said then.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use anyhow::{Context, Result, bail};
+use gannet_proto::{Choice, ChoiceKind, Request, SessionId, SessionState};
+use tokio::sync::oneshot;
+
+use super::shared::{Change, Shared};
+use crate::store::Then;
+
+/// Who hears the person's answer to a question.
+pub(super) enum Answer {
+    /// The agent asked: its answer goes back to it.
+    Agent,
+    /// Gannet asked, for one of its own tools: the call that asked hears the answer.
+    Caller(oneshot::Sender<String>),
+}
+
+/// The person's answer, and who is to hear it.
+pub(super) struct Answered {
+    pub to: Answer,
+    /// Questions Gannet asked that the same "always" answers too.
+    pub also: Vec<oneshot::Sender<String>>,
+    /// The session rests again, so what was said to it meanwhile can be sent.
+    pub rests: bool,
+}
+
+/// How ending a session's turn went.
+pub(super) enum Ended {
+    /// It rests, or was stopped, now.
+    Now,
+    /// It still asks, so it waits on, and rests once the person has answered.
+    Asks,
+    /// It had ended already.
+    Before,
+}
+
+struct Question {
+    request: Request,
+    answer: Answer,
+}
+
+/// What a session does once the person has answered all it asks.
+enum After {
+    /// Its turn goes on.
+    GoesOn,
+    /// It rests, saying these words.
+    Rests(String),
+}
+
+struct Asked {
+    questions: VecDeque<Question>,
+    after: After,
+}
+
+fn waiting_on(request: &Request) -> String {
+    format!("Waiting for you. {}", request.title)
+}
+
+/// Whether a question Gannet asked offers the very "always" the person chose for another.
+fn offers(question: &Question, always: &Choice) -> bool {
+    matches!(question.answer, Answer::Caller(_))
+        && question.request.choices.iter().any(|offered| {
+            offered.kind == ChoiceKind::AllowAlways && offered.id == always.id && offered.name == always.name
+        })
+}
+
+pub(super) struct Asking {
+    shared: Arc<Shared>,
+    asked: Mutex<HashMap<SessionId, Asked>>,
+}
+
+impl Asking {
+    pub(super) fn new(shared: Arc<Shared>) -> Self {
+        Self { shared, asked: Mutex::new(HashMap::new()) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<SessionId, Asked>> {
+        self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Puts a question to the person, after any the session still asks. A session whose turn has
+    /// ended waits for it too. False if the session was stopped.
+    pub(super) fn put(&self, session: &SessionId, request: Request, answer: Answer) -> Result<bool> {
+        let mut asked = self.lock();
+        if let Some(asking) = asked.get_mut(session) {
+            asking.questions.push_back(Question { request, answer });
+            return Ok(true);
+        }
+        let Some((event, said)) = self.shared.store().ask(session, &request, &waiting_on(&request))? else {
+            return Ok(false);
+        };
+        let after = said.map_or(After::GoesOn, After::Rests);
+        asked.insert(session.clone(), Asked { questions: VecDeque::from([Question { request, answer }]), after });
+        drop(asked);
+        self.shared.tell(Change::Shell(event));
+        Ok(true)
+    }
+
+    /// Takes the person's answer to what the session shows, and shows what it asks next. An
+    /// "always" to a question Gannet asked answers those behind it that offer the same "always".
+    pub(super) fn answer(&self, session: &SessionId, request: &str, choice: &str) -> Result<Answered> {
+        let mut asked = self.lock();
+        let asking = asked
+            .get_mut(session)
+            .filter(|asking| asking.questions.front().is_some_and(|shown| shown.request.id == request));
+        let Some(asking) = asking else { bail!("That has already been answered.") };
+        let shown = &asking.questions[0];
+        let chosen = shown.request.choices.iter().find(|offered| offered.id == choice).cloned();
+        let chosen = chosen.context("That is not one of the choices.")?;
+        let always =
+            (matches!(shown.answer, Answer::Caller(_)) && chosen.kind == ChoiceKind::AllowAlways).then_some(&chosen);
+        let answered_too = |question: &Question| always.is_some_and(|always| offers(question, always));
+        let next = asking.questions.iter().skip(1).find(|question| !answered_too(question));
+        let next = next.map(|next| (&next.request, waiting_on(&next.request)));
+        let then = match (&next, &asking.after) {
+            (Some((next, says)), _) => Then::Asks(next, says),
+            (None, After::GoesOn) => Then::GoesOn,
+            (None, After::Rests(said)) => Then::Rests(said),
+        };
+        let Some((timed, event)) = self.shared.store().answer(session, request, choice, then)? else {
+            bail!("That has already been answered.")
+        };
+        let mut questions = std::mem::take(&mut asking.questions).into_iter();
+        let to = questions.next().map_or(Answer::Agent, |shown| shown.answer);
+        let mut also = Vec::new();
+        for question in questions {
+            let too = answered_too(&question);
+            match (too, question.answer) {
+                (true, Answer::Caller(caller)) => also.push(caller),
+                (_, answer) => asking.questions.push_back(Question { request: question.request, answer }),
+            }
+        }
+        let done = asking.questions.is_empty();
+        let rests = done && matches!(asking.after, After::Rests(_));
+        if done {
+            asked.remove(session);
+        }
+        drop(asked);
+        self.shared.tell(Change::Item { session: session.clone(), timed });
+        self.shared.tell(Change::Shell(event));
+        Ok(Answered { to, also, rests })
+    }
+
+    /// Ends a session's turn, as `state` says. A session that is stopped no longer asks anything;
+    /// one that is done while it still asks waits on, to rest once answered, saying `says`.
+    pub(super) fn end(&self, session: &SessionId, state: SessionState, says: &str) -> Result<Ended> {
+        let mut asked = self.lock();
+        if state == SessionState::Done
+            && let Some(asking) = asked.get_mut(session)
+        {
+            asking.after = After::Rests(says.to_owned());
+            return Ok(Ended::Asks);
+        }
+        asked.remove(session);
+        let ended = self.shared.store().settle(session, state, says)?;
+        drop(asked);
+        let Some(event) = ended else { return Ok(Ended::Before) };
+        self.shared.tell(Change::Shell(event));
+        Ok(Ended::Now)
+    }
+
+    /// The agent works on its own again, saying `says`; a session that asks shows that until it is
+    /// answered, and then goes on.
+    pub(super) fn woke(&self, session: &SessionId, says: &str) -> Result<()> {
+        let mut asked = self.lock();
+        if let Some(asking) = asked.get_mut(session) {
+            asking.after = After::GoesOn;
+            return Ok(());
+        }
+        let woke = self.shared.store().woke(session, says)?;
+        drop(asked);
+        if let Some(event) = woke {
+            self.shared.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    /// Whether the session waits on what it asks with no turn running.
+    pub(super) fn resting(&self, session: &SessionId) -> bool {
+        self.lock().get(session).is_some_and(|asking| matches!(asking.after, After::Rests(_)))
+    }
+}

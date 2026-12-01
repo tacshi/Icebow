@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
+    asking::{Answer, Asking, Ended},
     ci_watch::CiWatch,
     results::Results,
     setup::Setup,
@@ -89,11 +90,6 @@ const LOOKING: Duration = Duration::from_secs(3);
 
 pub(crate) const MOST_HOPS: u32 = 3;
 
-struct Raised {
-    request: String,
-    answer: oneshot::Sender<String>,
-}
-
 struct Live {
     id: u64,
     name: String,
@@ -125,7 +121,7 @@ pub(super) struct Sessions {
     starts: AtomicU64,
     pace: Duration,
     tool: Option<Program>,
-    raised: Mutex<HashMap<SessionId, Raised>>,
+    asking: Asking,
     terminals: Arc<Terminals>,
     rewinds: Mutex<HashMap<SessionId, oneshot::Sender<Result<(), String>>>>,
 }
@@ -142,6 +138,7 @@ impl Sessions {
     ) -> Result<Arc<Self>> {
         shared.store().interrupt("Interrupted: the host stopped while this was running.")?;
         Ok(Arc::new(Self {
+            asking: Asking::new(shared.clone()),
             shared,
             setup,
             results,
@@ -150,7 +147,6 @@ impl Sessions {
             starts: AtomicU64::new(0),
             pace,
             tool,
-            raised: Mutex::new(HashMap::new()),
             terminals,
             rewinds: Mutex::new(HashMap::new()),
         }))
@@ -566,7 +562,7 @@ impl Sessions {
         for place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
             let worktree = Worktree::of(self.shared.home(), &session.0, &place.name, place.path);
             if let Err(why) = worktree.make() {
-                self.settle(session, SessionState::Stopped, &format!("{why:#}"))?;
+                self.asking.end(session, SessionState::Stopped, &format!("{why:#}"))?;
                 return Err(why);
             }
             let apart = self.store().work_apart(session, place.position, &worktree)?;
@@ -839,7 +835,8 @@ impl Sessions {
     }
 
     fn did(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, did: Did) {
-        if !self.live().get(session).is_some_and(|live| live.id == agent && live.turn == turn) {
+        let asked = matches!(did, Did::Asked(_));
+        if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
             return;
         }
         if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
@@ -873,16 +870,17 @@ impl Sessions {
                 let says = agent::opening(&message);
                 let says = if says.is_empty() { "Done." } else { &says };
                 self.record(session, Item::Message { text: message.clone(), turn }, None)
-                    .and_then(|()| self.settle(session, SessionState::Done, says).map(drop))
-                    .and_then(|()| self.release(session).map(drop))
+                    .and_then(|()| self.asking.end(session, SessionState::Done, says))
+                    .and_then(|ended| match ended {
+                        Ended::Asks => Ok(()),
+                        Ended::Now | Ended::Before => self.release(session).map(drop),
+                    })
             }
-            Did::Asked(request) => {
-                let says = format!("Waiting for you. {}", request.title);
-                self.store().ask(session, &request, &says).map(|asked| match asked {
-                    Some(event) => self.tell(Change::Shell(event)),
-                    None => self.decline(session, &request),
-                })
-            }
+            Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
+                if !asked {
+                    self.decline(session, &request);
+                }
+            }),
             Did::Saying(text) => {
                 self.tell(Change::Saying { session: session.clone(), text });
                 Ok(())
@@ -912,8 +910,7 @@ impl Sessions {
             }
             Did::Woke(why) => {
                 let says = if why.trim().is_empty() { "Going on" } else { why.trim() };
-                let woke = self.store().woke(session, &agent::opening(says));
-                woke.map(|woke| woke.into_iter().for_each(|event| self.tell(Change::Shell(event))))
+                self.asking.woke(session, &agent::opening(says))
             }
             Did::Ran(shown) => self.folders(session).map(|mut folders| {
                 self.terminals.agent_ran(session, &folders.swap_remove(0), &shown);
@@ -931,7 +928,7 @@ impl Sessions {
                 Ok(())
             }
             Did::Stopped => Ok(()),
-            Did::Failed(why) => self.settle(session, SessionState::Stopped, &why).map(drop),
+            Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).map(drop),
         };
     }
 
@@ -1064,8 +1061,13 @@ impl Sessions {
 
     fn steering(&self, session: &SessionId) -> Option<u64> {
         let turn = self.live().get(session).filter(|live| live.steers).map(|live| live.turn)?;
-        let going = self.store().summary(session).ok()??.state;
-        matches!(going, SessionState::Running | SessionState::Waiting).then_some(turn)
+        let state = self.store().summary(session).ok()??.state;
+        let going = match state {
+            SessionState::Running => true,
+            SessionState::Waiting => !self.asking.resting(session),
+            SessionState::Done | SessionState::Stopped => false,
+        };
+        going.then_some(turn)
     }
 
     fn steered(&self, session: &SessionId, said: Item, hops: u32) -> Result<()> {
@@ -1180,15 +1182,10 @@ impl Sessions {
     }
 
     pub(super) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
-        let says = format!("Waiting for you. {}", request.title);
         let (answer, answered) = oneshot::channel();
-        let mut raised = self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(event) = self.store().ask(session, &request, &says)? else {
-            bail!("That session is not running, or already waits for the person.")
-        };
-        raised.insert(session.clone(), Raised { request: request.id, answer });
-        drop(raised);
-        self.tell(Change::Shell(event));
+        if !self.asking.put(session, request, Answer::Caller(answer))? {
+            bail!("That session was stopped.")
+        }
         Ok(answered)
     }
 
@@ -1208,39 +1205,33 @@ impl Sessions {
         Ok(())
     }
 
-    fn settle(&self, session: &SessionId, state: SessionState, says: &str) -> Result<bool> {
-        self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
-        let ended = self.store().settle(session, state, says)?;
-        Ok(ended.map(|event| self.tell(Change::Shell(event))).is_some())
-    }
-
-    pub(super) fn choose(&self, session: &SessionId, request: &str, choice: &str) -> Result<()> {
-        let Some((chosen, event)) = self.store().answer(session, request, choice)? else {
-            bail!("That has already been answered.")
-        };
-        self.tell(Change::Shell(event));
-        let text = format!("You chose \u{201c}{}\u{201d}", chosen.name);
-        self.record(session, Item::Step { text, moment: true }, None)?;
-        let mut raised = self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let own = raised.get(session).is_some_and(|raised| raised.request == request);
-        let own = own.then(|| raised.remove(session)).flatten();
-        drop(raised);
-        if let Some(own) = own {
-            let _ = own.answer.send(choice.to_owned());
-            return Ok(());
+    pub(super) fn choose(self: &Arc<Self>, session: &SessionId, request: &str, choice: &str) -> Result<()> {
+        let answered = self.asking.answer(session, request, choice)?;
+        for caller in answered.also {
+            let _ = caller.send(choice.to_owned());
         }
-        let asked = self.live().get(session).map(|agent| agent.asks.clone());
-        let heard = asked.is_some_and(|asks| {
-            asks.send(Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }).is_ok()
-        });
-        if !heard {
-            self.settle(session, SessionState::Stopped, "The agent that asked is no longer there. Say more to go on.")?;
+        match answered.to {
+            Answer::Caller(caller) => drop(caller.send(choice.to_owned())),
+            Answer::Agent => {
+                let asked = self.live().get(session).map(|agent| agent.asks.clone());
+                let heard = asked.is_some_and(|asks| {
+                    asks.send(Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }).is_ok()
+                });
+                if !heard {
+                    let gone = "The agent that asked is no longer there. Say more to go on.";
+                    self.asking.end(session, SessionState::Stopped, gone)?;
+                    return Ok(());
+                }
+            }
+        }
+        if answered.rests {
+            let _ = self.release(session);
         }
         Ok(())
     }
 
     pub(super) fn stop(&self, session: &SessionId) -> Result<()> {
-        if !self.settle(session, SessionState::Stopped, "Stopped by you.")? {
+        if !matches!(self.asking.end(session, SessionState::Stopped, "Stopped by you.")?, Ended::Now) {
             bail!("That session is not running.")
         }
         self.busy(session, |busy| *busy = Busy::default());

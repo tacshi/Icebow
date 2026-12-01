@@ -341,16 +341,6 @@ fn wanted(options: &[AgentOption], option: &str, value: &str) -> bool {
         .is_some_and(|offered| offered.current != value && offered.choices.iter().any(|choice| choice.value == value))
 }
 
-async fn decline(wire: &mut Wire, id: Value, params: &Value) -> Result<()> {
-    let no =
-        params["options"].as_array().and_then(|options| options.iter().find(|option| option["kind"] == "reject_once"));
-    let outcome = match no {
-        Some(option) => json!({ "outcome": "selected", "optionId": option["optionId"] }),
-        None => json!({ "outcome": "cancelled" }),
-    };
-    wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await
-}
-
 fn own_tool(params: &Value) -> Option<&Value> {
     tool::own(&params["toolCall"])?;
     let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
@@ -427,8 +417,6 @@ struct Speaking {
     seen: shape::Turn,
     passed: Option<std::time::Instant>,
     quiet: Option<tokio::time::Instant>,
-    pending: Option<(String, Value)>,
-    asked_for: u32,
 }
 
 impl Speaking {
@@ -522,6 +510,10 @@ struct Runner<F> {
     last: u64,
     answering: Option<u64>,
     open: bool,
+    /// What the agent asked the person and waits to hear, in or after a turn: each request's id,
+    /// and the id of the agent's own call that asked it.
+    pending: Vec<(String, Value)>,
+    asked_for: u32,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -537,7 +529,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             if !self.open && matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.choosing.is_none() {
                 return Ok(());
             }
-            let quiet = matches!(self.doing, Doing::Idle) && !self.tasks.busy();
+            let quiet = matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.pending.is_empty();
             let guess = match self.doing {
                 Doing::Guessing { asked: None, at, .. } => Some(at),
                 _ => None,
@@ -577,6 +569,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.session = None;
         self.choosing = None;
         self.doing = Doing::Idle;
+        self.pending.clear();
         self.steering.clear();
         self.follow.clear();
         if !self.tasks.listed().is_empty() {
@@ -789,24 +782,19 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
+    /// Puts what the agent asks to the person, in a turn or after it: something it still works on
+    /// on its own, such as an agent of its own in the background, may ask after the turn ends.
     async fn permission(&mut self, id: Value, params: &Value) -> Result<()> {
-        let wire = wire(&mut self.session)?;
         if let Some(yes) = own_tool(params) {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
-            return wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await;
+            let allowed = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+            return wire(&mut self.session)?.send(allowed).await;
         }
-        match &mut self.doing {
-            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking }
-                if speaking.pending.is_none() =>
-            {
-                speaking.asked_for += 1;
-                let request = shape::request(params, speaking.asked_for);
-                speaking.pending = Some((request.id.clone(), id));
-                (self.did)(*turn, Did::Asked(request));
-                Ok(())
-            }
-            _ => decline(wire, id, params).await,
-        }
+        self.asked_for += 1;
+        let request = shape::request(params, self.asked_for);
+        self.pending.push((request.id.clone(), id));
+        (self.did)(self.last, Did::Asked(request));
+        Ok(())
     }
 
     async fn answered(&mut self, id: u64, result: Result<Value, String>) -> Result<()> {
@@ -917,10 +905,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             Ask::Answer { request, choice } => {
-                let (Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. }) = &mut self.doing else {
+                let Some(at) = self.pending.iter().position(|(waiting, _)| *waiting == request) else {
                     return Ok(());
                 };
-                let Some((_, id)) = speaking.pending.take_if(|(waiting, _)| *waiting == request) else { return Ok(()) };
+                let (_, id) = self.pending.remove(at);
                 let outcome = json!({ "outcome": "selected", "optionId": choice });
                 wire(&mut self.session)?
                     .send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }))
@@ -950,7 +938,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn stop(&mut self) -> Result<()> {
-        if !self.working() {
+        let working = self.working();
+        if !working {
             for said in std::mem::take(&mut self.waiting) {
                 (self.did)(said.turn, Did::Stopped);
             }
@@ -959,12 +948,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
         for task in self.tasks.stoppable() {
             session.wire.request(STOP_TASK, json!({ "sessionId": session.id, "asyncTaskId": task })).await?;
         }
-        let (Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. }) = &mut self.doing else {
-            return Ok(());
-        };
-        if let Some((_, id)) = speaking.pending.take() {
+        for (_, id) in std::mem::take(&mut self.pending) {
             let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
             session.wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": cancelled })).await?;
+        }
+        if !working {
+            return Ok(());
         }
         session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
         if let Doing::OnItsOwn { turn, .. } | Doing::Prompted { turn, asked: None, .. } = self.doing {
@@ -995,6 +984,8 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
         last: 0,
         answering: None,
         open: true,
+        pending: Vec::new(),
+        asked_for: 0,
     };
     if let Err(why) = runner.go(&mut asks).await {
         (runner.did)(runner.last, Did::Failed(format!("{why:#}")));

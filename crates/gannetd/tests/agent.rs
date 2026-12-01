@@ -402,6 +402,49 @@ fn saying_no_is_an_answer_the_agent_hears() {
 }
 
 #[test]
+fn what_the_agent_asks_at_once_is_asked_in_turn_and_each_answer_goes_to_what_it_answers() {
+    let (_home, _host, device, updates, storefront) = bench("both");
+    device.send("Please allow both", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let first = asked(&updates, &session);
+    assert_eq!(first.what.as_deref(), Some("npm install lru-cache"));
+    assert!(device.choose(&session, &first.id, "no"));
+    let next = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.request.as_ref().is_some_and(|it| it.id != first.id))
+    });
+    let next = next.into_iter().find(|known| known.id == session).unwrap();
+    assert_eq!(next.state, SessionState::Waiting);
+    let second = next.request.unwrap();
+    assert_eq!(second.what.as_deref(), Some("cargo add serde"));
+    assert!(device.choose(&session, &second.id, "yes"));
+    let chose = |steps: &[Step]| -> Vec<String> {
+        steps.iter().filter(|step| step.text.starts_with("You chose")).map(|step| step.text.clone()).collect()
+    };
+    let steps = steps_when(&updates, |steps| chose(steps).len() == 2);
+    assert_eq!(chose(&steps), ["You chose \u{201c}No\u{201d}", "You chose \u{201c}Yes\u{201d}"]);
+    assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told no, then yes.");
+}
+
+#[test]
+fn what_the_agent_asks_after_its_turn_has_ended_is_asked_and_the_session_then_rests_as_it_was() {
+    let (_home, _host, device, updates, storefront) = bench("later");
+    device.send("Please ask later", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    assert_eq!(ended(&updates, &session, SessionState::Done).says, "I will ask in a moment.");
+    let request = asked(&updates, &session);
+    assert_eq!(request.what.as_deref(), Some("rm -rf build"));
+    assert!(device.choose(&session, &request.id, "yes"));
+    let rested = ended(&updates, &session, SessionState::Done);
+    assert_eq!((rested.says.as_str(), rested.request), ("I will ask in a moment.", None));
+    device.send("Go on", &[], Some(&session), None);
+    let full = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("You said: Go on") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(full.contains("After my last turn I was told yes."), "{full}");
+}
+
+#[test]
 fn a_request_goes_with_a_stop_and_with_the_host() {
     let (home, first, device, updates, storefront) = bench("gone");
     device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);

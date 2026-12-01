@@ -14,9 +14,13 @@ struct Agent {
     tools: Option<(String, Vec<String>)>,
     errands: Vec<(String, Value)>,
     holds_on: bool,
+    waits: bool,
     resumed: bool,
     turns: u32,
     waiting: Option<Value>,
+    asked: usize,
+    told: Vec<(String, String)>,
+    later: Option<String>,
     finishing: bool,
     switching: bool,
     model: String,
@@ -115,7 +119,7 @@ fn answer(id: &Value, result: Value) {
     send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
 }
 
-fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value) -> Result<String, String> {
+fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value, waits: bool) -> Result<String, String> {
     let gone = |_| "Gannet\u{2019}s tools went.".to_owned();
     let mut tools =
         Command::new(program).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(gone)?;
@@ -152,7 +156,7 @@ fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value) -
     loop {
         let errand = &said["_meta"]["gannet"];
         let over = errand.is_null() || matches!(errand["state"].as_str(), Some("done" | "refused" | "failed"));
-        if over || said["isError"] == true {
+        if over || said["isError"] == true || !waits {
             return Ok(said["content"][0]["text"].as_str().unwrap_or_default().to_owned());
         }
         let given = json!({ "errand": errand["id"], "seconds": 1 });
@@ -204,7 +208,7 @@ impl Agent {
             let id = if at == 0 { "t-errand".to_owned() } else { format!("t-errand-{at}") };
             self.tool(&id, "other", &named, &named);
             let came = match &self.tools {
-                Some((program, arguments)) => use_tool(program, arguments, &tool, given),
+                Some((program, arguments)) => use_tool(program, arguments, &tool, given, self.waits),
                 None => Err("I was given no tools of Gannet\u{2019}s.".to_owned()),
             };
             let between = if at == 0 { "" } else { "\n\n" };
@@ -268,6 +272,7 @@ impl Agent {
         if let Some((tool, given)) = errands.first().cloned() {
             self.errands = errands;
             self.holds_on = said.contains("and hold on");
+            self.waits = !said.contains("without waiting");
             let title = format!("mcp__gannet__{tool}");
             let call = json!({ "toolCallId": "t-errand", "title": title, "kind": "other", "rawInput": given });
             let options = json!([
@@ -333,15 +338,41 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        if asked.contains("ask later") {
+            self.says("I will ask in a moment.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            let session = self.session.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let call = json!({ "toolCallId": "t-later", "title": "rm -rf build", "kind": "execute" });
+                let options = json!([
+                    { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+                    { "optionId": "no", "name": "No", "kind": "reject_once" }
+                ]);
+                let params = json!({ "sessionId": session, "toolCall": call, "options": options });
+                send(
+                    &json!({ "jsonrpc": "2.0", "id": "ask-later", "method": "session/request_permission", "params": params }),
+                );
+            });
+            return;
+        }
         if asked.contains("allow") {
-            let call = json!({ "toolCallId": "t-ask", "title": "npm install lru-cache", "kind": "execute" });
             let options = json!([
                 { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
                 { "optionId": "always", "name": "Yes, and allow npm install commands in this folder", "kind": "allow_always" },
                 { "optionId": "no", "name": "No", "kind": "reject_once" }
             ]);
-            let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
-            send(&json!({ "jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": params }));
+            let mut asking = vec![("ask-1", "t-ask", "npm install lru-cache")];
+            if asked.contains("allow both") {
+                asking.push(("ask-2", "t-ask-2", "cargo add serde"));
+            }
+            self.asked = asking.len();
+            self.told.clear();
+            for (ask, call, title) in asking {
+                let call = json!({ "toolCallId": call, "title": title, "kind": "execute" });
+                let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+                send(&json!({ "jsonrpc": "2.0", "id": ask, "method": "session/request_permission", "params": params }));
+            }
             self.waiting = Some(id.clone());
             return;
         }
@@ -425,6 +456,9 @@ test tides ... ok
             self.says(&format!("\n\nRemembered: {earlier}"));
         }
         self.says(&format!("\n\nYou said: {asked}"));
+        if let Some(later) = self.later.take() {
+            self.says(&format!("\n\nAfter my last turn I was told {later}."));
+        }
         let links = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "resource_link");
         for link in links {
             let path = path_of(link["uri"].as_str().unwrap_or_default());
@@ -643,13 +677,28 @@ test tides ... ok
                 self.says("I was not allowed Gannet\u{2019}s tool.");
                 answer(&prompt, json!({ "stopReason": "end_turn" }));
             }
-            None if *id == "ask-1" => {
+            None if *id == "ask-later" => {
+                let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing");
+                self.later = Some(chose.to_owned());
+            }
+            None if *id == "ask-1" || *id == "ask-2" => {
                 let outcome = &message["result"]["outcome"];
-                let Some(prompt) = self.waiting.take() else { return };
                 if outcome["outcome"] == "cancelled" {
-                    return answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    self.told.clear();
+                    if let Some(prompt) = self.waiting.take() {
+                        answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    }
+                    return;
                 }
-                self.says(&format!("I was told {}.", outcome["optionId"].as_str().unwrap_or("nothing")));
+                let chose = outcome["optionId"].as_str().unwrap_or("nothing").to_owned();
+                self.told.push((id.as_str().unwrap_or_default().to_owned(), chose));
+                if self.told.len() < self.asked {
+                    return;
+                }
+                let Some(prompt) = self.waiting.take() else { return };
+                self.told.sort();
+                let told: Vec<&str> = self.told.iter().map(|(_, chose)| chose.as_str()).collect();
+                self.says(&format!("I was told {}.", told.join(", then ")));
                 answer(&prompt, json!({ "stopReason": "end_turn" }));
             }
             None => {}
@@ -667,9 +716,13 @@ fn main() {
         tools: None,
         errands: Vec::new(),
         holds_on: false,
+        waits: true,
         resumed: false,
         turns: 0,
         waiting: None,
+        asked: 0,
+        told: Vec::new(),
+        later: None,
         finishing: false,
         switching: false,
         model: "default".to_owned(),
