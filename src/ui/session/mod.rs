@@ -60,7 +60,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
         let folders = move || face.with(|face| face.folders.clone());
-        let glyph = view().h(px(head)).justify_center().child(session_badge(folders, state));
+        let glyph = session_badge(folders, state);
         let project = label(move || face.with(|face| project_line(&face.folders)), small)
             .number_of_lines(1_u32)
             .flex_shrink(1.0)

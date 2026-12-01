@@ -149,12 +149,8 @@ fn note(
 /// names chips that open them.
 fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
     let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
-    let sessions = use_context::<Naming>();
-    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], sessions.clone());
-    runnable(shown, on_run).render_custom(move |node: &CustomNode| match node.name.as_str() {
-        mention::SESSION => mention::chip(node, sessions.as_ref()),
-        _ => flowchart(node, written),
-    })
+    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], use_context::<Naming>());
+    runnable(shown, on_run).render_custom(move |node: &CustomNode| flowchart(node, written))
 }
 
 fn prose(words: impl Fn() -> SharedString + 'static) -> TextViewElement {
@@ -493,6 +489,7 @@ pub fn history(
     let held = signal(false);
     provide_context(Held(held));
     if let Some(sessions) = sessions {
+        provide_context(mention::shown_as_chips(sessions.clone()));
         provide_context(sessions);
     }
     provide_context(
