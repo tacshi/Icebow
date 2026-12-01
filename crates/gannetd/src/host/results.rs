@@ -20,6 +20,16 @@ use crate::{
     store::Store,
 };
 
+/// File `path` of `folders` (from the first, as words name it), and the folder it is in; `None`
+/// when it is no file there, or leads out of them all.
+fn within(folders: &[PathBuf], path: &str) -> Option<(PathBuf, PathBuf)> {
+    let file = folders.first()?.join(path).canonicalize().ok().filter(|file| file.is_file())?;
+    folders.iter().find_map(|folder| {
+        let folder = folder.canonicalize().ok()?;
+        file.starts_with(&folder).then(|| (folder, file.clone()))
+    })
+}
+
 const MOST_OPENED: usize = 12;
 const OPEN_IN: &str = "open_in";
 const BROWSER: &str = "browser";
@@ -226,6 +236,19 @@ impl Results {
         Ok(())
     }
 
+    /// Opens `path`, a file of `session`'s folders as its words name it (from its first folder), in
+    /// the editor this host opens things in. Only a file of those folders, and only in an editor:
+    /// what opens it never runs it.
+    pub(super) fn open_file(&self, session: &SessionId, path: &str, screen: Screen) -> Result<()> {
+        if screen == Screen::Elsewhere {
+            bail!("A file opens on the computer its session runs on.")
+        }
+        let editor = self.editor(screen).context("This computer has no editor Gannet opens files in.")?;
+        let folders = self.store().folders(session)?;
+        let (folder, file) = within(&folders, path).context("That file is not in the session's folders.")?;
+        editor.open(&folder, &[(file, None)])
+    }
+
     fn told(&self, session: &SessionId, screen: Screen, path: &str, asked: &HashMap<String, String>) -> Option<String> {
         match path {
             "/api/turns" => {
@@ -296,5 +319,32 @@ impl Results {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_opens_from_the_folders_of_its_session_and_from_nowhere_else() {
+        let home = std::env::temp_dir().join(format!("gannet-within-{}", std::process::id()));
+        let (first, second) = (home.join("tides"), home.join("charts"));
+        for folder in [&first, &second] {
+            std::fs::create_dir_all(folder.join("src")).unwrap();
+        }
+        std::fs::write(first.join("src/moon.rs"), "").unwrap();
+        std::fs::write(second.join("src/sun.rs"), "").unwrap();
+        std::fs::write(home.join("secret.txt"), "").unwrap();
+        let folders = [first.clone(), second.clone()];
+        let found = |path: &str| within(&folders, path).map(|(folder, file)| (folder.ends_with("tides"), file));
+        let (first_here, moon) = found("src/moon.rs").unwrap();
+        assert!(first_here && moon.ends_with("tides/src/moon.rs"));
+        let sun = second.join("src/sun.rs").to_string_lossy().into_owned();
+        assert_eq!(found(&sun).map(|(first_here, _)| first_here), Some(false));
+        assert_eq!(found("../secret.txt"), None);
+        assert_eq!(found("src"), None);
+        assert_eq!(found("src/gone.rs"), None);
+        drop(std::fs::remove_dir_all(&home));
     }
 }

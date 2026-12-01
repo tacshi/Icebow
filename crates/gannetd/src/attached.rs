@@ -363,6 +363,50 @@ pub(crate) fn elsewhere(told: &str, on: &str) -> String {
     )
 }
 
+/// `words` as a title reads them: a file they name by a link whose words are `@` and its name
+/// (`[@moon.rs](src/moon.rs)`, as the app writes one the person picked) is that name.
+pub(crate) fn titled(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some(at) = rest.find("[@") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        match linked(after) {
+            Some((name, taken)) => {
+                out.push_str(&name);
+                rest = &after[taken..];
+            }
+            None => {
+                out.push_str("[@");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The name of the link `rest` goes on with after its `[@`, and how much of `rest` the link takes:
+/// `name](path)`, or `name](<path>)` for a path with spaces.
+fn linked(rest: &str) -> Option<(String, usize)> {
+    let mut name = String::new();
+    let mut letters = rest.char_indices();
+    let closed = loop {
+        match letters.next()? {
+            (_, '\\') => name.push(letters.next()?.1),
+            (at, ']') => break at,
+            (_, '\n') => return None,
+            (_, letter) => name.push(letter),
+        }
+    };
+    let path = rest[closed + 1..].strip_prefix('(')?;
+    let taken = match path.strip_prefix('<') {
+        Some(bracketed) => bracketed.find(">)")? + 3,
+        None => path.find(')')? + 1,
+    };
+    Some((name, closed + 2 + taken))
+}
+
 /// What the agent is asked: the words the person quoted, each with what they
 /// said about it there, then what they said in the line.
 pub(crate) fn asked_about(about: &[Quote], text: &str) -> String {
@@ -397,6 +441,8 @@ pub(crate) fn asked_by(asker: &Asker) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pointed {
+    /// Its id (`w4`), as the person's words name it.
+    pub id: String,
     pub title: String,
     pub folders: Vec<PathBuf>,
     pub more: Vec<String>,
@@ -407,9 +453,9 @@ pub(crate) struct Pointed {
 impl Pointed {
     pub(crate) fn told(&self) -> String {
         let mut told = format!(
-            "The person points at another piece of their work in Gannet, which began with this request: \
+            "The person points at another piece of their work in Gannet, {}, which began with this request: \
              \u{201c}{}\u{201d}",
-            self.title
+            self.id, self.title
         );
         if !self.more.is_empty() {
             let more: Vec<String> = self.more.iter().map(|said| format!("\u{201c}{said}\u{201d}")).collect();
@@ -548,8 +594,18 @@ mod tests {
     }
 
     #[test]
+    fn a_title_names_a_file_its_words_link_by_its_name() {
+        assert_eq!(titled("Check [@moon.rs](src/moon.rs) with w12"), "Check moon.rs with w12");
+        assert_eq!(titled(r"Read [@a \[b\].md](<notes/a b.md>) and [@x.rs](x.rs)."), "Read a [b].md and x.rs.");
+        for words in ["Mail ada@example.com", "A [@broken](link", "[@open", "See [docs](https://x.org)"] {
+            assert_eq!(titled(words), words);
+        }
+    }
+
+    #[test]
     fn a_session_pointed_at_is_told_in_a_few_lines() {
         let pointed = Pointed {
+            id: "w7".into(),
             title: "Build the Windows version".into(),
             folders: vec![PathBuf::from("/code/tide-tables")],
             more: vec!["And sign it".into()],
@@ -558,7 +614,7 @@ mod tests {
         };
         assert_eq!(
             pointed.told(),
-            "The person points at another piece of their work in Gannet, which began with this request: \
+            "The person points at another piece of their work in Gannet, w7, which began with this request: \
              \u{201c}Build the Windows version\u{201d}\nThey went on to say: \u{201c}And sign it\u{201d}\nIt ran in: \
              /code/tide-tables\nIts agent\u{2019}s last words were:\n\n**Built.** The installer is in dist/."
         );

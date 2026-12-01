@@ -1574,6 +1574,8 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-ui-kit",
  "qrcodegen",
+ "regex",
+ "serde_json",
  "tokio",
  "windows",
 ]

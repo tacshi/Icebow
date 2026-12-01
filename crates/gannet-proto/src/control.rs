@@ -181,6 +181,10 @@ pub enum Call {
     Open { session: SessionId },
     #[serde(rename = "results.openIn")]
     OpenIn { session: SessionId, opener: String },
+    /// Opens a file of a session's folders, as its words name it (`src/moon.rs`, from its first
+    /// folder), in the editor the host opens things in, on the host's own screen.
+    #[serde(rename = "results.openFile")]
+    OpenFile { session: SessionId, path: String },
     #[serde(rename = "sessions.stop")]
     Stop { session: SessionId },
     #[serde(rename = "sessions.fork")]

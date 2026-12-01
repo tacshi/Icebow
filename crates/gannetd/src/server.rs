@@ -391,6 +391,7 @@ impl Connection {
                 | Call::TouchSimulator { .. }
                 | Call::Folders { .. }
                 | Call::OpenIn { .. }
+                | Call::OpenFile { .. }
                 | Call::Patch { .. }
         )
     }

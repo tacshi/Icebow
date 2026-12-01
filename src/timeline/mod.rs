@@ -1,3 +1,5 @@
+pub(crate) mod naming;
+
 use gannet_client::{By, Step};
 use gannet_proto::{HandedFile, Mention, Quote, SessionSummary, Task, TaskState, Todo};
 use nsh_core::prelude::SharedString;

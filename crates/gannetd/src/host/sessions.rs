@@ -14,8 +14,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
     AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile,
-    Item, Mention, Patched, PatchedProject, PatchedTurn, Point, Project, ProjectId, QuestionAnswer, Quote, Ran,
-    Request, Saying, Seq, SessionId, SessionState, SessionSummary, Shell, Task,
+    Item, Patched, PatchedProject, PatchedTurn, Point, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying,
+    Seq, SessionId, SessionState, SessionSummary, Shell, Task,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -298,7 +298,14 @@ impl Sessions {
             }
         }
         let unfinished = (known.state != SessionState::Done).then_some(known.says);
-        Ok(Pointed { title: known.title, folders: store.folders(session)?, more, last, unfinished })
+        Ok(Pointed {
+            id: session.0.clone(),
+            title: known.title,
+            folders: store.folders(session)?,
+            more,
+            last,
+            unfinished,
+        })
     }
 
     pub(super) fn describe(&self, session: &SessionId) -> Result<Value> {
@@ -446,15 +453,6 @@ impl Sessions {
             files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         if !names.is_empty() {
             self.moment(&session, &format!("Attached {}", attached::listed(&names)));
-        }
-        let here = pointed.iter().map(|session| Mention { title: session.title.clone(), on: None });
-        let there = said
-            .brought
-            .iter()
-            .map(|session| Mention { title: session.title.trim().to_owned(), on: Some(session.on.trim().to_owned()) });
-        let sessions: Vec<Mention> = here.chain(there).collect();
-        if !sessions.is_empty() {
-            self.record(&session, Item::Mentions { sessions }, None).map_err(fail_back)?;
         }
         let mut asked = attached::asked_about(&about, text);
         if let Some(ran) = &said.ran {
@@ -742,10 +740,13 @@ impl Sessions {
             })
             .collect::<Result<_>>()?;
         let started = store.start(text, "Starting", &chosen, Taken { agent: &agent, choice, hops })?;
-        drop(store);
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
-        self.tell(Change::Shell(started));
+        // It keeps the words asked, and is called by them as a title reads them.
+        let titled = attached::titled(text);
+        let named = if titled == text { None } else { store.name(&id, &titled)? };
+        drop(store);
+        self.tell(Change::Shell(named.unwrap_or(started)));
         Ok(id)
     }
 

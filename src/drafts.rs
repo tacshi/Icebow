@@ -14,17 +14,6 @@ use nsh_core::prelude::*;
 /// Where a draft is written: a host's home, and the session open on it, none for a new one.
 pub(crate) type LineOf = (PathBuf, Option<SessionId>);
 
-/// A session pointed at with an @, to go along with what is said: the home of the host it is on,
-/// how that host is reached, and what it and the session are called.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Pointed {
-    pub home: PathBuf,
-    pub session: SessionId,
-    pub title: SharedString,
-    pub host: gannet_client::Host,
-    pub on: SharedString,
-}
-
 /// What is in a Line and not sent: the words, the parts quoted, the earlier message it changes, what
 /// goes along with it, and the agent's settings chosen for a new session.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -33,7 +22,6 @@ pub(crate) struct Unsent {
     pub(crate) quotes: Vec<Quote>,
     pub(crate) editing: Option<u64>,
     pub(crate) attached: Vec<PathBuf>,
-    pub(crate) pointed: Vec<Pointed>,
     pub(crate) preferred: Vec<Chosen>,
 }
 
@@ -47,7 +35,6 @@ impl Unsent {
             quotes: ahead(self.quotes, since.quotes, |one, other| one.words == other.words),
             editing: since.editing.or(self.editing),
             attached: ahead(self.attached, since.attached, PartialEq::eq),
-            pointed: ahead(self.pointed, since.pointed, PartialEq::eq),
             preferred: ahead(self.preferred, since.preferred, |one, other| one.id == other.id),
         }
     }
@@ -67,7 +54,6 @@ pub(crate) struct Drafts {
     quotes: Signal<Vec<Quote>>,
     editing: Signal<Option<u64>>,
     attached: Signal<Vec<PathBuf>>,
-    pointed: Signal<Vec<Pointed>>,
     preferred: Signal<Vec<Chosen>>,
     aside: Stored<HashMap<LineOf, Unsent>>,
     shown: Stored<Option<LineOf>>,
@@ -81,7 +67,6 @@ impl Drafts {
             quotes: signal(Vec::new()),
             editing: signal(None),
             attached: signal(Vec::new()),
-            pointed: signal(Vec::new()),
             preferred: signal(Vec::new()),
             aside: stored(HashMap::new()),
             shown: stored(None),
@@ -123,7 +108,6 @@ impl Drafts {
             quotes: self.quotes.get_untracked(),
             editing: self.editing.get_untracked(),
             attached: self.attached.get_untracked(),
-            pointed: self.pointed.get_untracked(),
             preferred: self.preferred.get_untracked(),
         }
     }
@@ -134,7 +118,6 @@ impl Drafts {
             self.quotes.set(unsent.quotes);
             self.editing.set(unsent.editing);
             self.attached.set(unsent.attached);
-            self.pointed.set(unsent.pointed);
             self.preferred.set(unsent.preferred);
         });
     }
@@ -218,22 +201,6 @@ impl Drafts {
         self.attached.update(|attached| attached.retain(|kept| kept != file));
     }
 
-    pub(crate) fn pointed(&self) -> Vec<Pointed> {
-        self.pointed.get()
-    }
-
-    pub(crate) fn point(&self, at: Pointed) {
-        self.pointed.update(|pointed| {
-            if !pointed.contains(&at) {
-                pointed.push(at);
-            }
-        });
-    }
-
-    pub(crate) fn keep_pointed(&self, keeps: impl Fn(&Pointed) -> bool) {
-        self.pointed.update(|pointed| pointed.retain(|at| keeps(at)));
-    }
-
     /// The agent's settings chosen for the new session.
     pub(crate) fn preferred(&self) -> Vec<Chosen> {
         self.preferred.get()
@@ -269,7 +236,6 @@ mod tests {
             editing: Some(4),
             attached: vec![file("tide notes.txt"), file("chart.png")],
             preferred: vec![chose("large")],
-            ..Unsent::default()
         };
         assert_eq!(said.clone().before(Unsent::default()), said, "into an empty line, all of it as it was");
         let since = Unsent {
