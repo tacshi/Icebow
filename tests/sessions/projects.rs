@@ -118,7 +118,7 @@ fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_ow
     let twice = app.screen().count("label:tide-fix")?;
     assert_eq!(twice, 0, "a pull request's branch shows once, as the pull request");
     app.press("label:#12 Fix the Tuesday times")?;
-    app.wait_for("label:Branch: carry on tide-fix, in a folder of its own")?;
+    app.wait_for("label:Pull request #12, in a folder of its own")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
