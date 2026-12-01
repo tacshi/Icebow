@@ -80,6 +80,7 @@ pub(crate) struct Picture {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Did {
     Step(String),
+    Moment(String),
     Said(String),
     Picture(Picture),
     Plan(Vec<gannet_proto::PlanItem>),
