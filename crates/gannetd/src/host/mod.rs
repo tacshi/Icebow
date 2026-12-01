@@ -6,6 +6,8 @@ mod asking;
 mod branches;
 mod ci_watch;
 mod claims;
+mod github;
+mod github_db;
 mod landings;
 mod pairing;
 mod results;
@@ -32,8 +34,8 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 use self::{
-    ci_watch::CiWatch, claims::Claims, pairing::Pairing, results::Results, sessions::Sessions, setup::Setup,
-    shared::Shared, simulators::Simulators,
+    ci_watch::CiWatch, claims::Claims, github::GitHub, pairing::Pairing, results::Results, sessions::Sessions,
+    setup::Setup, shared::Shared, simulators::Simulators,
 };
 pub(crate) use self::{
     sessions::MOST_HOPS,
@@ -52,6 +54,7 @@ pub(crate) struct Host {
     setup: Arc<Setup>,
     results: Arc<Results>,
     ci: Arc<CiWatch>,
+    github: Arc<GitHub>,
     simulators: Arc<Simulators>,
     claims: Arc<Claims>,
     asking: AtomicBool,
@@ -79,12 +82,13 @@ impl Host {
         let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents), terminals.clone());
         let results = Results::new(shared.clone(), editors);
         let ci = CiWatch::new(shared.clone());
+        let github = GitHub::new(shared.clone());
         let simulators = Simulators::new(shared.clone());
         let sessions =
             Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
         let claims = Claims::new(shared.clone(), sessions.clone());
         let asking = AtomicBool::new(false);
-        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, simulators, claims, asking }))
+        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, github, simulators, claims, asking }))
     }
 
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
@@ -95,7 +99,21 @@ impl Host {
         self.pairing.disown_later();
         self.watch_prompts();
         self.sessions.watch_landings();
-        self.ci.watch();
+        let wake_sessions = Arc::downgrade(&self.sessions);
+        let settle_sessions = Arc::downgrade(&self.sessions);
+        self.ci.watch(
+            move |session, prompt| {
+                if let Some(sessions) = wake_sessions.upgrade() {
+                    let said = Saying { text: prompt, session: Some(session), ..Saying::default() };
+                    let _ = sessions.send(&said, Screen::Own);
+                }
+            },
+            move |session| {
+                if let Some(sessions) = settle_sessions.upgrade() {
+                    let _ = sessions.settle_seen(&session);
+                }
+            },
+        );
         branches::watch(&self.shared);
         self.simulators.watch();
     }
@@ -161,6 +179,59 @@ impl Host {
                 }
                 None => Ok(Value::Null),
             },
+            Call::GitHubList { project, kind, state, query } => {
+                Ok(json!({ "list": self.github.list(&project, kind, &state, &query).await? }))
+            }
+            Call::GitHubDetail { project, kind, number } => {
+                Ok(json!({ "detail": self.github.detail(&project, kind, number).await? }))
+            }
+            Call::GitHubLink { session, link } => {
+                let linked = self.github.link(&session, link).await?;
+                if linked.kind == gannet_proto::GitHubKind::PullRequest
+                    && let Ok(folder) = self.github.session_folder(&session)
+                {
+                    self.ci.attach_pr_for_session(
+                        &session,
+                        linked.number,
+                        &linked.url,
+                        linked.head_sha.as_deref().unwrap_or_default(),
+                        &folder,
+                        None,
+                    );
+                }
+                Ok(json!({ "link": linked }))
+            }
+            Call::GitHubUnlink { session, kind, number } => self.github.unlink(&session, kind, number).map(done),
+            Call::GitHubMerge { project, number, expected_head_sha, method, session } => {
+                let folder = self.github.project_folder(&project)?;
+                self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
+                if let Some(session) = &session {
+                    self.ci.landed(session);
+                    let _ = sessions.settle_seen(session);
+                }
+                self.in_front();
+                Ok(Value::Null)
+            }
+            Call::GitHubReview { project, number, verdict, body, expected_head_sha, session } => {
+                let folder = self.github.project_folder(&project)?;
+                let sha = self
+                    .github
+                    .review_in(&folder, number, verdict, &body, expected_head_sha.as_deref(), session.as_ref())
+                    .await?;
+                Ok(json!({ "head_sha": sha }))
+            }
+            Call::GitHubWatchPr { session, number, auto_wake, watch } => {
+                self.ci.configure_pr_watch(&session, number, auto_wake, watch).map(done)
+            }
+            Call::GitHubDismissOffer { session } => self.ci.dismiss_pr_offer(&session).map(done),
+            Call::GitHubCiLogs { session, check, tail_lines } => {
+                let logs = self.github.ci_logs(&session, check.as_deref(), tail_lines).await?;
+                Ok(json!({ "told": logs }))
+            }
+            Call::GitHubRequestApproval { session, approval, wait } => {
+                let told = self.github.request_approval(&self.sessions, &self.ci, &session, approval, wait).await?;
+                Ok(json!({ "told": told }))
+            }
             Call::InFront {} => {
                 self.in_front();
                 Ok(Value::Null)
@@ -296,6 +367,7 @@ impl Host {
     /// for now, as the person may come from merging it.
     pub(crate) fn in_front(&self) {
         self.sessions.in_front();
+        self.ci.nudge_pr_watch();
     }
 
     pub(crate) fn snapshot(&self) -> Result<Event> {

@@ -1,31 +1,300 @@
-//! What follows a push a turn made: which remotes a repository had before the turn, then for a
-//! push to the trunk the offer to watch its CI; for a branch of its own the checks of its open pull
-//! request, followed without asking, or the offer to open one; and following those checks until
-//! they end or the pull request is merged.
+//! What follows a push a turn made, and rich pull request watching:
+//! - For pushes to trunk: offers to watch CI.
+//! - For feature branches: follows open PR checks or offers to open a PR.
+//! - For watched PRs: polls a single batched GraphQL snapshot for CI failures, checks awaiting
+//!   approval, merge conflicts, new review comments, and ready-to-merge state, surfacing one-tap
+//!   offer cards by default or auto-waking the session when opted in.
 
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Result, bail};
-use gannet_proto::{Ci, CiState, SessionId};
+use gannet_proto::{
+    Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrOffer, PrWatchState, ReviewDecision, SessionId, SessionState,
+};
+use tokio::sync::Notify;
 
-use super::shared::{Change, Shared};
+use super::{
+    github_db::{self, PrWatchRecord},
+    shared::{Change, Shared},
+};
 use crate::{
-    files::{self, Branch, BranchPr, ci},
+    files::{
+        self, Branch, BranchPr, ci,
+        github::{PrRemark, PrSnapshot},
+    },
     store::{Failed, Store},
 };
+
+pub(crate) const PR_WATCH_WAKE_LIMIT: u32 = 10;
+const PR_POLL_ACTIVE: Duration = Duration::from_secs(30);
+const PR_POLL_QUIET: Duration = Duration::from_secs(60);
+const PR_POLL_STARVED: Duration = Duration::from_secs(5 * 60);
+const ACTIVE_WINDOW_MS: u64 = 60 * 60 * 1000;
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PrWatchEvent {
+    Merged,
+    Closed,
+    ChecksFailed { failed: Vec<String>, url: String },
+    ChecksAwaitingApproval { checks: Vec<String>, url: String },
+    Conflicting { base: String },
+    NewComments(Vec<PrRemark>),
+    ReadyToMerge { pr: u64, head_sha: String },
+}
+
+fn is_bot_ack(author: &str, body: &str) -> bool {
+    let login = author.to_lowercase();
+    let base = login.strip_suffix("[bot]").unwrap_or(&login);
+    if base == "coderabbitai" {
+        let head = body.get(..1000).unwrap_or(body);
+        if head.contains("auto-generated reply by CodeRabbit")
+            && (head.contains("Full review triggered") || head.contains("Review triggered"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Pure PR watch transition engine (inspired by T3 Code's `pullRequestWatch.ts`):
+/// resets counters on head SHA movement, filters viewer & bot-ack noise, and emits discrete events.
+pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrWatchRecord, Vec<PrWatchEvent>) {
+    let mut next = prev.clone();
+    next.state.number = snap.number;
+    if !snap.url.is_empty() {
+        next.state.url = snap.url.clone();
+    }
+    next.state.wake_limit = PR_WATCH_WAKE_LIMIT;
+
+    if snap.state.eq_ignore_ascii_case("MERGED") {
+        next.state.pending_offer = None;
+        return (next, vec![PrWatchEvent::Merged]);
+    }
+    if snap.state.eq_ignore_ascii_case("CLOSED") {
+        next.state.pending_offer = None;
+        return (next, vec![PrWatchEvent::Closed]);
+    }
+
+    let first_poll = prev.state.head_sha.is_empty();
+    let head_moved = !first_poll && !snap.head_sha.is_empty() && prev.state.head_sha != snap.head_sha;
+    if !snap.head_sha.is_empty() {
+        next.state.head_sha = snap.head_sha.clone();
+    }
+    if head_moved {
+        next.seen_failed_checks.clear();
+        next.seen_awaiting_approval.clear();
+        next.state.wake_count = 0;
+        next.state.conflicts = false;
+        next.state.ready_to_merge = false;
+        next.ready_announced = false;
+        next.state.pending_offer = None;
+    }
+
+    let mut events = Vec::new();
+
+    // 1. Checks: failures & awaiting approval
+    let failed: Vec<&gannet_proto::CheckItem> = snap
+        .checks
+        .iter()
+        .filter(|c| matches!(c.conclusion.as_str(), "failure" | "timed_out" | "startup_failure" | "error"))
+        .collect();
+    let newly_failed: Vec<String> =
+        failed.iter().filter(|c| !next.seen_failed_checks.contains(&c.name)).map(|c| c.name.clone()).collect();
+    if !newly_failed.is_empty() {
+        let url = failed.first().map(|c| c.url.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| snap.url.clone());
+        next.seen_failed_checks.extend(newly_failed.iter().cloned());
+        next.state.wake_count = 0;
+        events.push(PrWatchEvent::ChecksFailed { failed: newly_failed, url });
+    }
+
+    let awaiting: Vec<&gannet_proto::CheckItem> = snap.checks.iter().filter(|c| c.awaiting_approval).collect();
+    let newly_awaiting: Vec<String> =
+        awaiting.iter().filter(|c| !next.seen_awaiting_approval.contains(&c.name)).map(|c| c.name.clone()).collect();
+    next.state.awaiting_approval = awaiting.iter().map(|c| c.name.clone()).collect();
+    if !newly_awaiting.is_empty() {
+        let url = awaiting.first().map(|c| c.url.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| snap.url.clone());
+        next.seen_awaiting_approval.extend(newly_awaiting.iter().cloned());
+        events.push(PrWatchEvent::ChecksAwaitingApproval { checks: newly_awaiting, url });
+    }
+
+    // 2. Merge conflicts
+    let conflicting = snap.mergeable == Mergeability::Conflicting;
+    if conflicting && !next.state.conflicts {
+        next.state.wake_count = 0;
+        events.push(PrWatchEvent::Conflicting { base: snap.base_branch.clone() });
+    }
+    next.state.conflicts = conflicting;
+
+    // 3. New review comments / unresolved threads (seed existing comments on first poll)
+    let eligible_remarks: Vec<PrRemark> = snap
+        .remarks
+        .iter()
+        .filter(|r| !r.id.is_empty())
+        .filter(|r| snap.viewer.is_empty() || !r.author.eq_ignore_ascii_case(&snap.viewer))
+        .filter(|r| !is_bot_ack(&r.author, &r.body))
+        .cloned()
+        .collect();
+    if first_poll {
+        for remark in &eligible_remarks {
+            if !next.seen_comment_ids.contains(&remark.id) {
+                next.seen_comment_ids.push(remark.id.clone());
+            }
+        }
+        next.state.unaddressed_comments = eligible_remarks.len() as u32;
+    } else {
+        let fresh: Vec<PrRemark> =
+            eligible_remarks.into_iter().filter(|r| !next.seen_comment_ids.contains(&r.id)).collect();
+        if !fresh.is_empty() {
+            for remark in &fresh {
+                next.seen_comment_ids.push(remark.id.clone());
+            }
+            next.state.unaddressed_comments = next.state.unaddressed_comments.saturating_add(fresh.len() as u32);
+            events.push(PrWatchEvent::NewComments(fresh));
+        }
+    }
+
+    // 4. Ready to merge (all checks green, mergeable, approved)
+    let checks_pending =
+        snap.checks.iter().any(|c| !c.awaiting_approval && c.status != "completed" && !c.status.is_empty());
+    let checks_ok = failed.is_empty() && awaiting.is_empty() && !checks_pending;
+    let ready =
+        snap.mergeable == Mergeability::Mergeable && checks_ok && snap.review_decision == ReviewDecision::Approved;
+    next.state.ready_to_merge = ready;
+    if ready && !next.ready_announced {
+        next.ready_announced = true;
+        events.push(PrWatchEvent::ReadyToMerge { pr: snap.number, head_sha: snap.head_sha.clone() });
+    }
+
+    (next, events)
+}
+
+fn summarize_remarks(remarks: &[PrRemark]) -> String {
+    let Some(first) = remarks.first() else { return String::new() };
+    let place = match (&first.path, first.line) {
+        (Some(p), Some(l)) => format!("{p}:{l} — "),
+        (Some(p), None) => format!("{p} — "),
+        _ => String::new(),
+    };
+    let clean = first.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let snippet: String = clean.chars().take(120).collect();
+    if first.author.is_empty() { format!("{place}{snippet}") } else { format!("@{}: {place}{snippet}", first.author) }
+}
+
+fn auto_wake_prompt(pr: u64, events: &[PrWatchEvent]) -> Option<(String, bool)> {
+    let mut parts = Vec::new();
+    let mut comment_only = true;
+    for event in events {
+        match event {
+            PrWatchEvent::ChecksFailed { failed, url } => {
+                comment_only = false;
+                parts.push(format!(
+                    "CI failed on PR #{pr} ({}). Use `read_ci_logs` or check {url}, fix the cause, and push.",
+                    failed.join(", ")
+                ));
+            }
+            PrWatchEvent::Conflicting { base } => {
+                comment_only = false;
+                parts.push(format!(
+                    "PR #{pr} now has merge conflicts with `{base}`. Merge `origin/{base}` (do not force-push), \
+                     resolve the conflicts preserving intent, run tests, and push."
+                ));
+            }
+            PrWatchEvent::NewComments(remarks) => {
+                let mut detail = format!("{} new review comment(s) on PR #{pr}:", remarks.len());
+                for r in remarks.iter().take(5) {
+                    let loc = match (&r.path, r.line) {
+                        (Some(p), Some(l)) => format!(" ({p}:{l})"),
+                        (Some(p), None) => format!(" ({p})"),
+                        _ => String::new(),
+                    };
+                    let snippet: String =
+                        r.body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+                    detail.push_str(&format!("\n- @{}{loc}: {snippet}", r.author));
+                }
+                detail.push_str("\nAddress the feedback or explain why if a change is not appropriate.");
+                parts.push(detail);
+            }
+            PrWatchEvent::ChecksAwaitingApproval { .. }
+            | PrWatchEvent::ReadyToMerge { .. }
+            | PrWatchEvent::Merged
+            | PrWatchEvent::Closed => {}
+        }
+    }
+    (!parts.is_empty()).then(|| (format!("(Gannet PR Watch)\n{}", parts.join("\n\n")), comment_only))
+}
+
+fn offer_from_events(pr: u64, events: &[PrWatchEvent]) -> Option<(PrOffer, String, &'static str)> {
+    // Prioritize highest-urgency actionable event for the offer card.
+    for event in events {
+        if let PrWatchEvent::ChecksFailed { failed, url } = event {
+            let says = if failed.is_empty() {
+                format!("CI failed on PR #{pr}")
+            } else {
+                format!("CI failed on PR #{pr}: {}", failed.join(", "))
+            };
+            return Some((PrOffer::FixCi { failed: failed.clone(), url: url.clone() }, says, ci::FIX));
+        }
+    }
+    for event in events {
+        if let PrWatchEvent::Conflicting { base } = event {
+            return Some((
+                PrOffer::ResolveConflicts { base: base.clone() },
+                format!("PR #{pr} has merge conflicts with {base}"),
+                "Resolve conflicts",
+            ));
+        }
+    }
+    for event in events {
+        if let PrWatchEvent::NewComments(remarks) = event {
+            let count = remarks.len() as u32;
+            let preview = summarize_remarks(remarks);
+            let says = if count == 1 {
+                format!("New review comment on PR #{pr}")
+            } else {
+                format!("{count} new review comments on PR #{pr}")
+            };
+            return Some((PrOffer::AddressComments { count, preview }, says, "Address review comments"));
+        }
+    }
+    for event in events {
+        if let PrWatchEvent::ChecksAwaitingApproval { checks, url } = event {
+            return Some((
+                PrOffer::ChecksAwaitingApproval { checks: checks.clone(), url: url.clone() },
+                format!("Checks on PR #{pr} await approval"),
+                "Open PR",
+            ));
+        }
+    }
+    for event in events {
+        if let PrWatchEvent::ReadyToMerge { pr, head_sha } = event {
+            return Some((
+                PrOffer::ReadyToMerge { pr: *pr, head_sha: head_sha.clone() },
+                format!("PR #{pr} is ready to merge"),
+                "Merge PR",
+            ));
+        }
+    }
+    None
+}
 
 pub(super) struct CiWatch {
     shared: Arc<Shared>,
     remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
+    wake: Arc<Notify>,
 }
 
 impl CiWatch {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
-        Arc::new(Self { shared, remotes: Mutex::new(HashMap::new()) })
+        Arc::new(Self { shared, remotes: Mutex::new(HashMap::new()), wake: Arc::new(Notify::new()) })
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -54,10 +323,16 @@ impl CiWatch {
         self.remotes().retain(|(of, _), _| of != session);
     }
 
+    /// Wakes the PR watch loop immediately (e.g. when the person comes to Gannet or a turn ends).
+    pub(super) fn nudge_pr_watch(&self) {
+        self.wake.notify_one();
+    }
+
     /// What follows the end of a turn: for each push it made, an offer or the checks of the pull
     /// request open for its branch; with none, the checks of the pull request its agent was asked
     /// to open.
     pub(super) fn turn_ended(self: &Arc<Self>, session: &SessionId, pushes: Vec<(PathBuf, files::Pushed)>) {
+        self.nudge_pr_watch();
         if pushes.is_empty() {
             return self.opened(session);
         }
@@ -75,6 +350,7 @@ impl CiWatch {
             let branch = Branch { name: pushed.branch.clone(), head: pushed.commit.clone() };
             match BranchPr::of(&folder, &pushed.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
+                    watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
                     watch.start(&session, ci::following(&pushed.branch, pr, head), folder)
                 }
                 Some(merged) if branch.merged_in(&folder, &merged).await => {}
@@ -93,11 +369,138 @@ impl CiWatch {
         tokio::spawn(async move {
             match BranchPr::of(&folder, &opening.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
+                    watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
                     watch.start(&session, ci::following(&opening.branch, pr, head), folder)
                 }
                 _ => watch.heard(&session, &opening.commit, None),
             }
         });
+    }
+
+    /// Attaches rich PR watch (and links the PR if not already linked) to `session`.
+    pub(super) fn attach_pr_for_session(
+        &self,
+        session: &SessionId,
+        number: u64,
+        url: &str,
+        head_sha: &str,
+        folder: &Path,
+        auto_wake: Option<bool>,
+    ) {
+        let repo = files::repo_slug(folder).unwrap_or_default();
+        let existing = github_db::pr_watch(&self.shared, session).ok().flatten();
+        let mut record = match existing {
+            Some(rec) if rec.state.number == number => rec,
+            _ => PrWatchRecord {
+                state: PrWatchState {
+                    number,
+                    url: url.to_owned(),
+                    head_sha: String::new(),
+                    auto_wake: auto_wake.unwrap_or(false),
+                    wake_limit: PR_WATCH_WAKE_LIMIT,
+                    ..PrWatchState::default()
+                },
+                repo: repo.clone(),
+                folder: folder.to_path_buf(),
+                since_ms: now_ms(),
+                ..PrWatchRecord::default()
+            },
+        };
+        if let Some(aw) = auto_wake {
+            record.state.auto_wake = aw;
+        }
+        if !url.is_empty() {
+            record.state.url = url.to_owned();
+        }
+        let link = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number,
+            title: String::new(),
+            url: url.to_owned(),
+            state: "open".to_owned(),
+            repo,
+            head_sha: (!head_sha.is_empty()).then(|| head_sha.to_owned()),
+            draft: false,
+        };
+        let linked = github_db::link_item(&self.shared, session, &link).ok();
+        let watched = github_db::save_pr_watch(&self.shared, session, Some(&record), None).ok().flatten();
+        if let Some(ev) = linked {
+            self.tell(Change::Shell(ev));
+        }
+        if let Some(ev) = watched {
+            self.tell(Change::Shell(ev));
+        }
+        self.nudge_pr_watch();
+    }
+
+    /// Configures or stops rich PR watch for `session`.
+    pub(super) fn configure_pr_watch(
+        &self,
+        session: &SessionId,
+        number: Option<u64>,
+        auto_wake: Option<bool>,
+        watch: bool,
+    ) -> Result<()> {
+        if !watch {
+            if let Some(event) = github_db::save_pr_watch(&self.shared, session, None, None)? {
+                self.tell(Change::Shell(event));
+            }
+            return Ok(());
+        }
+        let existing = github_db::pr_watch(&self.shared, session)?;
+        if let Some(mut existing) = existing
+            && number.is_none_or(|n| n == existing.state.number)
+        {
+            if let Some(aw) = auto_wake {
+                existing.state.auto_wake = aw;
+            }
+            let ev = github_db::save_pr_watch(&self.shared, session, Some(&existing), None)?;
+            if let Some(event) = ev {
+                self.tell(Change::Shell(event));
+            }
+            self.nudge_pr_watch();
+            return Ok(());
+        }
+        let (pr_number, url, head, folder) = {
+            let store = self.store();
+            let summary = store.summary(session)?;
+            let from_link = summary
+                .as_ref()
+                .and_then(|s| {
+                    s.links.iter().find(|l| l.kind == GitHubKind::PullRequest && number.is_none_or(|n| n == l.number))
+                })
+                .cloned();
+            let pr_number = number
+                .or_else(|| from_link.as_ref().map(|l| l.number))
+                .or_else(|| summary.as_ref().and_then(|s| s.ci.as_ref()?.pr.as_ref().map(|p| p.number)));
+            let Some(pr_number) = pr_number else {
+                bail!("No pull request is linked to this session yet.");
+            };
+            let folder = store
+                .folders(session)?
+                .into_iter()
+                .find(|f| files::is_repository(f))
+                .ok_or_else(|| anyhow::anyhow!("This session has no git repository."))?;
+            let url = from_link
+                .as_ref()
+                .map(|l| l.url.clone())
+                .or_else(|| summary.as_ref().and_then(|s| s.ci.as_ref()?.pr.as_ref().map(|p| p.url.clone())))
+                .unwrap_or_default();
+            let head = from_link.and_then(|l| l.head_sha).unwrap_or_default();
+            (pr_number, url, head, folder)
+        };
+        self.attach_pr_for_session(session, pr_number, &url, &head, &folder, auto_wake);
+        Ok(())
+    }
+
+    pub(super) fn dismiss_pr_offer(&self, session: &SessionId) -> Result<()> {
+        let Some(mut rec) = github_db::pr_watch(&self.shared, session)? else { return Ok(()) };
+        if rec.state.pending_offer.take().is_some()
+            && let Some(event) = github_db::save_pr_watch(&self.shared, session, Some(&rec), None)?
+        {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
     }
 
     fn keep(&self, session: &SessionId, ci: &Ci, folder: &Path) {
@@ -165,11 +568,143 @@ impl CiWatch {
             Ok(_) => {}
             Err(why) => eprintln!("gannetd: the offer that followed a push was not taken back: {why:#}"),
         }
+        let _ = self.dismiss_pr_offer(session);
     }
 
-    pub(super) fn watch(self: &Arc<Self>) {
+    pub(super) fn watch(
+        self: &Arc<Self>,
+        on_wake: impl Fn(SessionId, String) + Send + Sync + 'static,
+        on_merged: impl Fn(SessionId) + Send + Sync + 'static,
+    ) {
         for (session, watched, folder) in self.store().watching_ci().unwrap_or_default() {
             self.follow(session, ci::Watch::new(watched, folder));
+        }
+        let host = Arc::downgrade(self);
+        let wake = Arc::clone(&self.wake);
+        tokio::spawn(async move {
+            loop {
+                let Some(watch) = host.upgrade() else { return };
+                let active = github_db::active_pr_watches(&watch.shared).unwrap_or_default();
+                let mut starved = false;
+                let mut any_fresh = false;
+                let now = now_ms();
+                for (session, record) in active {
+                    if now.saturating_sub(record.since_ms) < ACTIVE_WINDOW_MS {
+                        any_fresh = true;
+                    }
+                    if let Some(q) = files::github::check_quota(watch.shared.home(), &record.folder).await
+                        && q.starved()
+                    {
+                        starved = true;
+                        break;
+                    }
+                    let Some(snap) = files::github::pr_watch_snapshot(&record.folder, record.state.number).await else {
+                        continue;
+                    };
+                    watch.apply_pr_snapshot(&session, &record, &snap, &on_wake, &on_merged);
+                }
+                let sleep_for = if starved {
+                    PR_POLL_STARVED
+                } else if any_fresh {
+                    PR_POLL_ACTIVE
+                } else {
+                    PR_POLL_QUIET
+                };
+                drop(watch);
+                tokio::select! {
+                    () = tokio::time::sleep(sleep_for) => {}
+                    () = wake.notified() => {}
+                }
+            }
+        });
+    }
+
+    fn apply_pr_snapshot(
+        &self,
+        session: &SessionId,
+        previous: &PrWatchRecord,
+        snap: &PrSnapshot,
+        on_wake: &impl Fn(SessionId, String),
+        on_merged: &impl Fn(SessionId),
+    ) {
+        let (mut next, events) = evaluate_pr_watch(previous, snap);
+        if events.iter().any(|e| matches!(e, PrWatchEvent::Merged)) {
+            self.landed(session);
+            let link_events = github_db::update_link_state(
+                &self.shared,
+                &previous.repo,
+                GitHubKind::PullRequest,
+                snap.number,
+                "merged",
+                None,
+            )
+            .unwrap_or_default();
+            for ev in link_events {
+                self.tell(Change::Shell(ev));
+            }
+            if let Ok(Some(ev)) = github_db::save_pr_watch(&self.shared, session, None, None) {
+                self.tell(Change::Shell(ev));
+            }
+            on_merged(session.clone());
+            return;
+        }
+        if events.iter().any(|e| matches!(e, PrWatchEvent::Closed)) {
+            let link_events = github_db::update_link_state(
+                &self.shared,
+                &previous.repo,
+                GitHubKind::PullRequest,
+                snap.number,
+                "closed",
+                None,
+            )
+            .unwrap_or_default();
+            for ev in link_events {
+                self.tell(Change::Shell(ev));
+            }
+            if let Ok(Some(ev)) = github_db::save_pr_watch(&self.shared, session, None, None) {
+                self.tell(Change::Shell(ev));
+            }
+            return;
+        }
+
+        // Check if auto-wake should fire for actionable non-merge events.
+        let mut wake_text = None;
+        if next.state.auto_wake
+            && let Some((prompt, comment_only)) = auto_wake_prompt(snap.number, &events)
+        {
+            let idle = self.store().summary(session).ok().flatten().is_some_and(|s| s.state == SessionState::Done);
+            let under_limit = !comment_only || next.state.wake_count < PR_WATCH_WAKE_LIMIT;
+            if idle && under_limit {
+                if comment_only {
+                    next.state.wake_count = next.state.wake_count.saturating_add(1);
+                }
+                next.state.pending_offer = None;
+                wake_text = Some(prompt);
+            }
+        }
+
+        // Surface an offer card when not auto-waking (or always for ReadyToMerge / ChecksAwaitingApproval).
+        let mut alert_buf: Option<(String, &'static str)> = None;
+        if wake_text.is_none()
+            && let Some((offer, says, next_label)) = offer_from_events(snap.number, &events)
+        {
+            next.state.pending_offer = Some(offer);
+            alert_buf = Some((says, next_label));
+        } else if let Some(PrWatchEvent::ReadyToMerge { pr, head_sha }) =
+            events.iter().find(|e| matches!(e, PrWatchEvent::ReadyToMerge { .. }))
+        {
+            next.state.pending_offer = Some(PrOffer::ReadyToMerge { pr: *pr, head_sha: head_sha.clone() });
+            alert_buf = Some((format!("PR #{pr} is ready to merge"), "Merge PR"));
+        }
+
+        if next != *previous {
+            let alert = alert_buf.as_ref().map(|(says, next)| Failed { says, next });
+            if let Ok(Some(ev)) = github_db::save_pr_watch(&self.shared, session, Some(&next), alert) {
+                self.tell(Change::Shell(ev));
+            }
+        }
+        if let Some(prompt) = wake_text {
+            on_wake(session.clone(), prompt);
         }
     }
 
@@ -181,6 +716,9 @@ impl CiWatch {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
             Ok(None) => {}
             Err(why) => eprintln!("gannetd: the merged pull request's checks were not let go: {why:#}"),
+        }
+        if let Ok(Some(event)) = github_db::save_pr_watch(&self.shared, session, None, None) {
+            self.tell(Change::Shell(event));
         }
     }
 
@@ -206,5 +744,97 @@ impl CiWatch {
             Ok(None) => {}
             Err(why) => eprintln!("gannetd: what CI said was not kept: {why:#}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gannet_proto::CheckItem;
+
+    use super::*;
+
+    fn snap(head: &str) -> PrSnapshot {
+        PrSnapshot {
+            number: 42,
+            state: "OPEN".into(),
+            url: "https://github.com/ada/gannet/pull/42".into(),
+            head_sha: head.into(),
+            base_branch: "main".into(),
+            mergeable: Mergeability::Mergeable,
+            review_decision: ReviewDecision::None,
+            viewer: "ada".into(),
+            checks: Vec::new(),
+            remarks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pr_watch_seeds_existing_comments_and_detects_new_conflicts_and_failures() {
+        let mut s = snap("sha1");
+        s.remarks.push(PrRemark {
+            id: "old1".into(),
+            author: "bob".into(),
+            body: "Old comment".into(),
+            ..Default::default()
+        });
+        let (rec, events) = evaluate_pr_watch(&PrWatchRecord::default(), &s);
+        assert!(events.is_empty(), "first poll seeds baseline comments without spamming");
+        assert_eq!(rec.seen_comment_ids, ["old1"]);
+
+        // Second poll adds a conflict, a failing check, a new comment, and ignores viewer + CodeRabbit ack.
+        s.mergeable = Mergeability::Conflicting;
+        s.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            url: "https://gh/r/1".into(),
+            ..Default::default()
+        });
+        s.remarks.push(PrRemark {
+            id: "c2".into(),
+            author: "ada".into(),
+            body: "my own reply".into(),
+            ..Default::default()
+        });
+        s.remarks.push(PrRemark {
+            id: "c3".into(),
+            author: "coderabbitai[bot]".into(),
+            body: "<!-- This is an auto-generated reply by CodeRabbit --> Full review triggered.".into(),
+            ..Default::default()
+        });
+        s.remarks.push(PrRemark {
+            id: "c4".into(),
+            author: "bob".into(),
+            body: "Please add a test".into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(10),
+            updated_ms: 1,
+        });
+
+        let (rec2, events2) = evaluate_pr_watch(&rec, &s);
+        assert!(rec2.state.conflicts);
+        assert!(
+            events2.iter().any(|e| matches!(e, PrWatchEvent::ChecksFailed { failed, .. } if failed == &["clippy"]))
+        );
+        assert!(events2.iter().any(|e| matches!(e, PrWatchEvent::Conflicting { base } if base == "main")));
+        assert!(
+            events2
+                .iter()
+                .any(|e| matches!(e, PrWatchEvent::NewComments(list) if list.len() == 1 && list[0].id == "c4"))
+        );
+
+        // Pushing a new commit resets failure/conflict tracking and announces ready-to-merge when approved & green.
+        let mut s3 = snap("sha2");
+        s3.review_decision = ReviewDecision::Approved;
+        s3.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "completed".into(),
+            conclusion: "success".into(),
+            ..Default::default()
+        });
+        let (rec3, events3) = evaluate_pr_watch(&rec2, &s3);
+        assert!(!rec3.state.conflicts);
+        assert!(rec3.state.ready_to_merge);
+        assert_eq!(events3, vec![PrWatchEvent::ReadyToMerge { pr: 42, head_sha: "sha2".into() }]);
     }
 }

@@ -13,6 +13,13 @@ pub enum Branching {
     /// On a branch that is there already, here or on the remote, in a folder of its own: in the
     /// first repository chosen, the others staying as they are.
     Existing { branch: String },
+    /// On a pull request's head in a folder of its own, including fork PRs (`pull/<n>/head`).
+    PullRequest {
+        number: u64,
+        branch: String,
+        #[serde(default)]
+        fork: bool,
+    },
 }
 
 /// What a new branch starts from, in each repository by its own lights.
@@ -58,10 +65,14 @@ pub struct KnownBranch {
     pub checked_out: Option<String>,
 }
 
-/// An open pull request, carried on by its branch.
+/// An open pull request, carried on by its branch (or `pull/<n>/head` for forks).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenPull {
     pub number: u64,
     pub title: String,
     pub branch: String,
+    #[serde(default)]
+    pub fork: bool,
+    #[serde(default)]
+    pub draft: bool,
 }

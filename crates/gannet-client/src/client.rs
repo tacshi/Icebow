@@ -567,6 +567,16 @@ impl Keeper {
                 {
                     (self.hear)(Update::Branches(branches));
                 }
+                if let Some(list) = value.get("list")
+                    && let Ok(list) = serde_json::from_value(list.clone())
+                {
+                    (self.hear)(Update::GitHubList(Box::new(list)));
+                }
+                if let Some(detail) = value.get("detail")
+                    && let Ok(detail) = serde_json::from_value(detail.clone())
+                {
+                    (self.hear)(Update::GitHubDetail(Box::new(detail)));
+                }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     (self.hear)(Update::Computers(computers));
                 }

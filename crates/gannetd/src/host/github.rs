@@ -1,0 +1,331 @@
+//! Interactive GitHub operations on a host: browsing PRs and issues, reading in-app details,
+//! linking items to sessions, fetching CI logs, and safe `expectedHeadSha`-verified merge/review.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use gannet_proto::{
+    Choice, ChoiceKind, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList, MergeMethod, ProjectId,
+    Request, ReviewVerdict, SessionId,
+};
+
+use super::{
+    ci_watch::CiWatch,
+    github_db,
+    sessions::Sessions,
+    shared::{Change, Shared},
+};
+use crate::files;
+
+static APPROVALS: AtomicU64 = AtomicU64::new(1);
+const DEFAULT_APPROVAL_WAIT: u64 = 50;
+const MAX_APPROVAL_WAIT: u64 = 600;
+
+pub(super) struct GitHub {
+    shared: Arc<Shared>,
+}
+
+impl GitHub {
+    pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
+        Arc::new(Self { shared })
+    }
+
+    pub(super) fn project_folder(&self, project: &ProjectId) -> Result<PathBuf> {
+        let projects = self.shared.store().projects()?;
+        let found = projects.into_iter().find(|p| p.id == *project).context("That project is not on this host.")?;
+        if !found.repository {
+            bail!("{} is not a git repository.", found.name);
+        }
+        Ok(PathBuf::from(found.path))
+    }
+
+    pub(super) fn session_folder(&self, session: &SessionId) -> Result<PathBuf> {
+        let folders = self.shared.store().folders(session)?;
+        folders.into_iter().find(|folder| files::is_repository(folder)).context("This session has no git repository.")
+    }
+
+    /// Lists open/all PRs or issues for `project`, annotated with linked Gannet sessions and
+    /// last-reviewed head SHAs.
+    pub(super) async fn list(
+        &self,
+        project: &ProjectId,
+        kind: GitHubKind,
+        state: &str,
+        query: &str,
+    ) -> Result<GitHubList> {
+        let folder = self.project_folder(project)?;
+        let quota = files::github::check_quota(self.shared.home(), &folder).await;
+        let (rate_limited, reset_minutes, note) = match quota {
+            Some(ref q) if q.starved() => {
+                let mins = q.reset_minutes();
+                let note = match mins {
+                    Some(m) => format!("GitHub quota is low (resets in {m}m). Background polling is paused."),
+                    None => "GitHub quota is low. Background polling is paused.".to_owned(),
+                };
+                (true, mins, note)
+            }
+            _ => (false, None, String::new()),
+        };
+        let repo = files::repo_slug(&folder).unwrap_or_default();
+        match kind {
+            GitHubKind::Issue => {
+                let mut issues = files::github::list_issues(&folder, state, query).await?;
+                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::Issue)?;
+                for issue in &mut issues {
+                    if let Some(sessions) = linked.get(&issue.number) {
+                        issue.linked_sessions = sessions.clone();
+                    }
+                }
+                Ok(GitHubList { pulls: Vec::new(), issues, rate_limited, reset_minutes, note })
+            }
+            _ => {
+                let mut pulls = files::github::list_pulls(&folder, state, query).await?;
+                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::PullRequest)?;
+                let reviewed = github_db::reviewed_shas(&self.shared, &repo)?;
+                for pull in &mut pulls {
+                    if let Some(sessions) = linked.get(&pull.number) {
+                        pull.linked_sessions = sessions.clone();
+                    }
+                    pull.reviewed_head_sha = reviewed.get(&pull.number).cloned();
+                }
+                Ok(GitHubList { pulls, issues: Vec::new(), rate_limited, reset_minutes, note })
+            }
+        }
+    }
+
+    /// Fetches full in-app details for one PR or issue in `project`.
+    pub(super) async fn detail(&self, project: &ProjectId, kind: GitHubKind, number: u64) -> Result<GitHubDetail> {
+        let folder = self.project_folder(project)?;
+        let repo = files::repo_slug(&folder).unwrap_or_default();
+        match kind {
+            GitHubKind::Issue => {
+                let mut detail = files::github::issue_detail(&folder, number).await?;
+                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::Issue)?;
+                if let Some(sessions) = linked.get(&number) {
+                    detail.summary.linked_sessions = sessions.clone();
+                }
+                Ok(GitHubDetail::Issue(Box::new(detail)))
+            }
+            _ => {
+                let mut detail = files::github::pull_detail(&folder, number).await?;
+                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::PullRequest)?;
+                let reviewed = github_db::reviewed_shas(&self.shared, &repo)?;
+                if let Some(sessions) = linked.get(&number) {
+                    detail.summary.linked_sessions = sessions.clone();
+                }
+                detail.summary.reviewed_head_sha = reviewed.get(&number).cloned();
+                Ok(GitHubDetail::Pull(Box::new(detail)))
+            }
+        }
+    }
+
+    /// Links a PR or issue to `session`, hydrating title/url/repo from GitHub when omitted.
+    pub(super) async fn link(&self, session: &SessionId, mut link: GitHubLink) -> Result<GitHubLink> {
+        if (link.repo.is_empty() || link.title.is_empty() || link.url.is_empty())
+            && let Ok(folder) = self.session_folder(session)
+        {
+            if link.repo.is_empty() {
+                link.repo = files::repo_slug(&folder).unwrap_or_default();
+            }
+            match link.kind {
+                GitHubKind::Issue => {
+                    if let Ok(detail) = files::github::issue_detail(&folder, link.number).await {
+                        if link.title.is_empty() {
+                            link.title = detail.summary.title;
+                        }
+                        if link.url.is_empty() {
+                            link.url = detail.summary.url;
+                        }
+                        if link.state.is_empty() {
+                            link.state = detail.summary.state;
+                        }
+                    }
+                }
+                _ => {
+                    if let Ok(detail) = files::github::pull_detail(&folder, link.number).await {
+                        if link.title.is_empty() {
+                            link.title = detail.summary.title;
+                        }
+                        if link.url.is_empty() {
+                            link.url = detail.summary.url;
+                        }
+                        if link.state.is_empty() {
+                            link.state = detail.summary.state;
+                        }
+                        if link.head_sha.is_none() && !detail.summary.head_sha.is_empty() {
+                            link.head_sha = Some(detail.summary.head_sha);
+                        }
+                        link.draft = detail.summary.draft;
+                    }
+                }
+            }
+        }
+        if link.state.is_empty() {
+            link.state = "open".to_owned();
+        }
+        let event = github_db::link_item(&self.shared, session, &link)?;
+        self.shared.tell(Change::Shell(event));
+        Ok(link)
+    }
+
+    pub(super) fn unlink(&self, session: &SessionId, kind: GitHubKind, number: u64) -> Result<()> {
+        if let Some(event) = github_db::unlink_item(&self.shared, session, kind, number)? {
+            self.shared.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    /// Merges PR `number` in `folder` after verifying `expected_head_sha`, updating linked sessions.
+    pub(super) async fn merge_in(
+        &self,
+        folder: &Path,
+        number: u64,
+        expected_head_sha: &str,
+        method: MergeMethod,
+    ) -> Result<()> {
+        files::github::merge_pr(folder, number, expected_head_sha, method).await?;
+        let repo = files::repo_slug(folder).unwrap_or_default();
+        let events =
+            github_db::update_link_state(&self.shared, &repo, GitHubKind::PullRequest, number, "merged", None)?;
+        for event in events {
+            self.shared.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    /// Submits a review on PR `number` in `folder` and records its reviewed head SHA.
+    pub(super) async fn review_in(
+        &self,
+        folder: &Path,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: &str,
+        expected_head_sha: Option<&str>,
+        session: Option<&SessionId>,
+    ) -> Result<String> {
+        let sha = files::github::submit_review(folder, number, verdict, body, expected_head_sha).await?;
+        let repo = files::repo_slug(folder).unwrap_or_default();
+        if !repo.is_empty() {
+            let _ = github_db::record_pr_review(&self.shared, &repo, number, &sha, session);
+        }
+        Ok(sha)
+    }
+
+    /// Reads the trimmed failing CI log tail for `session`.
+    pub(super) async fn ci_logs(
+        &self,
+        session: &SessionId,
+        check: Option<&str>,
+        tail_lines: Option<u32>,
+    ) -> Result<String> {
+        let folder = self.session_folder(session)?;
+        let from_ci = self.shared.store().ci(session)?.map(|c| c.commit).filter(|s| !s.is_empty());
+        let from_watch =
+            github_db::pr_watch(&self.shared, session)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
+        let commit = from_ci.or(from_watch);
+        let commit = match commit {
+            Some(sha) => sha,
+            None => {
+                let pr_num =
+                    self.shared.store().summary(session)?.and_then(|s| {
+                        s.links.into_iter().find(|l| l.kind == GitHubKind::PullRequest).map(|l| l.number)
+                    });
+                match pr_num {
+                    Some(n) => files::github::pr_head_sha(&folder, n).await?,
+                    None => bail!("No pushed commit or linked pull request found for this session."),
+                }
+            }
+        };
+        files::github::ci_logs(&folder, &commit, check, tail_lines).await
+    }
+
+    /// Surfaces a native Gannet confirmation card for an outward/irreversible GitHub action
+    /// (merge or approve/request-changes) and executes it only on explicit approval while
+    /// `expected_head_sha` still matches.
+    pub(super) async fn request_approval(
+        &self,
+        sessions: &Arc<Sessions>,
+        ci: &Arc<CiWatch>,
+        session: &SessionId,
+        approval: GitHubApproval,
+        wait: u64,
+    ) -> Result<String> {
+        let folder = self.session_folder(session)?;
+        let (title, what, allow_label) = match &approval {
+            GitHubApproval::Merge { number, expected_head_sha, method, summary } => {
+                let short = expected_head_sha.get(..7).unwrap_or(expected_head_sha);
+                let title = format!("Merge PR #{number} ({})?", method.label());
+                let detail = if summary.trim().is_empty() {
+                    format!("Head commit {short}. Refuses if new commits land first.")
+                } else {
+                    format!("{}\n\nHead commit {short}.", summary.trim())
+                };
+                (title, detail, format!("Merge PR #{number}"))
+            }
+            GitHubApproval::Review { number, expected_head_sha, verdict, body, summary } => {
+                let short = expected_head_sha.get(..7).unwrap_or(expected_head_sha);
+                let verb = match verdict {
+                    ReviewVerdict::Approve => "Approve",
+                    ReviewVerdict::RequestChanges => "Request changes on",
+                    ReviewVerdict::Comment => "Comment on",
+                };
+                let title = format!("{verb} PR #{number}?");
+                let preview = if !summary.trim().is_empty() {
+                    summary.trim().to_owned()
+                } else {
+                    body.trim().chars().take(280).collect()
+                };
+                let detail = if preview.is_empty() {
+                    format!("Head commit {short}.")
+                } else {
+                    format!("{preview}\n\nHead commit {short}.")
+                };
+                (title, detail, format!("{verb} PR #{number}"))
+            }
+        };
+        let id = format!("gh-{}", APPROVALS.fetch_add(1, Ordering::Relaxed));
+        let request = Request {
+            id,
+            title,
+            what: Some(what),
+            choices: vec![
+                Choice { id: "allow".into(), name: allow_label, kind: ChoiceKind::AllowOnce },
+                Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
+            ],
+            plan: None,
+            questions: Vec::new(),
+        };
+        let answered = sessions.raise(session, request)?;
+        let secs = if wait == 0 { DEFAULT_APPROVAL_WAIT } else { wait.min(MAX_APPROVAL_WAIT) };
+        let choice = match tokio::time::timeout(Duration::from_secs(secs), answered).await {
+            Ok(Ok(choice)) => choice,
+            Ok(Err(_)) => return Ok("The approval request was cancelled.".to_owned()),
+            Err(_) => {
+                return Ok(format!("The person has not answered yet after {secs}s. Nothing was changed on GitHub."));
+            }
+        };
+        if choice != "allow" {
+            return Ok("The person declined. Nothing was changed on GitHub.".to_owned());
+        }
+        match approval {
+            GitHubApproval::Merge { number, expected_head_sha, method, .. } => {
+                self.merge_in(&folder, number, &expected_head_sha, method).await?;
+                ci.landed(session);
+                let _ = sessions.settle_seen(session);
+                Ok(format!("Merged PR #{number} via {}.", method.label()))
+            }
+            GitHubApproval::Review { number, expected_head_sha, verdict, body, .. } => {
+                let sha =
+                    self.review_in(&folder, number, verdict, &body, Some(&expected_head_sha), Some(session)).await?;
+                Ok(format!("Submitted review on PR #{number} at {}.", sha.get(..7).unwrap_or(&sha)))
+            }
+        }
+    }
+}

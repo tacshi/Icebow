@@ -29,6 +29,56 @@ impl Worktree {
         Self { made: false, branch, ..Self::of(home, session, name, origin) }
     }
 
+    /// A session's worktree for a pull request: same-repo PRs check out their branch; fork PRs
+    /// check out a local non-tracking `pr/<n>` branch fetched from `pull/<n>/head`, never colliding
+    /// with local `main` and never auto-deleted.
+    pub(crate) fn for_pr(
+        home: &Path,
+        session: &str,
+        name: &str,
+        origin: PathBuf,
+        number: u64,
+        branch: String,
+        fork: bool,
+    ) -> Self {
+        let local_branch = if fork { format!("pr/{number}") } else { branch };
+        Self::on(home, session, name, origin, local_branch)
+    }
+
+    /// Fetches `pull/<number>/head` for a fork PR and checks it out into this worktree (falling
+    /// back to a detached worktree if `pr/<number>` is already checked out elsewhere).
+    pub(crate) fn make_for_pr(&self, number: u64, fork: bool) -> Result<()> {
+        if !fork {
+            return self.make();
+        }
+        if self.at.is_dir() {
+            return Ok(());
+        }
+        let parent = self.at.parent().context("a worktree has a folder to be made in")?;
+        std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
+        let _ = out(git(&self.origin).args(["worktree", "prune"]));
+        let remote_ref = format!("refs/remotes/origin/pr/{number}");
+        let refspec = format!("+refs/pull/{number}/head:{remote_ref}");
+        let could_not = || format!("could not check out PR #{number} in {}", self.origin.display());
+        out(git(&self.origin).args(["fetch", "--quiet", "origin", &refspec])).with_context(could_not)?;
+        let at = self.at.to_string_lossy();
+        let added = out(git(&self.origin).args([
+            "worktree",
+            "add",
+            "--quiet",
+            "--no-track",
+            "-B",
+            &self.branch,
+            &at,
+            &remote_ref,
+        ]));
+        if added.is_err() {
+            out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote_ref]))
+                .with_context(could_not)?;
+        }
+        Ok(())
+    }
+
     /// Makes the worktree again on its branch, as a session going on finds it.
     pub(crate) fn make(&self) -> Result<()> {
         self.make_from(Base::Current).map(drop)
@@ -157,6 +207,43 @@ mod tests {
         assert_eq!(word(git(&there.at).args(["branch", "--show-current"])).unwrap(), "staithes");
         let follows = word(git(&repo).args(["rev-parse", "--abbrev-ref", "staithes@{upstream}"])).unwrap();
         assert_eq!(follows, "origin/staithes", "a branch only on the remote gets one here that follows it");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_fork_pull_request_checks_out_into_pr_branch_without_colliding_with_main() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-fork-pr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (remote, repo) = (home.join("remote.git"), home.join("repo"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_owned()
+        };
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+        // Simulate a contributor's fork PR whose branch is also named `main` under refs/pull/13/head.
+        run(&repo, &["checkout", "--quiet", "--detach"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "fork commit"]);
+        let fork_sha = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["push", "--quiet", "origin", &format!("{fork_sha}:refs/pull/13/head")]);
+        run(&repo, &["checkout", "--quiet", "main"]);
+
+        let wt = Worktree::for_pr(&home, "w9", "repo", repo.clone(), 13, "main".into(), true);
+        assert_eq!(wt.branch, "pr/13");
+        wt.make_for_pr(13, true).unwrap();
+        assert_eq!(word(git(&wt.at).args(["rev-parse", "HEAD"])).unwrap(), fork_sha);
+        assert_eq!(word(git(&wt.at).args(["branch", "--show-current"])).unwrap(), "pr/13");
+        assert!(wt.remove());
+        assert!(!wt.forget_branch(), "fork PR branch stays until the person deletes it");
         let _ = std::fs::remove_dir_all(home);
     }
 }

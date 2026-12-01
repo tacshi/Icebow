@@ -129,6 +129,10 @@ pub struct SessionSummary {
     pub worktree_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<Claim>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<crate::GitHubLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_watch: Option<crate::PrWatchState>,
 }
 
 /// Something only one session on a computer uses at a time, held by a session while its turn
@@ -261,6 +265,8 @@ pub struct Project {
     pub repository: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default)]
+    pub github: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

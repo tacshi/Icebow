@@ -9,13 +9,13 @@ use anyhow::{Context, Result, bail};
 mod branch;
 pub(crate) mod ci;
 mod find;
-mod github;
+pub(crate) mod github;
 mod remote;
 mod worktree;
 
 pub(crate) use branch::{Branch, branches, checked_out, on_branch};
 pub(crate) use find::find;
-pub(crate) use github::BranchPr;
+pub(crate) use github::{BranchPr, is_github_repo, repo_slug};
 pub(crate) use remote::{Pushed, Remotes};
 pub(crate) use worktree::Worktree;
 

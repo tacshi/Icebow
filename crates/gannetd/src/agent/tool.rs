@@ -3,7 +3,10 @@ use std::{
     path::Path,
 };
 
-use gannet_proto::{Call, Described, Errand, ErrandState, SessionId, SessionState};
+use gannet_proto::{
+    Call, Described, Errand, ErrandState, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict,
+    SessionId, SessionState,
+};
 use serde_json::{Value, json};
 
 pub(super) const SERVER: &str = "gannet";
@@ -16,10 +19,15 @@ const CLAIM: &str = "claim";
 const RELEASE: &str = "release_claim";
 const ALLOW: &str = "ask_to_allow";
 const DRAW: &str = "draw";
+const LINK_GITHUB: &str = "link_github_item";
+const WATCH_PR: &str = "watch_pull_request";
+const UNWATCH_PR: &str = "unwatch_pull_request";
+const CI_LOGS: &str = "read_ci_logs";
+const GH_APPROVAL: &str = "request_github_approval";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 8] = [
+const BUSY: [(&str, &str); 13] = [
     (LIST, "Looking at your computers\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
@@ -28,6 +36,11 @@ const BUSY: [(&str, &str); 8] = [
     (RELEASE, "Letting it go\u{2026}"),
     (ALLOW, "Asking you to allow it\u{2026}"),
     (DRAW, "Drawing\u{2026}"),
+    (LINK_GITHUB, "Linking GitHub item\u{2026}"),
+    (WATCH_PR, "Watching pull request\u{2026}"),
+    (UNWATCH_PR, "Stopping PR watch\u{2026}"),
+    (CI_LOGS, "Reading CI logs\u{2026}"),
+    (GH_APPROVAL, "Asking for GitHub approval\u{2026}"),
 ];
 
 fn busy(tool: &str) -> Option<&'static str> {
@@ -269,6 +282,69 @@ fn tools() -> Value {
                 },
                 "required": ["errand"]
             }
+        },
+        {
+            "name": LINK_GITHUB,
+            "description": "Links a GitHub pull request or issue to this session so it appears in Gannet's \
+                            Results tray and GitHub browser (and attaches PR Watch for pull requests).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["pull_request", "issue"] },
+                    "number": { "type": "integer", "description": "The PR or issue number." },
+                    "title": { "type": "string", "description": "Optional title (fetched automatically if omitted)." },
+                    "url": { "type": "string", "description": "Optional web URL (fetched automatically if omitted)." }
+                },
+                "required": ["kind", "number"]
+            }
+        },
+        {
+            "name": WATCH_PR,
+            "description": "Watches a pull request for CI failures, merge conflicts, new review comments, and \
+                            ready-to-merge state. Surfaces offer cards by default; set auto_wake=true to \
+                            automatically wake this session on CI failures, conflicts, or new comments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "number": { "type": "integer", "description": "PR number (defaults to this session's linked PR)." },
+                    "auto_wake": { "type": "boolean", "description": "Whether to wake this session automatically." }
+                }
+            }
+        },
+        {
+            "name": UNWATCH_PR,
+            "description": "Stops PR Watch for this session. The PR stays linked.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": CI_LOGS,
+            "description": "Reads the tail of failing GitHub Actions logs for this session's PR or pushed commit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "check": { "type": "string", "description": "Optional workflow or check name substring." },
+                    "tail_lines": { "type": "integer", "description": "Lines from the end (default 200, max 2000)." }
+                }
+            }
+        },
+        {
+            "name": GH_APPROVAL,
+            "description": "Asks the person in Gannet (via a one-tap confirmation card) before merging a PR or \
+                            submitting an approve/request-changes review. Refuses if the PR moved from \
+                            expected_head_sha.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["merge", "approve", "request_changes", "comment"] },
+                    "number": { "type": "integer", "description": "Pull request number." },
+                    "expected_head_sha": { "type": "string", "description": "Head commit SHA you verified." },
+                    "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "For merge (default squash)." },
+                    "summary": { "type": "string", "description": "Short plain summary shown on the person's card." },
+                    "body": { "type": "string", "description": "Review comment body (for review actions)." },
+                    "seconds": seconds
+                },
+                "required": ["action", "number", "expected_head_sha"]
+            }
         }
     ])
 }
@@ -444,6 +520,93 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let draw = Call::Draw { session: session.clone(), title: text("title")?, svg: text("svg")? };
             Ok((words(gannet_client::ask_once(home, draw)?), None))
         }
+        LINK_GITHUB => {
+            let kind = match text("kind")?.as_str() {
+                "pull_request" => GitHubKind::PullRequest,
+                "issue" => GitHubKind::Issue,
+                other => return Err(format!("{name}: unknown kind `{other}` (use pull_request or issue).")),
+            };
+            let number = given["number"].as_u64().ok_or_else(|| format!("{name} needs `number`, as an integer."))?;
+            let link = GitHubLink {
+                kind,
+                number,
+                title: maybe("title").unwrap_or_default(),
+                url: maybe("url").unwrap_or_default(),
+                state: String::new(),
+                repo: String::new(),
+                head_sha: None,
+                draft: false,
+            };
+            let answer = gannet_client::ask_once(home, Call::GitHubLink { session: session.clone(), link })?;
+            let title = answer["link"]["title"].as_str().unwrap_or_default();
+            let label = if kind == GitHubKind::PullRequest { "PR" } else { "Issue" };
+            let detail = if title.is_empty() {
+                format!("Linked {label} #{number}.")
+            } else {
+                format!("Linked {label} #{number}: {title}")
+            };
+            Ok((detail, None))
+        }
+        WATCH_PR => {
+            let number = given["number"].as_u64();
+            let auto_wake = given["auto_wake"].as_bool();
+            let call = Call::GitHubWatchPr { session: session.clone(), number, auto_wake, watch: true };
+            gannet_client::ask_once(home, call)?;
+            let mode = if auto_wake == Some(true) { " (auto-wake on)" } else { "" };
+            Ok((format!("Watching pull request{mode}."), None))
+        }
+        UNWATCH_PR => {
+            let call = Call::GitHubWatchPr { session: session.clone(), number: None, auto_wake: None, watch: false };
+            gannet_client::ask_once(home, call)?;
+            Ok(("Stopped watching pull request; it stays linked.".to_owned(), None))
+        }
+        CI_LOGS => {
+            let call = Call::GitHubCiLogs {
+                session: session.clone(),
+                check: maybe("check"),
+                tail_lines: given["tail_lines"].as_u64().map(|n| n as u32),
+            };
+            Ok((words(gannet_client::ask_once(home, call)?), None))
+        }
+        GH_APPROVAL => {
+            let number = given["number"].as_u64().ok_or_else(|| format!("{name} needs `number`, as an integer."))?;
+            let expected_head_sha = text("expected_head_sha")?;
+            let summary = maybe("summary").unwrap_or_default();
+            let approval = match text("action")?.as_str() {
+                "merge" => {
+                    let method = match maybe("method").as_deref() {
+                        Some("merge") => MergeMethod::Merge,
+                        Some("rebase") => MergeMethod::Rebase,
+                        _ => MergeMethod::Squash,
+                    };
+                    GitHubApproval::Merge { number, expected_head_sha, method, summary }
+                }
+                "approve" => GitHubApproval::Review {
+                    number,
+                    expected_head_sha,
+                    verdict: ReviewVerdict::Approve,
+                    body: maybe("body").unwrap_or_default(),
+                    summary,
+                },
+                "request_changes" => GitHubApproval::Review {
+                    number,
+                    expected_head_sha,
+                    verdict: ReviewVerdict::RequestChanges,
+                    body: maybe("body").unwrap_or_default(),
+                    summary,
+                },
+                "comment" => GitHubApproval::Review {
+                    number,
+                    expected_head_sha,
+                    verdict: ReviewVerdict::Comment,
+                    body: maybe("body").unwrap_or_default(),
+                    summary,
+                },
+                other => return Err(format!("{name}: unknown action `{other}`.")),
+            };
+            let call = Call::GitHubRequestApproval { session: session.clone(), approval, wait };
+            Ok((words(gannet_client::ask_once(home, call)?), None))
+        }
         other => Err(format!("Gannet has no tool called {other}.")),
     }
 }
@@ -521,7 +684,24 @@ mod tests {
         let listed = answer(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), none).unwrap();
         let names: Vec<&str> =
             listed["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
-        assert_eq!(names, [LIST, START, MESSAGE, CLAIM, RELEASE, ALLOW, DRAW, WAIT]);
+        assert_eq!(
+            names,
+            [
+                LIST,
+                START,
+                MESSAGE,
+                CLAIM,
+                RELEASE,
+                ALLOW,
+                DRAW,
+                WAIT,
+                LINK_GITHUB,
+                WATCH_PR,
+                UNWATCH_PR,
+                CI_LOGS,
+                GH_APPROVAL
+            ]
+        );
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
@@ -672,6 +852,8 @@ mod tests {
             forks: false,
             worktree_branch: None,
             claims: Vec::new(),
+            links: Vec::new(),
+            pr_watch: None,
         };
         let mac = Described {
             name: "The Mac".into(),
@@ -685,6 +867,7 @@ mod tests {
                 path: "/Users/me/web".into(),
                 repository: true,
                 branch: None,
+                github: false,
             }],
             sessions: vec![session],
             ..Described::default()

@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     ci_folder TEXT,
     ci_told INTEGER NOT NULL DEFAULT 0,
     asked TEXT,
-    forks INTEGER NOT NULL DEFAULT 0
+    forks INTEGER NOT NULL DEFAULT 0,
+    pr_watch TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -68,7 +69,8 @@ CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     path TEXT NOT NULL UNIQUE,
-    repository INTEGER NOT NULL
+    repository INTEGER NOT NULL,
+    github INTEGER NOT NULL DEFAULT 0
 );
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.
@@ -112,7 +114,29 @@ BEGIN
 END;
 CREATE INDEX IF NOT EXISTS claims_by_session ON claims (session_id);
 CREATE INDEX IF NOT EXISTS turns_by_path ON turns (path);
-CREATE INDEX IF NOT EXISTS session_projects_by_path ON session_projects (path);";
+CREATE INDEX IF NOT EXISTS session_projects_by_path ON session_projects (path);
+CREATE TABLE IF NOT EXISTS session_github_links (
+    session_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    state TEXT NOT NULL,
+    head_sha TEXT,
+    draft INTEGER NOT NULL DEFAULT 0,
+    linked_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, kind, repo, number)
+);
+CREATE INDEX IF NOT EXISTS session_github_links_by_item ON session_github_links (repo, kind, number);
+CREATE TABLE IF NOT EXISTS pr_reviews (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    session_id INTEGER NOT NULL,
+    reviewed_ms INTEGER NOT NULL,
+    PRIMARY KEY (repo, number)
+);";
 
 const AFRESH: &str = "
 DROP TABLE IF EXISTS items;
@@ -264,7 +288,14 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
     created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks,
     (SELECT branch FROM session_projects WHERE session_id = sessions.id ORDER BY position LIMIT 1),
     (SELECT json_group_array(json_object('what', what, 'why', why, 'since_ms', since_ms))
-        FROM (SELECT what, why, since_ms FROM claims WHERE session_id = sessions.id ORDER BY since_ms))
+        FROM (SELECT what, why, since_ms FROM claims WHERE session_id = sessions.id ORDER BY since_ms)),
+    (SELECT json_group_array(json_object(
+            'kind', kind, 'number', number, 'title', title, 'url', url,
+            'state', state, 'repo', repo, 'head_sha', head_sha,
+            'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
+        FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
+              FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
+    pr_watch
     FROM sessions";
 
 fn summed(files: &[HandedFile]) -> Option<Handed> {
@@ -311,6 +342,8 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         ci: ci_from(row.get(20)?),
         worktree_branch: row.get(23)?,
         claims: row.get::<_, Option<String>>(24)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        links: row.get::<_, Option<String>>(25)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        pr_watch: row.get::<_, Option<String>>(26)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -393,17 +426,22 @@ fn write_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<()> {
 }
 
 fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
+    let path: String = row.get(2)?;
+    let repository: bool = row.get(3)?;
+    let stored_gh: bool = row.get(4)?;
+    let github = stored_gh || (repository && crate::files::is_github_repo(Path::new(&path)));
     Ok(Project {
         id: ProjectId(format!("p{}", row.get::<_, i64>(0)?)),
         name: row.get(1)?,
-        path: row.get(2)?,
-        repository: row.get(3)?,
+        path,
+        repository,
         branch: None,
+        github,
     })
 }
 
 fn projects(db: &Connection, branches: &HashMap<String, String>) -> rusqlite::Result<Vec<Project>> {
-    let mut all = db.prepare("SELECT id, name, path, repository FROM projects ORDER BY id")?;
+    let mut all = db.prepare("SELECT id, name, path, repository, github FROM projects ORDER BY id")?;
     let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
     let seen = |project: Project| Project { branch: branches.get(&project.path).cloned(), ..project };
     Ok(all.into_iter().map(seen).collect())
@@ -504,9 +542,11 @@ impl Store {
                 ("ci_told", "INTEGER NOT NULL DEFAULT 0"),
                 ("asked", "TEXT"),
                 ("forks", "INTEGER NOT NULL DEFAULT 0"),
+                ("pr_watch", "TEXT"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
+            add_column(&tx, "projects", "github", "INTEGER NOT NULL DEFAULT 0")?;
             for (column, kind) in [("branch", "TEXT"), ("head", "TEXT")] {
                 add_column(&tx, "turns", column, kind)?;
             }
@@ -541,8 +581,8 @@ impl Store {
         let path = folder.path.to_string_lossy();
         let tx = self.db.transaction()?;
         let added = tx.execute(
-            "INSERT INTO projects (name, path, repository) VALUES (?1, ?2, ?3) ON CONFLICT (path) DO NOTHING",
-            params![name, path, folder.repository],
+            "INSERT INTO projects (name, path, repository, github) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (path) DO NOTHING",
+            params![name, path, folder.repository, folder.github],
         )?;
         if added == 0 {
             return Ok(None);
@@ -1492,6 +1532,14 @@ impl Store {
         Ok(watched.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(running).collect())
     }
 
+    pub(crate) fn session_changed(&mut self, session: &SessionId) -> Result<Event> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
     pub(crate) fn name(&mut self, session: &SessionId, name: &str) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -1923,7 +1971,8 @@ mod tests {
     #[test]
     fn a_project_carries_the_branch_last_seen_and_a_switch_is_told_once() {
         let (folder, mut store) = fresh("branches");
-        let tide = Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()) };
+        let tide =
+            Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()), github: false };
         let Some(Event::Projects { projects, .. }) = store.add_project("tide-tables", &tide).unwrap() else {
             panic!("a project added is told")
         };

@@ -4,8 +4,9 @@ use gannet_client::{By, Client, Link, Printed, Step, Update};
 use gannet_link::{Given, Invitation};
 use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Chosen, Computer, Device,
-    DeviceId, FolderListing, Found, FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions,
-    Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId, SessionState, SessionSummary,
+    DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostId, HostSettings, Key, Opener,
+    Patched, Permissions, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId, SessionState,
+    SessionSummary,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -409,6 +410,13 @@ fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct GitHubCache {
+    pub list: Option<GitHubList>,
+    pub detail: Option<GitHubDetail>,
+    pub loading: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Fleeting {
     saying: Option<String>,
     busy: Option<String>,
@@ -424,6 +432,7 @@ pub(crate) struct Host {
     branching: Signal<Option<Branching>>,
     branches: Signal<Option<Branches>>,
     chooses_branches: Signal<bool>,
+    github: Signal<GitHubCache>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
     found: Signal<Option<Found>>,
@@ -499,6 +508,7 @@ impl Host {
             branching: signal(None),
             branches: signal(None),
             chooses_branches: signal(false),
+            github: signal(GitHubCache::default()),
             adding: signal(false),
             listing: signal(None),
             found: signal(None),
@@ -736,6 +746,14 @@ impl Host {
             Update::Sent { .. } | Update::Delivery { .. } => {}
             Update::Folders(listing) => self.listing.set(Some(listing)),
             Update::Branches(branches) => self.branches.set(Some(branches)),
+            Update::GitHubList(list) => self.github.update(|g| {
+                g.list = Some(*list);
+                g.loading = false;
+            }),
+            Update::GitHubDetail(detail) => self.github.update(|g| {
+                g.detail = Some(*detail);
+                g.loading = false;
+            }),
             Update::Found(found) => self.found.set(Some(found)),
             Update::Patched(patched) => self.patched.set(Some(*patched)),
             Update::Opened { session, url, openers, opener } => {
@@ -793,6 +811,7 @@ impl Host {
             Update::Refused(why) => {
                 self.trying.set(false);
                 self.adding.set(false);
+                self.github.update(|g| g.loading = false);
                 self.shared.hold_for_fork(None);
                 self.simulators.refused(&why);
                 if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting)) {
@@ -836,7 +855,7 @@ impl Host {
         self.owner.run(|| drop(spawn(task)));
     }
 
-    fn ask(&self, call: Call) -> bool {
+    pub(crate) fn ask(&self, call: Call) -> bool {
         self.client.with(|client| client.ask(call))
     }
 
@@ -1907,6 +1926,10 @@ impl Host {
         if !self.ask(Call::OpenPr { session: session.clone(), open }) {
             self.say("The host did not hear that.");
         }
+    }
+
+    pub(crate) fn github(&self) -> Signal<GitHubCache> {
+        self.github
     }
 
     pub(crate) fn withdraw(&self, session: &SessionId, held: &str) {

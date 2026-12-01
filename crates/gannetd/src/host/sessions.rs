@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     asking::{Answer, Asking, Ended, Given},
     ci_watch::CiWatch,
+    github_db,
     landings::Landings,
     results::Results,
     setup::Setup,
@@ -400,6 +401,29 @@ impl Sessions {
                 if branching != Branching::Here {
                     self.work_apart(&session, &branching)?;
                 }
+                for link in &said.links {
+                    let linked_ev = github_db::link_item(&self.shared, &session, link).ok();
+                    if let Some(ev) = linked_ev {
+                        self.tell(Change::Shell(ev));
+                    }
+                    if link.kind == gannet_proto::GitHubKind::PullRequest {
+                        let repo_folder = self
+                            .store()
+                            .folders(&session)
+                            .ok()
+                            .and_then(|folders| folders.into_iter().find(|f| files::is_repository(f)));
+                        if let Some(folder) = repo_folder {
+                            self.ci.attach_pr_for_session(
+                                &session,
+                                link.number,
+                                &link.url,
+                                link.head_sha.as_deref().unwrap_or_default(),
+                                &folder,
+                                None,
+                            );
+                        }
+                    }
+                }
                 if let Some(asker) = &asker {
                     self.moment(&session, &format!("Asked by the agent of {asker}"));
                 }
@@ -593,14 +617,26 @@ impl Sessions {
         let mut moment = None;
         for (at, place) in places.into_iter().filter(|place| files::is_repository(&place.path)).enumerate() {
             let home = self.shared.home();
-            let (worktree, from) = match branching {
-                Branching::New { from } => (Worktree::of(home, &session.0, &place.name, place.path), *from),
-                Branching::Existing { branch } if at == 0 => {
-                    (Worktree::on(home, &session.0, &place.name, place.path, branch.clone()), Base::Current)
+            let (worktree, named) = match branching {
+                Branching::New { from } => {
+                    let wt = Worktree::of(home, &session.0, &place.name, place.path);
+                    let named = wt.make_from(*from);
+                    (wt, named)
                 }
-                Branching::Existing { .. } | Branching::Here => continue,
+                Branching::Existing { branch } if at == 0 => {
+                    let wt = Worktree::on(home, &session.0, &place.name, place.path, branch.clone());
+                    let named = wt.make_from(Base::Current);
+                    (wt, named)
+                }
+                Branching::PullRequest { number, branch, fork } if at == 0 => {
+                    let wt =
+                        Worktree::for_pr(home, &session.0, &place.name, place.path, *number, branch.clone(), *fork);
+                    let named = wt.make_for_pr(*number, *fork).map(|()| None);
+                    (wt, named)
+                }
+                Branching::Existing { .. } | Branching::PullRequest { .. } | Branching::Here => continue,
             };
-            let named = match worktree.make_from(from) {
+            let named = match named {
                 Ok(named) => named,
                 Err(why) => {
                     self.asking.end(session, SessionState::Stopped, &format!("{why:#}"))?;

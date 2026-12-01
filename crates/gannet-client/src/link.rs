@@ -70,6 +70,8 @@ pub enum Update {
     Joined { screen: DeviceId, name: Option<String> },
     Folders(gannet_proto::FolderListing),
     Branches(gannet_proto::Branches),
+    GitHubList(Box<gannet_proto::GitHubList>),
+    GitHubDetail(Box<gannet_proto::GitHubDetail>),
     Found(gannet_proto::Found),
     Patched(Box<gannet_proto::Patched>),
     Computers(Vec<Computer>),

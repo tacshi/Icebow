@@ -64,6 +64,12 @@ gannet's claim tool, which waits while another session holds it, and release it 
 const DRAWS: &str = "When a picture explains something better than words, draw it with gannet's draw tool: Gannet \
 shows it in the conversation.";
 
+const GITHUB: &str = "When working on a GitHub issue or pull request, link it with gannet's link_github_item tool so \
+the person can follow it in Gannet, and use watch_pull_request or read_ci_logs when watching checks. Prefer normal gh \
+commands over per-item gh api REST loops so the person's shared GitHub quota is preserved. Never run gh pr merge or \
+gh pr review --approve silently: use request_github_approval with expected_head_sha so the person can approve with \
+one tap from any device.";
+
 const ALLOWED: &str = "When macOS refuses you the screen, the mouse and keyboard, or a protected folder, gannet's \
 ask_to_allow asks the person for it on the device they hold.";
 
@@ -412,7 +418,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
     }
     let mut told = format!("{TOLD} {WAITS} {TIDIES} {HANDS} {}", start.outbox.display());
     if start.tool.is_some() {
-        told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS}", start.inbox.display());
+        told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS} {GITHUB}", start.inbox.display());
         if cfg!(target_os = "macos") {
             told = format!("{told} {ALLOWED}");
         }

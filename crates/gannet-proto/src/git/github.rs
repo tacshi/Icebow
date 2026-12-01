@@ -1,0 +1,438 @@
+//! GitHub pull requests, issues, session links, and PR watch state shared between host and app.
+
+use serde::{Deserialize, Serialize};
+
+use crate::SessionId;
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Whether a GitHub item is a pull request or an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitHubKind {
+    PullRequest,
+    Issue,
+    #[serde(other)]
+    Unknown,
+}
+
+impl GitHubKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GitHubKind::PullRequest => "pull_request",
+            GitHubKind::Issue => "issue",
+            GitHubKind::Unknown => "unknown",
+        }
+    }
+}
+
+/// A GitHub pull request or issue linked to a Gannet session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubLink {
+    pub kind: GitHubKind,
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+}
+
+/// How a pull request is merged on GitHub.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    #[default]
+    Squash,
+    Merge,
+    Rebase,
+}
+
+impl MergeMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            MergeMethod::Squash => "Squash and merge",
+            MergeMethod::Merge => "Merge commit",
+            MergeMethod::Rebase => "Rebase and merge",
+        }
+    }
+
+    pub fn gh_flag(self) -> &'static str {
+        match self {
+            MergeMethod::Squash => "--squash",
+            MergeMethod::Merge => "--merge",
+            MergeMethod::Rebase => "--rebase",
+        }
+    }
+}
+
+/// Review verdict submitted on a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewVerdict {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+impl ReviewVerdict {
+    pub fn gh_flag(self) -> &'static str {
+        match self {
+            ReviewVerdict::Comment => "--comment",
+            ReviewVerdict::Approve => "--approve",
+            ReviewVerdict::RequestChanges => "--request-changes",
+        }
+    }
+}
+
+/// Summary rollup of a pull request's checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRollup {
+    #[default]
+    None,
+    Pending,
+    Passed,
+    Failed,
+    AwaitingApproval,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Whether a pull request merges cleanly into its base branch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mergeability {
+    Mergeable,
+    Conflicting,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Overall review decision on a pull request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision {
+    #[default]
+    None,
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Compact summary of a pull request for browsing in a project's GitHub view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullSummary {
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fork: bool,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub head_sha: String,
+    #[serde(default)]
+    pub mergeable: Mergeability,
+    #[serde(default)]
+    pub review_decision: ReviewDecision,
+    #[serde(default)]
+    pub checks: CheckRollup,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub comment_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_sessions: Vec<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_head_sha: Option<String>,
+}
+
+/// Compact summary of an issue for browsing in a project's GitHub view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueSummary {
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub comment_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_sessions: Vec<SessionId>,
+}
+
+/// One CI check run or commit status on a pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckItem {
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub conclusion: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub awaiting_approval: bool,
+}
+
+/// An inline review thread on a pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewThread {
+    pub id: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub updated_ms: u64,
+}
+
+/// A conversation comment on an issue or pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubComment {
+    pub id: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub updated_ms: u64,
+}
+
+/// Full details of a pull request shown in-app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullDetail {
+    pub summary: PullSummary,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
+    #[serde(default)]
+    pub changed_files: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<ReviewThread>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<GitHubComment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_merge_methods: Vec<MergeMethod>,
+}
+
+/// Full details of an issue shown in-app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueDetail {
+    pub summary: IssueSummary,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<GitHubComment>,
+}
+
+/// Response from `github.list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubList {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pulls: Vec<PullSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<IssueSummary>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rate_limited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// Response from `github.detail`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitHubDetail {
+    Pull(Box<PullDetail>),
+    Issue(Box<IssueDetail>),
+}
+
+/// One-tap offer surfaced on a session by PR Watch when `auto_wake` is off (or always for merge).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PrOffer {
+    FixCi {
+        #[serde(default)]
+        failed: Vec<String>,
+        #[serde(default)]
+        url: String,
+    },
+    ResolveConflicts {
+        #[serde(default)]
+        base: String,
+    },
+    AddressComments {
+        count: u32,
+        #[serde(default)]
+        preview: String,
+    },
+    ChecksAwaitingApproval {
+        #[serde(default)]
+        checks: Vec<String>,
+        #[serde(default)]
+        url: String,
+    },
+    ReadyToMerge {
+        pr: u64,
+        #[serde(default)]
+        head_sha: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Rich PR watch state kept on a session alongside `ci`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrWatchState {
+    pub number: u64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub head_sha: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_wake: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub wake_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub wake_limit: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub conflicts: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub unaddressed_comments: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting_approval: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ready_to_merge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_offer: Option<PrOffer>,
+}
+
+/// Outward or irreversible GitHub mutation gated behind a native Gannet confirmation card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum GitHubApproval {
+    Merge {
+        number: u64,
+        expected_head_sha: String,
+        #[serde(default)]
+        method: MergeMethod,
+        #[serde(default)]
+        summary: String,
+    },
+    Review {
+        number: u64,
+        expected_head_sha: String,
+        verdict: ReviewVerdict,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        summary: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn github_links_and_offers_round_trip_and_tolerate_future_variants() {
+        let link = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 42,
+            title: "Add GitHub browser".into(),
+            url: "https://github.com/ada/gannet/pull/42".into(),
+            state: "open".into(),
+            repo: "ada/gannet".into(),
+            head_sha: Some("abc1234".into()),
+            draft: false,
+        };
+        let wire = serde_json::to_value(&link).unwrap();
+        assert_eq!(wire["kind"], "pull_request");
+        assert!(wire.get("draft").is_none());
+        assert_eq!(serde_json::from_value::<GitHubLink>(wire).unwrap(), link);
+
+        let offer = PrOffer::ReadyToMerge { pr: 42, head_sha: "abc1234".into() };
+        let wire = serde_json::to_value(&offer).unwrap();
+        assert_eq!(wire, json!({ "kind": "ready_to_merge", "pr": 42, "head_sha": "abc1234" }));
+        assert_eq!(serde_json::from_value::<PrOffer>(wire).unwrap(), offer);
+
+        let future = json!({ "kind": "merge_queue_stalled", "pr": 42 });
+        assert_eq!(serde_json::from_value::<PrOffer>(future).unwrap(), PrOffer::Unknown);
+    }
+
+    #[test]
+    fn approval_actions_serialize_with_expected_head_sha() {
+        let merge = GitHubApproval::Merge {
+            number: 12,
+            expected_head_sha: "deadbeef".into(),
+            method: MergeMethod::Squash,
+            summary: "All checks green".into(),
+        };
+        let wire = serde_json::to_value(&merge).unwrap();
+        assert_eq!(wire["action"], "merge");
+        assert_eq!(wire["expected_head_sha"], "deadbeef");
+        assert_eq!(serde_json::from_value::<GitHubApproval>(wire).unwrap(), merge);
+    }
+}
