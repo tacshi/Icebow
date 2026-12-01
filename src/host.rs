@@ -652,7 +652,7 @@ impl Host {
                 self.open_as(Some(session));
                 self.shared.fork_opened();
             }
-            Update::Sent { .. } => {}
+            Update::Sent { .. } | Update::Delivery { .. } => {}
             Update::Folders(listing) => self.listing.set(Some(listing)),
             Update::Found(found) => self.found.set(Some(found)),
             Update::Patched(patched) => self.patched.set(Some(*patched)),

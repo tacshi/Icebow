@@ -122,6 +122,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             device: None,
             errands: Some(errands.clone()),
             reader: Reader::default(),
+            event_parts: false,
             shell: None,
             watching: HashMap::new(),
             following: Following::default(),
@@ -146,6 +147,7 @@ pub(crate) async fn serve(
         device: Some(device),
         errands: None,
         reader: Reader::default(),
+        event_parts: false,
         shell: None,
         watching: HashMap::new(),
         following: Following::default(),
@@ -177,6 +179,7 @@ struct Connection {
     device: Option<DeviceId>,
     errands: Option<Arc<Errands>>,
     reader: Reader,
+    event_parts: bool,
     shell: Option<Seq>,
     watching: HashMap<SessionId, Seq>,
     following: Following,
@@ -184,7 +187,29 @@ struct Connection {
 
 impl Connection {
     async fn send(&mut self, frame: &Frame) -> Result<()> {
-        self.write.write_all(&encode(&serde_json::to_value(frame)?)).await?;
+        let mut wire = vec![0; 4];
+        serde_json::to_writer(&mut wire, frame)?;
+        let length = wire.len() - 4;
+        if length <= gannet_proto::MAX_FRAME {
+            wire[..4].copy_from_slice(&(length as u32).to_be_bytes());
+            self.write.write_all(&wire).await?;
+            return Ok(());
+        }
+        let Frame::Event(_) = frame else { bail!("This response exceeds the protocol frame limit.") };
+        if !self.event_parts {
+            let bye = Frame::Bye { reason: "Update this app to read the host's session history.".into() };
+            self.write.write_all(&encode(&serde_json::to_value(bye)?)).await?;
+            bail!("The client cannot receive a paged event.")
+        }
+        let mut rest = std::str::from_utf8(&wire[4..])?;
+        while !rest.is_empty() {
+            // The serialized JSON has no literal control bytes. Quoting it can at most double its length.
+            let end = rest.floor_char_boundary((gannet_proto::MAX_FRAME / 3).min(rest.len()));
+            let (text, remaining) = rest.split_at(end);
+            let part = Frame::EventPart { text: text.to_owned(), last: remaining.is_empty() };
+            self.write.write_all(&encode(&serde_json::to_value(part)?)).await?;
+            rest = remaining;
+        }
         Ok(())
     }
 
@@ -219,6 +244,7 @@ impl Connection {
             let reason = "This app and this host speak different versions of Gannet. Update the older one.";
             return self.send(&Frame::Bye { reason: reason.into() }).await;
         }
+        self.event_parts = theirs.accepts_event_parts();
         let mut changes = self.host.listen();
         let mut listing = self.terminals.listen();
         let (host, device) = (self.host.clone(), self.device.clone());
@@ -306,11 +332,7 @@ impl Connection {
                 Ok(json!({ "seq": seq }))
             }
             Call::Watch { session, cursor } => {
-                let mut last = cursor.unwrap_or(Seq(0));
-                for timed in self.host.items_after(&session, cursor)? {
-                    last = timed.seq;
-                    self.send(&timed.frame(session.clone())).await?;
-                }
+                let last = self.replay(&session, cursor).await?;
                 self.send(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }).await?;
                 self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
@@ -423,9 +445,14 @@ impl Connection {
                 }
             }
             Change::Item { session, timed } => {
-                if self.watching.get(&session).is_some_and(|heard| timed.seq > *heard) {
-                    self.watching.insert(session.clone(), timed.seq);
-                    self.send(&timed.frame(session)).await?;
+                if let Some(&heard) = self.watching.get(&session) {
+                    if timed.seq == heard.next() {
+                        self.watching.insert(session.clone(), timed.seq);
+                        self.send(&timed.frame(session)).await?;
+                    } else if timed.seq > heard {
+                        let last = self.replay(&session, Some(heard)).await?;
+                        self.watching.insert(session, last);
+                    }
                 }
             }
             Change::Saying { session, text } => {
@@ -451,6 +478,20 @@ impl Connection {
         Ok(())
     }
 
+    async fn replay(&mut self, session: &SessionId, cursor: Option<Seq>) -> Result<Seq> {
+        let mut last = cursor.unwrap_or(Seq(0));
+        let items = self.host.items_after(session, cursor)?;
+        if !items.is_empty() {
+            self.send(&Frame::Replay { session: session.clone(), finished: false }).await?;
+            for timed in items {
+                last = timed.seq;
+                self.send(&timed.frame(session.clone())).await?;
+            }
+            self.send(&Frame::Replay { session: session.clone(), finished: true }).await?;
+        }
+        Ok(last)
+    }
+
     async fn catch_up(&mut self) -> Result<()> {
         self.check_access()?;
         if self.shell.is_some() {
@@ -459,10 +500,8 @@ impl Connection {
             self.send(&Frame::Event(snapshot)).await?;
         }
         for (session, heard) in self.watching.clone() {
-            for timed in self.host.items_after(&session, Some(heard))? {
-                self.watching.insert(session.clone(), timed.seq);
-                self.send(&timed.frame(session.clone())).await?;
-            }
+            let last = self.replay(&session, Some(heard)).await?;
+            self.watching.insert(session, last);
         }
         Ok(())
     }

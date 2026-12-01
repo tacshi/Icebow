@@ -869,10 +869,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.choose().await;
                 Ok(())
             }
-            Ask::Rewind { turn, cursor } => {
+            Ask::Rewind { turn, operation, cursor } => {
                 self.last = turn;
                 let outcome = self.rewind(&cursor).await;
-                (self.did)(turn, Did::Rewound(outcome));
+                (self.did)(turn, Did::Rewound { operation, outcome });
                 Ok(())
             }
             Ask::Steer { turn, text, files } => {

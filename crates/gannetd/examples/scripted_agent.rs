@@ -639,6 +639,15 @@ test tides ... ok
                 answer(id, json!({ "sessionId": fork }));
             }
             Some("_session/rewind") if params["sessionId"] == self.session.as_str() => {
+                let folder = std::path::Path::new(&self.place);
+                let gate = folder.join("hold-rewind");
+                if gate.is_file() {
+                    std::fs::write(folder.join("rewind-received"), "").unwrap();
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while gate.is_file() && std::time::Instant::now() < until {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
                 let mut said = remembered(&self.session);
                 match params["cursorId"].as_str().and_then(cut_at) {
                     Some(cut) if cut > 0 && cut < said.len() && self.waiting.is_none() => {

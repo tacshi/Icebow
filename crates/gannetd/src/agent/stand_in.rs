@@ -21,6 +21,9 @@ pub(super) async fn run(pace: Duration, mut asks: UnboundedReceiver<Ask>, did: i
     let mut next = asks.recv().await;
     while let Some(ask) = next.take() {
         let Ask::Turn { turn: number, text, .. } = ask else {
+            if let Ask::Rewind { turn, operation, .. } = ask {
+                did(turn, Did::Rewound { operation, outcome: Err("The session's agent is unavailable.".into()) });
+            }
             next = asks.recv().await;
             continue;
         };

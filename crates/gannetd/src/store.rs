@@ -67,6 +67,12 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.
+CREATE TABLE IF NOT EXISTS inherited_pictures (
+    session_id INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (session_id, owner, name)
+);
 CREATE TABLE IF NOT EXISTS session_projects (
     session_id INTEGER NOT NULL,
     position INTEGER NOT NULL,
@@ -340,7 +346,7 @@ fn as_it_stands(items: Vec<Timed>) -> Vec<Timed> {
     for timed in items {
         match timed.item {
             Item::Rewound { to } => kept.retain(|earlier| earlier.seq.0 < to),
-            Item::Point { .. } => {}
+            Item::Point { .. } | Item::Withdrawn { .. } => {}
             _ => kept.push(timed),
         }
     }
@@ -412,9 +418,51 @@ fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
+/// Old forks copied the picture item and its original timestamp verbatim, without copying the
+/// file. Only restore a reference when exactly one earlier session recorded that original item.
+fn restore_fork_pictures(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    if tx.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('fork_picture_owners', 1)", [])? == 0 {
+        return Ok(());
+    }
+    let copies = {
+        let mut find = tx.prepare(
+            "WITH pictures AS MATERIALIZED (
+                 SELECT i.session_id, i.seq, i.at_ms, i.body, s.created_ms
+                 FROM items i JOIN sessions s ON s.id = i.session_id
+                 WHERE json_valid(i.body) AND json_extract(i.body, '$.item') = 'picture'
+                   AND json_extract(i.body, '$.file.at') = 'shown'
+             )
+             SELECT copy.session_id, copy.seq, original.session_id, copy.body
+             FROM pictures copy JOIN pictures original ON original.at_ms = copy.at_ms AND original.body = copy.body
+             WHERE copy.at_ms < copy.created_ms AND original.at_ms >= original.created_ms
+               AND original.session_id < copy.session_id
+             GROUP BY copy.session_id, copy.seq HAVING count(DISTINCT original.session_id) = 1",
+        )?;
+        find.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (session, seq, owner, body) in copies {
+        let Ok(Item::Picture { mut file }) = serde_json::from_str(&body) else { continue };
+        file.at = format!("shown-w{owner}");
+        tx.execute(
+            "INSERT OR IGNORE INTO inherited_pictures (session_id, owner, name) VALUES (?1, ?2, ?3)",
+            params![session, owner, file.name],
+        )?;
+        tx.execute(
+            "UPDATE items SET body = ?3 WHERE session_id = ?1 AND seq = ?2",
+            params![session, seq, serde_json::to_string(&Item::Picture { file })?],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
+        let mut db = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         if kept_before_sessions(&db)? {
             db.execute_batch(AFRESH)?;
@@ -458,6 +506,7 @@ impl Store {
              WHERE created_ms = 0",
         )?;
         add_column(&db, "devices", "given", "TEXT")?;
+        restore_fork_pictures(&mut db)?;
         Ok(Self { db, branches: HashMap::new() })
     }
 
@@ -542,7 +591,7 @@ impl Store {
     pub(crate) fn again(
         &mut self,
         session: &SessionId,
-        said: Item,
+        mut said: Item,
         says: &str,
         taken: Taken<'_>,
         queued: Option<&str>,
@@ -564,6 +613,9 @@ impl Store {
             if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
                 bail!("That message is no longer next in the queue.")
             }
+            let turn: i64 = tx.query_row("SELECT turns FROM sessions WHERE id = ?1", [id], |r| r.get(0))?;
+            let Item::Said { delivery, .. } = &mut said else { bail!("Only a message can leave the queue.") };
+            *delivery = Some(gannet_proto::Delivery { held: queued.to_owned(), turn: turn as u64 });
             held.remove(0);
             write_held(&tx, id, &held)?;
         }
@@ -585,15 +637,15 @@ impl Store {
             return Ok(None);
         }
         let mut held = held_in(&tx, id)?;
-        let last = held.iter().filter_map(|held| held["id"].as_str()?.strip_prefix('h')?.parse::<u64>().ok()).max();
-        let held_id = format!("h{}", last.map_or(0, |last| last + 1).max(now_ms() as u64));
+        let sequence: i64 = tx.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], |r| r.get(0))?;
+        let held_id = format!("q{sequence}");
         held.push(json!({ "id": held_id, "text": text, "sent": sent }));
         let event = keep_held(&tx, id, &held)?;
         tx.commit()?;
         Ok(Some((held_id, event)))
     }
 
-    pub(crate) fn withdraw(&mut self, session: &SessionId, held: &str) -> Result<Option<Event>> {
+    pub(crate) fn withdraw(&mut self, session: &SessionId, held: &str) -> Result<Option<(Timed, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let mut all = held_in(&tx, id)?;
@@ -602,9 +654,10 @@ impl Store {
         if all.len() == before {
             return Ok(None);
         }
-        let event = keep_held(&tx, id, &all)?;
+        write_held(&tx, id, &all)?;
+        let update = add(&tx, id, &Item::Withdrawn { held: held.to_owned() })?;
         tx.commit()?;
-        Ok(Some(event))
+        Ok(Some(update))
     }
 
     pub(crate) fn next_held(&self, session: &SessionId) -> Result<Option<Value>> {
@@ -1045,6 +1098,24 @@ impl Store {
         Ok(added)
     }
 
+    pub(crate) fn has_inherited_pictures(&self, session: &SessionId) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inherited_pictures WHERE session_id = ?1)",
+            [row(session)?],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn picture_owner(&self, session: &SessionId, at: &str, name: &str) -> Result<Option<SessionId>> {
+        let Some(owner) = at.strip_prefix("shown-w").and_then(|s| s.parse::<i64>().ok()) else { return Ok(None) };
+        let kept: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inherited_pictures WHERE session_id = ?1 AND owner = ?2 AND name = ?3)",
+            params![row(session)?, owner, name],
+            |r| r.get(0),
+        )?;
+        Ok(kept.then(|| SessionId(format!("w{owner}"))))
+    }
+
     pub(crate) fn fork(
         &mut self,
         from: &SessionId,
@@ -1052,11 +1123,47 @@ impl Store {
         agent_session: &str,
         says: &str,
     ) -> Result<Event> {
-        let kept: Vec<Timed> = self
-            .conversation(from)?
+        let history = self.items_after(from, None)?;
+        // The initial prompt's attachments predate the first Said item.
+        let mut attachments = self.attached(from)?;
+        if before.is_some() {
+            // Directory attachments have no timeline reference from which to establish their turn.
+            attachments.retain(|file| file.place.is_empty());
+        }
+        for timed in &history {
+            if let Item::Said { files, .. } = &timed.item {
+                for file in files {
+                    if let Some(i) = attachments.iter().rposition(|f| f == file) {
+                        attachments.remove(i);
+                    }
+                }
+            }
+        }
+        let mut kept: Vec<Timed> = as_it_stands(history)
             .into_iter()
             .filter(|timed| before.is_none_or(|before| timed.seq.0 < before))
             .collect();
+        let mut pictures = Vec::new();
+        for timed in &mut kept {
+            match &mut timed.item {
+                Item::Said { files, delivery, .. } => {
+                    *delivery = None;
+                    attachments.extend(files.iter().cloned());
+                }
+                Item::Picture { file } => {
+                    let owner = if file.at == "shown" {
+                        Some(from.clone())
+                    } else {
+                        self.picture_owner(from, &file.at, &file.name)?
+                    };
+                    if let Some(owner) = owner {
+                        file.at = format!("shown-{}", owner.0);
+                        pictures.push((row(&owner)?, file.name.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
         let turns = kept
             .iter()
             .filter_map(|timed| match timed.item {
@@ -1070,10 +1177,18 @@ impl Store {
         let now = now_ms();
         let made = tx.execute(
             "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops,
-                 created_ms, agent_session, forks, items)
-             SELECT title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, ?3, agent_choice, 0, ?3, ?5, forks, ?6
+                 created_ms, agent_session, forks, items, attached)
+             SELECT title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7
              FROM sessions WHERE id = ?1",
-            params![source, says, now, turns as i64, agent_session, kept.len() as i64],
+            params![
+                source,
+                says,
+                now,
+                turns as i64,
+                agent_session,
+                kept.len() as i64,
+                serde_json::to_string(&attachments)?
+            ],
         )?;
         if made == 0 {
             bail!("That session is no longer on this host.")
@@ -1084,6 +1199,12 @@ impl Store {
              SELECT ?2, position, name, path, origin, branch FROM session_projects WHERE session_id = ?1",
             params![source, id],
         )?;
+        for (owner, name) in pictures {
+            tx.execute(
+                "INSERT OR IGNORE INTO inherited_pictures (session_id, owner, name) VALUES (?1, ?2, ?3)",
+                params![id, owner, name],
+            )?;
+        }
         for (place, timed) in kept.iter().enumerate() {
             tx.execute(
                 "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
@@ -1540,6 +1661,38 @@ mod tests {
             panic!("a session that starts says so")
         };
         *session
+    }
+
+    #[test]
+    fn older_forks_recover_only_unambiguous_picture_owners() {
+        let (folder, store) = fresh("fork-pictures");
+        let picture = Item::Picture {
+            file: HandedFile { name: "viewed.png".into(), bytes: 68, at: "shown".into(), place: String::new() },
+        };
+        let body = serde_json::to_string(&picture).unwrap();
+        store.db.execute("DELETE FROM meta WHERE key = 'fork_picture_owners'", []).unwrap();
+        for (id, created, at) in [(1, 1, 3), (2, 4, 3), (3, 1, 8), (4, 2, 8), (5, 9, 8)] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO sessions (id,title,state,says,updated_ms,created_ms,items)
+                              VALUES (?1, 'Session','done','Done',10,?2,1)",
+                    params![id, created],
+                )
+                .unwrap();
+            store
+                .db
+                .execute("INSERT INTO items (session_id,seq,at_ms,body) VALUES (?1,1,?2,?3)", params![id, at, body])
+                .unwrap();
+        }
+        drop(store);
+        let store = Store::open(&folder.join("state.sqlite")).unwrap();
+        let fork = SessionId("w2".into());
+        assert_eq!(store.picture_owner(&fork, "shown-w1", "viewed.png").unwrap(), Some(SessionId("w1".into())));
+        assert!(
+            matches!(&store.items_after(&fork, None).unwrap()[0].item, Item::Picture { file } if file.at == "shown-w1")
+        );
+        assert!(!store.has_inherited_pictures(&SessionId("w5".into())).unwrap());
     }
 
     #[test]

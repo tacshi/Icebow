@@ -197,6 +197,7 @@ impl Drop for Client {
 
 #[derive(Default)]
 struct Timeline {
+    replaying: bool,
     cursor: Option<Seq>,
     steps: Vec<Step>,
 }
@@ -244,6 +245,11 @@ impl Keeper {
         let mut last = None;
         while !self.closed() {
             let link = self.connection().unwrap_or_else(Link::Lost);
+            for (session, timeline) in &mut self.timelines {
+                if std::mem::take(&mut timeline.replaying) {
+                    (self.hear)(Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
+                }
+            }
             *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             if self.closed() {
                 return;
@@ -344,6 +350,14 @@ impl Keeper {
                         self.shared.ask(Call::Subscribe { cursor: None });
                     }
                 },
+                Frame::EventPart { .. } => return Err("Incomplete event from the host.".into()),
+                Frame::Replay { session, finished } => {
+                    let timeline = self.timelines.entry(session.clone()).or_default();
+                    timeline.replaying = !finished;
+                    if finished {
+                        (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
+                    }
+                }
                 Frame::Item { session, seq, at, item } => {
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     if timeline.cursor.is_none_or(|heard| seq > heard) {
@@ -365,7 +379,18 @@ impl Keeper {
                             Item::Step { text, moment } => {
                                 timeline.steps.push(step(text, if moment { By::Moment } else { By::Agent }));
                             }
-                            Item::Said { text, about, from, files } => {
+                            Item::Withdrawn { held } => {
+                                (self.hear)(Update::Delivery { session, held, turn: None });
+                                continue;
+                            }
+                            Item::Said { delivery, text, about, from, files } => {
+                                if let Some(delivery) = delivery {
+                                    (self.hear)(Update::Delivery {
+                                        session: session.clone(),
+                                        held: delivery.held,
+                                        turn: Some(delivery.turn),
+                                    });
+                                }
                                 timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
                             }
                             Item::Mentions { sessions } => {
@@ -394,7 +419,9 @@ impl Keeper {
                             Item::Rewound { to } => timeline.steps.retain(|step| step.seq < to),
                             Item::Unknown => continue,
                         }
-                        (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
+                        if !timeline.replaying {
+                            (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
+                        }
                     }
                 }
                 Frame::Saying { session, text } => (self.hear)(Update::Saying { session, text }),
@@ -444,7 +471,12 @@ impl Keeper {
                     (self.hear)(Update::Started(session.clone()));
                     let (turn, held) = (value["turn"].as_u64(), value["held"].as_str().map(str::to_owned));
                     if turn.is_some() || held.is_some() {
-                        (self.hear)(Update::Sent { session, turn, held });
+                        (self.hear)(Update::Sent {
+                            session,
+                            turn,
+                            held,
+                            tracks_delivery: value["tracks_delivery"] == true,
+                        });
                     }
                 }
                 if let (Some(of), Some(url)) = (value["of"].as_str(), value["url"].as_str())
@@ -538,11 +570,20 @@ impl Keeper {
 }
 
 pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, String> {
+    let mut event = String::new();
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(value) = reader.next_frame().map_err(|e| e.to_string())? {
-            if let Ok(frame) = serde_json::from_value(value) {
-                return Ok(frame);
+            match serde_json::from_value(value) {
+                Ok(Frame::EventPart { text, last }) => {
+                    event.push_str(&text);
+                    if last {
+                        return serde_json::from_str(&event).map(Frame::Event).map_err(|e| e.to_string());
+                    }
+                }
+                _ if !event.is_empty() => return Err("The host interrupted a paged event.".into()),
+                Ok(frame) => return Ok(frame),
+                Err(_) => {}
             }
             continue;
         }

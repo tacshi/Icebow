@@ -83,7 +83,7 @@ fn succeeds(git: &mut Command) -> bool {
     git.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|done| done.success())
 }
 
-fn trunk(folder: &Path) -> Option<String> {
+pub(super) fn trunk(folder: &Path) -> Option<String> {
     let origin = word(git(folder).args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]));
     if let Some((_, name)) = origin.ok().as_deref().and_then(|origin| origin.split_once('/')) {
         return Some(name.to_owned());

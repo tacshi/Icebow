@@ -212,10 +212,11 @@ fn a_second_device_sees_what_happened_before_it_connected() {
     assert_eq!(seen, done);
     second.watch(&seen[0].id);
     let steps = until(&second_updates, |update| match update {
-        Update::Steps { steps, .. } if steps.len() == 3 => Some(steps.clone()),
+        Update::Steps { steps, .. } => Some(steps.clone()),
         _ => None,
     });
-    assert_eq!(steps.len(), 3);
+    assert_eq!(steps.len(), 4, "the first publication contains the complete replay");
+    assert_eq!(steps.last().unwrap().by, By::Answer);
 }
 
 #[test]
@@ -262,4 +263,46 @@ fn a_device_with_no_host_says_so_and_connects_when_one_starts() {
     until(&updates, |update| (*update == Update::Link(Link::NoHost)).then_some(()));
     let _host = host(&home, 5);
     connected(&updates);
+}
+
+#[test]
+fn a_large_history_arrives_as_one_complete_snapshot_even_after_reconnecting() {
+    let home = home("paged-snapshot");
+    let first = host(&home, 0);
+    let title = "A normal completed task with quotes, a newline and Unicode: 雨 \"\n".repeat(64);
+    let seed = |start: i64, end: i64| {
+        let mut db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+        let tx = db.transaction().unwrap();
+        for id in start..=end {
+            tx.execute(
+                "INSERT INTO sessions (id,title,state,says,updated_ms,archived)
+                        VALUES (?1,?2,'done','Done',?1,1)",
+                rusqlite::params![id, title],
+            )
+            .unwrap();
+        }
+        tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('shell_seq',?1)", [end]).unwrap();
+        tx.commit().unwrap();
+    };
+    seed(1, 320);
+    let db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+    db.execute_batch("WITH RECURSIVE numbers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM numbers WHERE i<1000)
+        INSERT INTO items(session_id,seq,body,at_ms) SELECT 1,i,json_object('item','step','text','Reading'),i FROM numbers;
+        UPDATE sessions SET items = 1000 WHERE id = 1;").unwrap();
+    drop(db);
+    let (reader, updates) = device(&home);
+    assert_eq!(sessions_when(&updates, |_| true).len(), 320);
+    reader.watch(&gannet_proto::SessionId("w1".into()));
+    let first_publication = until(&updates, |update| match update {
+        Update::Steps { steps, .. } => Some(steps.len()),
+        _ => None,
+    });
+    assert_eq!(first_publication, 1000);
+    drop(first);
+    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
+    seed(321, 321);
+    let _second = host(&home, 0);
+    let snapshot = sessions_when(&updates, |_| true);
+    assert_eq!(snapshot.len(), 321);
+    assert_eq!(snapshot[0].title, title);
 }

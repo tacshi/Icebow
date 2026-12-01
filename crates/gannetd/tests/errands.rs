@@ -698,3 +698,62 @@ fn a_host_whose_folder_is_moved_while_it_runs_gives_its_agents_gannets_tools_fro
     assert!(said.starts_with("**Asked.**"), "{said}");
     let _ = std::fs::remove_dir_all(&place);
 }
+
+#[test]
+fn withdrawing_a_delegated_message_ends_only_that_errand() {
+    let home = home("errand-withdraw");
+    let _host = common::host(&home, 30_000);
+    let (client, updates) = device(&home);
+    connected(&updates);
+    let ask = |call| gannet_client::ask_once(&home, call).unwrap();
+    ask(Call::Unasked { host: gannet_proto::HostId("here".into()), unasked: true });
+    let start = |text: &str| {
+        let sent = ask(Call::Send(Saying { text: text.into(), ..Saying::default() }));
+        SessionId(sent["session"].as_str().unwrap().into())
+    };
+    let target = start("Still working");
+    let caller = start("Delegate a follow-up");
+    let errand = ask(Call::Errand {
+        session: caller,
+        computer: String::new(),
+        text: "Later".into(),
+        to: Some(target.clone()),
+        folders: vec![],
+        agent: None,
+        wait: 1,
+    });
+    let sessions = sessions_when(&updates, |s| s.iter().any(|s| s.id == target && !s.held.is_empty()));
+    let held = find(&sessions, &target).held[0].id.clone();
+    assert!(client.ask(Call::Withdraw { session: target.clone(), held }));
+    let result = ask(Call::AwaitErrand { errand: errand["errand"]["id"].as_str().unwrap().into(), wait: 3 });
+    assert_eq!(result["errand"]["state"], "failed");
+    assert!(result["errand"]["says"].as_str().unwrap().contains("withdrawn"));
+    assert!(result["errand"]["answer"].is_null());
+    assert!(client.stop(&target));
+}
+
+#[test]
+fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
+    let home = home("errand-delivery");
+    let _host = common::host(&home, 350);
+    let ask = |call| gannet_client::ask_once(&home, call).unwrap();
+    ask(Call::Unasked { host: gannet_proto::HostId("here".into()), unasked: true });
+    let start = |text: &str| {
+        let sent = ask(Call::Send(Saying { text: text.into(), ..Saying::default() }));
+        SessionId(sent["session"].as_str().unwrap().into())
+    };
+    let caller = start("Delegate");
+    let target = start("First turn");
+    let result = ask(Call::Errand {
+        session: caller,
+        computer: String::new(),
+        text: "Second turn".into(),
+        to: Some(target),
+        folders: vec![],
+        agent: None,
+        wait: 5,
+    });
+    assert_eq!(result["errand"]["state"], "done", "{result}");
+    let answer = result["errand"]["answer"].as_str().unwrap();
+    assert!(answer.contains("Second turn") && !answer.contains("First turn"), "{answer}");
+}

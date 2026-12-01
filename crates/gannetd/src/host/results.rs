@@ -101,6 +101,9 @@ impl Results {
                     if let Some(shown) = attached::shown_file(host.shared.home(), &of, at, name) {
                         return Some(Told::File(shown));
                     }
+                    if let Some(owner) = host.store().picture_owner(&of, at, name).ok()? {
+                        return attached::shown_file(host.shared.home(), &owner, "shown", name).map(Told::File);
+                    }
                     let attached = host.attached_files(&of);
                     attached.iter().any(|file| file.at == at && file.name == name).then_some(())?;
                     attached::kept_file(host.shared.home(), at, name).map(Told::File)
@@ -125,7 +128,10 @@ impl Results {
     }
 
     pub(super) fn open_attached(self: &Arc<Self>, session: &SessionId) -> Result<String> {
-        if self.attached_files(session).is_empty() && !attached::any_shown(self.shared.home(), session) {
+        if self.attached_files(session).is_empty()
+            && !attached::any_shown(self.shared.home(), session)
+            && !self.store().has_inherited_pictures(session)?
+        {
             bail!("Nothing was attached in that session.")
         }
         self.files_door(session)

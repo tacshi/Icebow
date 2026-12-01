@@ -142,8 +142,40 @@ fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forget
 }
 
 #[test]
+fn a_second_device_cannot_replace_a_pending_rewind() {
+    let (home, _host, device, updates, project) = bench("concurrent-rewind");
+    device.send("First", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    device.send("Second", &[], Some(&session), None);
+    let steps = steps_of(&updates, &session, |s| s.iter().any(|s| s.point.is_some()));
+    let to = steps.iter().find(|s| s.point.is_some()).unwrap().seq;
+    ended(&updates, &session, SessionState::Done);
+
+    let gate = Path::new(&project.path).join("hold-rewind");
+    std::fs::write(&gate, "").unwrap();
+    let rewind = Call::Rewind { session: session.clone(), to, then: None };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| gannet_client::ask_once(&home, rewind.clone()));
+        let received = gate.with_file_name("rewind-received");
+        common::eventually(|| received.is_file().then_some(()));
+        let second = gannet_client::ask_once(&home, rewind.clone()).unwrap_err();
+        assert!(second.contains("already going back"), "{second}");
+        let followup =
+            gannet_proto::Saying { session: Some(session.clone()), text: "Another turn".into(), ..Default::default() };
+        let refused = gannet_client::ask_once(&home, Call::Send(followup)).unwrap_err();
+        assert!(refused.contains("going back"), "{refused}");
+        std::fs::remove_file(&gate).unwrap();
+        first.join().unwrap().unwrap();
+    });
+    device.send("What do you remember now?", &[], Some(&session), None);
+    let answer = answer_of(&updates, &session, "Remembered:");
+    assert!(answer.contains("Remembered: First\n"), "{answer}");
+}
+
+#[test]
 fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
-    let (_home, _host, device, updates, storefront) = bench("viewed");
+    let (home, _host, device, updates, storefront) = bench("viewed");
     device.send("Please view the image", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     let pictured = |steps: &[Step]| steps.iter().any(|step| step.by == By::Picture);
@@ -151,6 +183,23 @@ fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
     let picture = steps.iter().find(|step| step.by == By::Picture).unwrap();
     assert_eq!(picture.text, "viewed.png");
     assert_eq!(picture.files.first().map(|file| file.bytes), Some(68), "kept whole, as the agent saw it");
+    ended(&updates, &session, SessionState::Done);
+    let expected = std::fs::read(std::path::Path::new(&storefront.path).join("viewed.png")).unwrap();
+    let mut source = session;
+    for _ in 0..2 {
+        assert!(device.ask(Call::Fork { session: source, before: None }));
+        source = started(&updates);
+        let steps = steps_of(&updates, &source, pictured);
+        let file = &steps.iter().find(|s| s.by == By::Picture).unwrap().files[0];
+        let reply = gannet_client::ask_once(&home, Call::Attached { session: source.clone() }).unwrap();
+        let path = gannet_client::save(
+            reply["from"].as_str().unwrap(),
+            &gannet_client::asked_by(file),
+            &home.join("downloads"),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -767,6 +816,10 @@ tue,05:03
     let branch = format!("gannet/{}", session.0);
     git(&tree, &["add", "--all"]);
     git(&tree, &["commit", "--quiet", "-m", "note it"]);
+    let remote = home.join("upstream.git");
+    git(&home, &["init", "--bare", remote.to_str().unwrap()]);
+    git(&tree, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&tree, &["push", "--set-upstream", "origin", &branch]);
 
     assert!(device.settle(&session));
     common::eventually(|| (!tree.exists()).then_some(()));

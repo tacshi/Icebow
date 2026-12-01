@@ -63,6 +63,7 @@ impl Sent {
         }
         if let Some(held) = &self.held {
             answer["held"] = json!(held);
+            answer["tracks_delivery"] = json!(true);
         }
         answer
     }
@@ -112,6 +113,12 @@ impl Busy {
     }
 }
 
+struct PendingRewind {
+    operation: u64,
+    to: u64,
+    done: oneshot::Sender<Result<(), String>>,
+}
+
 pub(super) struct Sessions {
     shared: Arc<Shared>,
     setup: Arc<Setup>,
@@ -123,7 +130,7 @@ pub(super) struct Sessions {
     tool: Option<Program>,
     asking: Asking,
     terminals: Arc<Terminals>,
-    rewinds: Mutex<HashMap<SessionId, oneshot::Sender<Result<(), String>>>>,
+    rewinds: Mutex<HashMap<SessionId, PendingRewind>>,
 }
 
 impl Sessions {
@@ -282,6 +289,7 @@ impl Sessions {
                 | Item::Plan { .. }
                 | Item::Point { .. }
                 | Item::Rewound { .. }
+                | Item::Withdrawn { .. }
                 | Item::Unknown => {}
             }
         }
@@ -360,7 +368,7 @@ impl Sessions {
             (Some(session), _) => {
                 let sent = kept.iter().filter(|file| file.place.is_empty()).cloned().collect();
                 let (about, from) = (about.clone(), asker.clone());
-                let said = Item::Said { text: text.to_owned(), about, from, files: sent };
+                let said = Item::Said { delivery: None, text: text.to_owned(), about, from, files: sent };
                 match steering {
                     Some(_) => self.steered(session, said, hops).map(|()| (session.clone(), None))?,
                     None => (session.clone(), Some(self.again(session, said, hops, queued)?)),
@@ -478,7 +486,10 @@ impl Sessions {
     }
 
     pub(super) fn withdraw(&self, session: &SessionId, held: &str) -> Result<()> {
-        let Some(event) = self.store().withdraw(session, held)? else { bail!("That is no longer waiting to be sent.") };
+        let Some((timed, event)) = self.store().withdraw(session, held)? else {
+            bail!("That is no longer waiting to be sent.")
+        };
+        self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
         Ok(())
     }
@@ -652,9 +663,14 @@ impl Sessions {
         let live = self.live().get(session).map(|agent| agent.name.clone()).filter(|name| !name.is_empty());
         let agent = live.or_else(|| self.setup.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
-        let Some((timed, event)) =
+        let begun = {
+            let pending = self.rewinds();
+            if pending.contains_key(session) {
+                bail!("This session is going back to a message. Wait for it to finish.")
+            }
             self.store().again(session, said, "Starting", taken, queued.as_ref().map(|claim| claim.id))?
-        else {
+        };
+        let Some((timed, event)) = begun else {
             bail!("That session is still going. Stop it first, or wait for it to finish.")
         };
         let place = timed.seq.0;
@@ -728,8 +744,14 @@ impl Sessions {
         tokio::spawn(async move {
             host.attend(&session, id, command, start, asked).await;
             let own = {
+                let mut pending = host.rewinds();
                 let mut live = host.live();
-                live.get(&session).is_some_and(|agent| agent.id == id) && live.remove(&session).is_some()
+                let own = live.get(&session).is_some_and(|agent| agent.id == id);
+                if own {
+                    pending.remove(&session);
+                    live.remove(&session);
+                }
+                own
             };
             if own {
                 let _ = host.keep_tasks(&session, &[]);
@@ -840,7 +862,7 @@ impl Sessions {
     }
 
     fn did(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, did: Did) {
-        let asked = matches!(did, Did::Asked(_));
+        let asked = matches!(did, Did::Asked(_) | Did::Rewound { .. });
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
             return;
         }
@@ -927,9 +949,17 @@ impl Sessions {
                 .store()
                 .keep_forks(session, forks)
                 .map(|kept| kept.into_iter().for_each(|event| self.tell(Change::Shell(event)))),
-            Did::Rewound(outcome) => {
-                if let Some(waiting) = self.rewinds().remove(session) {
-                    let _ = waiting.send(outcome);
+            Did::Rewound { operation, outcome } => {
+                let mut pending = self.rewinds();
+                if pending.get(session).is_some_and(|p| p.operation == operation) {
+                    let waiting = pending.remove(session).expect("the pending rewind holds this operation");
+                    let recorded = outcome.and_then(|()| {
+                        let (timed, event) = self.store().rewind(session, waiting.to).map_err(|e| e.to_string())?;
+                        self.tell(Change::Item { session: session.clone(), timed });
+                        self.tell(Change::Shell(event));
+                        Ok(())
+                    });
+                    let _ = waiting.done.send(recorded);
                 }
                 Ok(())
             }
@@ -963,7 +993,7 @@ impl Sessions {
         self.live().get(session).and_then(|live| live.busy.shown())
     }
 
-    fn rewinds(&self) -> MutexGuard<'_, HashMap<SessionId, oneshot::Sender<Result<(), String>>>> {
+    fn rewinds(&self) -> MutexGuard<'_, HashMap<SessionId, PendingRewind>> {
         self.rewinds.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -1032,26 +1062,32 @@ impl Sessions {
         then: Option<Saying>,
         screen: Screen,
     ) -> Result<Value> {
-        let known = self.store().summary(session)?.context("That session is no longer on this host.")?;
-        if matches!(known.state, SessionState::Running | SessionState::Waiting) {
-            bail!("It is still working. Stop it first, or wait for it to finish.")
-        }
-        let point = self.store().point(session, to)?.filter(|point| point.rewind);
-        let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
         let (done, outcome) = oneshot::channel();
-        self.rewinds().insert(session.clone(), done);
-        let turn = self.store().turn(session)?;
-        self.hand(session, turn, Ask::Rewind { turn, cursor })?;
-        let outcome = tokio::time::timeout(REWINDING, outcome).await;
-        self.rewinds().remove(session);
-        match outcome {
+        {
+            let mut pending = self.rewinds();
+            if pending.contains_key(session) {
+                bail!("This session is already going back to a message.")
+            }
+            let known = self.store().summary(session)?.context("That session is no longer on this host.")?;
+            if matches!(known.state, SessionState::Running | SessionState::Waiting) {
+                bail!("It is still working. Stop it first, or wait for it to finish.")
+            }
+            let point = self.store().point(session, to)?.filter(|point| point.rewind);
+            let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
+            let turn = known.turns;
+            let operation = self.starts.fetch_add(1, Ordering::Relaxed);
+            pending.insert(session.clone(), PendingRewind { operation, to, done });
+            if let Err(why) = self.hand(session, turn, Ask::Rewind { turn, operation, cursor }) {
+                pending.remove(session);
+                return Err(why);
+            }
+        }
+        match tokio::time::timeout(REWINDING, outcome).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(why))) => bail!(why),
-            Ok(Err(_)) | Err(_) => bail!("The agent did not say whether it went back. Try again."),
+            Ok(Err(_)) => bail!("The agent stopped before it confirmed the rewind."),
+            Err(_) => bail!("The agent has not confirmed the rewind yet."),
         }
-        let (timed, event) = self.store().rewind(session, to)?;
-        self.tell(Change::Item { session: session.clone(), timed });
-        self.tell(Change::Shell(event));
         match then {
             Some(said) => Ok(self.send(&Saying { session: Some(session.clone()), ..said }, screen)?.answer()),
             None => Ok(Value::Null),

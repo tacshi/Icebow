@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::{git, out};
+use super::{branch::trunk, git, out, word};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Worktree {
@@ -41,11 +41,18 @@ impl Worktree {
 
     /// Deletes the branch when all of it is in the trunk, and says whether it is gone.
     pub(crate) fn forget_branch(&self) -> bool {
-        let _ = out(git(&self.origin).args(["branch", "--delete", &self.branch]));
+        let kept = format!("refs/heads/{}", self.branch);
+        if let Some(trunk) = trunk(&self.origin)
+            && let Ok(head) = word(git(&self.origin).args(["rev-parse", "--verify", &kept]))
+            && [format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}")]
+                .iter()
+                .any(|target| out(git(&self.origin).args(["merge-base", "--is-ancestor", &head, target])).is_ok())
+        {
+            let _ = out(git(&self.origin).args(["branch", "--delete", &self.branch]));
+        }
         if let Some(parent) = self.at.parent() {
             let _ = std::fs::remove_dir(parent);
         }
-        let kept = format!("refs/heads/{}", self.branch);
-        out(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).is_err()
+        git(&self.origin).args(["show-ref", "--verify", "--quiet", &kept]).status().is_ok_and(|s| s.code() == Some(1))
     }
 }

@@ -30,8 +30,18 @@ pub(super) async fn reached(computer: &str, updates: &mut mpsc::UnboundedReceive
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mine {
     Unknown,
-    Held { id: String, seen: bool },
+    Held { id: String, turn: Option<u64> },
     Turn(u64),
+}
+
+impl Mine {
+    fn turn(&self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Held { turn, .. } => *turn,
+            Self::Turn(turn) => Some(*turn),
+        }
+    }
 }
 
 fn stopped(change: &Change, session: &SessionId) -> bool {
@@ -87,9 +97,19 @@ impl Following<'_> {
                         theirs = Some(session);
                     }
                     Update::Sent { turn: Some(turn), .. } => mine = Mine::Turn(turn),
-                    Update::Sent { held: Some(held), .. } => mine = Mine::Held { id: held, seen: false },
+                    Update::Sent { held: Some(held), tracks_delivery, .. } => {
+                        if !tracks_delivery {
+                            bail!("The request was queued. Update the target host to track its result.")
+                        }
+                        mine = Mine::Held { id: held, turn: None };
+                    }
+                    Update::Delivery { session, held, turn } if theirs.as_ref() == Some(&session)
+                        && matches!(&mine, Mine::Held { id, .. } if id == &held) => {
+                        let turn = turn.context("The queued request was withdrawn before it ran.")?;
+                        mine = Mine::Held { id: held, turn: Some(turn) };
+                    }
                     Update::Sessions(sessions) => latest = sessions,
-                    Update::Message { session, text, turn } if theirs.as_ref() == Some(&session) && mine == Mine::Turn(turn) => {
+                    Update::Message { session, text, turn } if theirs.as_ref() == Some(&session) && mine.turn() == Some(turn) => {
                         answer = Some(text)
                     }
                     _ => {}
@@ -100,30 +120,27 @@ impl Following<'_> {
             let Some(session) = theirs.as_ref().and_then(|id| latest.iter().find(|session| session.id == *id)) else {
                 continue;
             };
-            if let Mine::Held { id, seen } = &mut mine {
-                if let Some(held) = session.held.iter().find(|kept| kept.id == *id) {
-                    if let Some(why) = &held.error {
-                        self.entry.stands(ErrandState::NeedsYou, why.clone());
-                        *seen = true;
-                        continue;
-                    }
-                    *seen = true;
-                    if session.state == SessionState::Stopped {
-                        bail!(
-                            "{} was stopped before it took this: it waits there until that session goes on.",
-                            self.aim.called()
-                        )
-                    }
-                    self.entry
-                        .stands(ErrandState::Working, format!("Waiting for {} to finish its turn.", self.aim.called()));
+            if let Mine::Held { id, turn } = &mut mine
+                && turn.is_none_or(|assigned| session.turns >= assigned)
+                && let Some(held) = session.held.iter().find(|kept| kept.id == *id)
+            {
+                // A failed dispatch restores the same message to the queue for another attempt.
+                *turn = None;
+                if let Some(why) = &held.error {
+                    self.entry.stands(ErrandState::NeedsYou, why.clone());
                     continue;
                 }
-                if !*seen || !matches!(session.state, SessionState::Running | SessionState::Waiting) {
-                    continue;
+                if session.state == SessionState::Stopped {
+                    bail!(
+                        "{} was stopped before it took this: it waits there until that session goes on.",
+                        self.aim.called()
+                    )
                 }
-                mine = Mine::Turn(session.turns);
+                self.entry
+                    .stands(ErrandState::Working, format!("Waiting for {} to finish its turn.", self.aim.called()));
+                continue;
             }
-            let Mine::Turn(turn) = mine else { continue };
+            let Some(turn) = mine.turn() else { continue };
             let state = if session.turns > turn { SessionState::Done } else { session.state };
             if session.turns < turn {
                 continue;
@@ -152,7 +169,9 @@ impl Following<'_> {
             _ => self.sent().await,
         };
         match known {
-            Some((theirs, Mine::Held { id, .. })) => drop(self.there.ask(Call::Withdraw { session: theirs, held: id })),
+            Some((theirs, Mine::Held { id, turn: None })) => {
+                let _ = self.there.ask(Call::Withdraw { session: theirs, held: id });
+            }
             Some((theirs, _)) => self.halted(&theirs).await,
             None => {}
         }
@@ -166,7 +185,7 @@ impl Following<'_> {
                     Update::Started(session) => theirs = Some(session),
                     Update::Sent { session, turn: Some(turn), .. } => return Some((session, Mine::Turn(turn))),
                     Update::Sent { session, held: Some(id), .. } => {
-                        return Some((session, Mine::Held { id, seen: false }));
+                        return Some((session, Mine::Held { id, turn: None }));
                     }
                     Update::Sessions(_) if theirs.is_some() => return theirs.map(|session| (session, Mine::Turn(0))),
                     Update::Refused(_) => return None,

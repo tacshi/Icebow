@@ -13,11 +13,16 @@ pub struct Hello {
     pub home: Option<String>,
 }
 
+const EVENT_PARTS: &str = "event_parts";
 const SCREEN: &str = "screen";
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
-        Self { lowest: 2, highest: 2, build: build.into(), features: Vec::new(), name: None, home: None }
+        Self { lowest: 2, highest: 2, build: build.into(), features: vec![EVENT_PARTS.into()], name: None, home: None }
+    }
+
+    pub fn accepts_event_parts(&self) -> bool {
+        self.features.iter().any(|f| f == EVENT_PARTS)
     }
 
     pub fn showing_screen(mut self, shows: bool) -> Self {

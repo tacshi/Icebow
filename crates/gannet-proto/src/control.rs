@@ -21,6 +21,15 @@ pub enum Frame {
         answer: Answer,
     },
     Event(Event),
+    /// Contiguous UTF-8 pieces of one serialized Event, published only when complete.
+    EventPart {
+        text: String,
+        last: bool,
+    },
+    Replay {
+        session: SessionId,
+        finished: bool,
+    },
     Item {
         session: SessionId,
         seq: Seq,
@@ -441,7 +450,12 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "is_false")]
         moment: bool,
     },
+    Withdrawn {
+        held: String,
+    },
     Said {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<Delivery>,
         text: String,
         #[serde(default, with = "quotes")]
         about: Vec<Quote>,
@@ -481,6 +495,12 @@ pub enum Item {
     },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub held: String,
+    pub turn: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -622,7 +642,10 @@ mod tests {
         assert_eq!(read(json!(["at 02:14", "1.9 s"])), [Quote::from("at 02:14"), Quote::from("1.9 s")]);
         assert!(read(Value::Null).is_empty());
         let older = serde_json::from_value::<Item>(json!({ "item": "said", "text": "Why?" })).unwrap();
-        assert_eq!(older, Item::Said { text: "Why?".into(), about: Vec::new(), from: None, files: Vec::new() });
+        assert_eq!(
+            older,
+            Item::Said { delivery: None, text: "Why?".into(), about: Vec::new(), from: None, files: Vec::new() }
+        );
     }
 
     #[test]

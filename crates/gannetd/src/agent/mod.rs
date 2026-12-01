@@ -66,7 +66,7 @@ pub(crate) enum Ask {
     Stop,
     Answer { request: String, choice: String },
     StopTask(String),
-    Rewind { turn: u64, cursor: String },
+    Rewind { turn: u64, operation: u64, cursor: String },
     Ours { call: String, busy: String },
 }
 
@@ -100,7 +100,7 @@ pub(crate) enum Did {
     Point { of: u64, point: Point },
     Replayed(Vec<(String, Point)>),
     Forks(bool),
-    Rewound(Result<(), String>),
+    Rewound { operation: u64, outcome: Result<(), String> },
     Stopped,
     Failed(String),
 }
