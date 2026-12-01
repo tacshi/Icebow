@@ -1,4 +1,22 @@
-use serde_json::json;
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+/// What `git` says in the folder `gh` runs in.
+fn git(args: &[&str]) -> String {
+    let told = Command::new("git").args(args).output().map(|done| done.stdout).unwrap_or_default();
+    String::from_utf8_lossy(&told).trim().to_owned()
+}
+
+/// The pull request of `branch`: the one the scripted agent opened, or a test left, as `OPEN` or
+/// `MERGED` in `fake-pr` in the repository's git folder, with the branch's commit at its head.
+fn pull_request(branch: &str) -> Value {
+    let kept = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let Ok(state) = std::fs::read_to_string(std::path::Path::new(&kept).join("fake-pr")) else { return json!([]) };
+    let head = git(&["rev-parse", branch]);
+    let url = "https://github.com/ada/storefront/pull/7";
+    json!([{ "number": 7, "state": state.trim(), "headRefOid": head, "url": url }])
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +34,7 @@ fn main() {
             { "name": "daemon (windows-latest)", "conclusion": ends },
             { "name": "app", "conclusion": "success" },
         ]}),
+        ["pr", "list", "--head", branch, ..] => pull_request(branch),
         _ => std::process::exit(1),
     };
     println!("{told}");

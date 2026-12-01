@@ -6,6 +6,7 @@ mod asking;
 mod branches;
 mod ci_watch;
 mod claims;
+mod landings;
 mod pairing;
 mod results;
 mod sessions;
@@ -24,8 +25,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use gannet_proto::{
-    Call, Cells, Computer, DeviceId, Event, HostId, HostSettings, ProjectId, Request, SessionId, SessionSummary, Shell,
-    Simulator,
+    Call, Cells, Computer, DeviceId, Event, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
+    SessionSummary, Shell, Simulator,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
@@ -146,6 +147,16 @@ impl Host {
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
+            Call::OpenPr { session, open } => match self.ci.open_pr(&session, open)? {
+                Some(text) => {
+                    Ok(sessions.send(&Saying { text, session: Some(session), ..Saying::default() }, screen)?.answer())
+                }
+                None => Ok(Value::Null),
+            },
+            Call::InFront {} => {
+                self.in_front();
+                Ok(Value::Null)
+            }
             Call::LookAtSimulator { simulator, width } => {
                 Ok(json!({ "simulator_picture": self.simulators.look(&simulator, width).await? }))
             }
@@ -267,6 +278,12 @@ impl Host {
 
     pub(crate) fn simulators(&self) -> Vec<Simulator> {
         self.simulators.running()
+    }
+
+    /// Gannet came to the front on a device, or a device connected: what waits to land is looked
+    /// for now, as the person may come from merging it.
+    pub(crate) fn in_front(&self) {
+        self.sessions.in_front();
     }
 
     pub(crate) fn snapshot(&self) -> Result<Event> {

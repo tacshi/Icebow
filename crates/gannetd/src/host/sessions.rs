@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     asking::{Answer, Asking, Ended},
     ci_watch::CiWatch,
+    landings::Landings,
     results::Results,
     setup::Setup,
     shared::{Change, Screen, Shared},
@@ -36,7 +37,7 @@ use crate::{
         terminals::{Terminals, run},
     },
     projects,
-    store::{Begun, Landing, Left, Store, Taken, Timed},
+    store::{Begun, Left, Store, Taken, Timed},
 };
 
 const FOUND: usize = 6;
@@ -67,19 +68,6 @@ impl Sent {
         }
         answer
     }
-}
-
-const LANDINGS: Duration = Duration::from_secs(60);
-const GITHUB_EVERY: Duration = Duration::from_secs(10 * 60);
-
-async fn landed(landings: &[Landing], github: bool) -> bool {
-    for landing in landings {
-        let branch = files::Branch { name: landing.branch.clone(), head: landing.head.clone() };
-        if !branch.landed(&landing.path, github).await {
-            return false;
-        }
-    }
-    !landings.is_empty()
 }
 
 fn first_repository(mut folders: Vec<PathBuf>, is_repository: impl Fn(&Path) -> bool) -> PathBuf {
@@ -124,6 +112,7 @@ pub(super) struct Sessions {
     setup: Arc<Setup>,
     results: Arc<Results>,
     ci: Arc<CiWatch>,
+    landings: Arc<Landings>,
     live: Mutex<HashMap<SessionId, Live>>,
     starts: AtomicU64,
     pace: Duration,
@@ -146,6 +135,7 @@ impl Sessions {
         shared.store().interrupt("Interrupted: the host stopped while this was running.")?;
         Ok(Arc::new(Self {
             asking: Asking::new(shared.clone()),
+            landings: Landings::new(shared.clone()),
             shared,
             setup,
             results,
@@ -524,37 +514,18 @@ impl Sessions {
         }
     }
 
+    /// Settles each done session once its work lands.
     pub(super) fn watch_landings(self: &Arc<Self>) {
-        let host = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let mut asked: HashMap<SessionId, std::time::Instant> = HashMap::new();
-            loop {
-                let Some(host) = host.upgrade() else { return };
-                let waiting = host.awaiting_landing();
-                asked.retain(|session, _| waiting.iter().any(|(known, _)| known == session));
-                for (session, landings) in waiting {
-                    let github = asked.get(&session).is_none_or(|at| at.elapsed() >= GITHUB_EVERY);
-                    if github {
-                        asked.insert(session.clone(), std::time::Instant::now());
-                    }
-                    if landed(&landings, github).await {
-                        let _ = host.settle_seen(&session);
-                    }
-                }
-                drop(host);
-                tokio::time::sleep(LANDINGS).await;
+        let sessions = Arc::downgrade(self);
+        self.landings.watch(move |session| {
+            if let Some(sessions) = sessions.upgrade() {
+                let _ = sessions.settle_seen(session);
             }
         });
     }
 
-    fn awaiting_landing(&self) -> Vec<(SessionId, Vec<Landing>)> {
-        let store = self.store();
-        let waiting = store.unsettled().unwrap_or_default().into_iter().filter(|session| {
-            let summary = store.summary(session).ok().flatten();
-            summary.is_some_and(|known| !known.tasks.iter().any(|task| agent::live(task.state)))
-        });
-        let landings = |session: SessionId| Some((session.clone(), store.landings(&session).ok()?));
-        waiting.filter_map(landings).filter(|(_, landings)| !landings.is_empty()).collect()
+    pub(super) fn in_front(&self) {
+        self.landings.looked_at();
     }
 
     pub(super) fn settle_seen(self: &Arc<Self>, session: &SessionId) -> Result<()> {
@@ -789,13 +760,16 @@ impl Sessions {
                 },
                 report = reported.recv() => match report {
                     Some((turn, did)) => {
-                        if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
-                            for (folder, pushed) in self.keep_after(session, turn).await {
-                                self.ci.offer(session, folder, pushed);
-                            }
+                        let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_));
+                        let pushes = if ended { self.keep_after(session, turn).await } else { Vec::new() };
+                        if ended {
                             self.results.look_handed(session);
                         }
                         self.did(session, id, turn, did);
+                        if ended {
+                            self.ci.turn_ended(session, pushes);
+                            self.landings.turn_ended();
+                        }
                     }
                     None => break,
                 },

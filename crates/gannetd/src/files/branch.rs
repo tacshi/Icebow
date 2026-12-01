@@ -1,12 +1,10 @@
 use std::{
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
 };
 
-use super::{git, out, word};
+use super::{git, github::BranchPr, out, word};
 
-const GITHUB_WAIT: Duration = Duration::from_secs(15);
 const SHORT_COMMIT: usize = 7;
 
 /// The branch a repository has checked out, read from its HEAD without running git, or the start
@@ -46,27 +44,16 @@ impl Branch {
         (!in_trunk(folder, &head, &trunk)).then_some(Branch { name, head })
     }
 
-    pub(crate) async fn landed(&self, folder: &Path, ask_github: bool) -> bool {
+    /// Whether the work on this branch is in its trunk here, merged or rebased.
+    pub(crate) async fn landed_here(&self, folder: &Path) -> bool {
         let (path, head) = (folder.to_path_buf(), self.head.clone());
-        let here = tokio::task::spawn_blocking(move || in_its_trunk(&path, &head)).await.unwrap_or(false);
-        here || (ask_github && self.merged_on_github(folder).await)
+        tokio::task::spawn_blocking(move || in_its_trunk(&path, &head)).await.unwrap_or(false)
     }
 
-    async fn merged_on_github(&self, folder: &Path) -> bool {
-        let asked = tokio::process::Command::new("gh")
-            .args(["pr", "view", &self.name, "--json", "state,headRefOid", "--jq", ".state + \" \" + .headRefOid"])
-            .current_dir(folder)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let told = match tokio::time::timeout(GITHUB_WAIT, asked).await {
-            Ok(Ok(told)) if told.status.success() => String::from_utf8_lossy(&told.stdout).trim().to_owned(),
-            _ => return false,
-        };
-        let Some(merged) = told.strip_prefix("MERGED ") else { return false };
-        let (path, head, merged) = (folder.to_path_buf(), self.head.clone(), merged.to_owned());
+    /// Whether `pr` was merged holding the work on this branch: its head, or a later commit.
+    pub(crate) async fn merged_in(&self, folder: &Path, pr: &BranchPr) -> bool {
+        let BranchPr::Merged { head: merged } = pr else { return false };
+        let (path, head, merged) = (folder.to_path_buf(), self.head.clone(), merged.clone());
         tokio::task::spawn_blocking(move || {
             head == merged || succeeds(git(&path).args(["merge-base", "--is-ancestor", &head, &merged]))
         })

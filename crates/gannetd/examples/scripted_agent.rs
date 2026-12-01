@@ -420,7 +420,16 @@ test tides ... ok
             };
             let _ = git(&["add", "--all"]);
             let _ = git(&["commit", "--quiet", "-m", "Noted"]);
-            let _ = git(&["push", "--quiet"]);
+            let _ = git(&["push", "--quiet", "-u", "origin", "HEAD"]);
+        }
+        if asked.contains("Open a pull request") {
+            let kept = Command::new("git")
+                .arg("-C")
+                .arg(&self.place)
+                .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                .output();
+            let kept = kept.map(|done| String::from_utf8_lossy(&done.stdout).trim().to_owned()).unwrap_or_default();
+            let _ = std::fs::write(std::path::Path::new(&kept).join("fake-pr"), "OPEN");
         }
         if asked.contains("deliver")
             && let Some(outbox) = &self.outbox

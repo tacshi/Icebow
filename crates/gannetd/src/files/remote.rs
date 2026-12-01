@@ -1,14 +1,16 @@
 use std::path::Path;
 
-use super::{git, word};
+use super::{branch::trunk, git, word};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Remotes(Vec<(String, String)>);
 
+/// A commit pushed to a branch on a remote, and whether that branch is the repository's trunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pushed {
     pub branch: String,
     pub commit: String,
+    pub trunk: bool,
 }
 
 impl Remotes {
@@ -29,7 +31,9 @@ impl Remotes {
             .iter()
             .filter(|(name, at)| *at == commit && !self.0.contains(&(name.clone(), at.clone())))
             .find(|(name, _)| by_push(folder, name))?;
-        Some(Pushed { branch: branch_on_remote(name), commit })
+        let branch = branch_on_remote(name);
+        let trunk = trunk(folder).is_some_and(|trunk| trunk == branch);
+        Some(Pushed { branch, commit, trunk })
     }
 }
 
@@ -77,6 +81,7 @@ mod tests {
         run(&folder, &["push", "--quiet", "-u", "origin", "main"]);
         let pushed = never.pushed_since(&folder).expect("the first push is a push");
         assert_eq!(pushed.branch, "main");
+        assert!(pushed.trunk);
         let before = Remotes::of(&folder);
         assert_eq!(before.pushed_since(&folder), None, "what was pushed before the turn is not this turn's");
         std::fs::write(folder.join("tides.csv"), "mon,04:12\ntue,05:03\n").unwrap();
@@ -99,9 +104,14 @@ mod tests {
         std::fs::write(folder.join("tides.csv"), "thu,06:40\n").unwrap();
         run(&folder, &["commit", "--quiet", "-am", "thursday"]);
         let before = Remotes::of(&folder);
+        run(&folder, &["push", "--quiet", "-u", "origin", "HEAD"]);
+        let own = before.pushed_since(&folder).expect("a branch of its own pushed is a push");
+        assert_eq!((own.branch.as_str(), own.trunk), ("gannet/w7", false));
+        let before = Remotes::of(&folder);
         run(&folder, &["push", "--quiet", "origin", "HEAD:main"]);
         let onto = before.pushed_since(&folder).expect("a branch pushed onto main is a push");
         assert_eq!(onto.branch, "main", "it names the branch pushed to, not the one the folder is on");
+        assert!(onto.trunk);
         let _ = std::fs::remove_dir_all(&place);
     }
 }

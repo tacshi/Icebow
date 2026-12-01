@@ -1,15 +1,13 @@
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
-use gannet_proto::{Ci, CiState};
+use gannet_proto::{Ci, CiState, PullRequest};
 use serde_json::Value;
 
-use super::Pushed;
+use super::{Pushed, github::ask};
 
-const ASKS_FOR: Duration = Duration::from_secs(20);
 const FIRST_LOOK: Duration = Duration::from_secs(3);
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 const APPEARS_WITHIN: u64 = 3 * 60 * 1000;
@@ -26,27 +24,6 @@ enum Seen {
     Passed(String),
     Failed(Vec<String>),
     Cancelled,
-}
-
-fn gh() -> std::ffi::OsString {
-    std::env::var_os("GANNET_GH").unwrap_or_else(|| "gh".into())
-}
-
-async fn ask(folder: &Path, args: &[&str]) -> Option<Value> {
-    let asked = tokio::process::Command::new(gh())
-        .args(args)
-        .current_dir(folder)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let told = tokio::time::timeout(ASKS_FOR, asked).await.ok()?.ok()?;
-    if !told.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&told.stdout).ok()
 }
 
 fn text(value: &Value) -> String {
@@ -98,13 +75,25 @@ async fn failed_jobs(folder: &Path, runs: &[String]) -> Vec<String> {
     names
 }
 
-pub(crate) fn offered(pushed: Pushed) -> Ci {
+/// An offer that follows a push: `Offered` to watch its CI, or `PrOffered` to open a pull request.
+pub(crate) fn offered(state: CiState, pushed: Pushed) -> Ci {
     let (branch, commit, since_ms) = (pushed.branch, pushed.commit, now_ms());
-    Ci { state: CiState::Offered, branch, commit, failed: Vec::new(), url: String::new(), since_ms }
+    Ci { state, branch, commit, failed: Vec::new(), url: String::new(), since_ms, pr: None }
 }
 
 pub(crate) fn watching(offered: Ci) -> Ci {
     Ci { state: CiState::Running, since_ms: now_ms(), ..offered }
+}
+
+/// The checks of the pull request open for a branch, followed from the commit at its head.
+pub(crate) fn following(branch: &str, pr: PullRequest, head: String) -> Ci {
+    let (branch, since_ms) = (branch.to_owned(), now_ms());
+    Ci { state: CiState::Running, branch, commit: head, failed: Vec::new(), url: String::new(), since_ms, pr: Some(pr) }
+}
+
+/// What the session's agent is asked when the person agrees to open a pull request.
+pub(crate) fn open_pr(ci: &Ci) -> String {
+    format!("Open a pull request for {}.", ci.branch)
 }
 
 pub(crate) fn says(ci: &Ci) -> String {
@@ -203,6 +192,7 @@ mod tests {
             failed: vec!["daemon (windows-latest)".into(), "app".into()],
             url: "https://github.com/ada/storefront/actions/runs/1234".into(),
             since_ms: 0,
+            pr: None,
         };
         assert_eq!(says(&ci), "CI failed: daemon (windows-latest), app");
         assert_eq!(says(&Ci { failed: Vec::new(), ..ci.clone() }), "CI failed on main");

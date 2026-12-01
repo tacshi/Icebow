@@ -323,6 +323,7 @@ impl Connection {
     async fn answer(&mut self, call: Call) -> Result<Value> {
         match call {
             Call::Subscribe { cursor } => {
+                self.host.in_front();
                 let snapshot = self.host.snapshot()?;
                 let seq = snapshot.seq();
                 self.shell = Some(seq);

@@ -1326,19 +1326,27 @@ impl Store {
         Ok(Some((timed, event)))
     }
 
-    pub(crate) fn offer_ci(&mut self, session: &SessionId, ci: &Ci, folder: &Path) -> Result<Event> {
+    /// Keeps what follows a push: an offer only while no turn runs (one made meanwhile was passed
+    /// over, as if the person said no), the checks it followed at any time.
+    pub(crate) fn keep_ci(&mut self, session: &SessionId, ci: &Ci, folder: &Path) -> Result<Option<Event>> {
         let id = row(session)?;
+        let offer = matches!(ci.state, CiState::Offered | CiState::PrOffered);
         let tx = self.db.transaction()?;
-        tx.execute(
-            "UPDATE sessions SET ci = ?2, ci_folder = ?3, ci_told = 0 WHERE id = ?1",
-            params![id, serde_json::to_string(ci)?, folder.to_string_lossy()],
+        let kept = tx.execute(
+            "UPDATE sessions SET ci = ?2, ci_folder = ?3, ci_told = 0 WHERE id = ?1 AND NOT (?4 AND state = 'running')",
+            params![id, serde_json::to_string(ci)?, folder.to_string_lossy(), offer],
         )?;
+        if kept == 0 {
+            return Ok(None);
+        }
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(event)
+        Ok(Some(event))
     }
 
-    pub(crate) fn ci_offered(&self, session: &SessionId) -> Result<Option<(Ci, PathBuf)>> {
+    /// What follows a push and is not followed yet, with its folder: an offer waiting for the
+    /// person, or the pull request its agent was asked to open.
+    pub(crate) fn ci_pending(&self, session: &SessionId) -> Result<Option<(Ci, PathBuf)>> {
         let kept: Option<(Option<String>, Option<String>)> = self
             .db
             .query_row("SELECT ci, ci_folder FROM sessions WHERE id = ?1", [row(session)?], |row| {
@@ -1346,8 +1354,9 @@ impl Store {
             })
             .optional()?;
         let Some((ci, folder)) = kept else { return Ok(None) };
-        let offered = ci_from(ci).filter(|ci| ci.state == CiState::Offered);
-        Ok(offered.zip(folder.map(PathBuf::from)))
+        let pending =
+            ci_from(ci).filter(|ci| matches!(ci.state, CiState::Offered | CiState::PrOffered | CiState::PrOpening));
+        Ok(pending.zip(folder.map(PathBuf::from)))
     }
 
     pub(crate) fn ci(&self, session: &SessionId) -> Result<Option<Ci>> {

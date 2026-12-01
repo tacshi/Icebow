@@ -104,6 +104,11 @@ pub enum Call {
     Archive { session: SessionId, archived: bool },
     #[serde(rename = "sessions.watchCi")]
     WatchCi { session: SessionId, watch: bool },
+    #[serde(rename = "sessions.openPr")]
+    OpenPr { session: SessionId, open: bool },
+    /// Gannet came to the front on a device: the host looks at once for work that landed.
+    #[serde(rename = "app.inFront")]
+    InFront {},
     #[serde(rename = "requests.answer")]
     Choose { session: SessionId, request: String, choice: String },
     #[serde(rename = "results.open")]

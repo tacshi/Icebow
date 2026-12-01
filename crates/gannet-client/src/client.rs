@@ -153,7 +153,7 @@ impl Client {
                 self.shared.watch(&session);
                 true
             }
-            Call::Settle { .. } => self.shared.ask(call),
+            Call::Settle { .. } | Call::InFront {} => self.shared.ask(call),
             Call::AttachTerminal { ref terminal } => {
                 self.shared.follow(terminal, true);
                 self.shared.act(call)

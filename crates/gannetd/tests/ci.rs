@@ -9,7 +9,7 @@ use std::{
 
 use common::*;
 use gannet_client::{Client, Update};
-use gannet_proto::{Call, CiState, Project, SessionId, SessionState, SessionSummary};
+use gannet_proto::{Call, CiState, Project, Saying, SessionId, SessionState, SessionSummary};
 
 fn git(folder: &Path, args: &[&str]) {
     let done = Command::new("git")
@@ -142,5 +142,53 @@ fn saying_something_new_to_the_session_takes_back_the_offer_to_watch_its_ci() {
     when(&updates, &session, |known| known.ci.is_none());
     let done = when(&updates, &session, |known| known.state == SessionState::Done);
     assert_eq!(done.ci, None, "the offer stays taken back once the turn that passed it over ends");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_are_followed_until_its_merge_settles_it()
+{
+    unsafe {
+        std::env::set_var("GANNET_GH", fake_gh());
+    }
+    let (home, folder) = pushed_repository("ci-pr");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder.to_str().unwrap()));
+    let project: Project = until(&updates, |update| match update {
+        Update::Projects(projects) => projects.first().cloned(),
+        _ => None,
+    });
+    let apart =
+        Saying { text: "Note it and push".into(), projects: vec![project.id], worktree: true, ..Saying::default() };
+    assert!(device.does(Call::Send(apart)));
+    let session = until(&updates, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    });
+    let branch = format!("gannet/{}", session.0);
+    let offered = when(&updates, &session, |known| known.ci.as_ref().is_some_and(|ci| ci.state == CiState::PrOffered));
+    assert_eq!(offered.ci.unwrap().branch, branch, "a branch of its own pushed offers a pull request, not its CI");
+
+    assert!(device.does(Call::OpenPr { session: session.clone(), open: true }));
+    let asked = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("turn 2") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(asked.contains(&format!("Open a pull request for {branch}.")), "the agent is asked to open it: {asked}");
+    let following = when(&updates, &session, |known| {
+        known.ci.as_ref().is_some_and(|ci| ci.pr.is_some() && ci.state != CiState::PrOpening)
+    });
+    let ci = following.ci.unwrap();
+    assert_eq!(ci.pr.map(|pr| pr.number), Some(7), "its checks are followed without asking again");
+    assert!(matches!(ci.state, CiState::Running | CiState::Passed | CiState::Failed));
+    assert!(!following.settled);
+
+    std::fs::write(folder.join(".git").join("fake-pr"), "MERGED").unwrap();
+    std::thread::sleep(Duration::from_millis(10_500));
+    assert!(device.does(Call::InFront {}));
+    let merged = when(&updates, &session, |known| known.settled);
+    assert_eq!(merged.state, SessionState::Done, "merged on GitHub, it settles as soon as the person looks");
     let _ = std::fs::remove_dir_all(&home);
 }

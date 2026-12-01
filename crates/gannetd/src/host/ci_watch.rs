@@ -1,5 +1,7 @@
-//! The CI of what a turn pushed: which remotes a repository had before the turn, the offer to watch
-//! the CI of a push, and following it until it ends.
+//! What follows a push a turn made: which remotes a repository had before the turn, then for a
+//! push to the trunk the offer to watch its CI; for a branch of its own the checks of its open pull
+//! request, followed without asking, or the offer to open one; and following those checks until
+//! they end.
 
 use std::{
     collections::HashMap,
@@ -12,7 +14,7 @@ use gannet_proto::{Ci, CiState, SessionId};
 
 use super::shared::{Change, Shared};
 use crate::{
-    files::{self, ci},
+    files::{self, Branch, BranchPr, ci},
     store::{Failed, Store},
 };
 
@@ -48,15 +50,69 @@ impl CiWatch {
         self.remotes().remove(&(session.clone(), folder.to_path_buf()))
     }
 
-    pub(super) fn offer(&self, session: &SessionId, folder: PathBuf, pushed: files::Pushed) {
-        match self.store().offer_ci(session, &ci::offered(pushed), &folder) {
-            Ok(event) => self.tell(Change::Shell(event)),
-            Err(why) => eprintln!("gannetd: watching the CI of {} is not offered: {why:#}", folder.display()),
+    /// What follows the end of a turn: for each push it made, an offer or the checks of the pull
+    /// request open for its branch; with none, the checks of the pull request its agent was asked
+    /// to open.
+    pub(super) fn turn_ended(self: &Arc<Self>, session: &SessionId, pushes: Vec<(PathBuf, files::Pushed)>) {
+        if pushes.is_empty() {
+            return self.opened(session);
+        }
+        for (folder, pushed) in pushes {
+            self.pushed(session, folder, pushed);
         }
     }
 
+    fn pushed(self: &Arc<Self>, session: &SessionId, folder: PathBuf, pushed: files::Pushed) {
+        if pushed.trunk {
+            return self.keep(session, &ci::offered(CiState::Offered, pushed), &folder);
+        }
+        let (watch, session) = (self.clone(), session.clone());
+        tokio::spawn(async move {
+            let branch = Branch { name: pushed.branch.clone(), head: pushed.commit.clone() };
+            match BranchPr::of(&folder, &pushed.branch).await {
+                Some(BranchPr::Open { pr, head }) => {
+                    watch.start(&session, ci::following(&pushed.branch, pr, head), folder)
+                }
+                Some(merged) if branch.merged_in(&folder, &merged).await => {}
+                Some(_) => watch.keep(&session, &ci::offered(CiState::PrOffered, pushed), &folder),
+                None => watch.keep(&session, &ci::offered(CiState::Offered, pushed), &folder),
+            }
+        });
+    }
+
+    /// Once the turn its agent was asked to open a pull request in ends, follows its checks; with
+    /// none open, lets it go, as the agent says why.
+    fn opened(self: &Arc<Self>, session: &SessionId) {
+        let pending = self.store().ci_pending(session).ok().flatten();
+        let Some((opening, folder)) = pending.filter(|(ci, _)| ci.state == CiState::PrOpening) else { return };
+        let (watch, session) = (self.clone(), session.clone());
+        tokio::spawn(async move {
+            match BranchPr::of(&folder, &opening.branch).await {
+                Some(BranchPr::Open { pr, head }) => {
+                    watch.start(&session, ci::following(&opening.branch, pr, head), folder)
+                }
+                _ => watch.heard(&session, &opening.commit, None),
+            }
+        });
+    }
+
+    fn keep(&self, session: &SessionId, ci: &Ci, folder: &Path) {
+        match self.store().keep_ci(session, ci, folder) {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => eprintln!("gannetd: what followed the push to {} was not kept: {why:#}", folder.display()),
+        }
+    }
+
+    fn start(self: &Arc<Self>, session: &SessionId, followed: Ci, folder: PathBuf) {
+        self.keep(session, &followed, &folder);
+        self.follow(session.clone(), ci::Watch::new(followed, folder));
+    }
+
+    /// The person's answer to the offer to watch the CI of a push to the trunk.
     pub(super) fn answer(self: &Arc<Self>, session: &SessionId, watch: bool) -> Result<()> {
-        let Some((offered, folder)) = self.store().ci_offered(session)? else {
+        let pending = self.store().ci_pending(session)?;
+        let Some((offered, folder)) = pending.filter(|(ci, _)| ci.state == CiState::Offered) else {
             bail!("Watching that CI is no longer offered.")
         };
         let watched = watch.then(|| ci::watching(offered.clone()));
@@ -67,13 +123,25 @@ impl CiWatch {
         Ok(())
     }
 
-    /// Takes back the offer once the person says something new to the session, as if they had said no.
+    /// The person's answer to the offer to open a pull request: no forgets it; yes has the session
+    /// wait for it, and gives the words its agent is asked to open it with.
+    pub(super) fn open_pr(&self, session: &SessionId, open: bool) -> Result<Option<String>> {
+        let pending = self.store().ci_pending(session)?;
+        let Some((offered, _)) = pending.filter(|(ci, _)| ci.state == CiState::PrOffered) else {
+            bail!("Opening a pull request is no longer offered.")
+        };
+        let opening = open.then(|| Ci { state: CiState::PrOpening, ..offered.clone() });
+        self.heard(session, &offered.commit, opening.as_ref());
+        Ok(opening.as_ref().map(ci::open_pr))
+    }
+
+    /// Takes back an offer once the person says something new to the session, as if they had said no.
     pub(super) fn pass_over(&self, session: &SessionId) {
-        let offered = self.store().ci_offered(session);
-        match offered {
-            Ok(Some((offered, _))) => self.heard(session, &offered.commit, None),
-            Ok(None) => {}
-            Err(why) => eprintln!("gannetd: the offer to watch CI was not taken back: {why:#}"),
+        let pending = self.store().ci_pending(session);
+        match pending {
+            Ok(Some((offered, _))) if offered.state != CiState::PrOpening => self.heard(session, &offered.commit, None),
+            Ok(_) => {}
+            Err(why) => eprintln!("gannetd: the offer that followed a push was not taken back: {why:#}"),
         }
     }
 

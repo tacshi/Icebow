@@ -105,10 +105,16 @@ pub struct Claim {
     pub since_ms: u64,
 }
 
+/// What follows a push a turn made: an offer waiting for the person, or its checks followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CiState {
+    /// Offered to watch the CI of a push to the trunk.
     Offered,
+    /// Offered to open a pull request for a branch pushed with none open.
+    PrOffered,
+    /// The agent was asked to open that pull request; its checks are followed once it is there.
+    PrOpening,
     Running,
     Passed,
     Failed,
@@ -127,6 +133,15 @@ pub struct Ci {
     pub url: String,
     #[serde(default)]
     pub since_ms: u64,
+    /// The pull request whose checks these are, when the push went to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PullRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

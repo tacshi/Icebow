@@ -357,12 +357,24 @@ pub(crate) struct Background {
     pub printed: Option<Printed>,
 }
 
+/// Opens the way to the host again when Gannet comes back from the background or a sleep, and tells
+/// the host whenever Gannet comes to the front, so it looks at once for work merged meanwhile.
 fn awake_on_return(client: Stored<Client>) {
-    let away = stored(false);
+    let (away, behind) = (stored(false), stored(false));
     effect(move || match lifecycle() {
-        Lifecycle::Background => away.with(|away| *away = true),
-        Lifecycle::Active if away.replace(false) => client.with(|client| client.awake()),
-        Lifecycle::Active | Lifecycle::Inactive => {}
+        Lifecycle::Background => {
+            away.with(|away| *away = true);
+            behind.with(|behind| *behind = true);
+        }
+        Lifecycle::Inactive => behind.with(|behind| *behind = true),
+        Lifecycle::Active => {
+            if away.replace(false) {
+                client.with(|client| client.awake());
+            }
+            if behind.replace(false) {
+                client.with(|client| client.ask(Call::InFront {}));
+            }
+        }
     });
     effect(move || {
         if wake_count() > 0 {
@@ -1647,6 +1659,12 @@ impl Host {
 
     pub(crate) fn watch_ci(&self, session: &SessionId, watch: bool) {
         if !self.ask(Call::WatchCi { session: session.clone(), watch }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn open_pr(&self, session: &SessionId, open: bool) {
+        if !self.ask(Call::OpenPr { session: session.clone(), open }) {
             self.say("The host did not hear that.");
         }
     }
