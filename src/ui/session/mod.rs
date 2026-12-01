@@ -33,9 +33,15 @@ pub struct Face {
     pub agent: SharedString,
     pub when: SharedString,
     pub settles: bool,
+    /// Settled or archived once its work finished: its row fades until pointed at, focused or
+    /// opened, so the Done ones stand out.
+    pub recedes: bool,
     /// What it holds that only one session at a time uses, as its agent claimed it.
     pub holds: SharedString,
 }
+
+/// How much of a receding row shows.
+const RECEDED: f32 = 0.5;
 
 /// The project a row names: its first folder, and how many more it works in.
 fn project_line(folders: &[SharedString]) -> SharedString {
@@ -51,13 +57,14 @@ pub struct SessionRow<Of>(pub Of);
 impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
     pub fn listed(
         self,
-        open: impl Fn() -> bool + 'static,
+        open: impl Fn() -> bool + Copy + 'static,
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
     ) -> View {
         let face = computed(self.0);
         let state = move || face.with(|face| face.state);
         let settles = move || face.with(|face| face.settles);
+        let recedes = move || face.with(|face| face.recedes) && !open();
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
@@ -108,7 +115,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .ease_out()
             .group_hover(|s| s.bg(|| theme().muted.opacity(0.6)))
             .style_when(open, |s| s.bg(|| theme().muted))
-            .focus_visible(focus_ring)
+            .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
+            .focus_visible(|s| focus_ring(s).opacity(1.0))
             .on_press(on_press)
             .child(top)
             .child(name)

@@ -754,6 +754,7 @@ fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn
             agent: session.agent.clone().into(),
             when: when_line(&session, host.now_ms()),
             settles: acts(&session).iter().any(|act| act.key == SETTLE),
+            recedes: resting(&session) && (session.settled || session.archived),
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
         }
     }

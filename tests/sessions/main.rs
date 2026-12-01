@@ -14,6 +14,7 @@ mod pairing;
 mod pictures;
 mod projects;
 mod push;
+mod settling;
 mod terminal;
 
 const GONE: Duration = Duration::from_secs(3);
@@ -1849,52 +1850,6 @@ fn a_queued_attachment_error_is_shown_beside_the_retry_action() -> Result<(), St
     app.press("text:/^Send now$/")?;
     app.wait_for_gone("text:/notes.txt is not there to attach/", GONE)?;
     app.wait_for("text:/Gannet heard: “Read the notes”/")?;
-    Ok(())
-}
-
-#[test]
-fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back() -> Result<(), String> {
-    let bench = Bench::new("menu");
-    let _host = bench.host(5);
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Tidy the notes")?;
-    let row = "id:inbox >> text:/^Tidy the notes$/";
-    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
-    app.right_click(row)?;
-    app.wait_for("text:/^Archive$/")?;
-    app.press("text:/^Settle$/")?;
-    app.wait_for("label:Settled: 1, folded")?;
-    app.right_click(row)?;
-    app.press("text:/^Archive$/")?;
-    app.wait_for("label:Archived: 1, folded")?;
-    assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
-    app.right_click(row)?;
-    app.press("text:/^Bring back$/")?;
-    app.wait_for("label:Settled: 1, folded")?;
-    assert_eq!(app.screen().count("label:/^Archived: /")?, 0);
-    Ok(())
-}
-
-#[test]
-fn a_done_session_is_settled_by_the_button_its_row_shows_when_pointed_at() -> Result<(), String> {
-    let bench = Bench::new("settle-hover");
-    let _host = bench.host(5);
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Tidy the notes")?;
-    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
-    app.wait_for(SETTLE)?;
-    assert_eq!(app.screen().count(SETTLE)?, 1, "only the done session offers it");
-    app.press(SETTLE)?;
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(app.screen().count("label:/^Settled: /")?, 0, "unseen, it takes no touch");
-    app.hover("id:inbox >> text:/^Tidy the notes$/")?;
-    app.press(SETTLE)?;
-    app.wait_for("label:Settled: 1, folded")?;
-    app.press("label:Settled: 1, folded")?;
-    app.wait_for("id:inbox >> text:/^Tidy the notes$/")?;
-    assert_eq!(app.screen().count(SETTLE)?, 0, "a settled session has nothing left to settle");
     Ok(())
 }
 
