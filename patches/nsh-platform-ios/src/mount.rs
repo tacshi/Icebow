@@ -380,7 +380,7 @@ pub(crate) struct KeyboardMotion {
 
 impl KeyboardMotion {
     /// Easing in and out from now, over `duration` seconds.
-    fn now(duration: f64) -> Self {
+    pub(crate) fn now(duration: f64) -> Self {
         Self {
             // UIViewAnimationCurveEaseInOut.
             curve: 0,
@@ -2620,6 +2620,14 @@ impl Mounter {
             // its content up for nothing.
             self.keyboard_pending = true;
         }
+    }
+
+    /// Whether the keyboard shows an input's accessory view: UIKit puts one
+    /// in a window only while it does.
+    pub(crate) fn shows_input_accessory(&self) -> bool {
+        self.views.iter().flatten().any(
+            |slot| matches!(&slot.native, Native::InputAccessory(view) if view.window().is_some()),
+        )
     }
 
     /// The engine handled the keyboard's change: the batch the app
