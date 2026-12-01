@@ -984,6 +984,7 @@ impl Sessions {
             Did::Step(text) => self.record(session, Item::Step { text: text.clone(), moment: false }, Some(&text)),
             Did::Moment(text) => self.record(session, Item::Step { text, moment: true }, None),
             Did::Said(text) => {
+                let text = self.pictures_kept(session, &text);
                 let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
                 self.record(session, Item::Note { text }, says.as_deref())
             }
@@ -1014,6 +1015,7 @@ impl Sessions {
                 self.speaking(session).map_or(Ok(()), |agent| self.setup.keep_commands(&agent, &commands))
             }
             Did::Finished(message) => {
+                let message = self.pictures_kept(session, &message);
                 let says = agent::opening(&message);
                 let says = if says.is_empty() { "Done." } else { &says };
                 if let Err(why) = self.record(session, Item::Message { text: message.clone(), turn }, None) {
@@ -1089,6 +1091,13 @@ impl Sessions {
         if let Err(why) = outcome {
             eprintln!("gannetd: an agent update for {} was not kept: {why:#}", session.0);
         }
+    }
+
+    /// The agent's words with the pictures they show from this computer's files kept beside the
+    /// session, so that each device shows them.
+    fn pictures_kept(&self, session: &SessionId, text: &str) -> String {
+        let folders = self.folders(session).unwrap_or_default();
+        attached::keep_pictures_in(self.shared.home(), session, folders.first().map(PathBuf::as_path), text)
     }
 
     fn busy(&self, session: &SessionId, change: impl FnOnce(&mut Busy)) {
@@ -1446,12 +1455,13 @@ impl Sessions {
         match answered.to {
             Answer::Caller(caller) => drop(caller.send(word)),
             Answer::Agent => {
-                let ask = match given {
+                let ask = |request: &str| match given {
                     Given::Choice(choice) => Ask::Answer { request: request.to_owned(), choice: choice.to_owned() },
                     Given::Answers(answers) => Ask::Reply { request: request.to_owned(), answers: answers.to_vec() },
                 };
                 let asked = self.live().get(session).map(|agent| agent.asks.clone());
-                let heard = asked.is_some_and(|asks| asks.send(ask).is_ok());
+                let all = std::iter::once(request).chain(answered.asked_too.iter().map(String::as_str));
+                let heard = asked.is_some_and(|asks| all.map(ask).all(|ask| asks.send(ask).is_ok()));
                 if !heard {
                     let gone = "The agent that asked is no longer there. Say more to go on.";
                     self.asking.end(session, SessionState::Stopped, gone)?;

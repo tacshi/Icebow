@@ -20,7 +20,7 @@ pub(crate) use acp::{Probed, TerminalLogin};
 pub(crate) use known::Agents;
 pub(crate) use known::command_line;
 pub use known::{KnownAgent, Listing};
-pub(crate) use shape::opening;
+pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 

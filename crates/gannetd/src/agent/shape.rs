@@ -33,6 +33,9 @@ struct Call {
     read: Option<String>,
     pictured: usize,
     proposed: bool,
+    /// Its place among the turn's calls, first 0.
+    order: usize,
+    ended: bool,
 }
 
 #[derive(Default)]
@@ -172,6 +175,19 @@ fn proposed(update: &Value) -> Option<String> {
     Some(plan.to_owned())
 }
 
+/// What Antigravity's tools for its own work come to as steps: one that checks on a command it
+/// runs in the background says so, and its questions are none, since the person answers them.
+fn antigravity_purpose(update: &Value) -> Option<Option<&'static str>> {
+    match update["name"].as_str()? {
+        "manage_task" => Some(Some(match update["rawInput"]["Action"].as_str() {
+            Some("kill") => "Stopped a command it ran in the background",
+            _ => "Checked on a command it runs in the background",
+        })),
+        "ask_question" => Some(None),
+        _ => None,
+    }
+}
+
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
     if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
@@ -186,7 +202,9 @@ fn step(call: &Call) -> Option<String> {
 }
 
 impl Turn {
-    fn said(&mut self) -> Option<Shown> {
+    /// The agent's words since its last step, kept as a note of their own: once it goes on to a
+    /// step, or once the person speaks into its turn.
+    pub(super) fn said(&mut self) -> Option<Shown> {
         let said = std::mem::take(&mut self.message);
         Some(said.trim()).filter(|said| !said.is_empty()).map(|said| Shown::Said(said.to_owned()))
     }
@@ -259,11 +277,18 @@ impl Turn {
         self.become_busy(busy)
     }
 
+    /// What the agent is busy with once it has gone quiet after writing or thinking: waiting for
+    /// the first command of the turn that still runs, if one does.
     pub(super) fn quiet(&mut self) -> Option<Shown> {
         if !matches!(self.busy.as_deref(), Some(WRITING | THINKING)) {
             return None;
         }
-        self.become_busy(Some(WORKING.to_owned()))
+        let running = self.calls.values().filter(|call| call.kind == "execute" && !call.ended && call.own.is_none());
+        let waits =
+            running.min_by_key(|call| call.order).map(|call| call.title.trim()).filter(|title| !title.is_empty());
+        let busy =
+            waits.map_or_else(|| WORKING.to_owned(), |command| line(&format!("Waiting for {command} to finish"), STEP));
+        self.become_busy(Some(busy))
     }
 
     fn become_busy(&mut self, busy: Option<String>) -> Option<Shown> {
@@ -354,7 +379,12 @@ impl Turn {
                 })
             }
             kind @ ("tool_call" | "tool_call_update") => {
-                let call = self.calls.entry(update["toolCallId"].as_str()?.to_owned()).or_default();
+                let order = self.calls.len();
+                let call = self
+                    .calls
+                    .entry(update["toolCallId"].as_str()?.to_owned())
+                    .or_insert_with(|| Call { order, ..Call::default() });
+                call.ended |= matches!(update["status"].as_str(), Some("completed" | "failed"));
                 if call.own.is_none() {
                     call.own = super::tool::own(update).map(str::to_owned);
                 }
@@ -364,9 +394,15 @@ impl Turn {
                 if let Some(title) = update["title"].as_str() {
                     title.clone_into(&mut call.title);
                 }
-                if let Some(purpose) = update["rawInput"]["description"].as_str().filter(|said| !said.trim().is_empty())
-                {
+                let described =
+                    ["description", "toolSummary"].into_iter().find_map(|key| update["rawInput"][key].as_str());
+                if let Some(purpose) = described.filter(|said| !said.trim().is_empty()) {
                     call.purpose = Some(purpose.to_owned());
+                }
+                match antigravity_purpose(update) {
+                    Some(Some(purpose)) => call.purpose = Some(purpose.to_owned()),
+                    Some(None) => call.shown = true,
+                    None => {}
                 }
                 if let Some(read) = update["rawInput"]["file_path"].as_str() {
                     call.read = Some(read.to_owned());
@@ -478,6 +514,33 @@ pub(super) fn request(params: &Value, nth: u32) -> Request {
         plan,
         questions: Vec::new(),
     }
+}
+
+/// Gannet's own choice on what the agent asks while it plans: Antigravity then asks before each
+/// command it runs, even one that only reads, and offers no "always", so the person can allow them
+/// all at once, until it is done planning.
+pub(crate) const ALLOW_WHILE_PLANNING: &str = "gannet-allow-while-planning";
+
+/// The agent's choice that allows what it asks, this once.
+pub(super) fn allow_once(params: &Value) -> Option<&Value> {
+    let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
+    Some(&yes["optionId"])
+}
+
+/// What the agent asks while it plans, with Gannet's choice to allow all it asks until it is done
+/// planning after its own "allow", when it offers no "always" of its own.
+pub(super) fn while_planning(mut request: Request) -> Request {
+    let always = request.choices.iter().any(|choice| choice.kind == ChoiceKind::AllowAlways);
+    let once = request.choices.iter().position(|choice| choice.kind == ChoiceKind::AllowOnce);
+    if let Some(once) = once.filter(|_| !always) {
+        let all = Choice {
+            id: ALLOW_WHILE_PLANNING.to_owned(),
+            name: "Allow all while it plans".to_owned(),
+            kind: ChoiceKind::AllowAlways,
+        };
+        request.choices.insert(once + 1, all);
+    }
+    request
 }
 
 /// The option through which the agent plans, while it is set to plan: as Antigravity's mode is.
@@ -991,6 +1054,60 @@ mod tests {
         let thinks = json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Hmm" } });
         assert_eq!(turn.shown(&thinks), [Shown::Busy(Some(THINKING.into()))]);
         assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+    }
+
+    #[test]
+    fn an_agent_gone_quiet_while_a_command_of_its_turn_runs_is_waiting_for_that_command() {
+        let mut turn = Turn::default();
+        let run = |id: &str, command: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": "run_command", "title": command, "kind": "execute", "status": "in_progress", "rawInput": { "CommandLine": command } });
+        let says = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Waiting on the build." } });
+        turn.shown(&run("t1", "bash tests/shots.sh github"));
+        turn.shown(&run("t2", "cargo test -p gannetd"));
+        turn.shown(&says);
+        let waiting = |command: &str| Some(Shown::Busy(Some(format!("Waiting for {command} to finish"))));
+        assert_eq!(turn.quiet(), waiting("bash tests/shots.sh github"), "the first that still runs");
+        turn.shown(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }));
+        turn.shown(&says);
+        assert_eq!(turn.quiet(), waiting("cargo test -p gannetd"));
+        turn.shown(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "failed" }));
+        turn.shown(&says);
+        assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+    }
+
+    #[test]
+    fn antigravitys_tools_for_its_own_work_read_as_what_they_do_and_its_questions_are_no_step() {
+        let mut turn = Turn::default();
+        let call = |id: &str, name: &str, input: Value| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": name, "title": name, "kind": "execute", "status": "in_progress", "rawInput": input });
+        let checked = call("t1", "manage_task", json!({ "Action": "status", "TaskId": "c/task-642" }));
+        let checking = "Checked on a command it runs in the background";
+        assert!(turn.shown(&checked).contains(&Shown::Step(checking.into())));
+        let stopped = call("t2", "manage_task", json!({ "Action": "kill", "TaskId": "c/task-642" }));
+        assert!(turn.shown(&stopped).contains(&Shown::Step("Stopped a command it ran in the background".into())));
+        let asked = call("t3", "ask_question", json!({ "questions": "[]" }));
+        assert!(!turn.shown(&asked).iter().any(|shown| matches!(shown, Shown::Step(_))));
+        let summed = call("t4", "run_command", json!({ "CommandLine": "ls -la", "toolSummary": "List the files" }));
+        assert!(turn.shown(&summed).contains(&Shown::Step("List the files".into())));
+    }
+
+    #[test]
+    fn while_it_plans_an_agent_with_no_always_of_its_own_is_given_gannets_after_its_allow() {
+        let asked = |options: Value| {
+            let call = json!({ "toolCallId": "t1", "title": "ls -la", "kind": "execute" });
+            request(&json!({ "toolCall": call, "options": options }), 1)
+        };
+        let names = |request: Request| request.choices.into_iter().map(|choice| choice.name).collect::<Vec<_>>();
+        let antigravity = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+        assert_eq!(names(while_planning(asked(antigravity))), ["Allow", "Allow all while it plans", "Deny"]);
+        let claude = json!([
+            { "optionId": "allow", "name": "Yes", "kind": "allow_once" },
+            { "optionId": "always", "name": "Yes, and don't ask again for ls", "kind": "allow_always" },
+            { "optionId": "reject", "name": "No", "kind": "reject_once" }
+        ]);
+        assert_eq!(names(while_planning(asked(claude))), ["Yes", "Yes, and don't ask again for ls", "No"]);
+        assert_eq!(allow_once(&json!({ "options": [{ "optionId": "go", "kind": "allow_once" }] })), Some(&json!("go")));
     }
 
     #[test]

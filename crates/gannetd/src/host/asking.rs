@@ -58,6 +58,8 @@ pub(super) struct Answered {
     pub to: Answer,
     /// Questions Gannet asked that the same "always" answers too.
     pub also: Vec<oneshot::Sender<String>>,
+    /// The agent's questions, by their ids, that the same "always" answers too.
+    pub asked_too: Vec<String>,
     /// The session rests again, so what was said to it meanwhile can be sent.
     pub rests: bool,
 }
@@ -94,9 +96,16 @@ fn waiting_on(request: &Request) -> String {
     format!("Waiting for you. {}", request.title)
 }
 
-/// Whether a question Gannet asked offers the very "always" the person chose for another.
+/// Whether the person's "always" answers those behind it too: one to a question Gannet asked for
+/// its own tools, or its own "allow all while it plans" to the agent.
+fn answers_more(answer: &Answer, always: &Choice) -> bool {
+    always.kind == ChoiceKind::AllowAlways
+        && (matches!(answer, Answer::Caller(_)) || always.id == crate::agent::ALLOW_WHILE_PLANNING)
+}
+
+/// Whether a question behind the one answered offers the very "always" the person chose for it.
 fn offers(question: &Question, always: &Choice) -> bool {
-    matches!(question.answer, Answer::Caller(_))
+    answers_more(&question.answer, always)
         && question.request.choices.iter().any(|offered| {
             offered.kind == ChoiceKind::AllowAlways && offered.id == always.id && offered.name == always.name
         })
@@ -152,9 +161,7 @@ impl Asking {
             Given::Answers(_) if shown.request.questions.is_empty() => bail!("That asks for a choice, not answers."),
             Given::Answers(answers) => (answered(&shown.request.questions, answers), None),
         };
-        let always = chosen
-            .as_ref()
-            .filter(|chosen| matches!(shown.answer, Answer::Caller(_)) && chosen.kind == ChoiceKind::AllowAlways);
+        let always = chosen.as_ref().filter(|chosen| answers_more(&shown.answer, chosen));
         let answered_too = |question: &Question| always.is_some_and(|always| offers(question, always));
         let next = asking.questions.iter().skip(1).find(|question| !answered_too(question));
         let next = next.map(|next| (&next.request, waiting_on(&next.request)));
@@ -168,11 +175,12 @@ impl Asking {
         };
         let mut questions = std::mem::take(&mut asking.questions).into_iter();
         let to = questions.next().map_or(Answer::Agent, |shown| shown.answer);
-        let mut also = Vec::new();
+        let (mut also, mut asked_too) = (Vec::new(), Vec::new());
         for question in questions {
             let too = answered_too(&question);
             match (too, question.answer) {
                 (true, Answer::Caller(caller)) => also.push(caller),
+                (true, Answer::Agent) => asked_too.push(question.request.id),
                 (_, answer) => asking.questions.push_back(Question { request: question.request, answer }),
             }
         }
@@ -186,7 +194,7 @@ impl Asking {
             self.shared.tell(Change::Item { session: session.clone(), timed });
         }
         self.shared.tell(Change::Shell(event));
-        Ok(Answered { to, also, rests })
+        Ok(Answered { to, also, asked_too, rests })
     }
 
     /// Ends a session's turn, as `state` says. A session that is stopped no longer asks anything;

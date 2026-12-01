@@ -340,3 +340,71 @@ fn a_real_agent_is_told_where_to_hand_the_person_a_file() {
     let named = |path: &str| said.contains(path) || said.contains(path.trim_start_matches("/private"));
     assert!(named(&outbox), "it did not name {outbox}: {said}");
 }
+
+#[test]
+#[ignore = "runs a real agent: set GANNET_AGENT and pass --ignored"]
+fn a_real_agent_hears_what_is_said_while_it_waits_on_a_command_and_answers_both_in_one_turn() {
+    let agent = std::env::var("GANNET_AGENT").expect("GANNET_AGENT names the agent's ACP command");
+    let agent = Some(agent.split_whitespace().map(str::to_owned).collect());
+    let home = home("real-steer");
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let _host = gannetd::start(gannetd::Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.add_project(repo.to_str().unwrap());
+    let project = loop {
+        if let Update::Projects(projects) = updates.recv_timeout(PATIENCE).unwrap()
+            && let Some(project) = projects.into_iter().next()
+        {
+            break project;
+        }
+    };
+    let asked = "Run the shell command `sleep 40 && echo tides-built`, wait for it to finish, then tell me in one \
+                 line what it printed.";
+    device.send(asked, std::slice::from_ref(&project.id), None, None);
+    let (mut session, mut told, mut steered) = (None, Option::<std::time::Instant>::None, false);
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(240) {
+        let Ok(update) = updates.recv_timeout(PATIENCE) else { break };
+        match update {
+            Update::Started(id) => session = Some(id),
+            Update::Message { text, .. } => {
+                println!("  message: {text}");
+                assert!(steered, "the turn ended before it heard more: {text}");
+                assert!(text.contains("tides-built") && text.contains("BANANA"), "both were answered: {text}");
+                return;
+            }
+            Update::Sessions(sessions) => {
+                let known = &sessions[0];
+                println!("  {:?}, {} held: {}", known.state, known.held.len(), known.says);
+                assert!(known.held.is_empty(), "what is said while it works is not held back");
+                if let Some(asked) = &known.request {
+                    let yes = asked.choices.iter().find(|choice| choice.kind == gannet_proto::ChoiceKind::AllowOnce);
+                    if let Some(yes) = yes {
+                        device.choose(&known.id, &asked.id, &yes.id);
+                    }
+                }
+                if known.state == SessionState::Running && told.is_none() {
+                    told = Some(std::time::Instant::now());
+                }
+            }
+            _ => {}
+        }
+        if !steered && told.is_some_and(|told| told.elapsed() > Duration::from_secs(15)) {
+            device.send("Also put the word BANANA in your answer.", &[], session.as_ref(), None);
+            steered = true;
+        }
+    }
+    panic!("no answer came");
+}

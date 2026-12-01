@@ -1,7 +1,7 @@
 mod base64;
 mod control;
 mod errand;
-mod folder;
+mod files;
 mod frame;
 mod git;
 mod hello;
@@ -18,7 +18,7 @@ pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
 pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
-pub use folder::{FolderEntry, FolderListing, Found, FoundFile};
+pub use files::{FolderEntry, FolderListing, Found, FoundFile, HandedFile, change_pictures, shows_kept_pictures};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use git::{
     Base, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail, GitHubKind,
@@ -35,7 +35,7 @@ pub use session::{
     Task, TaskState,
 };
 pub use settings::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice, SignIn,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HostSettings, OptionChoice, SignIn,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

@@ -38,9 +38,16 @@ struct Agent {
     /// there, as a sign-in in a terminal would.
     signs_in: Option<std::path::PathBuf>,
     terminal_auth: bool,
+    /// Given `--antigravity`, it hears what is said while it works as Antigravity does: it offers
+    /// no steering request, and a prompt that comes while a turn runs ends that turn's prompt at
+    /// once and carries the work on.
+    antigravity: bool,
+    /// What it was told of each command it asked to run while it planned, in the order told.
+    looked: Vec<String>,
 }
 
 const LOGIN: &str = "--login";
+const ANTIGRAVITY: &str = "--antigravity";
 const SIGN_IN_AT: &str = "--sign-in-at";
 
 fn kept(session: &str) -> std::path::PathBuf {
@@ -250,6 +257,16 @@ impl Agent {
 
     fn prompt(&mut self, id: &Value, params: &Value) {
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
+        if self.antigravity
+            && let Some(earlier) = self.waiting.take()
+        {
+            answer(&earlier, json!({ "stopReason": "end_turn" }));
+            let said = asked.rsplit("\n\n").next().unwrap_or_default();
+            self.tool("t-heard", "read", "Read", "Read the message");
+            self.says(&format!("**Carried on.** Heard while working: {said}"));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         if asked.contains("most likely to send you next") {
             self.says("\"Run the tests again\"\n");
             answer(id, json!({ "stopReason": "end_turn" }));
@@ -321,6 +338,13 @@ impl Agent {
             self.ask_questions(id);
             return;
         }
+        if asked.contains("look around while planning") && self.mode == "plan" {
+            self.looked.clear();
+            self.ask_while_planning("plan-ask-1", "ls -la");
+            self.ask_while_planning("plan-ask-2", "cat notes.md");
+            self.waiting = Some(id.clone());
+            return;
+        }
         if asked.contains("in words") && self.mode == "plan" {
             self.plan_in_words(id);
             return;
@@ -358,6 +382,9 @@ impl Agent {
         }
         if asked.contains("slow") || asked.contains("steadily") {
             self.tool("t-slow", "execute", "Terminal", "sleep 600");
+            if self.antigravity {
+                self.says("Waiting for it to finish.");
+            }
             self.waiting = Some(id.clone());
             return;
         }
@@ -497,6 +524,11 @@ test tides ... ok
             let path = viewed.to_string_lossy().into_owned();
             let link = json!({ "type": "content", "content": { "type": "resource_link", "name": path, "uri": path } });
             self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-view", "title": format!("View Image {path}"), "kind": "read", "status": "completed", "rawInput": { "path": path }, "content": [link] }));
+        }
+        if asked.contains("show me the picture") {
+            let shot = std::path::Path::new(&self.place).join("shot.png");
+            let _ = std::fs::write(&shot, base64_bytes(DOT));
+            self.says(&format!("**Shown.** ![The shot]({})\n\n", shot.display()));
         }
         let from = if self.resumed { "a session picked up again" } else { "a new session" };
         self.says(&format!(
@@ -673,11 +705,12 @@ test tides ... ok
                 "protocolVersion": 1,
                 "agentCapabilities": {
                     "promptCapabilities": { "image": true },
-                    "sessionCapabilities": { "additionalDirectories": {}, "resume": {}, "fork": {} }
+                    "sessionCapabilities": { "additionalDirectories": {}, "resume": {}, "fork": {} },
+                    "_meta": if self.antigravity { json!({ "antigravity": { "tier": true } }) } else { json!({}) }
                 },
                 "agentInfo": { "name": "scripted", "version": "0" },
                 "authMethods": self.logins(),
-                "_meta": { "steering": { "supported": true } }
+                "_meta": if self.antigravity { json!({}) } else { json!({ "steering": { "supported": true } }) }
             }),
         );
     }
@@ -719,6 +752,33 @@ test tides ... ok
                 json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "turn-1", "state": "completed" }),
             );
         });
+    }
+
+    /// Asks to run `command` as Antigravity does while it plans, even one that only reads: allow
+    /// or deny, with no "always".
+    fn ask_while_planning(&self, ask: &str, command: &str) {
+        let call = json!({ "toolCallId": format!("t-{ask}"), "title": command, "kind": "execute" });
+        let options = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+        let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+        send(&json!({ "jsonrpc": "2.0", "id": ask, "method": "session/request_permission", "params": params }));
+    }
+
+    /// Hears what it was told of a command it asked to run while it planned: once told of the
+    /// first two, it asks to run one more, and once told of that, it ends its turn.
+    fn looked_around(&mut self, result: &Value) {
+        self.looked.push(result["outcome"]["optionId"].as_str().unwrap_or("nothing").to_owned());
+        match self.looked.len() {
+            2 => self.ask_while_planning("plan-ask-3", "git log"),
+            3 => {
+                let Some(prompt) = self.waiting.take() else { return };
+                self.says(&format!("Allowed: {}.", self.looked.join(", ")));
+                answer(&prompt, json!({ "stopReason": "end_turn" }));
+            }
+            _ => {}
+        }
     }
 
     fn steer(&mut self, id: &Value, params: &Value) {
@@ -879,6 +939,7 @@ test tides ... ok
                 }
                 self.ask_to_run();
             }
+            None if id.as_str().is_some_and(|id| id.starts_with("plan-ask-")) => self.looked_around(&message["result"]),
             None if *id == "ask-form" => self.answered(&message["result"]),
             None if *id == "ask-later" => {
                 let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing");
@@ -940,8 +1001,11 @@ fn main() {
         forks: 0,
         signs_in: None,
         terminal_auth: false,
+        antigravity: false,
+        looked: Vec::new(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
+    agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);
     let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
     agent.signs_in = at.map(std::path::PathBuf::from);
     if args.iter().any(|arg| arg == LOGIN) {

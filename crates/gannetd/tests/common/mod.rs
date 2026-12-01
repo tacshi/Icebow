@@ -155,11 +155,15 @@ pub fn writes_down(home: &Path) -> Vec<String> {
 }
 
 pub fn host_with_agent(home: &Path) -> Running {
-    let agent = Some(scripted_agent());
+    host_with(home, scripted_agent())
+}
+
+/// A host whose agent is `agent`, a command line: the scripted agent with flags of its own.
+pub fn host_with(home: &Path, agent: Vec<String>) -> Running {
     gannetd::start(Config {
         home: home.to_path_buf(),
         pace: Duration::ZERO,
-        agent,
+        agent: Some(agent),
         agents: Vec::new(),
         editors: vec![editor(home)],
         tool: None,

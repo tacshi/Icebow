@@ -43,7 +43,11 @@ tests covering your change; the full suite, especially in Rust, only when the ch
 they ask. Before a step that may take minutes, check its cost here (what is already built, how long it took last \
 time) and take the shortest way to the same answer. Say how long, why, and what it buys, then go on: they can stop \
 or redirect you from any device. If it runs well past that, say why and what is left. Question slow plans handed \
-over by another session before starting.";
+over by another session before starting. Run nothing that can stop to ask something or hang where no one sees it: give \
+a command the flags that keep it from asking, and one that may run long a time limit.";
+
+const SHOWS: &str = "To show them a picture, such as a screenshot, put it in your message as Markdown with its full \
+path, ![what it shows](/path/to/it.png): Gannet shows it on whichever device they hold.";
 
 const TIDIES: &str = "Once work is merged cleanly, tidy up after it: delete its remote branch and any worktree or \
 branch you made here for it, leaving the session's own worktree to Gannet, which removes it once the work lands. \
@@ -85,9 +89,39 @@ struct Wire {
     next_id: u64,
     log: Option<std::fs::File>,
     images: bool,
-    steers: bool,
+    steering: Steering,
+    /// Whether Gannet may ask the agent, in its own session, for the person's likely next request:
+    /// not Antigravity, which keeps that question in its conversation as the person's own words,
+    /// and while it plans wraps it in its planning.
+    guesses: bool,
     /// Answers to other requests that came while a call waited for its own, heard next.
     strays: VecDeque<(u64, Result<Value, Refused>)>,
+}
+
+/// How an agent hears what the person says while its turn runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Steering {
+    /// It does not: what is said waits for the turn to end.
+    Waits,
+    /// Through the request its adapter adds for it, `_session/steering`, as Claude Code and Codex do.
+    Request,
+    /// Through a prompt of its own, as Antigravity does: the prompt before it ends at once, and the
+    /// work goes on in the new one, which carries the turn's answer.
+    Prompt,
+}
+
+fn antigravity(agent: &Value) -> bool {
+    agent["agentCapabilities"]["_meta"]["antigravity"].is_object()
+}
+
+fn steering(agent: &Value) -> Steering {
+    if agent["_meta"]["steering"]["supported"] == true {
+        Steering::Request
+    } else if antigravity(agent) {
+        Steering::Prompt
+    } else {
+        Steering::Waits
+    }
 }
 
 /// ACP's code for an agent that must be signed in before it does what was asked.
@@ -216,7 +250,8 @@ impl Wire {
         let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
         let log = std::env::var_os("GANNET_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
-        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steers: false, strays: VecDeque::new() })
+        let (steering, guesses, strays) = (Steering::Waits, true, VecDeque::new());
+        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steering, guesses, strays })
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -278,7 +313,8 @@ impl Wire {
     async fn greet(&mut self, hello: Value) -> Result<Value> {
         let agent = self.call("initialize", hello, HELLO).await?;
         self.images = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
-        self.steers = agent["_meta"]["steering"]["supported"] == true;
+        self.steering = steering(&agent);
+        self.guesses = !antigravity(&agent);
         Ok(agent)
     }
 
@@ -418,7 +454,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
-    let mut told = format!("{TOLD} {WAITS} {TIDIES} {HANDS} {}", start.outbox.display());
+    let mut told = format!("{TOLD} {SHOWS} {WAITS} {TIDIES} {HANDS} {}", start.outbox.display());
     if start.tool.is_some() {
         told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS} {GITHUB}", start.inbox.display());
         if cfg!(target_os = "macos") {
@@ -495,8 +531,7 @@ fn unasked<'a>(params: &'a Value, allowed: &Allowed) -> Option<&'a Value> {
     if tool::auto_allow(&params["toolCall"]).is_none() && !allowed.lets(params) {
         return None;
     }
-    let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
-    Some(&yes["optionId"])
+    shape::allow_once(params)
 }
 
 /// Something the agent asked the person and waits to hear, in or after a turn.
@@ -509,13 +544,19 @@ struct Pending {
     form: Option<form::Form>,
     /// Gannet's own "always" among its choices, for an agent that offers none.
     always: Option<always::Offered>,
+    /// The agent's own choice that allows what it asks this once, which Gannet's "allow all while
+    /// it plans" comes to.
+    allows: Option<Value>,
 }
 
 impl Pending {
     /// What the agent hears of the person's choice: the option itself, its own "this once" for
     /// Gannet's "always", or the form skipped.
     fn chose(&self, choice: &str) -> Value {
-        let option = self.always.as_ref().map_or(choice, |always| always.option(choice));
+        let option = match &self.allows {
+            Some(allows) if choice == shape::ALLOW_WHILE_PLANNING => allows.clone(),
+            _ => json!(self.always.as_ref().map_or(choice, |always| always.option(choice))),
+        };
         match self.form {
             None => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
             Some(_) => json!({ "action": "decline" }),
@@ -719,6 +760,8 @@ struct Runner<F> {
     /// Whether Gannet asked the agent to stop the turn it is in: a turn the agent ends as stopped
     /// on its own, as Claude does when the person keeps it planning, has simply ended.
     stopping: bool,
+    /// Whether the person allowed all the agent asks while it plans, until it is done planning.
+    allowed_while_planning: bool,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -816,9 +859,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if !opened.replayed.is_empty() {
             (self.did)(turn, Did::Replayed(opened.replayed));
         }
-        self.options = opened.options;
+        self.offered(opened.options);
         (self.did)(turn, Did::Offers(self.options.clone()));
-        (self.did)(turn, Did::Steers(opened.wire.steers));
+        (self.did)(turn, Did::Steers(opened.wire.steering != Steering::Waits));
         self.session = Some(Session { wire: opened.wire, id: opened.id });
         Ok(kept)
     }
@@ -876,11 +919,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if let Ok(now) = result {
             match shape::options(&now) {
                 said if said.is_empty() => {
-                    for option in self.options.iter_mut().filter(|option| option.id == choosing.option) {
+                    let mut options = std::mem::take(&mut self.options);
+                    for option in options.iter_mut().filter(|option| option.id == choosing.option) {
                         option.current = choosing.value.clone();
                     }
+                    self.offered(options);
                 }
-                said => self.options = said,
+                said => self.offered(said),
             }
             (self.did)(self.last, Did::Offers(self.options.clone()));
         }
@@ -968,6 +1013,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if kind == "config_option_update" && !now.is_empty() {
             let own = if self.choosing.is_none() { switched(&self.options, &now) } else { Vec::new() };
             self.options.clone_from(&now);
+            self.allowed_while_planning &= shape::planning(&self.options).is_some();
             did(self.last, Did::Offers(now));
             for (option, value) in own {
                 did(self.last, Did::Switched { option, value });
@@ -1008,17 +1054,35 @@ impl<F: Fn(u64, Did)> Runner<F> {
     /// Puts what the agent asks to the person, in a turn or after it: something it still works on
     /// on its own, such as an agent of its own in the background, may ask after the turn ends.
     async fn permission(&mut self, id: Value, params: &Value) -> Result<()> {
-        if let Some(yes) = unasked(params, &self.allowed) {
+        let planning = shape::planning(&self.options).is_some();
+        let allowed = unasked(params, &self.allowed)
+            .or_else(|| shape::allow_once(params).filter(|_| planning && self.allowed_while_planning));
+        if let Some(yes) = allowed {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
             let allowed = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(allowed).await;
         }
         self.asked_for += 1;
         let mut request = shape::request(params, self.asked_for);
-        let always = always::offer(params, &mut request);
-        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None, always });
+        // While it plans, one tap allows all it asks until it is done planning; else a command
+        // line it asks about can be allowed from then on.
+        let always = if planning {
+            request = shape::while_planning(request);
+            None
+        } else {
+            always::offer(params, &mut request)
+        };
+        let allows = shape::allow_once(params).cloned();
+        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None, always, allows });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
+    }
+
+    /// The agent's options, as it now says they are: done planning, what was allowed while it
+    /// planned is asked about again.
+    fn offered(&mut self, options: Vec<AgentOption>) {
+        self.options = options;
+        self.allowed_while_planning &= shape::planning(&self.options).is_some();
     }
 
     /// Puts the questions the agent asks as a form to the person; a form Gannet cannot show is
@@ -1029,7 +1093,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
             return wire(&mut self.session)?.send(declined).await;
         };
-        self.pending.push(Pending { request: request.id.clone(), asked: id, form: Some(form), always: None });
+        self.pending.push(Pending {
+            request: request.id.clone(),
+            asked: id,
+            form: Some(form),
+            always: None,
+            allows: None,
+        });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
     }
@@ -1092,7 +1162,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn guess(&mut self) {
-        let Some(session) = self.session.as_mut().filter(|_| asks_for_predictions()) else {
+        let Some(session) = self.session.as_mut().filter(|session| session.wire.guesses && asks_for_predictions())
+        else {
             self.doing = Doing::Idle;
             return;
         };
@@ -1126,8 +1197,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Ask::Steer { turn, text, files } => {
                 let said = Said { turn, of: None, text, files, wakes: true };
-                match (&self.doing, self.session.as_mut()) {
-                    (Doing::Prompted { .. }, Some(session)) if session.wire.steers => {
+                let steering = self.session.as_ref().map(|session| session.wire.steering);
+                match (&mut self.doing, steering) {
+                    (Doing::Prompted { .. }, Some(Steering::Request)) => {
+                        let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
                         let params = json!({
                             "sessionId": session.id,
@@ -1136,6 +1209,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         });
                         let id = session.wire.request(STEER, params).await?;
                         self.steering.insert(id, said);
+                        Ok(())
+                    }
+                    (Doing::Prompted { turn, asked: asked @ Some(_), speaking }, Some(Steering::Prompt))
+                        if !self.stopping =>
+                    {
+                        if let Some(before) = speaking.seen.said() {
+                            (self.did)(*turn, did_of(before));
+                        }
+                        let session = self.session.as_mut().context("a turn runs in an open agent")?;
+                        *asked = Some(session.wire.say(&session.id, &said).await?);
                         Ok(())
                     }
                     _ => self.queue(said).await,
@@ -1153,6 +1236,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             Ask::Answer { request, choice } => {
+                self.allowed_while_planning |= choice == shape::ALLOW_WHILE_PLANNING;
                 let offered = self.pending.iter().find(|pending| pending.request == request);
                 let offered = offered.and_then(|pending| pending.always.as_ref());
                 if let Some(allowed) = offered.and_then(|offered| self.allowed.chose(offered, &choice)) {
@@ -1248,6 +1332,7 @@ pub(super) async fn run(
         asked_for: 0,
         allowed,
         stopping: false,
+        allowed_while_planning: false,
     };
     if let Err(why) = runner.go(&mut asks).await {
         (runner.did)(runner.last, Did::Failed(format!("{why:#}")));

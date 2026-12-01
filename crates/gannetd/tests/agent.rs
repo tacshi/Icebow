@@ -5,7 +5,9 @@ use std::{
     sync::mpsc::Receiver,
 };
 
-use common::{Person, connected, device, home, host, host_with_agent, json, send, sessions_when, until};
+use common::{
+    Person, connected, device, home, host, host_with, host_with_agent, json, scripted_agent, send, sessions_when, until,
+};
 use gannet_client::{By, Client, Step, Update};
 use gannet_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
 
@@ -203,6 +205,42 @@ fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
 }
 
 #[test]
+fn a_picture_the_answer_shows_from_a_file_is_kept_so_that_any_device_loads_it_and_a_fork_still_does() {
+    let (home, _host, device, updates, storefront) = bench("shows");
+    device.send("Please show me the picture", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let answer = answer_of(&updates, &session, "Shown");
+    assert!(answer.contains("![The shot](gannet:shown/shot.png)"), "{answer}");
+    ended(&updates, &session, SessionState::Done);
+    let file = Path::new(&storefront.path).join("shot.png");
+    let expected = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let mut source = session;
+    for fork in [false, true] {
+        if fork {
+            assert!(device.ask(Call::Fork { session: source, before: None }));
+            source = started(&updates);
+        }
+        let (reader, heard) = common::device(&home);
+        connected(&heard);
+        assert!(reader.watch(&source));
+        let steps = steps_of(&heard, &source, |steps| steps.iter().any(|step| step.by == By::Answer));
+        let answer = &steps.iter().find(|step| step.by == By::Answer).unwrap().text;
+        let mut shown = None;
+        gannet_proto::change_pictures(answer, |address| {
+            shown = gannet_proto::HandedFile::from_words(address);
+            None
+        });
+        let shown = shown.unwrap_or_else(|| panic!("the answer shows a kept picture: {answer}"));
+        assert_eq!(shown.at, if fork { "shown-w1" } else { "shown" }, "{answer}");
+        let reply = gannet_client::ask_once(&home, Call::Attached { session: source.clone() }).unwrap();
+        let from = reply["from"].as_str().unwrap();
+        let path = gannet_client::save(from, &gannet_client::asked_by(&shown), &home.join("downloads")).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), expected, "kept as shown, though the file is gone");
+    }
+}
+
+#[test]
 fn a_folder_becomes_a_project_and_can_be_forgotten() {
     let home = home("projects");
     let _host = host(&home, 5);
@@ -308,6 +346,43 @@ fn saying_more_continues_the_session_in_the_same_agent_session() {
     let done = ended(&updates, &session, SessionState::Done);
     assert!(done.held.is_empty(), "what is said while it works goes into the turn at once");
     assert_eq!(done.turns, 3);
+}
+
+#[test]
+fn antigravity_hears_what_is_said_while_it_works_as_a_prompt_and_its_words_so_far_are_a_note_not_its_answer() {
+    let home = home("antigravity-steer");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Work steadily", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    until(&updates, |update| match update {
+        Update::Saying { session: of, text } if *of == session && text.contains("Waiting") => Some(()),
+        _ => None,
+    });
+    assert!(device.send("Too soon", &[], Some(&session), None));
+    let heard = answer_of(&updates, &session, "Heard while working");
+    assert!(heard.ends_with("Heard while working: Too soon"), "{heard}");
+    assert!(!heard.contains("Waiting"), "its words before the message are not its answer: {heard}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty(), "what is said while it works goes into the turn at once");
+    assert_eq!(done.turns, 1);
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    assert!(reader.watch(&session));
+    let steps = steps_of(&heard, &session, |steps| steps.iter().any(|step| step.by == By::Answer));
+    let at = |by: By, text: &str| steps.iter().position(|step| step.by == by && step.text.contains(text));
+    let (before, said, answer) =
+        (at(By::AgentSaid, "Waiting for it"), at(By::Person, "Too soon"), at(By::Answer, "Carried on"));
+    assert!(before.is_some() && said.is_some() && said < answer, "{steps:?}");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        let Ok(Update::Sessions(sessions)) = updates.recv_timeout(left) else { continue };
+        let guessed = sessions.iter().find(|known| known.id == session).and_then(|known| known.next.clone());
+        assert_eq!(guessed, None, "Antigravity is not asked to guess the next request in its own conversation");
+    }
 }
 
 #[test]
@@ -571,6 +646,34 @@ fn planned_in_words(device: &Client, updates: &Receiver<Update>, project: &Proje
     device.send("Please plan it in words", &[], Some(&session), None);
     let request = asked(updates, &session);
     (session, request)
+}
+
+#[test]
+fn allowing_all_while_it_plans_answers_what_it_asks_until_it_is_done_planning_queued_or_still_to_come() {
+    let (_home, _host, device, updates, storefront) = bench("plan-allow");
+    device.send("Look around", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "plan".into() }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && !known.chosen.is_empty()));
+    device.send("Please look around while planning", &[], Some(&session), None);
+    let request = asked(&updates, &session);
+    assert_eq!(request.what.as_deref(), Some("ls -la"));
+    let offered: Vec<(&str, ChoiceKind)> =
+        request.choices.iter().map(|choice| (choice.name.as_str(), choice.kind)).collect();
+    assert_eq!(
+        offered,
+        [
+            ("Allow", ChoiceKind::AllowOnce),
+            ("Allow all while it plans", ChoiceKind::AllowAlways),
+            ("Deny", ChoiceKind::RejectOnce)
+        ]
+    );
+    assert!(device.choose(&session, &request.id, &request.choices[1].id));
+    let said = answer_of(&updates, &session, "Allowed:");
+    assert!(said.ends_with("Allowed: allow, allow, allow."), "the one asked behind it and the one asked later: {said}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.request.is_none(), "{done:?}");
 }
 
 #[test]

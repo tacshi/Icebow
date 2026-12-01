@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use gannet_proto::{Asker, HandedFile, Quote, SessionId};
+use gannet_proto::{Asker, HandedFile, Item, Quote, SessionId};
 use serde_json::{Value, json};
 
 const MOST: u64 = 2 * 1024 * 1024 * 1024;
@@ -153,6 +153,105 @@ pub(crate) fn keep_shown(
     let name = (1..).map(named).find(|name| !folder.join(name).exists()).unwrap_or_default();
     std::fs::write(folder.join(&name), bytes)?;
     Ok(Some(HandedFile { name, bytes: bytes.len() as u64, at: SHOWN.to_owned(), place: String::new() }))
+}
+
+const MOST_SHOWN: u64 = 16 * 1024 * 1024;
+
+/// The agent's words with each picture they show from a file of this computer's kept beside the
+/// session, as a picture a tool gives back is, and pointed at there: another device cannot load
+/// this computer's files, and the file may change or go once shown. `folder` is where the words'
+/// own paths begin.
+pub(crate) fn keep_pictures_in(home: &Path, session: &SessionId, folder: Option<&Path>, text: &str) -> String {
+    let mut kept: Vec<(String, String)> = Vec::new();
+    gannet_proto::change_pictures(text, |address| {
+        if let Some((_, again)) = kept.iter().find(|(was, _)| was == address) {
+            return Some(again.clone());
+        }
+        let path = picture_at(address, folder)?;
+        let kind = match path.extension()?.to_string_lossy().to_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            _ => return None,
+        };
+        std::fs::metadata(&path).ok().filter(|about| about.is_file() && about.len() <= MOST_SHOWN)?;
+        let bytes = std::fs::read(&path).ok()?;
+        let read = path.to_string_lossy();
+        let file = match shown_already(home, session, &bytes) {
+            Some(file) => file,
+            None => match keep_shown(home, session, kind, &bytes, Some(&read)).ok()? {
+                Some(file) => file,
+                None => keep_shown(home, session, kind, &bytes, None).ok()??,
+            },
+        };
+        kept.push((address.to_owned(), file.in_words()));
+        Some(file.in_words())
+    })
+}
+
+/// The file on this computer a picture's address in the agent's words names: a path or a `file:`
+/// address, one from the person's home, or one in `folder`; not a picture on the web or one kept
+/// beside the session already.
+fn picture_at(address: &str, folder: Option<&Path>) -> Option<PathBuf> {
+    let named = if let Some(path) = path_at(address) {
+        path
+    } else if let Some(rest) = address.strip_prefix("~/") {
+        crate::projects::home_dir()?.join(rest)
+    } else if address.contains(':') {
+        return None;
+    } else {
+        folder?.join(address)
+    };
+    if named.is_file() {
+        return Some(named);
+    }
+    let escaped = format!("file://{}", named.to_string_lossy());
+    path_at(&escaped).filter(|unescaped| unescaped.is_file())
+}
+
+/// The picture kept beside the session already that holds `bytes`, so that showing it again keeps
+/// no second copy.
+fn shown_already(home: &Path, session: &SessionId, bytes: &[u8]) -> Option<HandedFile> {
+    let all = std::fs::read_dir(shown_folder(home, session)?).ok()?;
+    let same = |entry: &std::fs::DirEntry| {
+        let about = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
+        let alike = about.len() == bytes.len() as u64 && std::fs::read(entry.path()).ok()? == bytes;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        alike.then(|| HandedFile { name, bytes: about.len(), at: SHOWN.to_owned(), place: String::new() })
+    };
+    all.flatten().find_map(|entry| same(&entry))
+}
+
+/// What a fork of `from` shows of the pictures `item` shows: each one `from` keeps, or was let to
+/// show by another session, stays its owner's, kept where it was, and is pointed at there, as
+/// `shown-<owner>`. `owner_of` names who let `from` show one it does not keep. Each picture so
+/// pointed at comes back with its owner, whom the fork is let to show it by.
+pub(crate) fn inherited(
+    item: &mut Item,
+    from: &SessionId,
+    mut owner_of: impl FnMut(&HandedFile) -> Result<Option<SessionId>>,
+) -> Result<Vec<(SessionId, String)>> {
+    let mut shown = Vec::new();
+    let mut inherit = |file: &mut HandedFile| -> Result<()> {
+        if let Some(owner) = if file.at == SHOWN { Some(from.clone()) } else { owner_of(file)? } {
+            file.at = format!("{SHOWN}-{}", owner.0);
+            shown.push((owner, file.name.clone()));
+        }
+        Ok(())
+    };
+    match item {
+        Item::Picture { file } => inherit(file)?,
+        Item::Message { text, .. } | Item::Note { text } => {
+            *text = gannet_proto::change_pictures(text, |address| {
+                let mut file = HandedFile::from_words(address)?;
+                inherit(&mut file).ok()?;
+                Some(file.in_words())
+            });
+        }
+        _ => {}
+    }
+    Ok(shown)
 }
 
 pub(crate) fn shown_file(home: &Path, session: &SessionId, at: &str, name: &str) -> Option<PathBuf> {

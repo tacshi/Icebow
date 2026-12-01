@@ -72,6 +72,16 @@ pub(crate) struct Picture {
     pub address: SharedString,
 }
 
+/// Whether a session's steps show pictures kept beside it: a picture of its own, or one its
+/// agent's words show.
+pub(crate) fn shows_pictures(steps: &[Step]) -> bool {
+    steps.iter().any(|step| match step.by {
+        By::Picture => true,
+        By::Answer | By::AgentSaid => gannet_proto::shows_kept_pictures(&step.text),
+        _ => false,
+    })
+}
+
 pub(crate) fn is_picture(name: &str) -> bool {
     let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_lowercase()).unwrap_or_default();
     matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic")
@@ -93,6 +103,14 @@ impl Attached {
                 address: gannet_client::address(&self.from, file).into(),
             })
             .collect()
+    }
+
+    /// The agent's words with each picture they show from beside the session pointed at where
+    /// this device loads it.
+    fn shown_in(&self, text: &str) -> String {
+        gannet_proto::change_pictures(text, |address| {
+            HandedFile::from_words(address).map(|file| gannet_client::address(&self.from, &file))
+        })
     }
 
     fn first_pictures(&self, steps: &[Step]) -> Vec<Picture> {
@@ -352,6 +370,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
         pictures: attached.map(|attached| attached.first_pictures(steps)).unwrap_or_default(),
         ..first
     });
+    let shown = |text: &str| attached.map_or_else(|| text.to_owned(), |attached| attached.shown_in(text));
     let mut built =
         Building { blocks: first.map(Block::Said).into_iter().collect(), work: Vec::new(), from_ms: 0, last_ms: 0 };
     built.mark(now.begun_ms);
@@ -377,7 +396,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
             }
             By::Answer => {
                 built.close(step.at, Stands::Done);
-                let mut blocks = answered(&step.text);
+                let mut blocks = answered(&shown(&step.text));
                 let last = blocks.iter_mut().rev().find_map(|block| match block {
                     Block::Answer(answer) => Some(answer),
                     _ => None,
@@ -402,7 +421,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 let shown = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
                 built.work.extend(shown.into_iter().map(Entry::Picture));
             }
-            By::AgentSaid => built.work.push(Entry::Note(step.text.clone().into())),
+            By::AgentSaid => built.work.push(Entry::Note(shown(&step.text).into())),
             By::Proposal => built.work.push(Entry::Proposal(step.text.clone().into())),
         }
     }
@@ -693,6 +712,22 @@ mod tests {
         let picture = Picture { name: "gallery.png".into(), address: "http://h/shown%2Fgallery.png".into() };
         assert_eq!(work.shown(false), [(1, Entry::Picture(picture))]);
         assert_eq!(work.steps(), 1);
+    }
+
+    #[test]
+    fn a_picture_the_agents_words_show_is_loaded_from_the_session_wherever_it_is_read() {
+        let words = "Here it is:\n\n![The chip](gannet:shown/the%20chip.png)";
+        let steps = [step(By::AgentSaid, words, 1_000), step(By::Answer, words, 2_000)];
+        assert!(shows_pictures(&steps), "the session opens where its pictures are kept");
+        assert!(!shows_pictures(&[step(By::Answer, "![a file](/Users/ada/chip.png)", 1_000)]));
+        let attached = Attached { from: "http://h/".into(), files: Vec::new() };
+        let blocks = build(&steps, Now { attached: Some(attached), ..Now::default() }, first());
+        let shown = "Here it is:\n\n![The chip](http://h/shown%2Fthe%20chip.png)";
+        let Block::Work(work) = &blocks[1] else { panic!("work") };
+        assert_eq!(work.shown(false), [(0, Entry::Note(shown.into()))]);
+        let Block::Answer(answer) = &blocks[2] else { panic!("answer") };
+        assert_eq!(answer.text, shown);
+        assert_eq!(answer.reply.as_ref().map(|reply| reply.whole.as_str()), Some(words), "copied as written");
     }
 
     #[test]

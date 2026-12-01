@@ -115,17 +115,6 @@ pub struct HostSettings {
     pub unasked: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HandedFile {
-    pub name: String,
-    #[serde(default)]
-    pub bytes: u64,
-    #[serde(default)]
-    pub at: String,
-    #[serde(default)]
-    pub place: String,
-}
-
 fn is_zero(ms: &u64) -> bool {
     *ms == 0
 }

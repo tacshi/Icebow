@@ -11,7 +11,7 @@ use gannet_proto::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
-use crate::{files::Worktree, projects::Folder};
+use crate::{attached, files::Worktree, projects::Folder};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -1254,23 +1254,13 @@ impl Store {
             .collect();
         let mut pictures = Vec::new();
         for timed in &mut kept {
-            match &mut timed.item {
-                Item::Said { files, delivery, .. } => {
-                    *delivery = None;
-                    attachments.extend(files.iter().cloned());
-                }
-                Item::Picture { file } => {
-                    let owner = if file.at == "shown" {
-                        Some(from.clone())
-                    } else {
-                        self.picture_owner(from, &file.at, &file.name)?
-                    };
-                    if let Some(owner) = owner {
-                        file.at = format!("shown-{}", owner.0);
-                        pictures.push((row(&owner)?, file.name.clone()));
-                    }
-                }
-                _ => {}
+            if let Item::Said { files, delivery, .. } = &mut timed.item {
+                *delivery = None;
+                attachments.extend(files.iter().cloned());
+            }
+            let owner_of = |file: &HandedFile| self.picture_owner(from, &file.at, &file.name);
+            for (owner, name) in attached::inherited(&mut timed.item, from, owner_of)? {
+                pictures.push((row(&owner)?, name));
             }
         }
         let turns = kept

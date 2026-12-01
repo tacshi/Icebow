@@ -930,7 +930,7 @@ impl Host {
     }
 
     pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
-        self.steps.with(|all| all.get(session).is_some_and(|steps| steps.iter().any(|step| step.by == By::Picture)))
+        self.steps.with(|all| all.get(session).is_some_and(|steps| timeline::shows_pictures(steps)))
     }
 
     pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize) {
