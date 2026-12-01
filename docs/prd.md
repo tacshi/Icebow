@@ -325,7 +325,7 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | P2 | Suggest projects: repositories under folders you choose, and those your agents have worked in | P1 | M2 |
 | P3 | A session can run in several projects at once; the agent can read and change all of them | P0 | M2 |
 | P4 | A session can run in a plain folder that is not a repository | P0 | M4 |
-| P5 | A session can run with no folder; it gets a scratch folder on the host | P1 | M4 |
+| P5 | A session can run with no folder; such sessions share one folder on the host, so what their agent keeps by folder (memory, rules, skills) carries over | P1 | M4 |
 | P6 | Several sessions run at the same time, in the same or different projects | P0 | M2 |
 | P7 | Two sessions in the same repository do not overwrite each other: the second works in its own checkout | P1 | M3 |
 | P8 | Gannet leaves your branches, index, history and remotes alone unless asked. A session changes the working tree, and Gannet keeps its own hidden snapshots for undo | P0 | M1 |

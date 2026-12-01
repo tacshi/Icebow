@@ -125,7 +125,7 @@ fn an_agent_asks_another_computer_once_the_person_says_it_may() {
         [
             "You chose \u{201c}Yes\u{201d}",
             "Asked The studio PC: Build it and deliver the build",
-            "The studio PC finished: Looked. This is turn 1 of a new session, in w1 with 0 more.",
+            "The studio PC finished: Looked. This is turn 1 of a new session, in general with 0 more.",
             "Brought a file back from The studio PC",
         ]
     );

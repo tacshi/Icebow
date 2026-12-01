@@ -510,14 +510,35 @@ fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
 }
 
 #[test]
-fn a_session_with_no_project_gets_a_folder_of_its_own() {
-    let (home, _host, device, updates, _storefront) = bench("scratch");
-    device.send("Nowhere in particular", &[], None, None);
+fn sessions_with_no_project_share_one_folder() {
+    let (home, _host, device, updates, _storefront) = bench("general");
+    for asked in ["Nowhere in particular", "Nowhere either"] {
+        device.send(asked, &[], None, None);
+        let session = started(&updates);
+        let full = message(&updates);
+        assert!(full.contains("in `general` with 0 more"), "{full}");
+        assert!(ended(&updates, &session, SessionState::Done).projects.is_empty());
+    }
+    assert!(home.join("general").is_dir());
+    assert!(!home.join("scratch").exists());
+}
+
+#[test]
+fn a_session_begun_in_a_folder_of_its_own_goes_on_there() {
+    let (home, first, device, updates, _storefront) = bench("own");
+    device.send("Before they shared one", &[], None, None);
     let session = started(&updates);
-    let full = message(&updates);
-    assert!(full.contains(&format!("in `{}` with 0 more", session.0)), "{full}");
-    assert!(home.join("scratch").join(&session.0).is_dir());
-    assert!(ended(&updates, &session, SessionState::Done).projects.is_empty());
+    ended(&updates, &session, SessionState::Done);
+    drop(first);
+    std::fs::create_dir_all(home.join("scratch").join(&session.0)).unwrap();
+    let _second = host_with_agent(&home);
+    connected(&updates);
+    device.send("After the restart", &[], Some(&session), None);
+    let full = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("After the restart") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(full.contains(&format!("picked up again, in `{}`", session.0)), "{full}");
 }
 
 #[test]

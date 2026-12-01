@@ -120,7 +120,8 @@ fn tools() -> Value {
                         "items": { "type": "string" },
                         "description": "The folders the session works in, by their whole paths on that computer: \
                                         one or several, the first its working folder. Each becomes one of its \
-                                        projects if it is not yet. Leave it out for a folder of its own."
+                                        projects if it is not yet. Leave it out to work in the one folder \
+                                        that sessions with no project share."
                     },
                     "agent": {
                         "type": "string",
