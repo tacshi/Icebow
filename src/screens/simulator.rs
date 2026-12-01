@@ -7,8 +7,7 @@ use crate::{
     simulator::Simulators,
     ui::{
         BAR, BarButton, Corner, Icon, MARGIN, Size, Type, Variant, arriving, away_glyph, button as text_button,
-        compact, corner, device_picture, foot_icon_button, glance, label, panels_hang, room_above, room_below,
-        tool_button,
+        compact, corner, device_picture, foot_icon_button, label, panels_hang, room_above, room_below, tool_button,
     },
 };
 
@@ -16,7 +15,6 @@ const HEAD: f32 = 34.0;
 const SHAPE: f32 = 9.0 / 19.5;
 const LOWEST: f32 = 240.0;
 const TALLEST: f32 = 600.0;
-const SMALL: f32 = 104.0;
 const NARROWEST: f32 = 248.0;
 const SHARP: f32 = 2.0;
 const MOST_PIXELS: f32 = 1080.0;
@@ -64,11 +62,13 @@ fn head(simulators: Simulators) -> impl IntoElement {
         move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
     let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
-    let resize = dynamic(move || {
-        let (glyph, name) =
-            if simulators.full() { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
-        untracked(|| tool(glyph, name).on_press(move || simulators.toggle_full()))
-    });
+    let resize = move || {
+        dynamic(move || {
+            let (glyph, name) =
+                if simulators.full() { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
+            untracked(|| tool(glyph, name).on_press(move || simulators.toggle_full()))
+        })
+    };
     let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
     let tools = view()
         .flex_row()
@@ -81,7 +81,7 @@ fn head(simulators: Simulators) -> impl IntoElement {
         .child(label(name, Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)).pointer_events(PointerEvents::None))
         .child(when(android, back))
         .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)))
-        .child(resize)
+        .child(when(move || !compact(), resize))
         .child(tool(away_glyph(), "Hide the simulator").on_press(move || simulators.close()));
     view()
         .absolute()
@@ -143,33 +143,26 @@ fn body(simulators: Simulators) -> impl IntoElement {
         .child(says(simulators))
 }
 
-fn small(simulators: Simulators) -> impl IntoElement {
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .relative()
-        .child(glance("Show the simulator larger", move || simulators.source(), move || simulators.toggle_full()))
-        .child(says(simulators))
+/// Whether the simulator fills the window above the Line: as the person chose, and always in a
+/// narrow window, which leaves it no room to stand beside the conversation.
+fn fills(simulators: Simulators) -> bool {
+    simulators.full() || compact()
 }
 
 fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'static) -> impl IntoElement {
     let below = room_below();
     let (lift, shown) = arriving(move || simulators.is_open());
     let hangs = panels_hang();
-    let full = move || simulators.full();
-    let little = move || compact() && !full();
+    let filled = move || fills(simulators);
     let shape = move || simulators.size().map_or(SHAPE, |(width, height)| (width / height.max(1.0)) as f32);
     let over = room_above();
     let above = move || if hangs { BAR.max(over()) } else { MARGIN };
     let tallest = move || window().height.0 - above() - below() - 2.0 * MARGIN;
     let tall = move || {
-        if little() {
-            return SMALL / shape();
-        }
         let first = (window().height.0 * 0.55).clamp(LOWEST, TALLEST);
         simulators.float_height().unwrap_or(first).clamp(LOWEST, tallest().max(LOWEST))
     };
-    let wide = move || if little() { SMALL } else { (tall() * shape()).max(NARROWEST) };
+    let wide = move || (tall() * shape()).max(NARROWEST);
     let right = move || {
         let alone = 2.0 * MARGIN;
         match terminal() {
@@ -179,7 +172,10 @@ fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'sta
             _ => alone,
         }
     };
-    let hidden = move || !shown() || (!full() && terminal() == Stands::Filling);
+    // A terminal filling the window covers the simulator, but for one the person had fill a wide
+    // window too. In a narrow window the terminal is opened from the Line the simulator leaves in
+    // view, so it comes over it, and the simulator is back once the terminal is put away.
+    let hidden = move || !shown() || (terminal() == Stands::Filling && (compact() || !simulators.full()));
     // The grip is at the corner away from where it stands: bottom left when it hangs from the bar.
     let grip = move || {
         let began = signal(0.0_f32);
@@ -198,17 +194,13 @@ fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'sta
             })
             .test_id("simulator-resize")
     };
-    let inside = dynamic(move || match little() {
-        true => untracked(|| small(simulators).into_element()),
-        false => untracked(|| view().flex_1().child(body(simulators)).child(head(simulators)).into_element()),
-    });
-    let top = move || match (full(), hangs) {
+    let top = move || match (filled(), hangs) {
         (true, true) => Length::from(px(over())),
         (true, false) => px(0.0).into(),
         (false, true) => px(over() + MARGIN).into(),
         (false, false) => auto(),
     };
-    let bottom = move || match (full(), hangs) {
+    let bottom = move || match (filled(), hangs) {
         (true, _) => Length::from(px(below())),
         (false, true) => auto(),
         (false, false) => px(below() + MARGIN).into(),
@@ -222,20 +214,20 @@ fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'sta
         .style_when(hidden, |s| s.hidden())
         .bind_motion(&lift);
     let window = match hangs {
-        true => window.origin_top_right().style_when(full, |s| s.origin_top()),
-        false => window.origin_bottom_right().style_when(full, |s| s.origin_bottom()),
+        true => window.origin_top_right().style_when(filled, |s| s.origin_top()),
+        false => window.origin_bottom_right().style_when(filled, |s| s.origin_bottom()),
     };
     window
-        .left(move || if full() { Length::from(px(0.0)) } else { auto() })
+        .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
         .top(top)
-        .right(move || px(if full() { 0.0 } else { right() }))
+        .right(move || px(if filled() { 0.0 } else { right() }))
         .bottom(bottom)
-        .w(move || if full() { auto() } else { Length::from(px(wide())) })
-        .h(move || if full() { auto() } else { Length::from(px(tall())) })
-        .style_when(move || !full(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
+        .w(move || if filled() { auto() } else { Length::from(px(wide())) })
+        .h(move || if filled() { auto() } else { Length::from(px(tall())) })
+        .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
         .test_id("simulator")
-        .child(inside)
-        .child(when(move || !full() && !little(), grip))
+        .child(view().flex_1().child(body(simulators)).child(head(simulators)))
+        .child(when(move || !filled(), grip))
 }
 
 pub(crate) fn panel(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'static) -> impl IntoElement {

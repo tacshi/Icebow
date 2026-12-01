@@ -16,6 +16,7 @@ mod pointing;
 mod projects;
 mod push;
 mod settling;
+mod simulator;
 mod terminal;
 
 const GONE: Duration = Duration::from_secs(3);
@@ -248,6 +249,33 @@ impl Drop for Told {
         for name in &self.0 {
             unsafe { std::env::remove_var(name) };
         }
+    }
+}
+
+/// An Android emulator for a host started after it to find, as `examples/fake_adb` serves one, until
+/// it is dropped.
+struct Emulator {
+    serving: std::process::Child,
+    _told: Told,
+}
+
+impl Emulator {
+    fn start() -> Self {
+        let mut serving = std::process::Command::new(built("examples/fake_adb"))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut port, said) = (String::new(), serving.stdout.take().unwrap());
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut port).unwrap();
+        let _told = Told::that(&[("ANDROID_ADB_SERVER_PORT", std::ffi::OsStr::new(port.trim()))]);
+        Self { serving, _told }
+    }
+}
+
+impl Drop for Emulator {
+    fn drop(&mut self) {
+        let _ = self.serving.kill();
+        let _ = self.serving.wait();
     }
 }
 

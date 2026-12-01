@@ -18,7 +18,7 @@ pub(crate) use button::{
     system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{Running, github_chip, place_mark, running_chip, suggestion, where_chip, worktree_check};
-pub(crate) use devices::{Devices, Paired, device_picture, glance, pairing, screen_picture, secret_field};
+pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
     GitHubTone, gh_badge, gh_check_row, gh_item_row, gh_meta_pill, gh_search_input, gh_thread_row,
 };
