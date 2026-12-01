@@ -318,9 +318,13 @@ fn own_options(parser: &Parser, frontmatter: bool, mdx: bool) -> ParseOptions {
 }
 
 /// Formulas that are prose: `markdown-rs` pairs any two `$`, so "costs $5
-/// and $10" holds a formula `5 and `. As Pandoc decides, a single `$`
-/// opens a formula only before a non-space and closes one only after a
-/// non-space not followed by a digit: the offsets of the opening `$` of
+/// and $10" holds a formula `5 and `, and a shell script's `SELF="$1"` with
+/// `DB="$HOME"` on the next line one running from variable to variable. As
+/// Pandoc decides, a single `$` opens a formula only before a non-space and
+/// closes one only after a non-space, unescaped (`\$` is a dollar sign,
+/// which `markdown-rs` lets close a formula) and not before a digit (`$5`);
+/// nor does it close one where it starts a variable: before a letter, `(`
+/// or `{` (`$HOME`, `$(date)`, `${x}`). The offsets of the opening `$` of
 /// the other pairs go into `opens`, in order.
 fn prose_math(node: &Node, source: &str, opens: &mut Vec<usize>) {
     prose_math_at(node, source, opens, 0);
@@ -332,12 +336,7 @@ fn prose_math_at(node: &Node, source: &str, opens: &mut Vec<usize>, depth: usize
     }
     if let Node::InlineMath(math) = node
         && let Some(position) = &math.position
-        && is_prose(
-            source,
-            &math.value,
-            position.start.offset,
-            position.end.offset,
-        )
+        && is_prose(source, position.start.offset, position.end.offset)
     {
         opens.push(position.start.offset);
         return;
@@ -347,16 +346,23 @@ fn prose_math_at(node: &Node, source: &str, opens: &mut Vec<usize>, depth: usize
     }
 }
 
-fn is_prose(source: &str, tex: &str, start: usize, end: usize) -> bool {
+fn is_prose(source: &str, start: usize, end: usize) -> bool {
     let Some(literal) = source.get(start..end) else {
         return false;
     };
     if literal.starts_with("$$") {
         return false;
     }
-    tex.starts_with(char::is_whitespace)
-        || tex.ends_with(char::is_whitespace)
-        || source[end..].starts_with(|c: char| c.is_ascii_digit())
+    // Between the dollars as written: the formula's value has lost a space
+    // at each end when both had one.
+    let Some(inner) = literal.get(1..literal.len().saturating_sub(1)) else {
+        return false;
+    };
+    let backslashes = inner.len() - inner.trim_end_matches('\\').len();
+    inner.starts_with(char::is_whitespace)
+        || inner.ends_with(char::is_whitespace)
+        || backslashes % 2 == 1
+        || source[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '(' || c == '{')
 }
 
 /// Reads the trees into the document.

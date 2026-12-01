@@ -961,6 +961,10 @@ fn reply_card(
         .flex_1()
         .min_w(px(0.0))
         .h(px(LINE_BUTTON))
+        // A Mac's field reaches 2 points past the input on each side, where its cell starts the
+        // text: padded by as much, text longer than the field stops inside it, a whole gap before
+        // the send button.
+        .px_0p5()
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
     let send = commit_icon_button(|| Icon::Send, || "Quote it").on_press(keep);
     view()
@@ -973,7 +977,7 @@ fn reply_card(
         .bg(|| theme().card)
         .shadow_lg()
         .child(quoted(words))
-        .child(view().flex_row().items_center().gap_2().pl_1().child(field).child(send))
+        .child(view().flex_row().items_center().gap_2().pl_0p5().child(field).child(send))
 }
 
 #[cfg(test)]

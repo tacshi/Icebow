@@ -963,6 +963,7 @@ impl Cx {
             Part::UnorderedList
         };
         let depth = self.list_depth.get();
+        let line = self.line.get();
         let terminal = is_terminal();
         // A terminal's numbers right-aligned to the widest, so the items'
         // content stays in line.
@@ -1127,8 +1128,14 @@ impl Cx {
             };
             // Inside, it is the content's first child: a selection takes
             // the texts in tree order, and a marker comes before the
-            // item's text and its nested lists, as it reads.
-            let content = content.child(inside);
+            // item's text and its nested lists, as it reads. Placed out of
+            // the flow, it gets a line of the content, as a browser gives
+            // an outside `::marker`: an item with nothing in it (`1.` on a
+            // line of its own) shows it whole, and what follows starts
+            // under it, not over it.
+            let content = content
+                .when(inside.is_some(), |v| v.min_h(px(line)))
+                .child(inside);
             let content = self.blocks(content, &item.children, &key, tail && i + 1 == n);
             self.part(row, Part::ListItem)
                 .child(before)

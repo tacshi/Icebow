@@ -798,6 +798,29 @@ fn math() {
         blocks("Between $1 and *$2*"),
         vec![p(vec![t("Between $1 and "), em(vec![t("$2")])])]
     );
+    // Beside punctuation and CJK text, and around a group.
+    assert_eq!(
+        blocks("So $x$, $(a+b)^2$ and the $n$-th; 设$y$为正"),
+        vec![p(vec![
+            t("So "),
+            Inline::Math { tex: "x".into() },
+            t(", "),
+            Inline::Math {
+                tex: "(a+b)^2".into()
+            },
+            t(" and the "),
+            Inline::Math { tex: "n".into() },
+            t("-th; 设"),
+            Inline::Math { tex: "y".into() },
+            t("为正"),
+        ])]
+    );
+    // An escaped `$` closes none; spaces inside both ends make none.
+    assert_eq!(blocks("Pay $a \\$ b"), vec![p(vec![t("Pay $a $ b")])]);
+    assert_eq!(
+        blocks("Spaced $ x $ out"),
+        vec![p(vec![t("Spaced $ x $ out")])]
+    );
     // Turned off: text.
     let doc = Parser::new()
         .options(MarkdownOptions {
@@ -811,6 +834,32 @@ fn math() {
             p(vec![t("$x$")]),
             Block::CodeBlock(CodeBlock::new(Some("math".into()), "a"))
         ]
+    );
+}
+
+#[test]
+fn variables_are_no_formulas() {
+    // A shell script in a message, outside a fence, as an agent relays
+    // one: no two of its dollars make a formula, a line's variable and the
+    // next line's or two on one line.
+    let script = concat!(
+        "SELF=\"$1\"\n",
+        "DB=\"$HOME/.gannet/state.sqlite\"\n",
+        "DOMAIN=\"gui/$(id -u)\"\n",
+        "n=$(sqlite3 -readonly \"$DB\" \"select count(id) from sessions where id != $SELF\")\n",
+        "[ \"$n\" != 0 ]\n",
+        "echo \"$(date '+%F %T') waiting until no session but w$SELF is mid-turn\"\n",
+        "quiet=$((quiet + 1))\n",
+        "if [ $(( $(date +%s) - begun )) -gt 86400 ]; then\n",
+        "pkill -KILL -f \"$APP\"; pkill -KILL -f \"$OLD\"\n",
+        "\"$NEW/MacOS/gannetd\" start || { sleep 3; \"$NEW/MacOS/gannetd\" start; }\n",
+        "echo ${x}${y}",
+    );
+    let doc = md(script);
+    assert_eq!(
+        doc.plain_text().matches('$').count(),
+        script.matches('$').count(),
+        "{doc:#?}"
     );
 }
 
