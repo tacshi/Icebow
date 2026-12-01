@@ -279,7 +279,7 @@ impl Sessions {
                 | Item::Note { .. }
                 | Item::Visual { .. }
                 | Item::Picture { .. }
-                | Item::Plan { .. }
+                | Item::Todos { .. }
                 | Item::Proposal { .. }
                 | Item::Point { .. }
                 | Item::Rewound { .. }
@@ -870,7 +870,7 @@ impl Sessions {
                 let kept = attached::keep_shown(self.shared.home(), session, &picture.kind, &picture.bytes, read);
                 kept.and_then(|file| file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None)))
             }
-            Did::Plan(items) => self.record(session, Item::Plan { items }, None),
+            Did::Todos(items) => self.record(session, Item::Todos { items }, None),
             Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
             Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),

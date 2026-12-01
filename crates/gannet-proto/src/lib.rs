@@ -14,7 +14,7 @@ mod terminal;
 
 pub use base64::Bytes;
 pub use control::{
-    Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, PlanItem, PlanState, Point, Quote, Saying,
+    Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
 pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
 pub use folder::{FolderEntry, FolderListing, Found, FoundFile};

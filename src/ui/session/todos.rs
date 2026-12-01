@@ -1,4 +1,4 @@
-use gannet_proto::{PlanItem, PlanState};
+use gannet_proto::{Todo, TodoState};
 use nsh_base::theme;
 use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
 
@@ -15,8 +15,8 @@ const MARK: f32 = 16.0;
 const ROW: f32 = 19.0;
 const MOST: f32 = 280.0;
 
-fn counted(items: &[PlanItem]) -> (usize, usize) {
-    (items.iter().filter(|item| item.state == PlanState::Done).count(), items.len())
+fn counted(items: &[Todo]) -> (usize, usize) {
+    (items.iter().filter(|item| item.state == TodoState::Done).count(), items.len())
 }
 
 fn hex(ink: AdaptiveColor) -> String {
@@ -47,15 +47,15 @@ fn ring(counts: impl Fn() -> (usize, usize) + Copy + 'static) -> impl IntoElemen
     image(drawn).size(px(MARK)).flex_shrink_0()
 }
 
-fn mark(state: PlanState, live: bool) -> AnyElement {
+fn mark(state: TodoState, live: bool) -> AnyElement {
     let slot = view().size(px(MARK)).items_center().justify_center();
     match state {
-        PlanState::Done => slot.text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element(),
-        PlanState::Going if live => slot.child(breathing_dot(Ink::Live)).into_element(),
-        PlanState::Going => slot
+        TodoState::Done => slot.text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element(),
+        TodoState::Going if live => slot.child(breathing_dot(Ink::Live)).into_element(),
+        TodoState::Going => slot
             .child(view().size(px(9.0)).rounded_full().border_1().border_color(|| tokens::ink(Ink::Live)))
             .into_element(),
-        PlanState::Waiting => slot
+        TodoState::Waiting => slot
             .child(
                 view().size(px(9.0)).rounded_full().border_1().border_color(|| theme().muted_foreground.opacity(0.6)),
             )
@@ -63,7 +63,7 @@ fn mark(state: PlanState, live: bool) -> AnyElement {
     }
 }
 
-fn row(item: ReadSignal<(usize, PlanItem)>, live: bool) -> View {
+fn row(item: ReadSignal<(usize, Todo)>, live: bool) -> View {
     let state = move || item.with(|(_, item)| item.state);
     let words = move || item.with(|(_, item)| SharedString::from(item.text.clone()));
     let marked = dynamic(move || {
@@ -72,9 +72,9 @@ fn row(item: ReadSignal<(usize, PlanItem)>, live: bool) -> View {
     });
     let written =
         label(words, Type::Step).flex_1().min_w(px(0.0)).line_height(px(ROW)).style_with(move |s| match state() {
-            PlanState::Done => s.text_color(|| theme().muted_foreground).line_through(),
-            PlanState::Going => s.text_color(|| theme().foreground).font_weight(FontWeight::MEDIUM),
-            PlanState::Waiting => s.text_color(|| theme().foreground),
+            TodoState::Done => s.text_color(|| theme().muted_foreground).line_through(),
+            TodoState::Going => s.text_color(|| theme().foreground).font_weight(FontWeight::MEDIUM),
+            TodoState::Waiting => s.text_color(|| theme().foreground),
         });
     view()
         .flex_row()
@@ -84,13 +84,13 @@ fn row(item: ReadSignal<(usize, PlanItem)>, live: bool) -> View {
         .child(written)
 }
 
-pub fn plan_card(items: impl Fn() -> Vec<PlanItem> + Copy + 'static, live: bool, docked: bool) -> View {
+pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, docked: bool) -> View {
     let open = signal(false);
     let counts = move || counted(&items());
-    let going = move || items().into_iter().find(|item| item.state == PlanState::Going).map(|item| item.text);
+    let going = move || items().into_iter().find(|item| item.state == TodoState::Going).map(|item| item.text);
     let headline = move || {
         let now = (live && !open.get()).then(going).flatten();
-        SharedString::from(now.unwrap_or_else(|| "Plan".to_owned()))
+        SharedString::from(now.unwrap_or_else(|| "To-dos".to_owned()))
     };
     let tally = move || {
         let (done, all) = counts();
@@ -114,8 +114,8 @@ pub fn plan_card(items: impl Fn() -> Vec<PlanItem> + Copy + 'static, live: bool,
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             let (done, all) = counts();
-            let toggles = if open.get() { "Hide the plan" } else { "Show the plan" };
-            Some(SharedString::from(format!("Plan, {done} of {all} done. {toggles}")))
+            let toggles = if open.get() { "Hide the to-dos" } else { "Show the to-dos" };
+            Some(SharedString::from(format!("To-dos, {done} of {all} done. {toggles}")))
         })
         .on_press(move || open.update(|open| *open = !*open))
         .child(ring(counts))
@@ -127,7 +127,7 @@ pub fn plan_card(items: impl Fn() -> Vec<PlanItem> + Copy + 'static, live: bool,
         move || open.get(),
         move || {
             let rows =
-                each(keyed, |(at, item): &(usize, PlanItem)| (*at, item.text.clone()), move |item, _| row(item, live));
+                each(keyed, |(at, item): &(usize, Todo)| (*at, item.text.clone()), move |item, _| row(item, live));
             scroll().max_h(px(MOST)).child(view().px_3().pt_0p5().pb_3().gap_2().child(rows))
         },
     );
@@ -137,7 +137,7 @@ pub fn plan_card(items: impl Fn() -> Vec<PlanItem> + Copy + 'static, live: bool,
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .overflow_hidden()
-        .test_id("plan")
+        .test_id("todos")
         .child(head)
         .child(list)
 }

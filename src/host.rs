@@ -841,11 +841,11 @@ impl Host {
             .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
     }
 
-    pub(crate) fn plan_of(&self, session: &SessionId) -> Vec<gannet_proto::PlanItem> {
+    pub(crate) fn todos_of(&self, session: &SessionId) -> Vec<gannet_proto::Todo> {
         self.steps.with(|all| {
             let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
             let turn = steps.iter().rev().take_while(|step| step.by != By::Answer);
-            turn.into_iter().find(|step| step.by == By::Plan).map(|step| step.plan.clone()).unwrap_or_default()
+            turn.into_iter().find(|step| step.by == By::Todos).map(|step| step.todos.clone()).unwrap_or_default()
         })
     }
 

@@ -1686,21 +1686,22 @@ fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), Str
 const AGENT: &str = "label:/^Agent: /";
 
 #[test]
-fn the_plan_of_a_running_turn_sits_above_the_line_and_stays_in_the_turn_once_it_ends() -> Result<(), String> {
-    let bench = Bench::new("plan");
+fn the_to_dos_of_a_running_turn_sit_above_the_line_and_stay_in_the_turn_once_it_ends() -> Result<(), String> {
+    let bench = Bench::new("todos");
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Make a plan and go slow")?;
-    app.wait_for("id:plan")?;
-    app.wait_for("label:/^Plan, 2 of 3 done. Show the plan$/")?;
+    app.wait_for("id:todos")?;
+    app.wait_for("label:/^To-dos, 2 of 3 done. Show the to-dos$/")?;
     app.wait_for("text:/^Run the tests$/")?;
-    app.press("label:/^Plan, 2 of 3 done/")?;
+    app.press("label:/^To-dos, 2 of 3 done/")?;
     app.wait_for("text:/^Fix the Tuesday times$/")?;
     app.press(STOP)?;
     app.wait_for("Stopped by you.")?;
-    app.wait_for("label:/^Plan, 2 of 3 done. Show the plan$/")?;
-    assert_eq!(app.screen().count("id:plan")?, 1, "the turn keeps its plan, the dock lets it go");
+    app.wait_for("label:/^To-dos, 2 of 3 done. Show the to-dos$/")?;
+    app.wait_for("id:todos >> text:/^To-dos$/")?;
+    assert_eq!(app.screen().count("id:todos")?, 1, "the turn keeps its to-dos, the dock lets them go");
     Ok(())
 }
 
