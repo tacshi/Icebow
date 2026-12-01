@@ -1,6 +1,7 @@
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, prelude::*};
 
+use super::LineField;
 use crate::ui::{
     button::{LINE_BUTTON, corner_icon_button, focus_ring, icon_button, system_menu},
     icons::{Icon, icon},
@@ -301,9 +302,12 @@ pub struct Offer {
 
 const NAMED: f32 = 220.0;
 
+/// Which offer of a list the keys choose: the one `at`, `by` stepping it, while `field` has the
+/// keyboard.
 pub struct Choosing<At, By> {
     pub at: At,
     pub by: By,
+    pub field: LineField,
 }
 
 pub fn offer_list<At, By>(
@@ -316,7 +320,7 @@ where
     At: Fn() -> usize + Copy + 'static,
     By: Fn(isize) + Copy + 'static,
 {
-    let Choosing { at: chosen, by } = choosing;
+    let Choosing { at: chosen, by, field } = choosing;
     let row = move |offer: ReadSignal<Offer>, at: ReadSignal<usize>| {
         let key = offer.with_untracked(|offer| offer.key.clone());
         nsh_base::button()
@@ -362,12 +366,14 @@ where
         move || {
             let takes = KeyOptions { when: When::Always, over_focused: true, ..KeyOptions::default() };
             let steps = KeyOptions { repeat: true, ..takes };
-            on_key_with("up", steps, move |_| by(-1));
-            on_key_with("down", steps, move |_| by(1));
-            on_key_with("tab", takes, move |_| {
-                if let Some(offer) = offers().get(chosen()).or(offers().first()) {
-                    on_pick(&offer.key);
-                }
+            field.bind_while_focused(move || {
+                on_key_with("up", steps, move |_| by(-1));
+                on_key_with("down", steps, move |_| by(1));
+                on_key_with("tab", takes, move |_| {
+                    if let Some(offer) = offers().get(chosen()).or(offers().first()) {
+                        on_pick(&offer.key);
+                    }
+                });
             });
             view().pb_1p5().gap_0p5().border_b_1().border_color(|| theme().border).child(each(
                 offers,

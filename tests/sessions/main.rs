@@ -11,6 +11,7 @@ use nsh_testing::Headless;
 mod pairing;
 mod pictures;
 mod projects;
+mod terminal;
 
 const GONE: Duration = Duration::from_secs(3);
 const HERE: &str = if cfg!(target_os = "macos") {
@@ -675,28 +676,6 @@ fn on_a_computer_in_one_column_back_is_the_way_back_to_the_list() -> Result<(), 
     app.wait_until("forward to be there", GONE, |screen| screen.enabled(FORWARD).unwrap_or(false))?;
     mouse(&mut app, nsh_core::MouseButton::Forward)?;
     app.wait_for(FOLDED)?;
-    Ok(())
-}
-
-#[test]
-fn on_a_computer_the_line_takes_the_keyboard_when_exit_or_hide_puts_the_terminal_away() -> Result<(), String> {
-    let bench = Bench::new("exit");
-    let _host = bench.host(5);
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    let (shells, a_while) = ("label:/^Terminal$/", GONE * 10);
-    app.press("id:terminal-button")?;
-    app.wait_until("a shell", a_while, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
-    assert_eq!(app.screen().count(shells)?, 2, "the button and its shell");
-    app.press_keys(&["e", "x", "i", "t", "enter"])?;
-    app.wait_until("the shell to go", a_while, |screen| screen.count(shells).unwrap_or(0) == 1)?;
-    app.press_keys(&["o", "k"])?;
-    app.wait_for("text:/^ok$/")?;
-    app.press("id:terminal-button")?;
-    app.wait_until("a shell", a_while, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
-    app.press("label:Hide the terminal")?;
-    app.press_keys(&["n", "o", "w"])?;
-    app.wait_for("text:/^oknow$/")?;
     Ok(())
 }
 

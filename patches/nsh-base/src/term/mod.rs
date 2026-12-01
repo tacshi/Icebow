@@ -388,10 +388,12 @@ fn font_family(family: Option<SharedString>) -> SharedString {
 /// keyboard (text, arrows and control keys as the program expects them,
 /// bracketed pastes) and its size in cells, and leaves the rest to the app:
 /// the program and how bytes reach it, its background, padding and cursor
-/// look. Colors are those the program asks for: the 16 ANSI colors in a
-/// fixed palette (VS Code's terminal's), 256 and 24-bit colors as given; the default
+/// look. Colors are those the program asks for: the 16 ANSI colors in VS
+/// Code's terminal's palette for the appearance, light or dark, 256 and
+/// 24-bit colors as given, each made as much darker or lighter as keeps it
+/// readable on its cell (as VS Code's terminal does); the default
 /// foreground is the theme's `foreground`, the default background the
-/// view's own.
+/// view's own, which is to be the theme's `background`.
 ///
 /// Rust apps replace the emulator with [`TerminalEmulatorFactory`].
 #[component(methods = TerminalApi)]
@@ -470,8 +472,16 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
                     if cw.0 <= 0.0 || lh.0 <= 0.0 {
                         return;
                     }
-                    let cols = (b.size.width.0 / cw.0).floor().clamp(1.0, u16::MAX as f32) as u16;
-                    let rows = (b.size.height.0 / lh.0).floor().clamp(1.0, u16::MAX as f32) as u16;
+                    // Hidden (`display: none`), the view is laid out with
+                    // no size: it keeps the one it had, as its program's
+                    // does, instead of folding every line into one cell,
+                    // which what the program prints meanwhile would be
+                    // drawn into, to be unfolded wrong when it shows again.
+                    if b.size.width.0 < cw.0 || b.size.height.0 < lh.0 {
+                        return;
+                    }
+                    let cols = (b.size.width.0 / cw.0).floor().min(u16::MAX as f32) as u16;
+                    let rows = (b.size.height.0 / lh.0).floor().min(u16::MAX as f32) as u16;
                     layout_term.resize(TerminalSize::new(cols, rows));
                 }),
         )
@@ -744,20 +754,25 @@ fn text_width(text: &str) -> usize {
 }
 
 /// A run's text and cell colors, `None` the defaults, swapped when it is
-/// inverse (the defaults then the theme's, in either appearance).
+/// inverse (the defaults then the theme's, in either appearance). Text of a
+/// color of its own keeps [`LEAST_CONTRAST`] with its cell, or with the
+/// theme's background where the cell has none, in each appearance.
 fn colors(s: TerminalStyle) -> (Option<AdaptiveColor>, Option<AdaptiveColor>) {
-    let (fg, bg) = (
-        s.fg.map(|c| AdaptiveColor::from(color(c))),
-        s.bg.map(|c| AdaptiveColor::from(color(c))),
-    );
-    if !s.inverse {
-        return (fg, bg);
-    }
     let theme = theme();
-    (
-        Some(bg.unwrap_or(theme.background)),
-        Some(fg.unwrap_or(theme.foreground)),
-    )
+    let (fg, bg) = (s.fg.map(adaptive), s.bg.map(adaptive));
+    let (fg, bg) = match s.inverse {
+        false => (fg, bg),
+        true => (
+            Some(bg.unwrap_or(theme.background)),
+            Some(fg.unwrap_or(theme.foreground)),
+        ),
+    };
+    let under = bg.unwrap_or(theme.background);
+    let fg = fg.map(|fg| AdaptiveColor {
+        light: readable(fg.light, under.light),
+        dark: readable(fg.dark, under.dark),
+    });
+    (fg, bg)
 }
 
 fn run_view(run: TerminalRun) -> AnyElement {
@@ -784,25 +799,86 @@ fn run_view(run: TerminalRun) -> AnyElement {
     el.into_element()
 }
 
-/// The 16 ANSI colors: VS Code's terminal palette, readable on light and
-/// dark backgrounds alike.
-const ANSI: [u32; 16] = [
+/// The 16 ANSI colors in light appearance: VS Code's terminal's for its
+/// light themes.
+const ANSI_LIGHT: [u32; 16] = [
+    0x000000, 0xcd3131, 0x107c10, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0x555555, 0x666666,
+    0xcd3131, 0x14ce14, 0xb5ba00, 0x0451a5, 0xbc05bc, 0x0598bc, 0xa5a5a5,
+];
+
+/// The 16 ANSI colors in dark appearance: VS Code's terminal's for its
+/// dark themes, bright white white.
+const ANSI_DARK: [u32; 16] = [
     0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
     0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
 ];
 
-fn color(c: TerminalColor) -> Hsla {
+/// The contrast text keeps with its cell: WCAG's AA for body text, which
+/// VS Code's terminal keeps by default.
+const LEAST_CONTRAST: f32 = 4.5;
+
+/// `c` in light appearance and in dark.
+fn adaptive(c: TerminalColor) -> AdaptiveColor {
+    AdaptiveColor::new(color(c, &ANSI_LIGHT), color(c, &ANSI_DARK))
+}
+
+/// `c`, with `ansi` the 16 ANSI colors.
+fn color(c: TerminalColor, ansi: &[u32; 16]) -> Hsla {
     let hex = match c {
         TerminalColor::Rgb(r, g, b) => (r as u32) << 16 | (g as u32) << 8 | b as u32,
-        TerminalColor::Indexed(n) => indexed(n),
+        TerminalColor::Indexed(n) => indexed(n, ansi),
     };
     nsh_core::color::rgb(hex).into()
 }
 
-/// The 256-color palette: 16 ANSI, a 6×6×6 cube, 24 grays.
-fn indexed(n: u8) -> u32 {
+/// `fg`, or where it reads poorly on `bg`, the nearest of its hue and
+/// saturation that keeps [`LEAST_CONTRAST`] with it: darker or lighter,
+/// whichever needs the smaller change, else black or white, whichever
+/// reads better.
+fn readable(fg: Hsla, bg: Hsla) -> Hsla {
+    if fg.contrast_ratio(bg) >= LEAST_CONTRAST {
+        return fg;
+    }
+    let reads = |l: f32| fg.lightness(l).contrast_ratio(bg) >= LEAST_CONTRAST;
+    // The lightness nearest `fg`'s toward `end` that reads: a color's
+    // luminance grows with its lightness, so on the way the contrast falls
+    // until it passes `bg`'s, then grows: it starts to read once.
+    let nearest = |end: f32| {
+        if !reads(end) {
+            return None;
+        }
+        let (mut near, mut far) = (fg.l, end);
+        for _ in 0..16 {
+            let mid = (near + far) / 2.0;
+            if reads(mid) {
+                far = mid;
+            } else {
+                near = mid;
+            }
+        }
+        Some(far)
+    };
+    let l = match (nearest(0.0), nearest(1.0)) {
+        (Some(dark), Some(light)) if fg.l - dark <= light - fg.l => dark,
+        (Some(_), Some(light)) | (None, Some(light)) => light,
+        (Some(dark), None) => dark,
+        (None, None) => {
+            let (black, white) = (fg.lightness(0.0), fg.lightness(1.0));
+            if black.contrast_ratio(bg) >= white.contrast_ratio(bg) {
+                0.0
+            } else {
+                1.0
+            }
+        }
+    };
+    fg.lightness(l)
+}
+
+/// The 256-color palette: the 16 ANSI colors (`ansi`), a 6×6×6 cube, 24
+/// grays.
+fn indexed(n: u8, ansi: &[u32; 16]) -> u32 {
     match n {
-        0..=15 => ANSI[n as usize],
+        0..=15 => ansi[n as usize],
         16..=231 => {
             let n = n - 16;
             let level = |v: u8| if v == 0 { 0 } else { 55 + v as u32 * 40 };
@@ -1114,9 +1190,36 @@ mod tests {
 
     #[test]
     fn palette() {
-        assert_eq!(indexed(1), 0xcd3131);
-        assert_eq!(indexed(16), 0);
-        assert_eq!(indexed(231), 0xffffff);
-        assert_eq!(indexed(232), 0x080808);
+        assert_eq!(indexed(1, &ANSI_DARK), 0xcd3131);
+        assert_eq!(indexed(3, &ANSI_LIGHT), 0x949800);
+        assert_eq!(indexed(16, &ANSI_DARK), 0);
+        assert_eq!(indexed(231, &ANSI_LIGHT), 0xffffff);
+        assert_eq!(indexed(232, &ANSI_DARK), 0x080808);
+    }
+
+    fn hex(hex: u32) -> Hsla {
+        nsh_core::color::rgb(hex).into()
+    }
+
+    #[test]
+    fn text_keeps_its_contrast_with_its_cell() {
+        let (paper, ink) = (hex(0xfaf9f6), hex(0x141413));
+        // PowerShell's commands (bright yellow) and its predictions (bright
+        // white) on a light background, black on a dark one.
+        let light = [
+            color(TerminalColor::Indexed(11), &ANSI_LIGHT),
+            hex(0xffffff),
+        ];
+        for fg in light {
+            let drawn = readable(fg, paper);
+            assert!(drawn.contrast_ratio(paper) >= LEAST_CONTRAST - 0.01);
+            assert!(drawn.l < fg.l, "darker on paper");
+        }
+        let drawn = readable(hex(0x000000), ink);
+        assert!(drawn.contrast_ratio(ink) >= LEAST_CONTRAST - 0.01);
+        // What reads already stays as it is.
+        let red = color(TerminalColor::Indexed(1), &ANSI_LIGHT);
+        assert_eq!(readable(red, paper), red);
+        assert_eq!(readable(hex(0xe5e5e5), ink), hex(0xe5e5e5));
     }
 }

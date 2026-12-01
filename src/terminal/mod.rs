@@ -17,15 +17,19 @@ enum Mode {
     Full,
 }
 
+/// What a shell printed, on its way to the view that shows it: kept until the view has its size,
+/// so that it is drawn at the size the shell drew it for, not the emulator's first one, nor while
+/// the view is hidden and has none.
 #[derive(Default)]
 struct Feed {
     view: Option<ComponentRef<Terminal>>,
+    sized: bool,
     waiting: Vec<u8>,
 }
 
 impl Feed {
     fn api(&self) -> Option<std::rc::Rc<TerminalApi>> {
-        self.view.and_then(|view| view.api::<TerminalApi>())
+        self.view.filter(|_| self.sized).and_then(|view| view.api::<TerminalApi>())
     }
 
     fn take(&mut self, data: &[u8], fresh: bool) {
@@ -63,15 +67,24 @@ pub(crate) struct Shells {
     opens_as: Signal<Mode>,
     float: Signal<Option<(f32, f32)>>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
-    pending: Stored<HashMap<PaneId, Opening>>,
+    pending: Stored<HashMap<PaneId, Waiting>>,
 }
 
+/// What a pane opens: a shell, or a command run for a session.
 #[derive(Clone)]
 enum Opening {
     Shell(Start),
-    Run,
+    Run { session: SessionId, command: String },
 }
 
+/// A pane waiting for what it opens. It is asked for once the pane's view has its size, so that
+/// what runs there starts at the size it is shown at, and draws its first prompt or output for it.
+struct Waiting {
+    opening: Opening,
+    asked_at: Option<Cells>,
+}
+
+/// The size a shell starts at when its pane is too small for one.
 const SIZE: Cells = Cells { cols: 100, rows: 30 };
 
 impl Shells {
@@ -214,16 +227,11 @@ impl Shells {
         }
     }
 
-    pub(crate) fn run(&self, session: SessionId, command: String) -> bool {
+    /// Runs `command` for `session` in a tab of its own.
+    pub(crate) fn run(&self, session: SessionId, command: String) {
         self.show();
         let pane = self.change(Tabs::new_tab);
-        let asked =
-            self.client.with(|client| client.ask(Call::Run { session, command, size: SIZE, tag: Some(pane.tag()) }));
-        match asked {
-            true => drop(self.pending.with(|pending| pending.insert(pane, Opening::Run))),
-            false => self.close_pane(pane),
-        }
-        asked
+        self.wait(pane, Opening::Run { session, command });
     }
 
     fn show(&self) {
@@ -242,32 +250,57 @@ impl Shells {
 
     pub(crate) fn new_tab(&self, start: Start) {
         let pane = self.change(Tabs::new_tab);
-        self.start_in(pane, start);
+        self.wait(pane, Opening::Shell(start));
     }
 
     pub(crate) fn split(&self, across: Across, start: Start) {
         if let Some(pane) = self.change(|tabs| tabs.split(across)) {
-            self.start_in(pane, start);
+            self.wait(pane, Opening::Shell(start));
         }
     }
 
-    fn start_in(&self, pane: PaneId, start: Start) {
-        self.pending.with(|pending| pending.insert(pane, Opening::Shell(start.clone())));
-        self.ask_to_open(pane, start);
+    fn wait(&self, pane: PaneId, opening: Opening) {
+        self.pending.with(|pending| pending.insert(pane, Waiting { opening, asked_at: None }));
     }
 
-    fn ask_to_open(&self, pane: PaneId, start: Start) {
-        let Start { session, projects } = start;
-        self.ask(Call::OpenTerminal { session, projects, size: SIZE, tag: Some(pane.tag()) });
+    /// The view of `pane`, which waits for what it opens, took the size `size`: what it opens is
+    /// asked for at that size, the first time.
+    pub(crate) fn measured(&self, pane: PaneId, size: Cells) {
+        let first = self.pending.with(|pending| {
+            let waiting = pending.get_mut(&pane).filter(|waiting| waiting.asked_at.is_none())?;
+            waiting.asked_at = Some(size);
+            Some(waiting.opening.clone())
+        });
+        if let Some(opening) = first {
+            self.ask_to_open(pane, opening, size);
+        }
+    }
+
+    /// Asks the host for what `pane` opens, at `size`. A command the host did not hear goes with
+    /// its pane, as one that may have run does once the link is back ([`Shells::connected`]); a
+    /// shell is asked for again then.
+    fn ask_to_open(&self, pane: PaneId, opening: Opening, size: Cells) {
+        let (size, tag) = (if size.usable() { size } else { SIZE }, Some(pane.tag()));
+        let (call, runs) = match opening {
+            Opening::Shell(Start { session, projects }) => (Call::OpenTerminal { session, projects, size, tag }, false),
+            Opening::Run { session, command } => (Call::Run { session, command, size, tag }, true),
+        };
+        if !self.client.with(|client| client.ask(call)) && runs {
+            self.close_pane(pane);
+        }
     }
 
     pub(crate) fn connected(&self) {
-        let waiting: Vec<(PaneId, Opening)> =
-            self.pending.with(|pending| pending.iter().map(|(pane, opening)| (*pane, opening.clone())).collect());
-        for (pane, opening) in waiting {
+        let asked: Vec<(PaneId, Opening, Cells)> = self.pending.with(|pending| {
+            pending
+                .iter()
+                .filter_map(|(pane, waiting)| Some((*pane, waiting.opening.clone(), waiting.asked_at?)))
+                .collect()
+        });
+        for (pane, opening, size) in asked {
             match opening {
-                Opening::Shell(start) => self.ask_to_open(pane, start),
-                Opening::Run => self.close_pane(pane),
+                Opening::Shell(_) => self.ask_to_open(pane, opening, size),
+                Opening::Run { .. } => self.close_pane(pane),
             }
         }
     }
@@ -318,18 +351,30 @@ impl Shells {
     }
 
     pub(crate) fn mounted(&self, id: &TerminalId, view: ComponentRef<Terminal>) {
-        self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().view = Some(view));
+        self.feeds.with(|feeds| {
+            let feed = feeds.entry(id.clone()).or_default();
+            (feed.view, feed.sized) = (Some(view), false);
+        });
         self.ask(Call::AttachTerminal { terminal: id.clone() });
     }
 
-    pub(crate) fn laid_out(&self, id: &TerminalId) {
-        self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().flush());
+    /// The view of shell `id` took the size `size`: the shell takes it too, and what it printed
+    /// before is drawn.
+    pub(crate) fn sized(&self, id: &TerminalId, size: Cells) {
+        self.feeds.with(|feeds| {
+            let feed = feeds.entry(id.clone()).or_default();
+            feed.sized = true;
+            feed.flush();
+        });
+        if size.usable() {
+            self.ask(Call::Resize { terminal: id.clone(), size });
+        }
     }
 
     pub(crate) fn unmounted(&self, id: &TerminalId) {
         self.feeds.with(|feeds| {
             if let Some(feed) = feeds.get_mut(id) {
-                feed.view = None;
+                (feed.view, feed.sized) = (None, false);
             }
         });
         if self.listed.with_untracked(|all| all.iter().any(|shell| &shell.id == id)) {
@@ -339,12 +384,6 @@ impl Shells {
 
     pub(crate) fn typed(&self, id: &TerminalId, data: &str) {
         self.ask(Call::Input { terminal: id.clone(), data: Bytes(data.as_bytes().to_vec()) });
-    }
-
-    pub(crate) fn sized(&self, id: &TerminalId, size: Cells) {
-        if size.usable() {
-            self.ask(Call::Resize { terminal: id.clone(), size });
-        }
     }
 }
 

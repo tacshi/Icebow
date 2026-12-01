@@ -574,7 +574,7 @@ fn chips() -> impl IntoElement {
                     offer("w1", "Draft the release notes for 3.8", "2 h ago"),
                 ]
             },
-            Choosing { at: || 0, by: |_| {} },
+            Choosing { at: || 0, by: |_| {}, field: LineField::default() },
             |_| {},
         )))
         .child(row([

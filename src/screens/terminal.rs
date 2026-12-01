@@ -287,6 +287,45 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
         .child(tool(away_glyph(), "Hide the terminal").on_press(move || shells.close()))
 }
 
+/// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
+/// shows the shell, so that the shell starts at the size it is shown at.
+fn screen() -> nsh_base::TerminalElement {
+    nsh_base::terminal()
+        .scrollback(5000)
+        .font_size(px(13.0))
+        .line_height(px(17.0))
+        .cursor_class("bg-foreground/60")
+        .accessibility_label("Terminal")
+        .flex_1()
+        .px_2()
+        .py_1()
+}
+
+/// The size a terminal took, in the cells a shell is told of.
+fn cells_of(event: &TerminalEvent) -> Option<Cells> {
+    let TerminalEvent::Resize(cols, rows) = event else { return None };
+    Some(Cells { cols: (*cols).min(u16::MAX as u32) as u16, rows: (*rows).min(u16::MAX as u32) as u16 })
+}
+
+/// A pane waiting for its shell: an empty terminal, whose size the shell is asked for at
+/// ([`Shells::measured`]), under a word that it is starting.
+fn waiting_view(shells: Shells, slot: ReadSignal<Slot>) -> impl IntoElement {
+    let pane = slot.get_untracked().pane;
+    let starting = view()
+        .absolute()
+        .inset(px(0.0))
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .child(label("Starting a shell\u{2026}", Type::Meta).text_color(|| theme().muted_foreground));
+    let measured = screen().on_resize(move |event: &TerminalEvent| {
+        if let Some(size) = cells_of(event) {
+            shells.measured(pane, size);
+        }
+    });
+    view().flex_1().relative().child(measured).child(starting)
+}
+
 fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl IntoElement {
     let view_of = component_ref::<nsh_base::Terminal>();
     shells.mounted(&id, view_of);
@@ -308,31 +347,18 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
         }
     });
     let (typing, sizing) = (id.clone(), id.clone());
-    nsh_base::terminal()
+    screen()
         .component_ref(&view_of)
-        .scrollback(5000)
-        .font_size(px(13.0))
-        .line_height(px(17.0))
-        .cursor_class("bg-foreground/60")
-        .accessibility_label("Terminal")
         .leaves_on_escape(true)
         .on_escape(move || shells.close())
-        .flex_1()
-        .px_2()
-        .py_1()
         .on_data(move |data: &SharedString| {
             if !shells.shell(&typing).is_some_and(|shell| shell.agent) {
                 shells.typed(&typing, data);
             }
         })
         .on_resize(move |event: &TerminalEvent| {
-            if let TerminalEvent::Resize(cols, rows) = event {
-                shells.laid_out(&sizing);
-                let size =
-                    Cells { cols: (*cols).min(u16::MAX as u32) as u16, rows: (*rows).min(u16::MAX as u32) as u16 };
-                if slot.get_untracked().shown && untracked(|| shells.is_open()) {
-                    shells.sized(&sizing, size);
-                }
+            if let Some(size) = cells_of(event) {
+                shells.sized(&sizing, size);
                 if wants_focus() {
                     focus();
                 }
@@ -350,13 +376,6 @@ fn pane(shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> i
     let several = move || several.get();
     let shell = computed(move || slot.get().shell);
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
-    let starting = || {
-        view()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .child(label("Starting a shell\u{2026}", Type::Meta).text_color(|| theme().muted_foreground))
-    };
     view()
         .absolute()
         .left(move || px(rect().x * width()))
@@ -370,7 +389,7 @@ fn pane(shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> i
         .on_mouse_up(move |_: &MouseEvent| shells.focus(slot.get_untracked().pane))
         .child(dynamic(move || match shell.get() {
             Some(id) => untracked(|| shell_view(shells, id, slot).into_element()),
-            None => starting().into_element(),
+            None => untracked(|| waiting_view(shells, slot).into_element()),
         }))
         .child(when(several, move || {
             view().absolute().top(px(4.0)).right(px(4.0)).child(

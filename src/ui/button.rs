@@ -368,23 +368,18 @@ pub fn commit_icon_button(
 }
 
 /// A tool that opens a panel and puts it away (the terminal, the simulator), drawn where its
-/// panel comes from: in the window's bar, an outlined rectangle as tall as the bar's other
-/// buttons, filled while its panel is open; in the Line, round and as large as its commit
-/// button, its glyph turning to a chevron that puts the panel away.
+/// panel comes from: in the window's bar, as the bar's other buttons are, filled while its panel
+/// is open; in the Line, round and as large as its commit button, its glyph turning to a chevron
+/// that puts the panel away.
 pub fn tool_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     if tokens::panels_hang() {
-        let tall = tokens::small();
-        return small_button(name, Placement::Bottom)
-            .w(px(tall + TOOL_WIDER))
-            .border_1()
-            .border_color(|| theme().border)
+        return small_icon_button(glyph, name)
             .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .selected(open)
-            .child(icon(glyph, 15.0));
+            .selected(open);
     }
     let side = if tokens::fingers() { tokens::control() } else { LINE_BUTTON };
     let glyph = computed(move || if open() { away_glyph() } else { glyph });
@@ -415,9 +410,6 @@ pub fn away_glyph() -> Icon {
 }
 
 pub const LINE_BUTTON: f32 = 28.0;
-
-/// How much wider than tall a tool in the window's bar is.
-const TOOL_WIDER: f32 = 10.0;
 
 /// A button of the bar the system draws over a page on a phone. iOS draws
 /// it as its own, with an SF Symbol; where it does not (Android, headless

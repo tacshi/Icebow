@@ -1468,7 +1468,7 @@ fn editing(desk: Desk) -> impl IntoElement {
     )
 }
 
-fn goes_along(desk: Desk) -> impl IntoElement {
+fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let all = move || {
         let several = desk.several();
         desk.along().into_iter().map(|thing| along(thing, several)).collect::<Vec<_>>()
@@ -1532,8 +1532,8 @@ fn goes_along(desk: Desk) -> impl IntoElement {
     let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
     view()
         .gap_1p5()
-        .child(offer_list("Use", commands, Choosing { at, by }, using))
-        .child(offer_list("Point at", offers, Choosing { at, by }, pick))
+        .child(offer_list("Use", commands, Choosing { at, by, field }, using))
+        .child(offer_list("Point at", offers, Choosing { at, by, field }, pick))
         .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
 }
 
@@ -1703,7 +1703,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                         }
                     }),
                 }),
-                over: Some(view().gap_1().child(editing(desk)).child(goes_along(desk)).into_element()),
+                over: Some(view().gap_1().child(editing(desk)).child(goes_along(desk, field)).into_element()),
                 on_files: Some(Box::new(move |given: Given| {
                     desk.attach(given.found);
                     desk.paste(given.made, given.too_large);

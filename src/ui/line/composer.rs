@@ -52,6 +52,18 @@ impl LineField {
         }
     }
 
+    /// Makes the bindings `bind` makes, keys the Line takes ahead of the view with the focus (Tab
+    /// for its suggestion, the arrows and Tab in its lists), only while it has the keyboard: while
+    /// the terminal has it, they are its shell's.
+    pub fn bind_while_focused(&self, bind: impl Fn() + 'static) {
+        let focused = self.focused;
+        effect(move || {
+            if focused.get() {
+                untracked(&bind);
+            }
+        });
+    }
+
     pub fn covered(&self, covered: bool) {
         if !covered {
             if self.returns.get_untracked() {

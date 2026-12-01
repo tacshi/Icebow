@@ -873,8 +873,9 @@ impl Host {
     }
 
     pub(crate) fn run(&self, session: &SessionId, command: SharedString) {
-        if !self.shells.run(session.clone(), command.to_string()) {
-            self.say("The host did not hear that.");
+        match self.connected() {
+            true => self.shells.run(session.clone(), command.to_string()),
+            false => self.say("The host did not hear that."),
         }
     }
 

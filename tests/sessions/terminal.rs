@@ -1,0 +1,123 @@
+use super::*;
+
+/// Types `text` into what has the keyboard, a key at a time (a line break the return key).
+fn type_keys(app: &mut Headless, text: &str) -> Result<(), String> {
+    let keys: Vec<String> = text
+        .chars()
+        .map(|c| match c {
+            ' ' => "space".to_owned(),
+            '\n' => "enter".to_owned(),
+            c => c.to_string(),
+        })
+        .collect();
+    app.press_keys(&keys.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[test]
+fn on_a_computer_the_line_takes_the_keyboard_when_exit_or_hide_puts_the_terminal_away() -> Result<(), String> {
+    let bench = Bench::new("exit");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    let (shells, a_while) = ("label:/^Terminal$/", GONE * 10);
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", a_while, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert_eq!(app.screen().count(shells)?, 2, "the button and its shell");
+    app.press_keys(&["e", "x", "i", "t", "enter"])?;
+    app.wait_until("the shell to go", a_while, |screen| screen.count(shells).unwrap_or(0) == 1)?;
+    app.press_keys(&["o", "k"])?;
+    app.wait_for("text:/^ok$/")?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", a_while, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    app.press("label:Hide the terminal")?;
+    app.press_keys(&["n", "o", "w"])?;
+    app.wait_for("text:/^oknow$/")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_what_a_shell_prints_while_the_terminal_is_away_is_in_its_place_when_it_comes_back()
+-> Result<(), String> {
+    let bench = Bench::new("away");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    // A zsh of its own, whatever the person's: before each prompt it writes `%` and a line of
+    // spaces, which only a terminal as wide as the shell takes it to be wraps where it should.
+    type_keys(&mut app, "zsh -f\nsleep 1; echo late\n")?;
+    app.press("label:Hide the terminal")?;
+    app.wait(GONE)?;
+    app.press("id:terminal-button")?;
+    app.wait_for("text:/^late$/")?;
+    let stray = app.screen().count("text:/^%\\s+\\S/")?;
+    assert_eq!(stray, 0, "the prompt starts its own line, its first letter not at the end of the `%` line");
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_the_keys_of_the_lines_list_are_the_terminals_while_it_has_the_keyboard() -> Result<(), String> {
+    let bench = Bench::new("list-keys");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    app.type_text(LINE, "/")?;
+    app.wait_for("label:Use /review")?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    type_keys(&mut app, "echo again\n")?;
+    app.wait_for("text:/^again$/")?;
+    app.press_keys(&["up", "enter"])?;
+    app.wait_until("the shell's history to run it again", GONE * 10, |screen| {
+        screen.count("text:/^again$/").unwrap_or(0) == 2
+    })?;
+    app.wait_for("label:Use /review")?;
+    Ok(())
+}
+
+/// The sizes the terminal shows as `stty size` prints one: its rows, then its columns.
+#[cfg(unix)]
+fn sizes(screen: &nsh_testing::Screen) -> Vec<String> {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let size = |text: &&str| text.split_once(' ').is_some_and(|(rows, cols)| number(rows) && number(cols));
+    screen.texts().into_iter().filter(size).map(str::to_owned).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn on_a_computer_a_shell_starts_at_the_size_its_pane_shows_it_at() -> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+
+    use gannet_client::{Client, Host, Link, Update};
+
+    let bench = Bench::new("sized");
+    let _host = bench.host(5);
+    // Another device on the host hears of each shell as it starts, at the size it starts at; the
+    // host does not tell of a resize after.
+    let (linked, started) = (Arc::new(Mutex::new(false)), Arc::new(Mutex::new(None::<String>)));
+    let (links, hears) = (linked.clone(), started.clone());
+    let watcher = Client::connect(Host::Here(bench.home.clone()), move |update| match update {
+        Update::Link(link) => *links.lock().unwrap() = link == Link::Connected,
+        Update::Terminals(shells) => {
+            let mut started = hears.lock().unwrap();
+            if started.is_none() {
+                *started = shells.first().map(|shell| format!("{} {}", shell.rows, shell.cols));
+            }
+        }
+        _ => {}
+    });
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.wait_until("the other device to be there", GONE, |_| *linked.lock().unwrap())?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    type_keys(&mut app, "stty size\n")?;
+    app.wait_until("its size", GONE * 10, |screen| !sizes(screen).is_empty())?;
+    watcher.close();
+    let shown = sizes(app.screen()).remove(0);
+    assert_eq!(started.lock().unwrap().clone(), Some(shown), "it started at the size it is shown at");
+    Ok(())
+}

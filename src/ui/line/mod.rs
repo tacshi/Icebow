@@ -233,7 +233,7 @@ where
                         .into_element()
                 } else {
                     let takes = KeyOptions { when: When::Always, over_focused: true, ..KeyOptions::default() };
-                    on_key_with("tab", takes, move |_| take());
+                    handle.bind_while_focused(move || on_key_with("tab", takes, move |_| take()));
                     view().into_element()
                 }
             },
