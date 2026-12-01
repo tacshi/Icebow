@@ -3,7 +3,7 @@ use std::{
     io::{Read, Write},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -15,7 +15,7 @@ use gannet_proto::{
 };
 
 use crate::{
-    link::{By, Link, Printed, Step, Update},
+    link::{By, Link, Printed, Said, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -24,6 +24,7 @@ const RETRY: Duration = Duration::from_millis(1000);
 const ANSWERS: Duration = Duration::from_secs(3);
 
 pub(crate) const VERSIONS: &str = "This app and this host speak different versions of Gannet. Update the older one.";
+const UNANSWERED: &str = "The connection to the host was lost before it answered.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
@@ -42,11 +43,17 @@ struct Shared {
     next_id: AtomicU64,
     watched: Mutex<Vec<SessionId>>,
     following: Mutex<Vec<TerminalId>>,
-    asked: Mutex<Vec<u64>>,
+    asked: Mutex<Vec<Asked>>,
     closed: AtomicBool,
     doors: Doors,
     heard: AtomicU64,
     again: AtomicBool,
+}
+
+/// A call the host is to answer on this connection, and whether it carries what the person said.
+struct Asked {
+    id: u64,
+    said: bool,
 }
 
 impl Shared {
@@ -62,13 +69,35 @@ impl Shared {
     }
 
     fn act(&self, call: Call) -> bool {
+        self.awaited(call, false).is_some()
+    }
+
+    /// Asks `call` and keeps its id until the host answers it or the connection goes; none when
+    /// there is no connection to ask it on.
+    fn awaited(&self, call: Call, said: bool) -> Option<u64> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(id);
+        self.asked().push(Asked { id, said });
         if self.ask_with_id(id, call) {
-            return true;
+            return Some(id);
         }
-        self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|kept| *kept != id);
-        false
+        self.asked().retain(|kept| kept.id != id);
+        None
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Vec<Asked>> {
+        self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The call `id` the host has answered, if it was asked on this connection.
+    fn answered(&self, id: u64) -> Option<Asked> {
+        let mut asked = self.asked();
+        let at = asked.iter().position(|kept| kept.id == id)?;
+        Some(asked.swap_remove(at))
+    }
+
+    /// What the person said that the host had not answered when the connection went: it never will.
+    fn unanswered(&self) -> Vec<Said> {
+        self.asked().drain(..).filter(|asked| asked.said).map(|asked| Said(asked.id)).collect()
     }
 
     fn follow(&self, terminal: &TerminalId, following: bool) {
@@ -170,6 +199,13 @@ impl Client {
             call => self.shared.act(call),
         }
     }
+
+    /// Gives the host what the person said, as a `Call::Send` or a `Call::Rewind` that goes on
+    /// with it. What becomes of it is heard as `Update::Taken` or `Update::Unsent` with what this
+    /// gives back, or it is none when there is no connection to give it on.
+    pub fn say(&self, call: Call) -> Option<Said> {
+        self.shared.awaited(call, true).map(Said)
+    }
 }
 
 impl Client {
@@ -256,6 +292,9 @@ impl Keeper {
                 }
             }
             *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            for said in self.shared.unanswered() {
+                (self.hear)(Update::Unsent { said, why: UNANSWERED.to_owned() });
+            }
             if self.closed() {
                 return;
             }
@@ -335,7 +374,6 @@ impl Keeper {
                 return Err(why);
             }
         }
-        self.shared.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
         *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(out);
         self.shared.heard.fetch_add(1, Ordering::Relaxed);
         (self.hear)(Update::Link(Link::Connected));
@@ -481,12 +519,12 @@ impl Keeper {
     }
 
     fn answered(&mut self, id: u64, answer: Answer) {
-        let mut asked = self.shared.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(at) = asked.iter().position(|asked| *asked == id) else { return };
-        asked.swap_remove(at);
-        drop(asked);
+        let Some(asked) = self.shared.answered(id) else { return };
         match answer {
             Answer::Ok(value) => {
+                if asked.said {
+                    (self.hear)(Update::Taken(Said(id)));
+                }
                 if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
                     let session = SessionId(session.to_owned());
                     self.shared.watch(&session);
@@ -601,6 +639,7 @@ impl Keeper {
                     (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
                 }
             }
+            Answer::Error(why) if asked.said => (self.hear)(Update::Unsent { said: Said(id), why }),
             Answer::Error(why) => (self.hear)(Update::Refused(why)),
         }
     }

@@ -9,7 +9,8 @@ use gannet_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, Se
 use nsh_core::{file_dialog::OpenDialog, picker::PickRequest, prelude::*};
 
 use crate::{
-    host::{Host, Place, Pointed, Shared, device_name, off_thread},
+    drafts::{Drafts, Pointed},
+    host::{Host, Place, Shared, device_name, off_thread},
     prefs::Prefs,
 };
 
@@ -226,6 +227,7 @@ pub(crate) struct Desk {
     hosts: Signal<Vec<Host>>,
     shown: Signal<PathBuf>,
     shared: Shared,
+    drafts: Drafts,
     unfolded: Signal<Vec<Folds>>,
     side: Signal<bool>,
     searched: Signal<Option<String>>,
@@ -250,6 +252,7 @@ impl Desk {
             hosts: signal(vec![Host::start(first, shared)]),
             shown: signal(home.clone()),
             shared,
+            drafts: shared.drafts(),
             unfolded: signal(Vec::new()),
             side: signal(true),
             searched: signal(None),
@@ -264,7 +267,7 @@ impl Desk {
         };
         effect(move || {
             let to = desk.current().line_of();
-            untracked(|| shared.speak_to(to));
+            untracked(|| desk.drafts.speak_to(to));
         });
         effect(move || {
             let asked = desk.draft().with(|draft| asked_for(draft).map(str::to_owned));
@@ -387,24 +390,24 @@ impl Desk {
     }
 
     pub(crate) fn along(&self) -> Vec<Along> {
-        let files = self.shared.attached().into_iter().map(Along::File);
-        files.chain(self.shared.pointed().into_iter().map(Along::Session)).collect()
+        let files = self.drafts.attached().into_iter().map(Along::File);
+        files.chain(self.drafts.pointed().into_iter().map(Along::Session)).collect()
     }
 
     pub(crate) fn take_off(&self, key: &str) {
         for thing in self.along().into_iter().filter(|thing| thing.key() == key) {
             match thing {
                 Along::File(file) => {
-                    self.shared.detach(&file);
+                    self.drafts.detach(&file);
                     self.forget_pasted(&file);
                 }
-                Along::Session(gone) => self.shared.keep_pointed(|at| *at != gone),
+                Along::Session(gone) => self.drafts.keep_pointed(|at| *at != gone),
             }
         }
     }
 
     pub(crate) fn attach(&self, files: Vec<PathBuf>) {
-        self.shared.attach(files);
+        self.drafts.attach(files);
     }
 
     fn forget_pasted(&self, file: &Path) {
@@ -416,7 +419,7 @@ impl Desk {
 
     fn names_taken(&self) -> Vec<String> {
         let named = |file: &PathBuf| file.file_name().map(|name| name.to_string_lossy().into_owned());
-        self.shared.attached().iter().filter_map(named).collect()
+        self.drafts.attached().iter().filter_map(named).collect()
     }
 
     pub(crate) fn paste(&self, made: Vec<PastedFile>, too_large: Vec<PastedFile>) {
@@ -487,7 +490,7 @@ impl Desk {
         let draft = self.draft().get();
         let Some(typed) = asked_for(&draft) else { return Vec::new() };
         let asked = typed.to_lowercase();
-        let pointed = self.shared.pointed();
+        let pointed = self.drafts.pointed();
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
@@ -540,12 +543,12 @@ impl Desk {
             self.draft().set(kept.to_owned());
         }
         let place = offered.host.place();
-        self.shared.point(Pointed {
+        self.drafts.point(Pointed {
             home: place.home().clone(),
             session: offered.session.id.clone(),
             title: offered.session.title.clone().into(),
             on: untracked(|| self.called(&offered.host)),
-            place,
+            host: place.host(),
         });
     }
 
@@ -620,15 +623,15 @@ impl Desk {
     }
 
     pub(crate) fn draft(&self) -> Signal<String> {
-        self.shared.draft()
+        self.drafts.draft()
     }
 
     pub(crate) fn quotes(&self) -> Signal<Vec<Quote>> {
-        self.shared.quotes()
+        self.drafts.quotes()
     }
 
     pub(crate) fn editing(&self) -> Signal<Option<u64>> {
-        self.shared.editing()
+        self.drafts.editing()
     }
 
     pub(crate) fn trouble(&self) -> Option<SharedString> {

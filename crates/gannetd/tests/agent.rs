@@ -143,6 +143,48 @@ fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forget
     assert!(now.iter().all(|step| step.text != "Second"), "{now:?}");
 }
 
+/// What is heard of what was said: taken, or not sent and why.
+fn fate(updates: &Receiver<Update>) -> (gannet_client::Said, Option<String>) {
+    until(updates, |update| match update {
+        Update::Taken(said) => Some((*said, None)),
+        Update::Unsent { said, why } => Some((*said, Some(why.clone()))),
+        Update::Refused(why) => panic!("what was said is heard as not sent, not as refused: {why}"),
+        _ => None,
+    })
+}
+
+#[test]
+fn what_is_said_is_heard_as_taken_or_as_not_sent_with_why_even_when_the_connection_goes_first() {
+    let (home, _host, device, updates, storefront) = bench("said");
+    let saying = |text: &str| gannet_proto::Saying { text: text.into(), ..gannet_proto::Saying::default() };
+    let first = gannet_proto::Saying { projects: vec![storefront.id.clone()], ..saying("First") };
+    let said = device.say(Call::Send(first)).unwrap();
+    assert_eq!(fate(&updates), (said, None));
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+
+    let gone = home.join("desk").join("gone.txt").to_string_lossy().into_owned();
+    let attached = gannet_proto::Saying { session: Some(session.clone()), files: vec![gone], ..saying("Read this") };
+    let said = device.say(Call::Send(attached)).unwrap();
+    let (unsent, why) = fate(&updates);
+    assert_eq!(unsent, said);
+    assert!(why.as_deref().is_some_and(|why| why.ends_with("gone.txt is not there to attach.")), "{why:?}");
+
+    assert!(device.send("Second", &[], Some(&session), None));
+    let pointed = |steps: &[Step]| steps.iter().any(|step| step.by == By::Person && step.point.is_some());
+    let to = steps_of(&updates, &session, pointed).into_iter().find(|step| step.point.is_some()).unwrap().seq;
+    ended(&updates, &session, SessionState::Done);
+    let gate = Path::new(&storefront.path).join("hold-rewind");
+    std::fs::write(&gate, "").unwrap();
+    let instead = Call::Rewind { session: session.clone(), to, then: Some(saying("Instead")) };
+    let said = device.say(instead).unwrap();
+    common::eventually(|| gate.with_file_name("rewind-received").is_file().then_some(()));
+    device.close();
+    let lost = fate(&updates);
+    std::fs::remove_file(&gate).unwrap();
+    assert_eq!(lost, (said, Some("The connection to the host was lost before it answered.".to_owned())));
+}
+
 #[test]
 fn a_second_device_cannot_replace_a_pending_rewind() {
     let (home, _host, device, updates, project) = bench("concurrent-rewind");
