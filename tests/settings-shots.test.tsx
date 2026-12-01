@@ -29,11 +29,11 @@ for (const size of sizes) {
       await app.press("label:Settings");
       await app.waitFor("text:/^Saved to Downloads$/");
       await app.screenshot(`out/settings-${name}-general.png`);
-      for (const part of ["Appearance", "Agent", "Permissions", "Projects", "Devices", "About"]) {
+      for (const part of ["Appearance", "Agents", "Permissions", "Projects", "Devices", "About"]) {
         await app.press(`text:/^${part}$/ >> nth=0`);
         await app.wait(250);
         await app.screenshot(`out/settings-${name}-${part.toLowerCase()}.png`);
-        if (part === "Agent" && (await shows(app, "label:/^Model: /"))) {
+        if (part === "Agents" && (await shows(app, "label:/^Model: /"))) {
           await app.press("label:/^Model: / >> nth=0");
           await app.waitFor("text:/^Slower, for hard work$/");
           await app.wait(250);

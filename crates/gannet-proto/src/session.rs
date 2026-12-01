@@ -155,6 +155,9 @@ pub enum CiState {
     Running,
     Passed,
     Failed,
+    /// The pull request whose checks these are was merged: they are followed no more, and nothing
+    /// they say after it changes the session.
+    Merged,
     #[serde(other)]
     Unknown,
 }

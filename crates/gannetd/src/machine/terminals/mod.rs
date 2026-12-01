@@ -177,6 +177,22 @@ fn only(command: &str) -> [String; 2] {
     ["-c".to_owned(), command.to_owned()]
 }
 
+/// A program, its arguments and what is set for it, as one line of the shell a terminal runs.
+pub(crate) fn line_of(argv: &[String], env: &std::collections::BTreeMap<String, String>) -> String {
+    if cfg!(windows) {
+        let quoted = |word: &str| format!("'{}'", word.replace('\'', "''"));
+        let set = env.iter().map(|(key, value)| format!("$env:{key}={}; ", quoted(value)));
+        let words = argv.iter().map(|word| quoted(word)).collect::<Vec<_>>().join(" ");
+        return format!("{}& {words}", set.collect::<String>());
+    }
+    let plain = |word: &str| {
+        !word.is_empty() && word.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_./:=@%+,".contains(letter))
+    };
+    let quoted = |word: &str| if plain(word) { word.to_owned() } else { format!("'{}'", word.replace('\'', "'\\''")) };
+    let set = env.iter().map(|(key, value)| format!("{key}={} ", quoted(value)));
+    format!("{}{}", set.collect::<String>(), argv.iter().map(|word| quoted(word)).collect::<Vec<_>>().join(" "))
+}
+
 fn named(shell: &Path) -> String {
     shell.file_stem().map_or_else(|| "shell".to_owned(), |stem| stem.to_string_lossy().into_owned())
 }
@@ -209,12 +225,12 @@ impl Terminals {
     pub(crate) fn run(
         self: &Arc<Self>,
         folder: &Path,
-        session: SessionId,
+        session: Option<SessionId>,
         size: Cells,
         command: &str,
     ) -> Result<(Shell, oneshot::Receiver<Ran>)> {
         let (to, ran) = oneshot::channel();
-        let shell = self.start(folder, Some(session), size, Some(Report { command: command.to_owned(), to }))?;
+        let shell = self.start(folder, session, size, Some(Report { command: command.to_owned(), to }))?;
         Ok((shell, ran))
     }
 
@@ -485,7 +501,7 @@ mod tests {
         } else {
             "echo gannet-$((6*7)); basename \"$PWD\"; exit 3"
         };
-        let (shell, ran) = terminals.run(&folder, SessionId("w7".into()), SIZE, failing).unwrap();
+        let (shell, ran) = terminals.run(&folder, Some(SessionId("w7".into())), SIZE, failing).unwrap();
         assert_eq!(shell.command.as_deref(), Some(failing));
         assert_eq!(shell.session, Some(SessionId("w7".into())));
         let ran = ran_within(ran);
@@ -497,10 +513,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_program_runs_in_the_shell_with_its_words_as_they_are_and_what_is_set_for_it() {
+        let terminals = Arc::new(Terminals::default());
+        let argv = ["printf", "[%s]", "a b", "it's", "$HOME", "--login"].map(str::to_owned);
+        let env = std::collections::BTreeMap::from([("NO_BROWSER".to_owned(), "1".to_owned())]);
+        let line = line_of(&argv, &env);
+        assert_eq!(line, "NO_BROWSER=1 printf '[%s]' 'a b' 'it'\\''s' '$HOME' --login");
+        let (shell, ran) = terminals.run(&std::env::temp_dir(), None, SIZE, &line).unwrap();
+        assert_eq!(shell.session, None, "a sign-in belongs to no session");
+        let ran = ran.blocking_recv().unwrap();
+        assert_eq!(ran.code, 0);
+        assert!(ran.printed.contains("[a b][it's][$HOME][--login]"), "{}", ran.printed);
+    }
+
+    #[test]
     fn a_command_closed_before_it_ends_says_it_was_stopped() {
         let terminals = Arc::new(Terminals::default());
         let waits = if cfg!(windows) { "Write-Output waiting; Start-Sleep 60" } else { "echo waiting; sleep 60" };
-        let (shell, ran) = terminals.run(&std::env::temp_dir(), SessionId("w7".into()), SIZE, waits).unwrap();
+        let (shell, ran) = terminals.run(&std::env::temp_dir(), Some(SessionId("w7".into())), SIZE, waits).unwrap();
         let mut watch = terminals.watch(&shell.id).unwrap();
         assert!(heard_until(&terminals, &shell.id, &mut watch, "waiting").contains("waiting"));
         terminals.close(&shell.id).unwrap();

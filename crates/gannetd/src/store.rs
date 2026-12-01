@@ -1434,7 +1434,8 @@ impl Store {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let now = ci_from(tx.query_row("SELECT ci FROM sessions WHERE id = ?1", [id], |row| row.get(0))?);
-        if now.as_ref().is_none_or(|now| now.commit != commit) || now.as_ref() == ci {
+        let over = |now: &Ci| now.commit != commit || now.state == CiState::Merged;
+        if now.as_ref().is_none_or(over) || now.as_ref() == ci {
             return Ok(None);
         }
         let kept = ci.map(serde_json::to_string).transpose()?;
@@ -1451,6 +1452,15 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some(event))
+    }
+
+    /// The session's work landed: the checks of its pull request, merged, are over.
+    pub(crate) fn ci_landed(&mut self, session: &SessionId) -> Result<Option<Event>> {
+        let followed =
+            |ci: &Ci| ci.pr.is_some() && matches!(ci.state, CiState::Running | CiState::Passed | CiState::Failed);
+        let Some(ci) = self.ci(session)?.filter(followed) else { return Ok(None) };
+        let merged = Ci { state: CiState::Merged, failed: Vec::new(), ..ci.clone() };
+        self.ci_heard(session, &ci.commit, Some(&merged), None)
     }
 
     pub(crate) fn ci_to_tell(&mut self, session: &SessionId) -> Result<Option<Ci>> {
@@ -1846,6 +1856,37 @@ mod tests {
         assert_eq!(store.landings(&session).unwrap()[0].head, "c2");
         store.settled(&session).unwrap();
         assert!(store.unsettled().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn checks_of_a_merged_pull_request_change_nothing_whatever_they_say_later() {
+        let (folder, mut store) = fresh("merged-checks");
+        let session = begun(&mut store, "Fix the tides").id;
+        let pr = gannet_proto::PullRequest { number: 7, url: "https://github.com/ada/storefront/pull/7".into() };
+        let running = Ci {
+            state: CiState::Running,
+            branch: "tide-fix".into(),
+            commit: "c1".into(),
+            failed: Vec::new(),
+            url: String::new(),
+            since_ms: 1,
+            pr: Some(pr),
+        };
+        store.keep_ci(&session, &running, Path::new("/code/web")).unwrap();
+        store.settle(&session, SessionState::Done, "Done.").unwrap();
+        assert!(store.ci_landed(&session).unwrap().is_some(), "landing lets the checks go");
+        store.settled(&session).unwrap();
+        assert_eq!(store.ci(&session).unwrap().map(|ci| ci.state), Some(CiState::Merged));
+        assert!(store.watching_ci().unwrap().is_empty(), "a host started again follows them no more");
+        let failed = Ci { state: CiState::Failed, failed: vec!["app".into()], ..running.clone() };
+        let said = Failed { says: "CI failed: app", next: "Fix CI" };
+        assert!(store.ci_heard(&session, "c1", Some(&failed), Some(said)).unwrap().is_none());
+        assert_eq!(store.ci(&session).unwrap().map(|ci| ci.state), Some(CiState::Merged));
+        assert!(store.unsettled().unwrap().is_empty(), "the merged session stays settled");
+        let trunk = Ci { pr: None, ..running.clone() };
+        store.keep_ci(&session, &trunk, Path::new("/code/web")).unwrap();
+        assert!(store.ci_landed(&session).unwrap().is_none(), "checks of a push to the trunk go on");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

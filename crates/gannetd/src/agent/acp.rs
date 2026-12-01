@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use gannet_proto::{AgentCommand, AgentOption, Point};
+use gannet_proto::{AgentCommand, AgentOption, Point, SignIn};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -76,28 +76,86 @@ struct Wire {
     images: bool,
     steers: bool,
     /// Answers to other requests that came while a call waited for its own, heard next.
-    strays: VecDeque<(u64, Result<Value, String>)>,
+    strays: VecDeque<(u64, Result<Value, Refused>)>,
 }
 
 /// ACP's code for an agent that must be signed in before it does what was asked.
 const SIGNED_OUT: i64 = -32000;
 
-fn refusal(error: &Value) -> String {
-    let said = error["message"].as_str().unwrap_or("it gave no reason");
-    match error["code"].as_i64() {
-        Some(SIGNED_OUT) => {
-            format!(
-                "it is not signed in on this computer (\u{201c}{said}\u{201d}). Sign in to it there, then try again"
-            )
-        }
-        _ => said.to_owned(),
+/// An agent's answer of an error, in the words the person reads, and whether it asks to be signed
+/// in first.
+#[derive(Debug, Clone)]
+pub(crate) struct Refused {
+    said: String,
+    signed_out: bool,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
     }
+}
+
+impl std::error::Error for Refused {}
+
+fn refusal(error: &Value) -> Refused {
+    let said = error["message"].as_str().unwrap_or("it gave no reason");
+    let signed_out = error["code"].as_i64() == Some(SIGNED_OUT);
+    let said = if signed_out {
+        format!(
+            "it is not signed in on this computer (\u{201c}{said}\u{201d}). Sign in to it in Settings, under Agents, \
+             then try again"
+        )
+    } else {
+        said.to_owned()
+    };
+    Refused { said, signed_out }
+}
+
+/// Whether the agent refused because it must be signed in first.
+pub(crate) fn signed_out(why: &anyhow::Error) -> bool {
+    why.chain().any(|cause| cause.downcast_ref::<Refused>().is_some_and(|refused| refused.signed_out))
+}
+
+/// A way an agent signs in that ACP calls terminal auth: its own program with `args` added, run
+/// where the person can answer it, signed in once it exits with 0.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TerminalLogin {
+    pub way: SignIn,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+fn terminal_logins(agent: &Value) -> Vec<TerminalLogin> {
+    let methods = agent["authMethods"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let words = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .map(|all| all.iter().filter_map(|one| one.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    };
+    let login = |method: &Value| {
+        let id = method["id"].as_str().map(str::trim).filter(|id| !id.is_empty())?;
+        let text = |key: &str| method[key].as_str().unwrap_or_default().trim().to_owned();
+        let env = method["env"].as_object().into_iter().flatten();
+        Some(TerminalLogin {
+            way: SignIn {
+                id: id.to_owned(),
+                name: Some(text("name")).filter(|name| !name.is_empty()).unwrap_or_else(|| id.to_owned()),
+                about: text("description"),
+            },
+            args: words(&method["args"]),
+            env: env.filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect(),
+        })
+    };
+    methods.iter().filter(|method| method["type"] == "terminal").filter_map(login).collect()
 }
 
 enum Heard {
     Answer {
         id: u64,
-        result: Result<Value, String>,
+        result: Result<Value, Refused>,
     },
     Told {
         method: String,
@@ -233,7 +291,7 @@ impl Wire {
         let answer = async {
             loop {
                 match self.read().await? {
-                    Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::msg),
+                    Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::new),
                     Heard::Answer { id, result } => self.strays.push_back((id, result)),
                     Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
                     Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
@@ -263,6 +321,7 @@ fn hello() -> Value {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "elicitation": { "form": {} },
+            "auth": { "terminal": true },
             "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
             "_meta": {
                 "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
@@ -276,11 +335,28 @@ fn hello() -> Value {
 
 const LISTEN: Duration = Duration::from_secs(3);
 
-pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<(Vec<AgentOption>, Vec<AgentCommand>)> {
+/// What an agent says of itself before its first session: what it lets the person choose, its
+/// commands, the ways it signs in from a terminal, and whether it is signed in.
+pub(crate) struct Probed {
+    pub options: Vec<AgentOption>,
+    pub commands: Vec<AgentCommand>,
+    pub logins: Vec<TerminalLogin>,
+    /// It opened a session: not when it said it must be signed in first.
+    pub signed_in: bool,
+}
+
+pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
     let mut wire = Wire::start(command, Some(folder))?;
-    wire.greet(hello()).await?;
+    let agent = wire.greet(hello()).await?;
+    let logins = terminal_logins(&agent);
     let place = json!({ "cwd": folder, "mcpServers": [] });
-    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
+    let session = match wire.call("session/new", place, OPEN).await {
+        Ok(session) => session,
+        Err(why) if signed_out(&why) => {
+            return Ok(Probed { options: Vec::new(), commands: Vec::new(), logins, signed_in: false });
+        }
+        Err(why) => return Err(why.context("The agent could not open its own session")),
+    };
     let options = shape::options(&session);
     let mut commands = Vec::new();
     let heard = async {
@@ -300,7 +376,7 @@ pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<(Vec<Agen
     if let Ok(Ok(said)) = tokio::time::timeout(LISTEN, heard).await {
         commands = said;
     }
-    Ok((options, commands))
+    Ok(Probed { options, commands, logins, signed_in: true })
 }
 
 async fn open(command: &[String], start: &Start) -> Result<Opened> {
@@ -775,7 +851,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
-    async fn chose(&mut self, choosing: Choosing, result: Result<Value, String>) {
+    async fn chose(&mut self, choosing: Choosing, result: Result<Value, Refused>) {
         if let Ok(now) = result {
             match shape::options(&now) {
                 said if said.is_empty() => {
@@ -944,7 +1020,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         wire(&mut self.session)?.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": result })).await
     }
 
-    async fn answered(&mut self, id: u64, result: Result<Value, String>) -> Result<()> {
+    async fn answered(&mut self, id: u64, result: Result<Value, Refused>) -> Result<()> {
         if let Some(choosing) = self.choosing.take_if(|choosing| choosing.asked == id) {
             self.chose(choosing, result).await;
             return Ok(());
@@ -1145,6 +1221,44 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_signs_in_from_a_terminal_with_the_words_it_offers_and_gannet_asks_it_for_them() {
+        assert_eq!(hello()["clientCapabilities"]["auth"]["terminal"], true);
+        let claude = json!({ "authMethods": [
+            { "id": "claude-ai-login", "name": "Claude Subscription", "description": "Use Claude subscription ",
+              "type": "terminal", "args": ["--cli", "auth", "login", "--claudeai"] },
+            { "id": "console-login", "name": "Anthropic Console", "type": "terminal",
+              "args": ["--cli", "auth", "login", "--console"], "env": { "NO_BROWSER": "1", "SKIPPED": 3 } },
+        ] });
+        let logins = terminal_logins(&claude);
+        assert_eq!(logins.len(), 2);
+        let way = SignIn {
+            id: "claude-ai-login".into(),
+            name: "Claude Subscription".into(),
+            about: "Use Claude subscription".into(),
+        };
+        assert_eq!(logins[0].way, way);
+        assert_eq!(logins[0].args, ["--cli", "auth", "login", "--claudeai"]);
+        assert_eq!(logins[1].env, std::collections::BTreeMap::from([("NO_BROWSER".to_owned(), "1".to_owned())]));
+        let agy = json!({ "authMethods": [
+            { "id": "oauth-personal", "name": "Log in with Google" },
+            { "id": "terminal-login", "name": "Log in from the terminal", "type": "terminal", "args": ["--login"] },
+            { "id": "", "type": "terminal" },
+        ] });
+        let logins = terminal_logins(&agy);
+        assert_eq!(logins.iter().map(|login| login.way.id.as_str()).collect::<Vec<_>>(), ["terminal-login"]);
+        assert!(terminal_logins(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_must_be_signed_in_first_says_so_through_the_error_its_words_ride_in() {
+        let refused = refusal(&json!({ "code": -32000, "message": "Authentication required" }));
+        assert!(refused.to_string().starts_with("it is not signed in on this computer"));
+        let why = anyhow::Error::new(refused).context("The agent could not open its own session");
+        assert!(signed_out(&why));
+        assert!(!signed_out(&anyhow::Error::new(refusal(&json!({ "code": -32603, "message": "Boom" })))));
+    }
 
     #[test]
     fn gannets_words_reach_the_system_prompt_where_each_agent_takes_them() {

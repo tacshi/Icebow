@@ -11,10 +11,10 @@ use super::{
     button::{
         Size, TILE, Variant, button, focus_ring, glyph_tile, icon_button, small_icon_button, system_menu, tile_row,
     },
-    icons::{Icon, icon},
+    icons::{Icon, icon, icon_of},
     motion,
     status::project_mark,
-    text::{STRONG, Type, label, path_line},
+    text::{STRONG, Type, label, mono, path_line},
     tokens::{self, Brand, Corner, Ink, brand, grouped},
 };
 
@@ -455,6 +455,116 @@ pub fn ways(
         view().flex_row().items_center().gap_2().mx(px(-10.0)).child(row).child(act)
     };
     view().accessible(true).label(name).gap_0p5().child(each(all, |way: &Way| way.key.clone(), way))
+}
+
+/// One agent in the list of a computer's agents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRow {
+    pub key: SharedString,
+    pub glyph: Icon,
+    pub name: SharedString,
+    pub version: SharedString,
+    /// Where it comes from, or what is happening to it.
+    pub says: SharedString,
+    /// New sessions start with it.
+    pub usual: bool,
+    pub act: SharedString,
+}
+
+/// A computer's agents, a row each: its name and version, where it comes from, what it waits to
+/// have done, and a mark on the one new sessions start with. A row opens on what `body` holds for
+/// it, one at a time, the one new sessions start with at first.
+pub fn agent_list<B: IntoElement + 'static>(
+    all: impl Fn() -> Vec<AgentRow> + Copy + 'static,
+    on_act: impl Fn(&SharedString) + Copy + 'static,
+    body: impl Fn(SharedString) -> B + Copy + 'static,
+) -> View {
+    let open = signal(untracked(|| all().into_iter().find(|agent| agent.usual).map(|agent| agent.key)));
+    let row = move |agent: ReadSignal<AgentRow>, at: ReadSignal<usize>| {
+        let key = stored(agent.with_untracked(|agent| agent.key.clone()));
+        let opened = computed(move || open.with(|open| open.as_ref() == Some(&key.get())));
+        let text = move |part: fn(&AgentRow) -> &SharedString| move || agent.with(|agent| part(agent).clone());
+        let named = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .min_w(px(0.0))
+            .child(label(text(|agent| &agent.name), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+            .child(
+                mono(text(|agent| &agent.version), Type::Micro)
+                    .number_of_lines(1)
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(when(move || agent.with(|agent| agent.usual), usual_mark));
+        let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(named).child(when(
+            move || agent.with(|agent| !agent.says.is_empty()),
+            move || label(text(|agent| &agent.says), Type::Step).text_pretty().text_color(|| theme().muted_foreground),
+        ));
+        let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
+        let spoken = move || {
+            let (name, version, says, usual) =
+                agent.with(|agent| (agent.name.clone(), agent.version.clone(), agent.says.clone(), agent.usual));
+            let said = [name, version, says].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>();
+            let usual = if usual { ", new sessions start with it" } else { "" };
+            let toggles = if opened.get() { "Hide" } else { "Show" };
+            let said = said.join(", ");
+            Some(SharedString::from(format!("{}{usual}. {toggles} its settings", said.trim_end_matches('.'))))
+        };
+        let head = nsh_base::button()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .pl_3()
+            .pr_2()
+            .py_2p5()
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) }))
+            .child(glyph_tile(agent.with_untracked(|agent| agent.glyph)))
+            .child(words)
+            .child(view().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+        let act = when(
+            move || agent.with(|agent| !agent.act.is_empty()),
+            move || {
+                let spoken = move || agent.with(|agent| SharedString::from(format!("{} {}", agent.act, agent.name)));
+                view().pr_3().child(
+                    row_button(text(|agent| &agent.act))
+                        .accessibility_label(move || Some(spoken()))
+                        .on_press(move || on_act(&key.get())),
+                )
+            },
+        );
+        let shown = when(move || opened.get(), move || view().pl(px(TILE + 24.0)).pr_3().pb_3().child(body(key.get())));
+        view()
+            .style_when(move || at.get() > 0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
+            .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
+            .child(view().flex_row().items_center().child(head).child(act))
+            .child(shown)
+    };
+    view()
+        .rounded(|| tokens::corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .overflow_hidden()
+        .child(each(all, |agent: &AgentRow| agent.key.clone(), row))
+}
+
+fn usual_mark() -> View {
+    view()
+        .flex_shrink_0()
+        .px_1p5()
+        .py(px(1.0))
+        .rounded_full()
+        .bg(|| tokens::ink(Ink::LiveWash))
+        .text_color(|| tokens::ink(Ink::Live))
+        .child(label("Default", Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

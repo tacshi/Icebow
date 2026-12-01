@@ -968,25 +968,28 @@ fn results(host: Host, id: SessionId) -> View {
     );
     let ci = computed(move || of().ci);
     let checks = dynamic(move || match ci.get() {
-        Some(ci) if matches!(ci.state, CiState::Running | CiState::Passed | CiState::Failed) => untracked(|| {
-            let state = match ci.state {
-                CiState::Running => "Running",
-                CiState::Passed => "Passed",
-                _ => "Failed",
-            };
-            let says = stored(SharedString::from(match &ci.pr {
-                Some(pr) => format!("PR #{} \u{b7} {state}", pr.number),
-                None => state.to_owned(),
-            }));
-            let url = ci.pr.map_or(ci.url, |pr| pr.url);
-            result_chip(ResultKind::Ci(ci.state), "CI", move || says.get())
-                .on_press(move || {
-                    if !url.is_empty() {
-                        drop(open_url(url.clone()));
-                    }
-                })
-                .into_element()
-        }),
+        Some(ci) if matches!(ci.state, CiState::Running | CiState::Passed | CiState::Failed | CiState::Merged) => {
+            untracked(|| {
+                let state = match ci.state {
+                    CiState::Running => "Running",
+                    CiState::Passed => "Passed",
+                    CiState::Merged => "Merged",
+                    _ => "Failed",
+                };
+                let says = stored(SharedString::from(match &ci.pr {
+                    Some(pr) => format!("PR #{} \u{b7} {state}", pr.number),
+                    None => state.to_owned(),
+                }));
+                let url = ci.pr.map_or(ci.url, |pr| pr.url);
+                result_chip(ResultKind::Ci(ci.state), "CI", move || says.get())
+                    .on_press(move || {
+                        if !url.is_empty() {
+                            drop(open_url(url.clone()));
+                        }
+                    })
+                    .into_element()
+            })
+        }
         _ => view().into_element(),
     });
     view()

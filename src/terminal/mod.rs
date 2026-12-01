@@ -76,11 +76,12 @@ pub(crate) struct Shells {
     pending: Stored<HashMap<PaneId, Waiting>>,
 }
 
-/// What a pane opens: a shell, or a command run for a session.
+/// What a pane opens: a shell, a command run for a session, or an agent's own sign-in.
 #[derive(Clone)]
 enum Opening {
     Shell(Start),
     Run { session: SessionId, command: String },
+    SignIn { agent: String, way: String },
 }
 
 /// A pane waiting for what it opens. It is asked for once the pane's view has its size, so that
@@ -240,6 +241,13 @@ impl Shells {
         self.wait(pane, Opening::Run { session, command });
     }
 
+    /// Runs one way `agent` signs in, its own login, in a tab of its own.
+    pub(crate) fn sign_in(&self, agent: String, way: String) {
+        self.show();
+        let pane = self.change(Tabs::new_tab);
+        self.wait(pane, Opening::SignIn { agent, way });
+    }
+
     fn show(&self) {
         self.mode.set(self.opens_as.get_untracked());
     }
@@ -290,6 +298,7 @@ impl Shells {
         let (call, runs) = match opening {
             Opening::Shell(Start { session, projects }) => (Call::OpenTerminal { session, projects, size, tag }, false),
             Opening::Run { session, command } => (Call::Run { session, command, size, tag }, true),
+            Opening::SignIn { agent, way } => (Call::SignIn { agent, way, size, tag }, true),
         };
         if !self.client.with(|client| client.ask(call)) && runs {
             self.close_pane(pane);
@@ -306,7 +315,7 @@ impl Shells {
         for (pane, opening, size) in asked {
             match opening {
                 Opening::Shell(_) => self.ask_to_open(pane, opening, size),
-                Opening::Run { .. } => self.close_pane(pane),
+                Opening::Run { .. } | Opening::SignIn { .. } => self.close_pane(pane),
             }
         }
     }

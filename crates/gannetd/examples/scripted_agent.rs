@@ -32,7 +32,14 @@ struct Agent {
     cursors: bool,
     rewinds: bool,
     forks: u32,
+    /// Given `--sign-in-at <file>`, it is signed out until the file is there; `--login` puts it
+    /// there, as a sign-in in a terminal would.
+    signs_in: Option<std::path::PathBuf>,
+    terminal_auth: bool,
 }
+
+const LOGIN: &str = "--login";
+const SIGN_IN_AT: &str = "--sign-in-at";
 
 fn kept(session: &str) -> std::path::PathBuf {
     std::env::temp_dir().join("gannet-scripted").join(format!("{session}.json"))
@@ -618,6 +625,17 @@ test tides ... ok
         answer(&prompt, json!({ "stopReason": "end_turn" }));
     }
 
+    fn logins(&self) -> Value {
+        if !self.terminal_auth || self.signs_in.is_none() {
+            return json!([]);
+        }
+        json!([
+            { "id": "scripted-key", "name": "Key", "description": "Not one Gannet runs" },
+            { "id": "scripted-login", "name": "Scripted account", "description": "Signs in from a terminal",
+              "type": "terminal", "args": [LOGIN] },
+        ])
+    }
+
     fn hello(&self, id: &Value) {
         answer(
             id,
@@ -628,6 +646,7 @@ test tides ... ok
                     "sessionCapabilities": { "additionalDirectories": {}, "resume": {}, "fork": {} }
                 },
                 "agentInfo": { "name": "scripted", "version": "0" },
+                "authMethods": self.logins(),
                 "_meta": { "steering": { "supported": true } }
             }),
         );
@@ -701,11 +720,12 @@ test tides ... ok
                 self.terminals = params["clientCapabilities"]["_meta"]["terminal_output_delta"] == true;
                 self.rewinds = air.as_array().is_some_and(|all| all.iter().any(|said| said == "sessionRewind"));
                 self.cursors = params["clientCapabilities"]["session"]["cursors"].is_object();
+                self.terminal_auth = params["clientCapabilities"]["auth"]["terminal"] == true;
                 self.hello(id);
             }
             Some("session/new") => {
                 self.place(params);
-                if self.folder == "signed-out" {
+                if self.folder == "signed-out" || self.signs_in.as_ref().is_some_and(|at| !at.exists()) {
                     let error = json!({ "code": -32000, "message": "Authentication required" });
                     return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                 }
@@ -880,7 +900,19 @@ fn main() {
         cursors: false,
         rewinds: false,
         forks: 0,
+        signs_in: None,
+        terminal_auth: false,
     };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
+    agent.signs_in = at.map(std::path::PathBuf::from);
+    if args.iter().any(|arg| arg == LOGIN) {
+        if let Some(at) = &agent.signs_in {
+            std::fs::write(at, "signed in").expect("the sign-in is kept");
+        }
+        println!("Signed in as ada@example.com.");
+        return;
+    }
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
         if let Ok(message) = serde_json::from_str::<Value>(&line) {

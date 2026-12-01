@@ -1,3 +1,4 @@
+mod account;
 mod acp;
 mod form;
 mod install;
@@ -13,6 +14,8 @@ use std::{path::PathBuf, time::Duration};
 use gannet_proto::{AgentCommand, AgentOption, Point, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+pub(crate) use account::{Login, own_login};
+pub(crate) use acp::{Probed, TerminalLogin};
 pub(crate) use known::Agents;
 pub(crate) use known::command_line;
 pub use known::{KnownAgent, Listing};
@@ -42,10 +45,7 @@ pub(crate) async fn fork(
     acp::fork(command, folder, session, cursor).await
 }
 
-pub(crate) async fn probe(
-    command: &[String],
-    folder: &std::path::Path,
-) -> anyhow::Result<(Vec<AgentOption>, Vec<AgentCommand>)> {
+pub(crate) async fn probe(command: &[String], folder: &std::path::Path) -> anyhow::Result<Probed> {
     acp::probe(command, folder).await
 }
 

@@ -51,6 +51,10 @@ fn mark(state: TodoState, live: bool) -> AnyElement {
     let slot = view().size(px(MARK)).items_center().justify_center();
     match state {
         TodoState::Done => slot.text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element(),
+        TodoState::Skipped => {
+            slot.text_color(|| theme().muted_foreground).child(icon(Icon::Minus, 14.0)).into_element()
+        }
+        TodoState::Failed => slot.text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)).into_element(),
         TodoState::Going if live => slot.child(breathing_dot(Ink::Live)).into_element(),
         TodoState::Going => slot
             .child(view().size(px(9.0)).rounded_full().border_1().border_color(|| tokens::ink(Ink::Live)))
@@ -72,9 +76,9 @@ fn row(item: ReadSignal<(usize, Todo)>, live: bool) -> View {
     });
     let written =
         label(words, Type::Step).flex_1().min_w(px(0.0)).line_height(px(ROW)).style_with(move |s| match state() {
-            TodoState::Done => s.text_color(|| theme().muted_foreground).line_through(),
+            TodoState::Done | TodoState::Skipped => s.text_color(|| theme().muted_foreground).line_through(),
             TodoState::Going => s.text_color(|| theme().foreground).font_weight(FontWeight::MEDIUM),
-            TodoState::Waiting => s.text_color(|| theme().foreground),
+            TodoState::Waiting | TodoState::Failed => s.text_color(|| theme().foreground),
         });
     view()
         .flex_row()
