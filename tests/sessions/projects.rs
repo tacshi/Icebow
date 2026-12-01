@@ -205,7 +205,7 @@ fn a_phone_adds_and_removes_its_computers_projects_in_settings() -> Result<(), S
     let mut app = bench.app(PANES);
     app.wait_for("Pair with your computer")?;
     app.open_with_url(&format!("gannet1:{digits}"))?;
-    app.wait_for("Nothing is running")?;
+    app.wait_for("id:inbox")?;
     app.press("label:Settings")?;
     app.press("text:/^Projects$/")?;
     app.wait_for("label:Remove notes")?;

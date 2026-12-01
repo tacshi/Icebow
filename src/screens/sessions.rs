@@ -24,11 +24,11 @@ use crate::{
         FolderBrowser, Given, Icon, Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, SessionRow, Sessions,
         Shot, Shown, Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row,
         away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group,
-        history, home, leave_room_underneath, listed as named_row, listing, note, notice, offer_card, offer_list,
-        offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark,
-        quoted, result_frame, row, row_button, search_field, segmented, side_list, small_icon_button, stack, stacked,
-        suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list,
-        way_button, where_chip, worktree_check,
+        history, home, leave_room_underneath, list_head, listed as named_row, listing, note, notice, offer_card,
+        offer_list, offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark,
+        project_mark, quoted, result_frame, row, row_button, search_field, segmented, side_list, side_search,
+        small_icon_button, stack, stacked, suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting,
+        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -214,17 +214,19 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     };
     let (back, forward) = (way(Go::Back, Icon::ChevronLeft, "Back"), way(Go::Forward, Icon::ChevronRight, "Forward"));
     let arrows = view().flex_row().items_center().mr_1().child(back).child(forward);
-    let new = when(
-        move || host().has_host(),
-        move || small_icon_button(Icon::Plus, || "New session".into()).on_press(move || new_session(desk, field)),
-    );
-    let search = when(
-        move || desk.has_sessions(),
+    let starts = when(
+        move || !beside(desk),
         move || {
-            small_icon_button(Icon::Search, || "Search sessions".into()).on_press(move || open_search(desk, finder))
+            let search = when(
+                move || desk.has_sessions(),
+                move || {
+                    let named = || "Search sessions".into();
+                    small_icon_button(Icon::Search, named).on_press(move || open_search(desk, finder))
+                },
+            );
+            view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field)).child(search)
         },
     );
-    let starts = view().flex_row().items_center().gap_0p5().mr_1().child(new).child(search);
     let screen = when(
         move || shows_screen(host()),
         move || {
@@ -264,6 +266,15 @@ fn new_session(desk: Desk, field: LineField) {
     field.focus();
 }
 
+/// New session, on a computer: at the top of the list beside the open session, or in the bar while
+/// that list is away.
+fn new_button(desk: Desk, field: LineField) -> impl IntoElement {
+    when(
+        move || desk.current().has_host(),
+        move || small_icon_button(Icon::Compose, || "New session".into()).on_press(move || new_session(desk, field)),
+    )
+}
+
 fn shows_screen(host: Host) -> bool {
     host.elsewhere() && host.connected() && host.shows_screen()
 }
@@ -296,7 +307,7 @@ impl Bars {
         let Self { desk, field, .. } = self;
         BarButton::new(
             "new-session",
-            Icon::Plus,
+            Icon::Compose,
             "square.and.pencil",
             || "New session".into(),
             move || new_session(desk, field),
@@ -941,7 +952,7 @@ fn resting(session: &SessionSummary) -> bool {
     ended(session) && timeline::in_background(session) == 0
 }
 
-fn inbox(desk: Desk, finder: ElementRef) -> (impl IntoElement, impl IntoElement, impl IntoElement) {
+fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let all_sessions = computed(move || desk.sessions());
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
@@ -973,12 +984,11 @@ fn inbox(desk: Desk, finder: ElementRef) -> (impl IntoElement, impl IntoElement,
             move || count(needs)() > 0,
             move || group("Needs you", Tone::Attention, count(needs), None, rows(needs)),
         ))
-        .child(group(
-            "Working",
-            Tone::Live,
-            count(working),
-            Some("Nothing is running"),
-            each(begun(working), Listed::key, listed_row(desk)),
+        .child(when(
+            move || count(working)() > 0,
+            move || {
+                group("Working", Tone::Live, count(working), None, each(begun(working), Listed::key, listed_row(desk)))
+            },
         ))
         .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
     let folds = view()
@@ -1007,11 +1017,27 @@ fn inbox(desk: Desk, finder: ElementRef) -> (impl IntoElement, impl IntoElement,
     let groups =
         view().child(view().gap_3().style_when(looking, |s| s.hidden()).child(groups)).child(when(looking, results));
     let folds = view().style_when(looking, |s| s.hidden()).child(folds);
-    let field = move || {
-        let typed = move || desk.searching().unwrap_or_default();
-        search_field(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search())
-    };
-    (when(move || desk.searching().is_some(), field), groups, folds)
+    (groups, folds)
+}
+
+/// Above the sessions on a phone, a tablet or in one column: the field, while they are searched.
+fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+    when(
+        move || desk.searching().is_some(),
+        move || {
+            let typed = move || desk.searching().unwrap_or_default();
+            let field = search_field(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
+            view().mt_1().mb_1p5().child(field)
+        },
+    )
+}
+
+/// Above the sessions beside the open one on a computer: the field that searches them, and New
+/// session.
+fn side_head(desk: Desk, field: LineField, finder: ElementRef) -> impl IntoElement {
+    let typed = move || desk.searching().unwrap_or_default();
+    let search = side_search(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
+    list_head(search, new_button(desk, field))
 }
 
 const TRY: [&str; 3] = [
@@ -1102,8 +1128,8 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>) 
         let now = filling.get();
         if now == Showing::Sessions {
             return untracked(|| {
-                let (head, groups, folds) = inbox(desk, finder);
-                column_list(head, groups, folds).into_element()
+                let (groups, folds) = inbox(desk);
+                column_list(search_head(desk, finder), groups, folds).into_element()
             });
         }
         let host = host.get();
@@ -1729,7 +1755,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         on_key_with("escape", escape, move |_| ways.escape());
         let first = KeyOptions { over_focused: true, ..KeyOptions::default() };
         on_key_with("mod+f", first, move |_| {
-            if desk.has_sessions() {
+            if desk.has_sessions() || beside(desk) {
                 open_search(desk, finder);
             }
         });
@@ -1743,16 +1769,17 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     }
     if panes() && !is_desktop() {
         let bars = Bars { desk, field, open, finder };
-        let (head, groups, folds) = inbox(desk, finder);
-        let side = stacked("side", Some(bars.side()), || {}, side_list(head, groups, folds, agents_update(desk)));
+        let (groups, folds) = inbox(desk);
+        let list = side_list(search_head(desk, finder), groups, folds, agents_update(desk));
+        let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
         frame(top, side, pane, move || beside(desk), trouble, line, cover)
     } else if panes() {
         let (bar, pane) = (top(desk, field, open, ways, finder), pane(desk, field));
-        let (head, groups, folds) = inbox(desk, finder);
-        let side = side_list(head, groups, folds, side_foot(desk, open));
+        let (groups, folds) = inbox(desk);
+        let side = side_list(side_head(desk, field, finder), groups, folds, side_foot(desk, open));
         frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
     } else if is_desktop() {
         let bar = top(desk, field, open, ways, finder);

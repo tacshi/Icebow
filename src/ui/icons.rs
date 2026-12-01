@@ -21,6 +21,7 @@ pub enum Icon {
     Chat,
     Arc,
     Plus,
+    Compose,
     Search,
     Close,
     ChevronRight,
@@ -107,6 +108,9 @@ impl Icon {
             Icon::Arc => r#"<path d="M21 12a9 9 0 1 1-6.219-8.56"/>"#,
             Icon::Chat => r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>"#,
             Icon::Plus => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
+            Icon::Compose => {
+                r#"<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>"#
+            }
             Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/>"#,
             Icon::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
             Icon::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,

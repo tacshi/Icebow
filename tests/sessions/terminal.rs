@@ -1,18 +1,5 @@
 use super::*;
 
-/// Types `text` into what has the keyboard, a key at a time (a line break the return key).
-fn type_keys(app: &mut Headless, text: &str) -> Result<(), String> {
-    let keys: Vec<String> = text
-        .chars()
-        .map(|c| match c {
-            ' ' => "space".to_owned(),
-            '\n' => "enter".to_owned(),
-            c => c.to_string(),
-        })
-        .collect();
-    app.press_keys(&keys.iter().map(String::as_str).collect::<Vec<_>>())
-}
-
 #[test]
 fn on_a_computer_the_line_takes_the_keyboard_when_exit_or_hide_puts_the_terminal_away() -> Result<(), String> {
     let bench = Bench::new("exit");

@@ -1,4 +1,4 @@
-use nsh_base::{input, nav_page, nav_stack, theme, title_bar};
+use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, theme, title_bar};
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, element::IntoChild, prelude::*, time::unix_ms,
 };
@@ -526,17 +526,39 @@ pub fn column_list<H, G, D>(
     view().flex_1().min_h(px(0.0)).child(head).child(list)
 }
 
-pub fn search_field(
+/// The top of a list beside a page on a computer: its search field, and `tools` after it.
+pub fn list_head<S, T>(search: impl IntoChild<S>, tools: impl IntoChild<T>) -> View {
+    let search = view().flex_1().min_w(px(0.0)).child(search);
+    view().flex_row().items_center().gap_1().mt_1().mb_1p5().child(search).child(tools)
+}
+
+const SEARCHES: &str = "Search sessions";
+
+/// The frame of a field that searches a list, its glyph first.
+fn search_frame() -> View {
+    view()
+        .h(px(tokens::control()))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pl_2p5()
+        .pr_0p5()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
+}
+
+/// What is typed to search a list, asking for it as `asks`; Escape ends the search.
+fn search_input(
     at: ElementRef,
+    asks: &'static str,
     typed: impl Fn() -> String + 'static,
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
-) -> View {
-    const ASKS: &str = "Search sessions";
-    let field = input()
+) -> Input {
+    input()
         .element_ref(&at)
         .test_id("search")
-        .auto_focus(true)
         .value(typed)
         .on_change(move |text: &str| on_type(text.to_owned()))
         .on_key_press(move |key: &str| {
@@ -544,33 +566,53 @@ pub fn search_field(
                 on_end();
             }
         })
-        .placeholder(ASKS)
+        .placeholder(asks)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(ASKS)
+        .label(SEARCHES)
         .return_key_type(ReturnKeyType::Search)
         .auto_correct(false)
         .flex_1()
         .min_w(px(0.0))
         .h_full()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
-    view()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .h(px(tokens::control()))
-        .mt_1()
-        .mb_1p5()
-        .pl_2p5()
-        .pr_0p5()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .border_1()
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+}
+
+fn stop_searching(on_end: impl Fn() + 'static) -> ButtonElement {
+    small_icon_button(Icon::Close, || "Stop searching".into()).on_press(on_end)
+}
+
+/// The field that searches a list, brought by a button: it takes the keyboard as it comes, and its
+/// cross puts it away.
+pub fn search_field(
+    at: ElementRef,
+    typed: impl Fn() -> String + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    search_frame()
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .focus_within(|s| s.border_color(|| theme().ring))
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
-        .child(field)
-        .child(small_icon_button(Icon::Close, || "Stop searching".into()).on_press(on_end))
+        .child(search_input(at, SEARCHES, typed, on_type, on_end).auto_focus(true))
+        .child(stop_searching(on_end))
+}
+
+/// The field that searches the list beside a page on a computer, always at its top: quiet, its
+/// glyph and Search, until it is pointed at or typed in. Its cross, there while something is
+/// typed, clears it.
+pub fn side_search(
+    at: ElementRef,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    search_frame()
+        .border_color(|| theme().border.opacity(0.0))
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .child(search_input(at, "Search", typed, on_type, on_end))
+        .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
 }
 
 pub fn feed<M>(content: impl IntoChild<M>) -> impl IntoElement {
