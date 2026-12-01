@@ -4,11 +4,11 @@
 
 use std::time::Duration;
 
-use gannet_proto::{Changes, Ci, CiState, SessionId, SessionSummary, Task};
+use gannet_proto::{Changes, Ci, CiState, GitHubKind, GitHubLink, PrWatchState, SessionId, SessionSummary, Task};
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::background;
+use super::{background, github};
 use crate::{
     host::Host,
     timeline,
@@ -23,39 +23,47 @@ const NAME: &str = "Results";
 const TICKS: Duration = Duration::from_secs(1);
 const WIDE: f32 = 300.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Kind {
     Changes,
     Files,
     Checks,
+    GitHubLink(GitHubKind, u64),
+    PrAutoWake,
     Background,
     Attached,
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Kind::Changes => "Changes",
             Kind::Files => "Files",
             Kind::Checks => "Checks",
+            Kind::GitHubLink(GitHubKind::Issue, _) => "Issue",
+            Kind::GitHubLink(_, _) => "Pull request",
+            Kind::PrAutoWake => "PR auto-wake",
             Kind::Background => "Background",
             Kind::Attached => "Attached",
         }
     }
 
-    fn glyph(self) -> Icon {
+    fn glyph(&self) -> Icon {
         match self {
             Kind::Changes => Icon::Changes,
             Kind::Files => Icon::File,
             Kind::Checks => Icon::Branch,
+            Kind::GitHubLink(GitHubKind::Issue, _) => Icon::Issue,
+            Kind::GitHubLink(_, _) => Icon::PullRequest,
+            Kind::PrAutoWake => Icon::Eye,
             Kind::Background => Icon::Terminal,
             Kind::Attached => Icon::Attach,
         }
     }
 
     /// Checks open on the forge, in the browser; the rest in Gannet.
-    fn leaves(self) -> bool {
-        self == Kind::Checks
+    fn leaves(&self) -> bool {
+        *self == Kind::Checks
     }
 }
 
@@ -67,6 +75,18 @@ struct Row {
     says: String,
     live: bool,
     merged: bool,
+}
+
+fn link_says(link: &GitHubLink) -> String {
+    if link.title.is_empty() {
+        format!("#{} \u{b7} {}", link.number, link.state)
+    } else {
+        format!("#{} {}", link.number, link.title)
+    }
+}
+
+fn pr_watch_says(watch: &PrWatchState) -> String {
+    if watch.auto_wake { format!("On (PR #{})", watch.number) } else { format!("Off (PR #{})", watch.number) }
 }
 
 /// The session's lines, in an order that stays: what it changed and handed over first, what it
@@ -81,10 +101,24 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
         let line = row(Kind::Checks, checks_say(ci)?, ci.state == CiState::Running);
         Some(Row { merged: ci.state == CiState::Merged, ..line })
     });
+    let links: Vec<Row> = session
+        .links
+        .iter()
+        .map(|link| Row {
+            kind: Kind::GitHubLink(link.kind, link.number),
+            says: link_says(link),
+            live: false,
+            merged: link.state.eq_ignore_ascii_case("merged"),
+        })
+        .collect();
+    let pr_watch = session.pr_watch.as_ref().map(|watch| row(Kind::PrAutoWake, pr_watch_says(watch), watch.auto_wake));
     let live = session.tasks.iter().any(timeline::live);
     let background = tasks_say(&session.tasks).map(|says| row(Kind::Background, says, live));
     let attached = session.attached.as_ref().map(|attached| row(Kind::Attached, file_count(attached.files), false));
-    [changes, handed, checks, background, attached].into_iter().flatten().collect()
+    let mut all: Vec<Row> = [changes, handed, checks].into_iter().flatten().collect();
+    all.extend(links);
+    all.extend([pr_watch, background, attached].into_iter().flatten());
+    all
 }
 
 fn holds(session: &SessionSummary) -> bool {
@@ -176,11 +210,20 @@ fn open_checks(ci: Option<&Ci>) {
     }
 }
 
-fn open(host: Host, session: &SessionSummary, kind: Kind) {
+fn open(host: Host, gh: github::Open, session: &SessionSummary, kind: &Kind) {
     match kind {
         Kind::Changes => host.open_changes(&session.id),
         Kind::Files => host.open_files(&session.id, false),
         Kind::Checks => open_checks(session.ci.as_ref()),
+        Kind::GitHubLink(gh_kind, number) => {
+            if let Some(link) = session.links.iter().find(|l| l.kind == *gh_kind && l.number == *number) {
+                github::open_link(host, gh, session, link);
+            }
+        }
+        Kind::PrAutoWake => {
+            let currently = session.pr_watch.as_ref().is_some_and(|w| w.auto_wake);
+            github::toggle_auto_wake(host, &session.id, !currently);
+        }
         Kind::Background => host.open_background(&session.id),
         Kind::Attached => host.open_files(&session.id, true),
     }
@@ -189,37 +232,43 @@ fn open(host: Host, session: &SessionSummary, kind: Kind) {
 /// The lines of the session `of`; `on_open` runs as one opens what it names.
 fn lines(
     host: Host,
+    gh: github::Open,
     of: impl Fn() -> Option<SessionId> + Copy + 'static,
     on_open: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let session = move || of().and_then(|id| host.session(&id));
     let all = move || session().map(|session| rows(&session)).unwrap_or_default();
     let line = move |row: ReadSignal<Row>, _| {
-        let (kind, merged) = row.with_untracked(|row| (row.kind, row.merged));
+        let (kind, merged) = row.with_untracked(|row| (row.kind.clone(), row.merged));
         let says = move || SharedString::from(row.with(|row| row.says.clone()));
         let live = move || row.with(|row| row.live);
         let glyph = if kind.leaves() { Icon::External } else { Icon::ChevronRight };
         let end = view().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 14.0));
+        let kind_label = kind.name();
+        let kind_glyph = kind.glyph();
+        let kind_press = kind.clone();
         nsh_base::button()
             .rounded(|| corner(Corner::Small))
             .hover(|s| s.bg(|| theme().muted))
-            .accessibility_label(move || Some(SharedString::from(format!("{}, {}", kind.name(), says()))))
+            .accessibility_label(move || Some(SharedString::from(format!("{kind_label}, {}", says()))))
             .on_press(move || {
                 if let Some(session) = untracked(session) {
-                    on_open();
-                    open(host, &session, kind);
+                    if kind_press != Kind::PrAutoWake {
+                        on_open();
+                    }
+                    open(host, gh, &session, &kind_press);
                 }
             })
-            .child(listed(if merged { Icon::Merged } else { kind.glyph() }, kind.name(), says, live, end))
+            .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end))
             .into_element()
     };
-    view().gap_1().test_id("results").child(each(all, |row: &Row| (row.kind, row.merged), line))
+    view().gap_1().test_id("results").child(each(all, |row: &Row| (row.kind.clone(), row.merged), line))
 }
 
 /// The button in a computer's bar, while the open session has something to list: it opens the
 /// list under it, as Gannet's other popovers do (the session stays uncovered and its Line keeps
 /// the keyboard), and a line pressed closes it as its view opens.
-pub(super) fn button(host: impl Fn() -> Host + Copy + 'static) -> impl IntoElement {
+pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open) -> impl IntoElement {
     let session = move || host().open_session();
     let shown = computed(move || session().is_some_and(|session| holds(&session)));
     when(
@@ -238,7 +287,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static) -> impl IntoEleme
                     .bg(|| theme().card)
                     .shadow_lg()
                     .child(label(NAME, Type::Meta).px_2().py_1p5().text_color(|| theme().muted_foreground))
-                    .child(lines(host(), of, move || open.set(false)))
+                    .child(lines(host(), gh, of, move || open.set(false)))
             };
             let trigger = small_icon_button(Icon::Tray, || NAME.into()).test_id("open-results");
             popover()
@@ -272,7 +321,7 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
 }
 
 /// The list as a sheet (touch screens), which a line pressed closes as its view opens.
-pub(super) fn sheet(host: Host) -> impl IntoElement {
+pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
     when(
         move || !is_desktop() && host.tray().is_some(),
         move || {
@@ -280,8 +329,12 @@ pub(super) fn sheet(host: Host) -> impl IntoElement {
                 let session = host.tray().and_then(|id| host.session(&id));
                 SharedString::from(session.map(|session| session.title).unwrap_or_default())
             };
-            let body =
-                view().px(px(16.0)).pt_3().pb_1().child(lines(host, move || host.tray(), move || host.close_tray()));
+            let body = view().px(px(16.0)).pt_3().pb_1().child(lines(
+                host,
+                gh,
+                move || host.tray(),
+                move || host.close_tray(),
+            ));
             dialog_frame(NAME, title, move || host.close_tray(), body)
         },
     )
@@ -356,6 +409,8 @@ mod tests {
             forks: false,
             worktree_branch: None,
             claims: Vec::new(),
+            links: Vec::new(),
+            pr_watch: None,
         }
     }
 

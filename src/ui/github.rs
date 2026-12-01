@@ -1,0 +1,235 @@
+//! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
+
+use nsh_base::{input, theme};
+use nsh_core::prelude::*;
+
+use super::{
+    button::focus_ring,
+    icons::{Icon, icon},
+    motion,
+    text::{STRONG, Type, label},
+    tokens::{self, Corner, Ink, compact, corner, ink},
+};
+
+/// Semantic tone for GitHub status badges, mapped strictly to theme tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitHubTone {
+    Neutral,
+    Success,
+    Danger,
+    Warning,
+    Accent,
+}
+
+impl GitHubTone {
+    fn fg(self) -> AdaptiveColor {
+        match self {
+            GitHubTone::Neutral => theme().muted_foreground,
+            GitHubTone::Success => ink(Ink::Success),
+            GitHubTone::Danger => theme().destructive,
+            GitHubTone::Warning => ink(Ink::AttentionText),
+            GitHubTone::Accent => ink(Ink::Live),
+        }
+    }
+
+    fn bg(self) -> AdaptiveColor {
+        match self {
+            GitHubTone::Neutral => theme().muted,
+            GitHubTone::Success => ink(Ink::Success).opacity(0.12),
+            GitHubTone::Danger => theme().destructive.opacity(0.12),
+            GitHubTone::Warning => ink(Ink::AttentionWash),
+            GitHubTone::Accent => ink(Ink::LiveWash),
+        }
+    }
+}
+
+/// Compact badge pairing a glyph and readable label (never color-only).
+pub fn gh_badge(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) -> View {
+    let text: SharedString = text.into();
+    let spoken = text.clone();
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded(|| corner(Corner::Small))
+        .bg(move || tone.bg())
+        .text_color(move || tone.fg())
+        .accessible(true)
+        .label(move || spoken.clone())
+        .child(icon(glyph, 12.0))
+        .child(label(move || text.clone(), Type::Meta).font_weight(STRONG))
+}
+
+/// Subtle metadata pill (linked session id, Fork, Draft, label).
+pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
+    let text: SharedString = text.into();
+    view()
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded(|| corner(Corner::Small))
+        .bg(|| theme().muted)
+        .text_color(|| theme().muted_foreground)
+        .child(label(move || text.clone(), Type::Meta))
+}
+
+/// One pressable PR or Issue row in the project GitHub browser.
+#[allow(clippy::too_many_arguments)]
+pub fn gh_item_row(
+    glyph: Icon,
+    tone: GitHubTone,
+    number: u64,
+    title: SharedString,
+    meta: SharedString,
+    pills: Vec<View>,
+    spoken: SharedString,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let num = SharedString::from(format!("#{number}"));
+    let min_h = if tokens::fingers() { 44.0 } else { 40.0 };
+    let top = view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .min_w(px(0.0))
+        .child(label(move || num.clone(), Type::Step).text_color(|| theme().muted_foreground).flex_shrink_0())
+        .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(1).flex_1().min_w(px(0.0)));
+    let bottom = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .min_w(px(0.0))
+        .child(label(move || meta.clone(), Type::Meta).text_color(|| theme().muted_foreground).number_of_lines(1))
+        .children(pills);
+    nsh_base::button()
+        .w_full()
+        .min_h(px(min_h))
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .px_2p5()
+        .py_2()
+        .rounded(|| corner(Corner::Medium))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken.clone()))
+        .on_press(on_press)
+        .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
+        .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(top).child(bottom))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)))
+}
+
+/// One CI check row inside the PR detail view.
+pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) -> impl IntoElement {
+    let has_url = !url.is_empty();
+    let name_s = SharedString::from(name.clone());
+    let state_s = SharedString::from(state.clone());
+    let spoken = SharedString::from(format!("{name}: {state}"));
+    let glyph = match tone {
+        GitHubTone::Danger => Icon::Conflict,
+        GitHubTone::Success => Icon::Check,
+        _ => Icon::Arc,
+    };
+    let end = has_url
+        .then(|| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::External, 13.0)));
+    nsh_base::button()
+        .w_full()
+        .disabled(move || !has_url)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .rounded(|| corner(Corner::Small))
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken.clone()))
+        .on_press(move || {
+            if !url.is_empty() {
+                drop(open_url(url.clone()));
+            }
+        })
+        .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 14.0)))
+        .child(label(move || name_s.clone(), Type::Step).number_of_lines(1).flex_1().min_w(px(0.0)))
+        .child(label(move || state_s.clone(), Type::Meta).text_color(move || tone.fg()).flex_shrink_0())
+        .child(end)
+}
+
+/// One unresolved inline review thread card inside the PR detail view.
+pub fn gh_thread_row(path: String, line: Option<u32>, author: String, body: String) -> View {
+    let where_text = match line {
+        Some(l) if !path.is_empty() => format!("{path}:{l}"),
+        _ => path,
+    };
+    let head = if where_text.is_empty() {
+        format!("@{author}")
+    } else if author.is_empty() {
+        where_text
+    } else {
+        format!("{where_text} \u{b7} @{author}")
+    };
+    let head = SharedString::from(head);
+    let snippet: SharedString =
+        body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect::<String>().into();
+    view()
+        .w_full()
+        .px_3()
+        .py_2()
+        .gap_1()
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .text_color(|| theme().muted_foreground)
+                .child(icon(Icon::Comment, 13.0))
+                .child(label(move || head.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1)),
+        )
+        .child(label(move || snippet.clone(), Type::Step).text_pretty())
+}
+
+/// Styled search input for the GitHub browser.
+pub fn gh_search_input(
+    value: impl Fn() -> String + 'static,
+    placeholder: &'static str,
+    on_change: impl Fn(String) + 'static,
+    on_submit: impl Fn() + 'static,
+) -> View {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(tokens::control()))
+        .px_2p5()
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
+        .child(
+            input()
+                .flex_1()
+                .min_w(px(0.0))
+                .value(value)
+                .placeholder(placeholder)
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .label(placeholder)
+                .on_change(move |text: &str| on_change(text.to_owned()))
+                .on_submit(move |_: &str| on_submit())
+                .text_size(px(if compact() { 16.0 } else { 14.0 })),
+        )
+}

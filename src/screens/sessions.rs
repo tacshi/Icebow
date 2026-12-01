@@ -2,13 +2,14 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, PatchedTurn, PrOffer, ProjectId, SessionId, SessionState,
+    SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
 
 use super::{
-    background,
+    background, github,
     history::{Go, History},
     looking, notices, requests, review,
     settings::{self, Open},
@@ -23,12 +24,12 @@ use crate::{
         Act, Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Face,
         FolderBrowser, Given, Icon, Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, SessionRow, Sessions,
         Shot, Shown, Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row,
-        away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group,
-        history, home, leave_room_underneath, list_head, listed as named_row, listing, note, notice, offer_card,
-        offer_list, offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark,
-        project_mark, quoted, result_frame, row, row_button, search_field, segmented, side_list, side_search,
-        small_icon_button, stack, stacked, suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting,
-        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame,
+        github_chip, group, history, home, leave_room_underneath, list_head, listed as named_row, listing, note,
+        notice, offer_card, offer_list, offering, open_in, pairing, panels_hang, panes, path_line, pick, picture,
+        pictures, place_mark, project_mark, quoted, result_frame, row, row_button, search_field, segmented, side_list,
+        side_search, small_icon_button, stack, stacked, suggestion, tile_row, toast, todos_card, unfolded,
+        update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -117,6 +118,7 @@ fn other_computer(desk: Desk, host: Host) -> Option<SharedString> {
 struct Ways {
     desk: Desk,
     open: Open,
+    gh: github::Open,
     history: History,
 }
 
@@ -124,7 +126,7 @@ impl Ways {
     fn covered(&self) -> bool {
         let host = self.desk.current();
         let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
-        let over = over || host.reviewed().is_some() || host.tray().is_some();
+        let over = over || host.reviewed().is_some() || host.tray().is_some() || self.gh.with(Option::is_some);
         self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
 
@@ -152,6 +154,7 @@ impl Ways {
         }
         batch(|| {
             host.close_tray();
+            github::close(host, self.gh);
             host.close_result();
             host.close_plan();
             host.close_files();
@@ -241,7 +244,7 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let away = when(move || !away().is_empty(), move || away_mark(away));
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
     let tools = panels_hang().then(|| tools(desk, field));
-    let results = tray::button(host);
+    let results = tray::button(host, ways.gh);
     let trail = view().flex_row().items_center().gap_0p5().child(results).child(tools).child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }
@@ -478,6 +481,8 @@ fn gone(id: &SessionId) -> SessionSummary {
         forks: false,
         worktree_branch: None,
         claims: Vec::new(),
+        links: Vec::new(),
+        pr_watch: None,
     }
 }
 
@@ -827,7 +832,7 @@ fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> A
     move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
 }
 
-fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoElement {
+fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::Open) -> impl IntoElement {
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
@@ -875,6 +880,59 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
             offer_card("Open a pull request for this branch?", pushed, what, open, move || host.open_pr(&id(), false))
         },
     );
+    let watch_offer = computed(move || of().pr_watch.and_then(|w| w.pending_offer.map(|offer| (w.number, offer))));
+    let pr_watch_offer = when(
+        move || watch_offer.with(Option::is_some),
+        move || {
+            let Some((pr_num, offer)) = watch_offer.get_untracked() else { return view().into_element() };
+            let (title, detail, what, primary_label) = match &offer {
+                PrOffer::FixCi { failed, .. } => (
+                    format!("CI failed on PR #{pr_num}"),
+                    if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
+                    "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
+                    "Fix CI",
+                ),
+                PrOffer::ResolveConflicts { base } => (
+                    format!("PR #{pr_num} has merge conflicts"),
+                    format!("Conflicting with {base}"),
+                    "Ask the agent to merge the base branch, resolve conflicts, test, and push.".to_owned(),
+                    "Resolve conflicts",
+                ),
+                PrOffer::AddressComments { count, preview } => (
+                    if *count == 1 {
+                        format!("New review comment on PR #{pr_num}")
+                    } else {
+                        format!("{count} new review comments on PR #{pr_num}")
+                    },
+                    if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
+                    "Ask the agent to review and address the new feedback.".to_owned(),
+                    "Address comments",
+                ),
+                PrOffer::ChecksAwaitingApproval { checks, .. } => (
+                    format!("Checks on PR #{pr_num} await approval"),
+                    if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
+                    "A maintainer needs to approve workflow runs on GitHub.".to_owned(),
+                    "Open on GitHub",
+                ),
+                PrOffer::ReadyToMerge { pr, head_sha } => (
+                    format!("PR #{pr} is ready to merge"),
+                    format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
+                    "Review and confirm merge with head-commit safety check.".to_owned(),
+                    "Review & Merge",
+                ),
+                PrOffer::Unknown => return view().into_element(),
+            };
+            let act_offer = offer.clone();
+            let act = button(Variant::Primary, Size::Sm, primary_label).on_press(move || {
+                let session = untracked(of);
+                github::act_on_offer(host, gh, &session, &act_offer);
+            });
+            offer_card(title, detail, what, act, move || {
+                github::dismiss_offer(host, &id());
+            })
+            .into_element()
+        },
+    );
     let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
     let stopped = when(
         move || why().is_some_and(|why| !why.is_empty()),
@@ -904,6 +962,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         .child(request())
         .child(ci_offer)
         .child(pr_offer)
+        .child(pr_watch_offer)
         .child(queued(host, id, live));
     following(unfolded(detail), sent, live)
 }
@@ -1120,7 +1179,7 @@ fn filling(desk: Desk) -> Showing {
     if desk.has_sessions() { Showing::Sessions } else { showing(desk.current()) }
 }
 
-fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>) -> impl IntoElement {
+fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>, gh: github::Open) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
@@ -1141,7 +1200,7 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>) 
             open.map(|id| {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
                 let bar = bars.map(|bars| bars.session(host, id.clone()));
-                stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field))
+                stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh))
             })
         })
     });
@@ -1175,7 +1234,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     home("Say what you want", recent)
 }
 
-fn pane(desk: Desk, field: LineField) -> impl IntoElement {
+fn pane(desk: Desk, field: LineField, gh: github::Open) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
@@ -1183,7 +1242,7 @@ fn pane(desk: Desk, field: LineField) -> impl IntoElement {
     dynamic(move || {
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
         untracked(|| match (open, showing) {
-            (Some(id), _) => opened(desk, host, id, field).into_element(),
+            (Some(id), _) => opened(desk, host, id, field, gh).into_element(),
             (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, field).into_element(),
             (None, other) => nothing(desk, host, field, other),
         })
@@ -1278,6 +1337,7 @@ const FROM_TRUNK: &str = "trunk";
 const FROM_CURRENT: &str = "current";
 const BRANCH: &str = "branch:";
 const PULL: &str = "pull:";
+const FORK_PULL: &str = "fork-pull:";
 
 /// The choice a key of the branch menu names: a pull request's says its number, then its branch.
 fn branching_of(key: &str) -> Option<Branching> {
@@ -1286,10 +1346,20 @@ fn branching_of(key: &str) -> Option<Branching> {
         HERE => Some(Branching::Here),
         FROM_TRUNK => Some(Branching::New { from: Base::Trunk }),
         FROM_CURRENT => Some(Branching::New { from: Base::Current }),
-        _ => match (key.strip_prefix(BRANCH), key.strip_prefix(PULL).and_then(|pull| pull.split_once(':'))) {
-            (Some(branch), _) | (None, Some((_, branch))) => existing(branch),
-            (None, None) => None,
-        },
+        _ => {
+            if let Some(branch) = key.strip_prefix(BRANCH) {
+                return existing(branch);
+            }
+            if let Some((num, branch)) = key.strip_prefix(FORK_PULL).and_then(|pull| pull.split_once(':')) {
+                let number = num.parse().ok()?;
+                return Some(Branching::PullRequest { number, branch: branch.to_owned(), fork: true });
+            }
+            if let Some((num, branch)) = key.strip_prefix(PULL).and_then(|pull| pull.split_once(':')) {
+                let number = num.parse().ok()?;
+                return Some(Branching::PullRequest { number, branch: branch.to_owned(), fork: false });
+            }
+            None
+        }
     }
 }
 
@@ -1326,14 +1396,21 @@ fn branch_menu(desk: Desk) -> AnyElement {
         let mut shown: Vec<String> = known.current.iter().cloned().collect();
         let mut others = Vec::new();
         for pull in &known.pulls {
-            if shown.contains(&pull.branch) {
+            if !pull.fork && shown.contains(&pull.branch) {
                 continue;
             }
+            let prefix = if pull.fork { FORK_PULL } else { PULL };
             let (key, title) =
-                (format!("{PULL}{}:{}", pull.number, pull.branch), format!("#{} {}", pull.number, pull.title));
-            let about = taken(&pull.branch).map_or_else(|| pull.branch.clone(), in_folder);
-            others.push(choice(key, title, about, taken(&pull.branch).is_none()));
-            shown.push(pull.branch.clone());
+                (format!("{prefix}{}:{}", pull.number, pull.branch), format!("#{} {}", pull.number, pull.title));
+            let (about, enabled) = if pull.fork {
+                (format!("Fork \u{b7} pr/{}", pull.number), true)
+            } else {
+                (taken(&pull.branch).map_or_else(|| pull.branch.clone(), in_folder), taken(&pull.branch).is_none())
+            };
+            others.push(choice(key, title, about, enabled));
+            if !pull.fork {
+                shown.push(pull.branch.clone());
+            }
         }
         for branch in known.local.iter().filter(|branch| !shown.contains(&branch.name)) {
             let taken = taken(&branch.name);
@@ -1360,6 +1437,7 @@ fn branch_menu(desk: Desk) -> AnyElement {
             Branching::Here => current(),
             Branching::New { from: base } => format!("New from {}", from(base)),
             Branching::Existing { branch } => format!("Carry on {branch}"),
+            Branching::PullRequest { number, .. } => format!("PR #{number}"),
         })
     };
     let spoken = move || {
@@ -1367,12 +1445,13 @@ fn branch_menu(desk: Desk) -> AnyElement {
             Branching::Here => format!("Branch: {}, in the folder itself", current()),
             Branching::New { from: base } => format!("Branch: a new one from {}, in a folder of its own", from(base)),
             Branching::Existing { branch } => format!("Branch: carry on {branch}, in a folder of its own"),
+            Branching::PullRequest { number, .. } => format!("Pull request #{number}, in a folder of its own"),
         })
     };
     BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
 }
 
-fn scope(desk: Desk) -> impl IntoElement {
+fn scope(desk: Desk, gh_open: github::Open) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
         let continuing = continuing.get();
@@ -1384,6 +1463,22 @@ fn scope(desk: Desk) -> impl IntoElement {
         None => view().into_element(),
     });
     let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
+    let gh_project = move |host: Host| {
+        let mut gh = host.projects().into_iter().filter_map(|(p, chosen)| (chosen && p.github).then_some(p));
+        let first = gh.next()?;
+        gh.next().is_none().then_some(first)
+    };
+    let gh = when(
+        move || !continuing.get() && gh_project(desk.current()).is_some(),
+        move || {
+            github_chip(|| "Browse GitHub pull requests and issues".into()).on_press(move || {
+                let host = desk.current();
+                if let Some(project) = untracked(|| gh_project(host)) {
+                    github::open_list(host, gh_open, project.id);
+                }
+            })
+        },
+    );
     let chosen = view()
         .flex_row()
         .flex_shrink(1.0)
@@ -1391,7 +1486,8 @@ fn scope(desk: Desk) -> impl IntoElement {
         .items_center()
         .gap(px(CHIP_GAP))
         .child(place)
-        .child(branching(desk));
+        .child(branching(desk))
+        .child(gh);
     view()
         .flex_1()
         .flex_row()
@@ -1718,7 +1814,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .build(
                 Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
                 Some(agent(desk)),
-                Some(scope(desk)),
+                Some(scope(desk, ways.gh)),
                 (!panels_hang()).then(|| tools(desk, field)),
             )
         },
@@ -1735,7 +1831,14 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
         .child(when(move || is_desktop() && panes() && desk.side() && !beside(desk), move || corner_foot(desk, open)))
-        .child(over(|host| tray::sheet(host).into_element()))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| tray::sheet(host, ways.gh).into_element())
+        }))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| github::screen(host, ways.gh).into_element())
+        }))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| review::review(host).into_element()))
         .child(over(|host| handed(host).into_element()))
@@ -1772,22 +1875,22 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let (groups, folds) = inbox(desk);
         let list = side_list(search_head(desk, finder), groups, folds, agents_update(desk));
         let side = stacked("side", Some(bars.side()), || {}, list);
-        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field));
+        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
         frame(top, side, pane, move || beside(desk), trouble, line, cover)
     } else if panes() {
-        let (bar, pane) = (top(desk, field, open, ways, finder), pane(desk, field));
+        let (bar, pane) = (top(desk, field, open, ways, finder), pane(desk, field, ways.gh));
         let (groups, folds) = inbox(desk);
         let side = side_list(side_head(desk, field, finder), groups, folds, side_foot(desk, open));
         frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
     } else if is_desktop() {
         let bar = top(desk, field, open, ways, finder);
-        frame(Top::Own(bar), column(desk, field, finder, None), None::<View>, || true, trouble, line, cover)
+        frame(Top::Own(bar), column(desk, field, finder, None, ways.gh), None::<View>, || true, trouble, line, cover)
     } else {
         let bars = Bars { desk, field, open, finder };
         let top = Top::<View>::System;
-        frame(top, column(desk, field, finder, Some(bars)), None::<View>, || true, trouble, line, cover)
+        frame(top, column(desk, field, finder, Some(bars), ways.gh), None::<View>, || true, trouble, line, cover)
     }
 }
 
@@ -1796,7 +1899,8 @@ pub(crate) fn sessions() -> impl IntoElement {
     let desk = Desk::start();
     notices::watch(desk);
     let open: Open = signal(None);
-    let ways = Ways { desk, open, history: History::start(desk) };
+    let gh: github::Open = signal(None);
+    let ways = Ways { desk, open, gh, history: History::start(desk) };
     if is_desktop() {
         let first = KeyOptions { over_focused: true, ..KeyOptions::default() };
         on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));

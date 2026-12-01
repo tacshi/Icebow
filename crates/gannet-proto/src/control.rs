@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, Branching, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId,
-    Ran, Seq, SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
+    Area, Branching, Bytes, Cells, Chosen, DeviceId, Event, GitHubApproval, GitHubKind, GitHubLink, HandedFile, Hello,
+    HostId, HostSettings, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq, SessionId, Shell, Simulator,
+    SimulatorId, TerminalId, Touch,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +107,69 @@ pub enum Call {
     WatchCi { session: SessionId, watch: bool },
     #[serde(rename = "sessions.openPr")]
     OpenPr { session: SessionId, open: bool },
+    #[serde(rename = "github.list")]
+    GitHubList {
+        project: ProjectId,
+        kind: GitHubKind,
+        #[serde(default)]
+        state: String,
+        #[serde(default)]
+        query: String,
+    },
+    #[serde(rename = "github.detail")]
+    GitHubDetail { project: ProjectId, kind: GitHubKind, number: u64 },
+    #[serde(rename = "github.link")]
+    GitHubLink { session: SessionId, link: GitHubLink },
+    #[serde(rename = "github.unlink")]
+    GitHubUnlink { session: SessionId, kind: GitHubKind, number: u64 },
+    #[serde(rename = "github.merge")]
+    GitHubMerge {
+        project: ProjectId,
+        number: u64,
+        expected_head_sha: String,
+        #[serde(default)]
+        method: MergeMethod,
+        #[serde(default)]
+        session: Option<SessionId>,
+    },
+    #[serde(rename = "github.review")]
+    GitHubReview {
+        project: ProjectId,
+        number: u64,
+        verdict: ReviewVerdict,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        expected_head_sha: Option<String>,
+        #[serde(default)]
+        session: Option<SessionId>,
+    },
+    #[serde(rename = "github.watchPr")]
+    GitHubWatchPr {
+        session: SessionId,
+        #[serde(default)]
+        number: Option<u64>,
+        #[serde(default)]
+        auto_wake: Option<bool>,
+        watch: bool,
+    },
+    #[serde(rename = "github.dismissOffer")]
+    GitHubDismissOffer { session: SessionId },
+    #[serde(rename = "github.ciLogs")]
+    GitHubCiLogs {
+        session: SessionId,
+        #[serde(default)]
+        check: Option<String>,
+        #[serde(default)]
+        tail_lines: Option<u32>,
+    },
+    #[serde(rename = "github.requestApproval")]
+    GitHubRequestApproval {
+        session: SessionId,
+        approval: GitHubApproval,
+        #[serde(default)]
+        wait: u64,
+    },
     /// Gannet came to the front on a device: the host looks at once for work that landed.
     #[serde(rename = "app.inFront")]
     InFront {},
@@ -427,6 +491,9 @@ pub struct Saying {
     /// Where a new session's work goes. An older app leaves it out and ticks `worktree` instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branching: Option<Branching>,
+    /// GitHub PRs or issues linked to a new session on creation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<GitHubLink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

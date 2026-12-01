@@ -113,17 +113,21 @@ enum News {
 struct Stands {
     state: SessionState,
     ci_failed: bool,
+    pr_offer: bool,
 }
 
 impl Stands {
     fn of(session: &SessionSummary) -> Self {
         let ci_failed = session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
-        Stands { state: session.state, ci_failed }
+        let pr_offer = session.pr_watch.as_ref().is_some_and(|w| w.pending_offer.is_some());
+        Stands { state: session.state, ci_failed, pr_offer }
     }
 }
 
 fn heard(before: Stands, now: Stands) -> Option<News> {
-    news(before.state, now.state).or((!before.ci_failed && now.ci_failed).then_some(News::CiFailed))
+    news(before.state, now.state)
+        .or((!before.ci_failed && now.ci_failed).then_some(News::CiFailed))
+        .or((!before.pr_offer && now.pr_offer).then_some(News::CiFailed))
 }
 
 fn news(before: SessionState, now: SessionState) -> Option<News> {
@@ -301,7 +305,7 @@ mod tests {
 
     #[test]
     fn a_session_is_news_again_when_the_ci_of_what_it_pushed_fails() {
-        let stands = |state: SessionState, ci_failed: bool| Stands { state, ci_failed };
+        let stands = |state: SessionState, ci_failed: bool| Stands { state, ci_failed, pr_offer: false };
         let done = stands(SessionState::Done, false);
         assert_eq!(heard(done, stands(SessionState::Done, true)), Some(News::CiFailed));
         assert_eq!(heard(stands(SessionState::Done, true), stands(SessionState::Done, true)), None);
@@ -343,6 +347,8 @@ mod tests {
             forks: false,
             worktree_branch: None,
             claims: Vec::new(),
+            links: Vec::new(),
+            pr_watch: None,
         };
         let done = notice(News::Done, &session, "w1".into());
         assert_eq!(done.title, "Logo roundness and hover buttons");

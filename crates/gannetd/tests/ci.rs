@@ -9,7 +9,10 @@ use std::{
 
 use common::*;
 use gannet_client::{Client, Update};
-use gannet_proto::{Call, CiState, Project, Saying, SessionId, SessionState, SessionSummary};
+use gannet_proto::{
+    Call, CiState, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, MergeMethod, Project, Saying, SessionId,
+    SessionState, SessionSummary,
+};
 
 fn git(folder: &Path, args: &[&str]) {
     let done = Command::new("git")
@@ -192,5 +195,141 @@ fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_ar
     assert_eq!(merged.state, SessionState::Done, "merged on GitHub, it settles as soon as the person looks");
     let ci = merged.ci.expect("the pull request stays on the session");
     assert_eq!((ci.state, ci.pr.map(|pr| pr.number)), (CiState::Merged, Some(7)), "its checks are followed no more");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() {
+    unsafe {
+        std::env::set_var("GANNET_GH", fake_gh());
+    }
+    let home = home("gh-e2e");
+    let folder = home.join("storefront");
+    std::fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "--quiet"]);
+    std::fs::write(folder.join("tides.csv"), "mon,04:12\n").unwrap();
+    git(&folder, &["add", "--all"]);
+    git(&folder, &["commit", "--quiet", "-m", "first"]);
+    git(&folder, &["remote", "add", "origin", "https://github.com/ada/storefront.git"]);
+    let head_out = Command::new("git").arg("-C").arg(&folder).args(["rev-parse", "HEAD"]).output().unwrap();
+    let head = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
+    std::fs::write(folder.join(".git/fake-open-pr"), "main").unwrap();
+
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+
+    assert!(device.add_project(folder.to_str().unwrap()));
+    let project: Project = until(&updates, |update| match update {
+        Update::Projects(projects) => projects.first().cloned(),
+        _ => None,
+    });
+    assert!(project.github, "a project with a GitHub origin remote is marked github=true");
+
+    assert!(device.does(Call::GitHubList {
+        project: project.id.clone(),
+        kind: GitHubKind::PullRequest,
+        state: "open".into(),
+        query: String::new(),
+    }));
+    let list = until(&updates, |update| match update {
+        Update::GitHubList(list) => Some(list.clone()),
+        _ => None,
+    });
+    assert_eq!(list.pulls.len(), 1);
+    assert_eq!(list.pulls[0].number, 12);
+    assert!(list.pulls[0].linked_sessions.is_empty());
+
+    assert!(device.does(Call::GitHubDetail { project: project.id.clone(), kind: GitHubKind::Issue, number: 18 }));
+    let detail = until(&updates, |update| match update {
+        Update::GitHubDetail(detail) => Some(detail.clone()),
+        _ => None,
+    });
+    let GitHubDetail::Issue(issue) = *detail else { panic!("expected issue detail") };
+    assert_eq!(issue.summary.number, 18);
+
+    let pr_link = GitHubLink {
+        kind: GitHubKind::PullRequest,
+        number: 12,
+        title: "Fix the Tuesday times".into(),
+        url: "https://github.com/ada/storefront/pull/12".into(),
+        state: "open".into(),
+        repo: "ada/storefront".into(),
+        head_sha: Some(head.clone()),
+        draft: false,
+    };
+    assert!(device.does(Call::Send(Saying {
+        text: "Review PR #12".into(),
+        projects: vec![project.id.clone()],
+        links: vec![pr_link],
+        ..Saying::default()
+    })));
+    let session = until(&updates, |update| match update {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    let done = when(&updates, &session, |s| s.state == SessionState::Done);
+    assert_eq!(done.links.len(), 1);
+    assert_eq!(done.links[0].number, 12);
+    assert!(done.pr_watch.as_ref().is_some_and(|w| w.number == 12 && !w.auto_wake));
+
+    assert!(device.does(Call::GitHubList {
+        project: project.id.clone(),
+        kind: GitHubKind::PullRequest,
+        state: "open".into(),
+        query: String::new(),
+    }));
+    let list_after = until(&updates, |update| match update {
+        Update::GitHubList(list) => Some(list.clone()),
+        _ => None,
+    });
+    assert_eq!(list_after.pulls[0].linked_sessions, std::slice::from_ref(&session));
+
+    assert!(device.does(Call::GitHubWatchPr {
+        session: session.clone(),
+        number: None,
+        auto_wake: Some(true),
+        watch: true,
+    }));
+    when(&updates, &session, |s| s.pr_watch.as_ref().is_some_and(|w| w.auto_wake));
+
+    assert!(device.does(Call::GitHubMerge {
+        project: project.id.clone(),
+        number: 12,
+        expected_head_sha: "0000000000".into(),
+        method: MergeMethod::Squash,
+        session: Some(session.clone()),
+    }));
+    let refused = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(refused.contains("moved to"), "expected SHA mismatch refusal: {refused}");
+
+    let (home_bg, session_bg, head_bg) = (home.clone(), session.clone(), head.clone());
+    let approval_thread = std::thread::spawn(move || {
+        gannet_client::ask_once(
+            &home_bg,
+            Call::GitHubRequestApproval {
+                session: session_bg,
+                approval: GitHubApproval::Merge {
+                    number: 12,
+                    expected_head_sha: head_bg,
+                    method: MergeMethod::Squash,
+                    summary: "All tests green".into(),
+                },
+                wait: 20,
+            },
+        )
+    });
+    let waiting = when(&updates, &session, |s| s.state == SessionState::Waiting && s.request.is_some());
+    let req = waiting.request.unwrap();
+    assert!(req.title.contains("Merge PR #12"));
+    assert!(device.does(Call::Choose { session: session.clone(), request: req.id, choice: "allow".into() }));
+    let told = approval_thread.join().unwrap().unwrap();
+    assert!(told["told"].as_str().unwrap().contains("Merged PR #12"), "{told}");
+
+    let settled = when(&updates, &session, |s| s.settled && s.links.iter().any(|l| l.state == "merged"));
+    assert!(settled.settled);
     let _ = std::fs::remove_dir_all(&home);
 }

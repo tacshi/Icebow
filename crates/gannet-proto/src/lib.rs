@@ -1,9 +1,9 @@
 mod base64;
-mod branch;
 mod control;
 mod errand;
 mod folder;
 mod frame;
+mod git;
 mod hello;
 mod id;
 mod permission;
@@ -14,13 +14,17 @@ mod simulator;
 mod terminal;
 
 pub use base64::Bytes;
-pub use branch::{Base, Branches, Branching, KnownBranch, OpenPull};
 pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
 pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
 pub use folder::{FolderEntry, FolderListing, Found, FoundFile};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
+pub use git::{
+    Base, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail, GitHubKind,
+    GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull, PrOffer,
+    PrWatchState, PullDetail, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+};
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use permission::{Permission, Permissions};

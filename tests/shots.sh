@@ -21,7 +21,7 @@ host() {
 }
 gone() {
   if [ -n "$daemon" ]; then kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true; daemon=""; fi
-  if [ -n "$home" ]; then rm -r "$home"; home=""; fi
+  if [ -n "$home" ]; then rm -rf "$home"; home=""; fi
 }
 trap gone EXIT
 
@@ -128,6 +128,89 @@ if [[ " $parts " == *" settings "* ]]; then
   rm -r /tmp/gannet-shots
   kill "$second" 2>/dev/null || true; wait "$second" 2>/dev/null || true
   rm -r "$other"
+  gone
+  [ -z "${status:-}" ] || exit "$status"
+fi
+
+if [[ " $parts " == *" github "* ]]; then
+  cargo build -p gannetd --examples
+  GANNET_GH="$PWD/target/debug/examples/fake_gh" GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  repo="$home/code/tide-tables"
+  mkdir -p "$repo"
+  printf '# tide-tables\n\nPrints high and low water for Whitby, from a table in `tides.csv`.\n' > "$repo/README.md"
+  printf 'day,high,low\nmon,04:12,10:31\ntue,05:03,11:20\nwed,05:51,12:06\n' > "$repo/tides.csv"
+  git -C "$repo" -c init.defaultBranch=main init --quiet
+  git -C "$repo" add --all
+  git -C "$repo" -c user.name=Ada -c user.email=ada@example.com commit --quiet -m first
+  git -C "$repo" remote add origin https://github.com/ada/storefront.git
+  printf 'main\n' > "$repo/.git/fake-open-pr"
+  head_sha="$(git -C "$repo" rev-parse HEAD)"
+  cat > "$repo/.git/fake-graphql.json" <<EOF
+{
+  "data": {
+    "viewer": { "login": "ada" },
+    "repository": {
+      "mergeCommitAllowed": true,
+      "squashMergeAllowed": true,
+      "rebaseMergeAllowed": true,
+      "pullRequest": {
+        "number": 12,
+        "title": "Fix the Tuesday times",
+        "url": "https://github.com/ada/storefront/pull/12",
+        "state": "OPEN",
+        "body": "Updates Tuesday tide calculation for Whitby harbour and adds regression coverage for spring tides.",
+        "isDraft": false,
+        "isCrossRepository": false,
+        "headRefName": "tide-fix",
+        "baseRefName": "main",
+        "headRefOid": "$head_sha",
+        "mergeable": "MERGEABLE",
+        "reviewDecision": "APPROVED",
+        "additions": 14,
+        "deletions": 3,
+        "changedFiles": 2,
+        "updatedAt": "2026-12-01T10:00:00Z",
+        "author": { "login": "ada" },
+        "labels": { "nodes": [{ "name": "bug" }] },
+        "commits": {
+          "nodes": [{
+            "commit": {
+              "statusCheckRollup": {
+                "contexts": {
+                  "nodes": [
+                    { "__typename": "CheckRun", "name": "test (macos)", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/ada/storefront/actions/runs/77", "isRequired": true },
+                    { "__typename": "CheckRun", "name": "clippy", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/ada/storefront/actions/runs/78", "isRequired": true }
+                  ]
+                }
+              }
+            }
+          }]
+        },
+        "reviewThreads": {
+          "nodes": [{
+            "id": "rt1",
+            "isResolved": false,
+            "isOutdated": false,
+            "path": "src/tides.rs",
+            "line": 42,
+            "comments": {
+              "nodes": [{
+                "id": "rc1",
+                "body": "Could we also guard against empty CSV rows here?",
+                "createdAt": "2026-12-01T11:30:00Z",
+                "author": { "login": "grace" }
+              }]
+            }
+          }]
+        },
+        "comments": { "nodes": [] }
+      }
+    }
+  }
+}
+EOF
+  target/debug/gannetd add "$repo"
+  nsh test --target macos tests/github-shots.test.tsx || status=$?
   gone
   [ -z "${status:-}" ] || exit "$status"
 fi

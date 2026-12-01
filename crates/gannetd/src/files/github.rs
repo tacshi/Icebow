@@ -1,34 +1,155 @@
-//! What GitHub says about a repository, asked through `gh` in its folder: the pull request of a
-//! branch here, the open ones to carry on, and the CI runs of a commit for `ci`.
+//! What GitHub says about a repository, asked through `gh` in its folder: pull requests, issues,
+//! batched GraphQL watch snapshots, CI logs, safe head-SHA-checked mutations, and quota tracking.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::Path,
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use gannet_proto::{OpenPull, PullRequest};
+use anyhow::{Context, Result, bail};
+use gannet_proto::{
+    CheckItem, CheckRollup, GitHubComment, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail,
+    PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::{git, word};
+
 const ASKS_FOR: Duration = Duration::from_secs(20);
+const MUTATES_FOR: Duration = Duration::from_secs(30);
+const RATE_TTL_MS: u64 = 5 * 60 * 1000;
+const DEFAULT_MIN_QUOTA: u64 = 500;
+const DEFAULT_TAIL_LINES: u32 = 200;
+const MAX_TAIL_LINES: u32 = 2000;
 
 fn gh() -> std::ffi::OsString {
     std::env::var_os("GANNET_GH").unwrap_or_else(|| "gh".into())
 }
 
-/// What `gh` answers in `folder`, read as JSON; nothing when it could not be run, failed or took
-/// too long.
-pub(super) async fn ask(folder: &Path, args: &[&str]) -> Option<Value> {
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn min_quota() -> u64 {
+    std::env::var("GANNET_GH_MIN_QUOTA").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MIN_QUOTA)
+}
+
+/// Runs `gh` with `args` in `folder` and returns raw stdout on success, or an error with stderr.
+async fn run_gh(folder: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
     let asked = tokio::process::Command::new(gh())
         .args(args)
         .current_dir(folder)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
-    let told = tokio::time::timeout(ASKS_FOR, asked).await.ok()?.ok()?;
+    let told = tokio::time::timeout(timeout, asked)
+        .await
+        .context("GitHub (`gh`) did not answer in time.")?
+        .context("Could not run `gh`. Install GitHub CLI and sign in with `gh auth login`.")?;
     if !told.status.success() {
+        let err = String::from_utf8_lossy(&told.stderr).trim().to_owned();
+        let msg = if err.is_empty() { "GitHub (`gh`) returned an error.".to_owned() } else { err };
+        bail!("{msg}");
+    }
+    Ok(told.stdout)
+}
+
+/// What `gh` answers in `folder`, read as JSON; nothing when it could not be run, failed or took
+/// too long.
+pub(super) async fn ask(folder: &Path, args: &[&str]) -> Option<Value> {
+    let stdout = run_gh(folder, args, ASKS_FOR).await.ok()?;
+    serde_json::from_slice(&stdout).ok()
+}
+
+async fn ask_json(folder: &Path, args: &[&str]) -> Result<Value> {
+    let stdout = run_gh(folder, args, ASKS_FOR).await?;
+    serde_json::from_slice(&stdout).context("GitHub (`gh`) returned unexpected output.")
+}
+
+/// Extracts `owner/repo` from a GitHub SSH or HTTPS remote URL.
+pub(crate) fn parse_github_slug(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("git@github.com:")
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| url.strip_prefix("https://github.com/"))
+        .or_else(|| url.strip_prefix("http://github.com/"))
+        .or_else(|| {
+            let after_at = url.strip_prefix("https://")?.split_once('@')?.1;
+            after_at.strip_prefix("github.com/")
+        })?;
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if owner.is_empty() || name.is_empty() || parts.next().is_some() {
         return None;
     }
-    serde_json::from_slice(&told.stdout).ok()
+    Some(format!("{owner}/{name}"))
+}
+
+/// Returns `owner/repo` when `folder`'s `origin` remote points at GitHub.
+pub(crate) fn repo_slug(folder: &Path) -> Option<String> {
+    let origin = word(git(folder).args(["remote", "get-url", "origin"])).ok()?;
+    parse_github_slug(&origin)
+}
+
+/// Fast check for whether `folder` has a GitHub `origin` remote (reads `.git/config` when possible).
+pub(crate) fn is_github_repo(folder: &Path) -> bool {
+    repo_slug(folder).is_some()
+}
+
+/// Cached GitHub rate-limit snapshot (kept in `HOME/github-rate.json`, refreshed via free call).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct QuotaStatus {
+    pub core: u64,
+    pub graphql: u64,
+    pub reset_ms: u64,
+    pub checked_ms: u64,
+}
+
+impl QuotaStatus {
+    pub(crate) fn starved(&self) -> bool {
+        let floor = min_quota();
+        let now = now_ms();
+        self.reset_ms > now && (self.core < floor || self.graphql < floor)
+    }
+
+    pub(crate) fn reset_minutes(&self) -> Option<u64> {
+        let now = now_ms();
+        (self.reset_ms > now).then(|| (self.reset_ms - now).div_ceil(60_000))
+    }
+}
+
+/// Checks cached GitHub rate limit (refreshing at most once per 5 minutes via free `gh api rate_limit`).
+pub(crate) async fn check_quota(home: &Path, folder: &Path) -> Option<QuotaStatus> {
+    let cache_path = home.join("github-rate.json");
+    let now = now_ms();
+    if let Ok(raw) = std::fs::read_to_string(&cache_path)
+        && let Ok(cached) = serde_json::from_str::<QuotaStatus>(&raw)
+        && now.saturating_sub(cached.checked_ms) < RATE_TTL_MS
+    {
+        return Some(cached);
+    }
+    let told = ask(folder, &["api", "rate_limit"]).await?;
+    let status = parse_rate_limit(&told, now)?;
+    if let Ok(raw) = serde_json::to_string(&status) {
+        let _ = std::fs::write(&cache_path, raw);
+    }
+    Some(status)
+}
+
+fn parse_rate_limit(told: &Value, now: u64) -> Option<QuotaStatus> {
+    let res = &told["resources"];
+    let core = res["core"]["remaining"].as_u64()?;
+    let graphql = res["graphql"]["remaining"].as_u64()?;
+    let core_reset = res["core"]["reset"].as_u64().unwrap_or(0);
+    let gql_reset = res["graphql"]["reset"].as_u64().unwrap_or(core_reset);
+    let reset_ms = core_reset.min(gql_reset).saturating_mul(1000);
+    Some(QuotaStatus { core, graphql, reset_ms, checked_ms: now })
 }
 
 /// The newest pull request GitHub knows for a branch: none open or merged (never opened, or
@@ -46,27 +167,26 @@ impl BranchPr {
         let fields = "number,state,headRefOid,url";
         let told =
             ask(folder, &["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", fields]).await?;
-        Some(read(told.as_array()?.first()))
+        Some(read_branch_pr(told.as_array()?.first()))
     }
 }
 
-/// The open pull requests of the repository in `folder` from branches of its own, a fork's left out;
-/// none when GitHub could not be asked.
+/// The open pull requests of the repository in `folder`, including forks.
 pub(super) async fn open_pulls(folder: &Path) -> Vec<OpenPull> {
-    let fields = "number,title,headRefName,isCrossRepository";
+    let fields = "number,title,headRefName,isCrossRepository,isDraft";
     let asked = ask(folder, &["pr", "list", "--state", "open", "--limit", "30", "--json", fields]).await;
-    asked.as_ref().and_then(Value::as_array).map(|told| told.iter().filter_map(pull).collect()).unwrap_or_default()
+    asked.as_ref().and_then(Value::as_array).map(|told| told.iter().filter_map(open_pull).collect()).unwrap_or_default()
 }
 
-fn pull(told: &Value) -> Option<OpenPull> {
-    if told["isCrossRepository"].as_bool().unwrap_or(false) {
-        return None;
-    }
-    let (title, branch) = (told["title"].as_str()?.to_owned(), told["headRefName"].as_str()?.to_owned());
-    Some(OpenPull { number: told["number"].as_u64()?, title, branch })
+fn open_pull(told: &Value) -> Option<OpenPull> {
+    let title = told["title"].as_str()?.to_owned();
+    let branch = told["headRefName"].as_str()?.to_owned();
+    let fork = told["isCrossRepository"].as_bool().unwrap_or(false);
+    let draft = told["isDraft"].as_bool().unwrap_or(false);
+    Some(OpenPull { number: told["number"].as_u64()?, title, branch, fork, draft })
 }
 
-fn read(newest: Option<&Value>) -> BranchPr {
+fn read_branch_pr(newest: Option<&Value>) -> BranchPr {
     let Some(newest) = newest else { return BranchPr::None };
     let text = |field: &str| newest[field].as_str().unwrap_or_default().to_owned();
     match (newest["state"].as_str(), newest["number"].as_u64()) {
@@ -76,6 +196,625 @@ fn read(newest: Option<&Value>) -> BranchPr {
         (Some("MERGED"), _) => BranchPr::Merged { head: text("headRefOid") },
         _ => BranchPr::None,
     }
+}
+
+/// Lists pull requests in `folder` for the project GitHub browser.
+pub(crate) async fn list_pulls(folder: &Path, state: &str, query: &str) -> Result<Vec<PullSummary>> {
+    let state = match state {
+        "closed" | "merged" | "all" => state,
+        _ => "open",
+    };
+    let fields = "number,title,url,state,author,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
+                  mergeable,reviewDecision,statusCheckRollup,comments,updatedAt,labels";
+    let mut args = vec!["pr", "list", "--state", state, "--limit", "30", "--json", fields];
+    let query = query.trim();
+    if !query.is_empty() {
+        args.extend(["--search", query]);
+    }
+    let told = ask_json(folder, &args).await?;
+    let repo = repo_slug(folder).unwrap_or_default();
+    let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
+    Ok(items.iter().filter_map(|v| parse_pull_summary(v, &repo)).collect())
+}
+
+/// Lists issues in `folder` for the project GitHub browser.
+pub(crate) async fn list_issues(folder: &Path, state: &str, query: &str) -> Result<Vec<IssueSummary>> {
+    let state = match state {
+        "closed" | "all" => state,
+        _ => "open",
+    };
+    let fields = "number,title,url,state,author,comments,updatedAt,labels";
+    let mut args = vec!["issue", "list", "--state", state, "--limit", "30", "--json", fields];
+    let query = query.trim();
+    if !query.is_empty() {
+        args.extend(["--search", query]);
+    }
+    let told = ask_json(folder, &args).await?;
+    let repo = repo_slug(folder).unwrap_or_default();
+    let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
+    Ok(items.iter().filter_map(|v| parse_issue_summary(v, &repo)).collect())
+}
+
+/// Fetches full in-app details for pull request `number`.
+pub(crate) async fn pull_detail(folder: &Path, number: u64) -> Result<PullDetail> {
+    let slug = repo_slug(folder).unwrap_or_default();
+    if let Some((owner, name)) = slug.split_once('/')
+        && let Ok(told) = graphql_pull_detail(folder, owner, name, number).await
+        && let Some(detail) = parse_graphql_pull_detail(&told, &slug)
+    {
+        return Ok(detail);
+    }
+    let num = number.to_string();
+    let fields = "number,title,url,state,author,body,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
+                  mergeable,reviewDecision,statusCheckRollup,comments,updatedAt,labels,additions,deletions,changedFiles";
+    let told = ask_json(folder, &["pr", "view", &num, "--json", fields]).await?;
+    parse_view_pull_detail(&told, &slug).context("Could not read pull request details.")
+}
+
+/// Fetches full in-app details for issue `number`.
+pub(crate) async fn issue_detail(folder: &Path, number: u64) -> Result<IssueDetail> {
+    let num = number.to_string();
+    let fields = "number,title,url,state,author,body,comments,updatedAt,labels";
+    let told = ask_json(folder, &["issue", "view", &num, "--json", fields]).await?;
+    let repo = repo_slug(folder).unwrap_or_default();
+    let summary = parse_issue_summary(&told, &repo).context("Could not read issue details.")?;
+    let body = told["body"].as_str().unwrap_or_default().to_owned();
+    let comments = parse_comments(told["comments"].as_array().map(Vec::as_slice).unwrap_or_default());
+    Ok(IssueDetail { summary, body, comments })
+}
+
+/// A single-request GraphQL snapshot used by PR Watch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PrSnapshot {
+    pub number: u64,
+    pub state: String,
+    pub url: String,
+    pub head_sha: String,
+    pub base_branch: String,
+    pub mergeable: Mergeability,
+    pub review_decision: ReviewDecision,
+    pub viewer: String,
+    pub checks: Vec<CheckItem>,
+    pub remarks: Vec<PrRemark>,
+}
+
+/// A review thread comment or PR conversation comment seen by PR Watch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PrRemark {
+    pub id: String,
+    pub author: String,
+    pub body: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub updated_ms: u64,
+}
+
+const PR_DETAIL_GRAPHQL: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    mergeCommitAllowed
+    squashMergeAllowed
+    rebaseMergeAllowed
+    pullRequest(number: $number) {
+      number title url state body isDraft isCrossRepository
+      headRefName baseRefName headRefOid mergeable reviewDecision
+      additions deletions changedFiles updatedAt
+      author { login }
+      labels(first: 20) { nodes { name } }
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100) {
+                nodes {
+                  __typename
+                  ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) }
+                  ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }
+                }
+              }
+            }
+          }
+        }
+      }
+      reviewThreads(first: 50) {
+        nodes {
+          id isResolved path line
+          comments(last: 1) { nodes { id body updatedAt author { login } } }
+        }
+      }
+      comments(last: 30) {
+        nodes { id body updatedAt author { login } }
+      }
+    }
+  }
+}
+"#;
+
+const PR_WATCH_GRAPHQL: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number url state headRefOid baseRefName mergeable reviewDecision
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100) {
+                nodes {
+                  __typename
+                  ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) }
+                  ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }
+                }
+              }
+            }
+          }
+        }
+      }
+      reviewThreads(first: 50) {
+        nodes {
+          id isResolved path line
+          comments(last: 1) { nodes { id body updatedAt author { login } } }
+        }
+      }
+      comments(last: 20) {
+        nodes { id body updatedAt author { login } }
+      }
+    }
+  }
+}
+"#;
+
+async fn graphql_pull_detail(folder: &Path, owner: &str, name: &str, number: u64) -> Result<Value> {
+    let owner_arg = format!("owner={owner}");
+    let name_arg = format!("name={name}");
+    let num_arg = format!("number={number}");
+    ask_json(
+        folder,
+        &[
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={PR_DETAIL_GRAPHQL}"),
+            "-f",
+            &owner_arg,
+            "-f",
+            &name_arg,
+            "-F",
+            &num_arg,
+        ],
+    )
+    .await
+}
+
+/// Fetches a batched GraphQL snapshot of PR `number` for PR Watch (one request total).
+pub(crate) async fn pr_watch_snapshot(folder: &Path, number: u64) -> Option<PrSnapshot> {
+    let slug = repo_slug(folder)?;
+    let (owner, name) = slug.split_once('/')?;
+    let owner_arg = format!("owner={owner}");
+    let name_arg = format!("name={name}");
+    let num_arg = format!("number={number}");
+    let told = ask(
+        folder,
+        &[
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={PR_WATCH_GRAPHQL}"),
+            "-f",
+            &owner_arg,
+            "-f",
+            &name_arg,
+            "-F",
+            &num_arg,
+        ],
+    )
+    .await?;
+    parse_watch_snapshot(&told)
+}
+
+/// Reads the live head SHA of PR `number` to enforce `expectedHeadSha` safety before mutations.
+pub(crate) async fn pr_head_sha(folder: &Path, number: u64) -> Result<String> {
+    let num = number.to_string();
+    let told = ask_json(folder, &["pr", "view", &num, "--json", "headRefOid"]).await?;
+    let sha = told["headRefOid"].as_str().unwrap_or_default().trim();
+    if sha.is_empty() {
+        bail!("Could not read the current head commit of PR #{number}.");
+    }
+    Ok(sha.to_owned())
+}
+
+/// Safely merges PR `number` only if its head commit still matches `expected_head_sha`.
+pub(crate) async fn merge_pr(folder: &Path, number: u64, expected_head_sha: &str, method: MergeMethod) -> Result<()> {
+    let expected = expected_head_sha.trim();
+    if expected.is_empty() {
+        bail!("Merging a pull request requires expected_head_sha.");
+    }
+    let live = pr_head_sha(folder, number).await?;
+    if !sha_matches(&live, expected) {
+        bail!(
+            "PR #{number} moved to {} (expected {}). Review the new commits before merging.",
+            short_sha(&live),
+            short_sha(expected)
+        );
+    }
+    let num = number.to_string();
+    run_gh(folder, &["pr", "merge", &num, method.gh_flag(), "--match-head-commit", &live], MUTATES_FOR).await?;
+    Ok(())
+}
+
+/// Submits a review on PR `number`, verifying `expected_head_sha` when approving or requesting changes.
+pub(crate) async fn submit_review(
+    folder: &Path,
+    number: u64,
+    verdict: ReviewVerdict,
+    body: &str,
+    expected_head_sha: Option<&str>,
+) -> Result<String> {
+    let live = pr_head_sha(folder, number).await?;
+    if let Some(expected) = expected_head_sha.map(str::trim).filter(|s| !s.is_empty()) {
+        if !sha_matches(&live, expected) {
+            bail!(
+                "PR #{number} moved to {} (expected {}). Review the new commits before submitting.",
+                short_sha(&live),
+                short_sha(expected)
+            );
+        }
+    } else if verdict != ReviewVerdict::Comment {
+        bail!("Approving or requesting changes requires expected_head_sha.");
+    }
+    let num = number.to_string();
+    let mut args = vec!["pr", "review", &num, verdict.gh_flag()];
+    let trimmed = body.trim();
+    if !trimmed.is_empty() {
+        args.extend(["--body", trimmed]);
+    }
+    run_gh(folder, &args, MUTATES_FOR).await?;
+    Ok(live)
+}
+
+/// Reads the trimmed failing CI log tail for a commit SHA (or one named check).
+pub(crate) async fn ci_logs(
+    folder: &Path,
+    commit: &str,
+    check: Option<&str>,
+    tail_lines: Option<u32>,
+) -> Result<String> {
+    let tail = tail_lines.unwrap_or(DEFAULT_TAIL_LINES).clamp(1, MAX_TAIL_LINES) as usize;
+    let fields = "databaseId,workflowName,status,conclusion,url";
+    let runs = ask_json(folder, &["run", "list", "--commit", commit, "--json", fields, "--limit", "20"]).await?;
+    let list = runs.as_array().map(Vec::as_slice).unwrap_or_default();
+    let needle = check.map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty());
+    let picked = list
+        .iter()
+        .filter(|run| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out" | "startup_failure")))
+        .find(|run| match &needle {
+            Some(want) => run["workflowName"].as_str().unwrap_or_default().to_lowercase().contains(want),
+            None => true,
+        })
+        .or_else(|| {
+            list.iter().find(|run| {
+                needle
+                    .as_ref()
+                    .is_some_and(|want| run["workflowName"].as_str().unwrap_or_default().to_lowercase().contains(want))
+            })
+        });
+    let Some(run) = picked else {
+        bail!("No failing CI runs found for commit {}.", short_sha(commit));
+    };
+    let id = run["databaseId"].as_u64().context("CI run has no databaseId.")?.to_string();
+    let workflow = run["workflowName"].as_str().unwrap_or("CI");
+    let raw = run_gh(folder, &["run", "view", &id, "--log-failed"], ASKS_FOR).await?;
+    let text = String::from_utf8_lossy(&raw);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(tail);
+    let truncated = if start > 0 {
+        format!("(showing last {tail} of {} lines from {workflow}, run {id})\n", lines.len())
+    } else {
+        String::new()
+    };
+    Ok(format!("{truncated}{}", lines[start..].join("\n")))
+}
+
+fn sha_matches(live: &str, expected: &str) -> bool {
+    live.eq_ignore_ascii_case(expected)
+        || (expected.len() >= 7 && live.to_ascii_lowercase().starts_with(&expected.to_ascii_lowercase()))
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+fn parse_mergeability(raw: Option<&str>) -> Mergeability {
+    match raw {
+        Some("MERGEABLE") => Mergeability::Mergeable,
+        Some("CONFLICTING") => Mergeability::Conflicting,
+        _ => Mergeability::Unknown,
+    }
+}
+
+fn parse_review_decision(raw: Option<&str>) -> ReviewDecision {
+    match raw {
+        Some("APPROVED") => ReviewDecision::Approved,
+        Some("CHANGES_REQUESTED") => ReviewDecision::ChangesRequested,
+        Some("REVIEW_REQUIRED") => ReviewDecision::ReviewRequired,
+        _ => ReviewDecision::None,
+    }
+}
+
+fn parse_labels(val: &Value) -> Vec<String> {
+    let nodes = val["nodes"].as_array().or_else(|| val.as_array());
+    nodes.map(|items| items.iter().filter_map(|l| l["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+fn parse_checks_array(nodes: &[Value]) -> Vec<CheckItem> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let typename = node["__typename"].as_str().unwrap_or("");
+            if typename == "StatusContext" || node.get("context").is_some() {
+                let name = node["context"].as_str()?.to_owned();
+                let state = node["state"].as_str().unwrap_or("").to_lowercase();
+                let (status, conclusion) = match state.as_str() {
+                    "pending" | "expected" => ("in_progress".to_owned(), String::new()),
+                    "success" => ("completed".to_owned(), "success".to_owned()),
+                    other => ("completed".to_owned(), other.to_owned()),
+                };
+                return Some(CheckItem {
+                    name,
+                    status,
+                    conclusion,
+                    url: node["targetUrl"].as_str().unwrap_or_default().to_owned(),
+                    required: node["isRequired"].as_bool().unwrap_or(false),
+                    awaiting_approval: false,
+                });
+            }
+            let name = node["name"].as_str()?.to_owned();
+            let status = node["status"].as_str().unwrap_or("").to_lowercase();
+            let conclusion = node["conclusion"].as_str().unwrap_or("").to_lowercase();
+            let awaiting_approval = status == "waiting" || conclusion == "action_required";
+            Some(CheckItem {
+                name,
+                status,
+                conclusion,
+                url: node["detailsUrl"].as_str().or_else(|| node["url"].as_str()).unwrap_or_default().to_owned(),
+                required: node["isRequired"].as_bool().unwrap_or(false),
+                awaiting_approval,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn rollup_checks(checks: &[CheckItem]) -> CheckRollup {
+    if checks.is_empty() {
+        return CheckRollup::None;
+    }
+    if checks.iter().any(|c| matches!(c.conclusion.as_str(), "failure" | "timed_out" | "startup_failure" | "error")) {
+        return CheckRollup::Failed;
+    }
+    if checks.iter().any(|c| c.awaiting_approval) {
+        return CheckRollup::AwaitingApproval;
+    }
+    if checks.iter().any(|c| c.status != "completed" && !c.status.is_empty()) {
+        return CheckRollup::Pending;
+    }
+    if checks.iter().any(|c| matches!(c.conclusion.as_str(), "success" | "neutral" | "skipped")) {
+        return CheckRollup::Passed;
+    }
+    CheckRollup::Unknown
+}
+
+fn parse_iso_ms(raw: Option<&str>) -> u64 {
+    let Some(s) = raw else { return 0 };
+    // Minimal RFC3339 UTC parser: YYYY-MM-DDTHH:MM:SSZ
+    let bytes = s.as_bytes();
+    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[13] != b':' || bytes[16] != b':' {
+        return 0;
+    }
+    let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss)) =
+        (num(0, 4), num(5, 7), num(8, 10), num(11, 13), num(14, 16), num(17, 19))
+    else {
+        return 0;
+    };
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * m + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + hh * 3600 + mm * 60 + ss;
+    u64::try_from(secs).unwrap_or(0).saturating_mul(1000)
+}
+
+fn parse_comments(nodes: &[Value]) -> Vec<GitHubComment> {
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| GitHubComment {
+            id: c["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("c{idx}")),
+            author: c["author"]["login"].as_str().unwrap_or_default().to_owned(),
+            body: c["body"].as_str().unwrap_or_default().to_owned(),
+            updated_ms: parse_iso_ms(c["updatedAt"].as_str().or_else(|| c["createdAt"].as_str())),
+        })
+        .collect()
+}
+
+fn parse_pull_summary(v: &Value, repo: &str) -> Option<PullSummary> {
+    let number = v["number"].as_u64()?;
+    let checks_raw = v["statusCheckRollup"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let checks = rollup_checks(&parse_checks_array(checks_raw));
+    let comment_count = v["comments"]
+        .as_array()
+        .map(|a| a.len() as u32)
+        .or_else(|| v["comments"]["totalCount"].as_u64().map(|n| n as u32))
+        .unwrap_or(0);
+    Some(PullSummary {
+        number,
+        title: v["title"].as_str().unwrap_or_default().to_owned(),
+        url: v["url"].as_str().unwrap_or_default().to_owned(),
+        state: v["state"].as_str().unwrap_or("OPEN").to_lowercase(),
+        repo: repo.to_owned(),
+        author: v["author"]["login"].as_str().unwrap_or_default().to_owned(),
+        draft: v["isDraft"].as_bool().unwrap_or(false),
+        fork: v["isCrossRepository"].as_bool().unwrap_or(false),
+        head_branch: v["headRefName"].as_str().unwrap_or_default().to_owned(),
+        base_branch: v["baseRefName"].as_str().unwrap_or_default().to_owned(),
+        head_sha: v["headRefOid"].as_str().unwrap_or_default().to_owned(),
+        mergeable: parse_mergeability(v["mergeable"].as_str()),
+        review_decision: parse_review_decision(v["reviewDecision"].as_str()),
+        checks,
+        comment_count,
+        updated_ms: parse_iso_ms(v["updatedAt"].as_str()),
+        labels: parse_labels(&v["labels"]),
+        linked_sessions: Vec::new(),
+        reviewed_head_sha: None,
+    })
+}
+
+fn parse_issue_summary(v: &Value, repo: &str) -> Option<IssueSummary> {
+    let number = v["number"].as_u64()?;
+    let comment_count = v["comments"].as_array().map(|a| a.len() as u32).unwrap_or(0);
+    Some(IssueSummary {
+        number,
+        title: v["title"].as_str().unwrap_or_default().to_owned(),
+        url: v["url"].as_str().unwrap_or_default().to_owned(),
+        state: v["state"].as_str().unwrap_or("OPEN").to_lowercase(),
+        repo: repo.to_owned(),
+        author: v["author"]["login"].as_str().unwrap_or_default().to_owned(),
+        comment_count,
+        updated_ms: parse_iso_ms(v["updatedAt"].as_str()),
+        labels: parse_labels(&v["labels"]),
+        linked_sessions: Vec::new(),
+    })
+}
+
+fn parse_view_pull_detail(v: &Value, repo: &str) -> Option<PullDetail> {
+    let summary = parse_pull_summary(v, repo)?;
+    let checks = parse_checks_array(v["statusCheckRollup"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let comments = parse_comments(v["comments"].as_array().map(Vec::as_slice).unwrap_or_default());
+    Some(PullDetail {
+        summary,
+        body: v["body"].as_str().unwrap_or_default().to_owned(),
+        additions: v["additions"].as_u64().unwrap_or(0) as u32,
+        deletions: v["deletions"].as_u64().unwrap_or(0) as u32,
+        changed_files: v["changedFiles"].as_u64().unwrap_or(0) as u32,
+        checks,
+        threads: Vec::new(),
+        comments,
+        allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+    })
+}
+
+fn graphql_checks(pr: &Value) -> Vec<CheckItem> {
+    let nodes = pr["commits"]["nodes"]
+        .as_array()
+        .and_then(|n| n.first())
+        .and_then(|c| c["commit"]["statusCheckRollup"]["contexts"]["nodes"].as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    parse_checks_array(nodes)
+}
+
+fn graphql_threads(pr: &Value) -> Vec<ReviewThread> {
+    pr["reviewThreads"]["nodes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|t| {
+            let last = t["comments"]["nodes"].as_array()?.last()?;
+            Some(ReviewThread {
+                id: last["id"].as_str().or_else(|| t["id"].as_str())?.to_owned(),
+                path: t["path"].as_str().unwrap_or_default().to_owned(),
+                line: t["line"].as_u64().map(|n| n as u32),
+                author: last["author"]["login"].as_str().unwrap_or_default().to_owned(),
+                body: last["body"].as_str().unwrap_or_default().to_owned(),
+                resolved: t["isResolved"].as_bool().unwrap_or(false),
+                updated_ms: parse_iso_ms(last["updatedAt"].as_str()),
+            })
+        })
+        .collect()
+}
+
+fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
+    let repo_node = &told["data"]["repository"];
+    let pr = &repo_node["pullRequest"];
+    if pr.is_null() {
+        return None;
+    }
+    let checks = graphql_checks(pr);
+    let threads = graphql_threads(pr);
+    let comments = parse_comments(pr["comments"]["nodes"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let mut summary = parse_pull_summary(pr, repo)?;
+    summary.checks = rollup_checks(&checks);
+    summary.comment_count = comments.len() as u32 + threads.iter().filter(|t| !t.resolved).count() as u32;
+    let mut allowed = Vec::new();
+    if repo_node["squashMergeAllowed"].as_bool().unwrap_or(true) {
+        allowed.push(MergeMethod::Squash);
+    }
+    if repo_node["mergeCommitAllowed"].as_bool().unwrap_or(true) {
+        allowed.push(MergeMethod::Merge);
+    }
+    if repo_node["rebaseMergeAllowed"].as_bool().unwrap_or(true) {
+        allowed.push(MergeMethod::Rebase);
+    }
+    if allowed.is_empty() {
+        allowed.push(MergeMethod::Squash);
+    }
+    Some(PullDetail {
+        summary,
+        body: pr["body"].as_str().unwrap_or_default().to_owned(),
+        additions: pr["additions"].as_u64().unwrap_or(0) as u32,
+        deletions: pr["deletions"].as_u64().unwrap_or(0) as u32,
+        changed_files: pr["changedFiles"].as_u64().unwrap_or(0) as u32,
+        checks,
+        threads,
+        comments,
+        allowed_merge_methods: allowed,
+    })
+}
+
+pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
+    let pr = &told["data"]["repository"]["pullRequest"];
+    let number = pr["number"].as_u64()?;
+    let viewer = told["data"]["viewer"]["login"].as_str().unwrap_or_default().to_owned();
+    let checks = graphql_checks(pr);
+    let mut remarks: Vec<PrRemark> = graphql_threads(pr)
+        .into_iter()
+        .filter(|t| !t.resolved)
+        .map(|t| PrRemark {
+            id: t.id,
+            author: t.author,
+            body: t.body,
+            path: (!t.path.is_empty()).then_some(t.path),
+            line: t.line,
+            updated_ms: t.updated_ms,
+        })
+        .collect();
+    for comment in parse_comments(pr["comments"]["nodes"].as_array().map(Vec::as_slice).unwrap_or_default()) {
+        remarks.push(PrRemark {
+            id: comment.id,
+            author: comment.author,
+            body: comment.body,
+            path: None,
+            line: None,
+            updated_ms: comment.updated_ms,
+        });
+    }
+    Some(PrSnapshot {
+        number,
+        state: pr["state"].as_str().unwrap_or("OPEN").to_uppercase(),
+        url: pr["url"].as_str().unwrap_or_default().to_owned(),
+        head_sha: pr["headRefOid"].as_str().unwrap_or_default().to_owned(),
+        base_branch: pr["baseRefName"].as_str().unwrap_or("main").to_owned(),
+        mergeable: parse_mergeability(pr["mergeable"].as_str()),
+        review_decision: parse_review_decision(pr["reviewDecision"].as_str()),
+        viewer,
+        checks,
+        remarks,
+    })
 }
 
 #[cfg(test)]
@@ -89,18 +828,92 @@ mod tests {
         let url = "https://github.com/ada/storefront/pull/7";
         let newest = |state: &str| json!({ "number": 7, "state": state, "headRefOid": "f1ac048", "url": url });
         let open = BranchPr::Open { pr: PullRequest { number: 7, url: url.into() }, head: "f1ac048".into() };
-        assert_eq!(read(Some(&newest("OPEN"))), open);
-        assert_eq!(read(Some(&newest("MERGED"))), BranchPr::Merged { head: "f1ac048".into() });
-        assert_eq!(read(Some(&newest("CLOSED"))), BranchPr::None, "one closed unmerged is as good as none");
-        assert_eq!(read(None), BranchPr::None);
+        assert_eq!(read_branch_pr(Some(&newest("OPEN"))), open);
+        assert_eq!(read_branch_pr(Some(&newest("MERGED"))), BranchPr::Merged { head: "f1ac048".into() });
+        assert_eq!(read_branch_pr(Some(&newest("CLOSED"))), BranchPr::None, "one closed unmerged is as good as none");
+        assert_eq!(read_branch_pr(None), BranchPr::None);
     }
 
     #[test]
-    fn an_open_pull_request_is_carried_on_by_its_branch_and_a_forks_is_left_out() {
-        let own = json!({ "number": 12, "title": "Fix the Tuesday times", "headRefName": "tide-fix", "isCrossRepository": false });
-        let fork = json!({ "number": 13, "title": "Add Staithes", "headRefName": "main", "isCrossRepository": true });
-        let fix = OpenPull { number: 12, title: "Fix the Tuesday times".into(), branch: "tide-fix".into() };
-        assert_eq!(pull(&own), Some(fix));
-        assert_eq!(pull(&fork), None);
+    fn open_pull_requests_include_forks_and_mark_them() {
+        let own = json!({ "number": 12, "title": "Fix the Tuesday times", "headRefName": "tide-fix", "isCrossRepository": false, "isDraft": false });
+        let fork = json!({ "number": 13, "title": "Add Staithes", "headRefName": "main", "isCrossRepository": true, "isDraft": true });
+        assert_eq!(
+            open_pull(&own),
+            Some(OpenPull {
+                number: 12,
+                title: "Fix the Tuesday times".into(),
+                branch: "tide-fix".into(),
+                fork: false,
+                draft: false
+            })
+        );
+        assert_eq!(
+            open_pull(&fork),
+            Some(OpenPull { number: 13, title: "Add Staithes".into(), branch: "main".into(), fork: true, draft: true })
+        );
+    }
+
+    #[test]
+    fn github_remote_urls_extract_owner_and_repo() {
+        assert_eq!(parse_github_slug("git@github.com:ada/gannet.git").as_deref(), Some("ada/gannet"));
+        assert_eq!(parse_github_slug("https://github.com/ada/gannet.git").as_deref(), Some("ada/gannet"));
+        assert_eq!(parse_github_slug("https://github.com/ada/gannet/").as_deref(), Some("ada/gannet"));
+        assert_eq!(parse_github_slug("ssh://git@github.com/ada/gannet.git").as_deref(), Some("ada/gannet"));
+        assert_eq!(parse_github_slug("https://gitlab.com/ada/gannet.git"), None);
+    }
+
+    #[test]
+    fn graphql_watch_snapshot_parses_checks_threads_and_comments() {
+        let payload = json!({
+            "data": {
+                "viewer": { "login": "ada" },
+                "repository": {
+                    "pullRequest": {
+                        "number": 42,
+                        "url": "https://github.com/ada/gannet/pull/42",
+                        "state": "OPEN",
+                        "headRefOid": "abc123456789",
+                        "baseRefName": "main",
+                        "mergeable": "CONFLICTING",
+                        "reviewDecision": "CHANGES_REQUESTED",
+                        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+                            { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/ada/gannet/actions/runs/9", "isRequired": true },
+                            { "__typename": "CheckRun", "name": "deploy", "status": "WAITING", "conclusion": "ACTION_REQUIRED", "detailsUrl": "https://github.com/ada/gannet/actions/runs/10", "isRequired": false }
+                        ]}}}}]},
+                        "reviewThreads": { "nodes": [
+                            { "id": "t1", "isResolved": false, "path": "src/lib.rs", "line": 12, "comments": { "nodes": [{ "id": "rc1", "body": "Handle empty input", "updatedAt": "2026-12-01T10:00:00Z", "author": { "login": "bob" } }] } },
+                            { "id": "t2", "isResolved": true, "path": "src/lib.rs", "line": 20, "comments": { "nodes": [{ "id": "rc2", "body": "Done", "updatedAt": "2026-12-01T10:01:00Z", "author": { "login": "bob" } }] } }
+                        ]},
+                        "comments": { "nodes": [
+                            { "id": "ic1", "body": "Looks promising", "updatedAt": "2026-12-01T10:05:00Z", "author": { "login": "carol" } }
+                        ]}
+                    }
+                }
+            }
+        });
+        let snap = parse_watch_snapshot(&payload).unwrap();
+        assert_eq!(snap.number, 42);
+        assert_eq!(snap.mergeable, Mergeability::Conflicting);
+        assert_eq!(snap.review_decision, ReviewDecision::ChangesRequested);
+        assert_eq!(snap.checks.len(), 2);
+        assert!(snap.checks[1].awaiting_approval);
+        assert_eq!(snap.remarks.len(), 2);
+        assert_eq!(snap.remarks[0].path.as_deref(), Some("src/lib.rs"));
+        assert_eq!(rollup_checks(&snap.checks), CheckRollup::Failed);
+    }
+
+    #[test]
+    fn rate_limit_parsing_detects_low_quota() {
+        let now = 1_700_000_000_000_u64;
+        let payload = json!({
+            "resources": {
+                "core": { "remaining": 4800, "reset": (now / 1000) + 600 },
+                "graphql": { "remaining": 200, "reset": (now / 1000) + 300 }
+            }
+        });
+        let status = parse_rate_limit(&payload, now).unwrap();
+        assert_eq!(status.graphql, 200);
+        assert_eq!(status.reset_ms, ((now / 1000) + 300) * 1000);
     }
 }
