@@ -76,7 +76,7 @@ impl Host {
     ) -> Result<Arc<Self>> {
         let shared = Shared::open(home)?;
         let pairing = Pairing::new(shared.clone());
-        let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents));
+        let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents), terminals.clone());
         let results = Results::new(shared.clone(), editors);
         let ci = CiWatch::new(shared.clone());
         let simulators = Simulators::new(shared.clone());
@@ -146,6 +146,7 @@ impl Host {
             }
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
+            Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
             Call::OpenPr { session, open } => match self.ci.open_pr(&session, open)? {
@@ -189,6 +190,10 @@ impl Host {
             Call::Settings {} => {
                 setup.look_for_agents();
                 Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::CheckAgents {} => {
+                setup.check_agents();
+                Ok(Value::Null)
             }
             Call::Set { key, value } => {
                 setup.set(&key, &value, screen)?;
@@ -358,6 +363,11 @@ impl Host {
 
     pub(crate) async fn run(&self, session: &SessionId, command: &str, size: Cells, screen: Screen) -> Result<Shell> {
         self.sessions.run(session, command, size, screen).await
+    }
+
+    /// Runs one way an agent signs in, in a terminal of its own.
+    pub(crate) async fn sign_in(&self, agent: &str, way: &str, size: Cells) -> Result<Shell> {
+        self.setup.sign_in(agent, way, size).await
     }
 
     pub(crate) fn inbox(&self, session: &SessionId) -> Result<PathBuf> {

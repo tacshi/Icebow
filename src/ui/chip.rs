@@ -75,10 +75,17 @@ pub fn where_chip(
         let (folders, branch, on) = (chosen(&names()), spoken_branch(branch()), spoken_on(computer()));
         format!("Where: {folders}{branch}{on}").into()
     };
-    menu_chip(Some(icon(Icon::Folder, 14.0)), place_named(computer, names, branch), spoken)
+    backed(menu_chip(Some(icon(Icon::Folder, 14.0)), place_named(computer, names, branch), spoken))
         .max_w(px(WHERE_MOST))
-        .bg(|| theme().background.opacity(BACKED))
-        .backdrop_blur(px(8.0))
+}
+
+/// Where the next session's work goes, beside the folders it goes in: a branch, and whether it is
+/// the folder's own or a new one in a folder of its own.
+pub fn branch_chip(
+    says: impl Fn() -> SharedString + Copy + 'static,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> ButtonElement {
+    backed(menu_chip(Some(icon(Icon::Branch, 14.0)), one_line(says).max_w(px(BRANCH_MOST)), spoken))
 }
 
 fn unpraised(model: &str) -> &str {
@@ -123,6 +130,11 @@ const AGENT_MOST: f32 = 280.0;
 const WHERE_MOST: f32 = 360.0;
 
 const BACKED: f32 = 0.88;
+
+/// A chip under the Line, backed so the page scrolling behind it does not show through.
+fn backed(chip: ButtonElement) -> ButtonElement {
+    chip.bg(|| theme().background.opacity(BACKED)).backdrop_blur(px(8.0))
+}
 
 /// A chip that opens a menu: its glyph, what it says, and a chevron.
 fn menu_chip<D>(

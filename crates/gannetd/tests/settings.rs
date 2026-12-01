@@ -303,6 +303,56 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
 }
 
 #[test]
+fn an_agent_not_signed_in_runs_its_own_sign_in_in_a_terminal_and_another_agents_options_are_set_by_name() {
+    let home = home("sign-in");
+    let signed = home.join("signed-in");
+    let known = |id: &str, name: &str, signs_in: bool| {
+        let mut command = common::scripted_agent();
+        if signs_in {
+            command.extend(["--sign-in-at".to_owned(), signed.to_string_lossy().into_owned()]);
+        }
+        gannetd::KnownAgent { id: id.into(), name: name.into(), command, found: true, listed: None }
+    };
+    let _host = gannetd::start(gannetd::Config {
+        home: home.clone(),
+        pace: std::time::Duration::ZERO,
+        agent: None,
+        agents: vec![known("ink-acp", "Ink", false), known("quill-acp", "Quill", true)],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let quill = |updates: &std::sync::mpsc::Receiver<Update>, wanted: &dyn Fn(&gannet_proto::AgentOffer) -> bool| {
+        until(updates, |update| match update {
+            Update::Settings(settings) => {
+                settings.agents.iter().find(|agent| agent.id == "quill-acp").filter(|agent| wanted(agent)).cloned()
+            }
+            _ => None,
+        })
+    };
+    assert!(own.does(Call::Settings {}));
+    let out = quill(&updates, &|agent| agent.signed_in == Some(false));
+    let ways: Vec<(&str, &str)> = out.sign_ins.iter().map(|way| (way.id.as_str(), way.name.as_str())).collect();
+    assert_eq!(ways, [("scripted-login", "Scripted account")], "only a way run in a terminal is offered");
+    assert!(out.options.is_empty());
+    let size = gannet_proto::Cells { cols: 80, rows: 24 };
+    assert!(own.does(Call::SignIn { agent: "quill-acp".into(), way: "scripted-login".into(), size, tag: None }));
+    let signed_in = quill(&updates, &|agent| agent.signed_in == Some(true) && !agent.options.is_empty());
+    assert!(signed.exists(), "the agent's own sign-in ran");
+    assert_eq!(signed_in.options[0].chosen, "");
+    assert!(own.does(set("option:quill-acp:model", "large")));
+    quill(&updates, &|agent| agent.options.first().is_some_and(|model| model.chosen == "large"));
+    assert!(own.does(Call::Settings {}));
+    let usual = settings(&updates);
+    assert_eq!(usual.taking.as_deref(), Some("Ink"), "the first agent found is the one sessions start with");
+    assert_eq!(usual.options[0].chosen, "", "its own model stays as it was");
+}
+
+#[test]
 fn a_session_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_settings_has() {
     let home = home("per-session");
     let _host = common::host_with_agent(&home);

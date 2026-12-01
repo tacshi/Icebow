@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS session_projects (
     path TEXT NOT NULL,
     origin TEXT,
     branch TEXT,
+    made INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (session_id, position)
 );
 CREATE TABLE IF NOT EXISTS items (
@@ -512,6 +513,7 @@ impl Store {
             for column in ["origin", "branch"] {
                 add_column(&tx, "session_projects", column, "TEXT")?;
             }
+            add_column(&tx, "session_projects", "made", "INTEGER NOT NULL DEFAULT 1")?;
             tx.execute_batch(
                 "UPDATE sessions SET created_ms = coalesce(
                      (SELECT min(at_ms) FROM items WHERE items.session_id = sessions.id), since_ms, updated_ms)
@@ -570,6 +572,38 @@ impl Store {
         let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
+    }
+
+    /// The branch each session's worktree was last seen on, by the worktree's path.
+    pub(crate) fn worktree_branches(&self) -> Result<Vec<(String, String)>> {
+        let mut of = self.db.prepare(
+            "SELECT DISTINCT path, branch FROM session_projects WHERE origin IS NOT NULL AND branch IS NOT NULL",
+        )?;
+        let kept = of.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(kept.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Worktrees found on another branch than the one kept, switched or renamed in them: each keeps
+    /// the branch it is on now, and the sessions working in it are told again.
+    pub(crate) fn worktree_branches_switched(&mut self, switched: &[(String, String)]) -> Result<Vec<Event>> {
+        let tx = self.db.transaction()?;
+        let mut sessions = Vec::new();
+        for (path, branch) in switched {
+            let mut of =
+                tx.prepare("SELECT DISTINCT session_id FROM session_projects WHERE path = ?1 AND origin IS NOT NULL")?;
+            let working = of.query_map([path], |row| row.get::<_, i64>(0))?;
+            sessions.extend(working.collect::<rusqlite::Result<Vec<_>>>()?);
+            drop(of);
+            tx.execute(
+                "UPDATE session_projects SET branch = ?2 WHERE path = ?1 AND origin IS NOT NULL",
+                params![path, branch],
+            )?;
+        }
+        sessions.sort_unstable();
+        sessions.dedup();
+        let told = sessions.into_iter().map(|id| changed(&tx, id)).collect::<Result<Vec<_>>>()?;
+        tx.commit()?;
+        Ok(told)
     }
 
     pub(crate) fn remove_project(&mut self, id: &ProjectId) -> Result<Option<Event>> {
@@ -737,9 +771,16 @@ impl Store {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         tx.execute(
-            "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5
+            "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5, made = ?6
              WHERE session_id = ?1 AND position = ?2 AND origin IS NULL",
-            params![id, position, worktree.at.to_string_lossy(), worktree.origin.to_string_lossy(), worktree.branch],
+            params![
+                id,
+                position,
+                worktree.at.to_string_lossy(),
+                worktree.origin.to_string_lossy(),
+                worktree.branch,
+                worktree.made
+            ],
         )?;
         let event = changed(&tx, id)?;
         tx.commit()?;
@@ -762,7 +803,7 @@ impl Store {
 
     fn worktrees_where(&self, session: &SessionId, unless: &str) -> Result<Vec<Worktree>> {
         let mut of = self.db.prepare(&format!(
-            "SELECT path, origin, branch FROM session_projects AS mine
+            "SELECT path, origin, branch, made FROM session_projects AS mine
              WHERE session_id = ?1 AND origin IS NOT NULL AND branch IS NOT NULL {unless} ORDER BY position"
         ))?;
         let found = of.query_map([row(session)?], |row| {
@@ -770,6 +811,7 @@ impl Store {
                 at: PathBuf::from(row.get::<_, String>(0)?),
                 origin: PathBuf::from(row.get::<_, String>(1)?),
                 branch: row.get(2)?,
+                made: row.get(3)?,
             })
         })?;
         Ok(found.collect::<rusqlite::Result<_>>()?)
@@ -1215,8 +1257,8 @@ impl Store {
         }
         let id = tx.last_insert_rowid();
         tx.execute(
-            "INSERT INTO session_projects (session_id, position, name, path, origin, branch)
-             SELECT ?2, position, name, path, origin, branch FROM session_projects WHERE session_id = ?1",
+            "INSERT INTO session_projects (session_id, position, name, path, origin, branch, made)
+             SELECT ?2, position, name, path, origin, branch, made FROM session_projects WHERE session_id = ?1",
             params![source, id],
         )?;
         for (owner, name) in pictures {
@@ -1392,7 +1434,8 @@ impl Store {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let now = ci_from(tx.query_row("SELECT ci FROM sessions WHERE id = ?1", [id], |row| row.get(0))?);
-        if now.as_ref().is_none_or(|now| now.commit != commit) || now.as_ref() == ci {
+        let over = |now: &Ci| now.commit != commit || now.state == CiState::Merged;
+        if now.as_ref().is_none_or(over) || now.as_ref() == ci {
             return Ok(None);
         }
         let kept = ci.map(serde_json::to_string).transpose()?;
@@ -1409,6 +1452,15 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some(event))
+    }
+
+    /// The session's work landed: the checks of its pull request, merged, are over.
+    pub(crate) fn ci_landed(&mut self, session: &SessionId) -> Result<Option<Event>> {
+        let followed =
+            |ci: &Ci| ci.pr.is_some() && matches!(ci.state, CiState::Running | CiState::Passed | CiState::Failed);
+        let Some(ci) = self.ci(session)?.filter(followed) else { return Ok(None) };
+        let merged = Ci { state: CiState::Merged, failed: Vec::new(), ..ci.clone() };
+        self.ci_heard(session, &ci.commit, Some(&merged), None)
     }
 
     pub(crate) fn ci_to_tell(&mut self, session: &SessionId) -> Result<Option<Ci>> {
@@ -1804,6 +1856,37 @@ mod tests {
         assert_eq!(store.landings(&session).unwrap()[0].head, "c2");
         store.settled(&session).unwrap();
         assert!(store.unsettled().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn checks_of_a_merged_pull_request_change_nothing_whatever_they_say_later() {
+        let (folder, mut store) = fresh("merged-checks");
+        let session = begun(&mut store, "Fix the tides").id;
+        let pr = gannet_proto::PullRequest { number: 7, url: "https://github.com/ada/storefront/pull/7".into() };
+        let running = Ci {
+            state: CiState::Running,
+            branch: "tide-fix".into(),
+            commit: "c1".into(),
+            failed: Vec::new(),
+            url: String::new(),
+            since_ms: 1,
+            pr: Some(pr),
+        };
+        store.keep_ci(&session, &running, Path::new("/code/web")).unwrap();
+        store.settle(&session, SessionState::Done, "Done.").unwrap();
+        assert!(store.ci_landed(&session).unwrap().is_some(), "landing lets the checks go");
+        store.settled(&session).unwrap();
+        assert_eq!(store.ci(&session).unwrap().map(|ci| ci.state), Some(CiState::Merged));
+        assert!(store.watching_ci().unwrap().is_empty(), "a host started again follows them no more");
+        let failed = Ci { state: CiState::Failed, failed: vec!["app".into()], ..running.clone() };
+        let said = Failed { says: "CI failed: app", next: "Fix CI" };
+        assert!(store.ci_heard(&session, "c1", Some(&failed), Some(said)).unwrap().is_none());
+        assert_eq!(store.ci(&session).unwrap().map(|ci| ci.state), Some(CiState::Merged));
+        assert!(store.unsettled().unwrap().is_empty(), "the merged session stays settled");
+        let trunk = Ci { pr: None, ..running.clone() };
+        store.keep_ci(&session, &trunk, Path::new("/code/web")).unwrap();
+        assert!(store.ci_landed(&session).unwrap().is_none(), "checks of a push to the trunk go on");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

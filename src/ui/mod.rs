@@ -25,8 +25,8 @@ pub(crate) use layout::{
     side_list, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Adding, AgentMenu, Along, Choosable, Choosing, Computer, Given, Line, LineField, Offer, Place, Shown, Stop, Taker,
-    WherePicker, add_menu, along_row, offer_list, quotes_going,
+    Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
+    Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, offer_list, quotes_going,
 };
 pub(crate) use open::open_in;
 pub(crate) use session::{
@@ -38,9 +38,10 @@ pub(crate) use session::{
     turn::{history, printout, reading},
 };
 pub(crate) use settings::{
-    Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, allowances, group_of, grouped_page, kept_field,
-    listed, note, part_head, pick, row_button, segmented, setting, settings_frame, settings_list, swatches, ways,
+    AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
+    grouped_page, kept_field, listed, note, part_head, pick, row_button, segmented, setting, settings_frame,
+    settings_list, swatches, ways,
 };
 pub(crate) use status::{Tone, away_mark, project_mark};
-pub(crate) use text::{Type, label, path_line, quoted};
+pub(crate) use text::{STRONG, Type, label, path_line, quoted};
 pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner, grouped_here, panels_hang, take_the_systems_colours};

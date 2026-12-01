@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-parts="${*:-works history devices choices changes results settings agent ask}"
+parts="${*:-works history devices choices changes results settings agents agent ask}"
 adapter="$(command -v claude-agent-acp || true)"
 
 daemon=""
@@ -128,6 +128,13 @@ if [[ " $parts " == *" settings "* ]]; then
   rm -r /tmp/gannet-shots
   kill "$second" 2>/dev/null || true; wait "$second" 2>/dev/null || true
   rm -r "$other"
+  gone
+  [ -z "${status:-}" ] || exit "$status"
+fi
+
+if [[ " $parts " == *" agents "* ]]; then
+  GANNET_AGENT="" host
+  nsh test --target macos tests/agents-shots.test.tsx || status=$?
   gone
   [ -z "${status:-}" ] || exit "$status"
 fi

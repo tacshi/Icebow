@@ -29,12 +29,104 @@ fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched()
     bench.repository("tide-tables");
     app.press("label:Where: No folder")?;
     app.press("label:tide-tables")?;
-    app.wait_for("label:Where: tide-tables, branch main")?;
+    app.wait_for(ON_MAIN)?;
     done_choosing(&mut app)?;
     git(&bench.home.join("code/tide-tables"), &["switch", "--quiet", "-c", "tide-fix"]);
-    app.wait_for("label:Where: tide-tables, branch tide-fix")?;
+    app.wait_for("label:Branch: tide-fix, in the folder itself")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    Ok(())
+}
+
+#[test]
+fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_work_of_its_own() -> Result<(), String>
+{
+    let bench = Bench::new("from-main");
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let folder = bench.home.join("code/tide-tables");
+    git(&folder, &["switch", "--quiet", "-c", "tide-fix"]);
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.press_key("Escape")?;
+    app.wait_for("label:Branch: tide-fix, in the folder itself")?;
+    app.press("label:/^Branch: /")?;
+    app.wait_for("label:Here, on tide-fix, chosen")?;
+    app.wait_for("label:A new branch from main")?;
+    let offered = app.screen().count("label:A new branch from tide-fix")?;
+    assert_eq!(offered, 0, "a branch with nothing of its own is no place to start");
+    app.press_key("Escape")?;
+    std::fs::write(folder.join("tides.csv"), "day,high\nmon,04:12\ntue,05:10\n").unwrap();
+    git(&folder, &["commit", "--quiet", "-am", "fix tuesday"]);
+    app.press("label:/^Branch: /")?;
+    app.wait_for("label:A new branch from tide-fix")?;
+    app.press("label:A new branch from main")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("label:/^Runs in tide-tables, branch gannet.w[0-9]+$/")?;
+    let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
+    let session = worktrees.flatten().next().expect("the session's worktree").path();
+    let started = git(&session.join("tide-tables"), &["rev-parse", "HEAD"]);
+    assert_eq!(started, git(&folder, &["rev-parse", "main"]), "it starts from main, not from tide-fix");
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "tide-fix", "the folder stays on its branch");
+    Ok(())
+}
+
+#[test]
+fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_own() -> Result<(), String> {
+    let bench = Bench::new("carried");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let folder = bench.home.join("code/tide-tables");
+    git(&folder, &["branch", "tide-fix"]);
+    git(&folder, &["branch", "harbour-lights"]);
+    std::fs::write(folder.join(".git/fake-open-pr"), "tide-fix").unwrap();
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for(ON_MAIN)?;
+    app.press_key("Escape")?;
+    app.press("label:/^Branch: /")?;
+    app.wait_for("label:Carry on a branch")?;
+    app.press("label:Carry on a branch")?;
+    app.wait_for("label:#12 Fix the Tuesday times")?;
+    app.wait_for("label:harbour-lights")?;
+    let twice = app.screen().count("label:tide-fix")?;
+    assert_eq!(twice, 0, "a pull request's branch shows once, as the pull request");
+    app.press("label:#12 Fix the Tuesday times")?;
+    app.wait_for("label:Branch: carry on tide-fix, in a folder of its own")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "main", "the folder itself stays on main");
+    Ok(())
+}
+
+#[test]
+fn a_session_in_a_worktree_shows_the_branch_it_is_on_once_it_is_renamed_there() -> Result<(), String> {
+    let bench = Bench::new("renamed");
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for(ON_MAIN)?;
+    app.press_key("Escape")?;
+    from_main(&mut app)?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("label:/^Runs in tide-tables, branch gannet.w[0-9]+$/")?;
+    let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
+    let session = worktrees.flatten().next().expect("the session's worktree").path();
+    git(&session.join("tide-tables"), &["branch", "--move", "tide-fix"]);
     app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
     Ok(())
 }

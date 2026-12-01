@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId, Ran, Seq,
-    SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
+    Area, Branching, Bytes, Cells, Chosen, DeviceId, Event, HandedFile, Hello, HostId, HostSettings, Key, ProjectId,
+    Ran, Seq, SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +141,8 @@ pub enum Call {
         #[serde(default)]
         path: Option<String>,
     },
+    #[serde(rename = "projects.branches")]
+    Branches { project: ProjectId },
     #[serde(rename = "devices.invite")]
     Invite {},
     #[serde(rename = "devices.list")]
@@ -157,6 +159,10 @@ pub enum Call {
     Settings {},
     #[serde(rename = "host.set")]
     Set { key: String, value: String },
+    /// Asks the host's agents again whether they are signed in, and those that said no what they
+    /// offer.
+    #[serde(rename = "agents.check")]
+    CheckAgents {},
     #[serde(rename = "agents.install")]
     InstallAgent { agent: String },
     #[serde(rename = "agents.update")]
@@ -294,6 +300,15 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<String>,
     },
+    /// Runs an agent's own sign-in, one of the ways it offers, in a terminal of its own.
+    #[serde(rename = "agents.sign_in")]
+    SignIn {
+        agent: String,
+        way: String,
+        size: Cells,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+    },
     #[serde(rename = "terminals.attach")]
     AttachTerminal { terminal: TerminalId },
     #[serde(rename = "terminals.detach")]
@@ -409,6 +424,9 @@ pub struct Saying {
     pub ran: Option<Ran>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub worktree: bool,
+    /// Where a new session's work goes. An older app leaves it out and ticks `worktree` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branching: Option<Branching>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,19 +546,55 @@ pub struct Point {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Listed", into = "Listed")]
 pub struct Todo {
     pub text: String,
-    #[serde(default)]
     pub state: TodoState,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TodoState {
-    #[default]
-    Waiting,
     Going,
     Done,
+    /// Over without being done: the agent passed it by.
+    Skipped,
+    /// Over without being done: the agent could not do it.
+    Failed,
+    /// Not begun, and so any state added later that this Gannet does not know.
+    #[default]
+    #[serde(other)]
+    Waiting,
+}
+
+/// A to-do as it goes to apps and is kept. One skipped or failed goes as done, with how it ended
+/// beside it, so apps that know only waiting, going and done show it as over.
+#[derive(Serialize, Deserialize)]
+struct Listed {
+    text: String,
+    #[serde(default)]
+    state: TodoState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<TodoState>,
+}
+
+impl From<Listed> for Todo {
+    fn from(Listed { text, state, ended }: Listed) -> Self {
+        let state = match (state, ended) {
+            (TodoState::Done, Some(ended @ (TodoState::Skipped | TodoState::Failed))) => ended,
+            _ => state,
+        };
+        Todo { text, state }
+    }
+}
+
+impl From<Todo> for Listed {
+    fn from(Todo { text, state }: Todo) -> Self {
+        match state {
+            TodoState::Skipped | TodoState::Failed => Listed { text, state: TodoState::Done, ended: Some(state) },
+            _ => Listed { text, state, ended: None },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -548,6 +602,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::Base;
 
     fn wire(frame: &Frame) -> Value {
         serde_json::to_value(frame).unwrap()
@@ -565,6 +620,22 @@ mod tests {
         let json = json!({ "frame": "req", "id": 7, "method": "sessions.send", "params": params });
         assert_eq!(wire(&frame), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+
+    #[test]
+    fn where_a_new_sessions_work_goes_is_said_beside_the_worktree_an_older_app_ticks() {
+        let from_main = Saying {
+            text: "Fix the test".into(),
+            worktree: true,
+            branching: Some(Branching::New { from: Base::Trunk }),
+            ..Saying::default()
+        };
+        let params = serde_json::to_value(&from_main).unwrap();
+        assert_eq!(params["branching"], json!({ "kind": "new", "from": "trunk" }));
+        assert_eq!(params["worktree"], true);
+        assert_eq!(serde_json::from_value::<Saying>(params).unwrap(), from_main);
+        let older: Saying = serde_json::from_value(json!({ "text": "Fix the test", "worktree": true })).unwrap();
+        assert_eq!((older.worktree, older.branching), (true, None));
     }
 
     #[test]
@@ -617,6 +688,24 @@ mod tests {
         let json = json!({ "item": "plan", "items": [{ "text": "Run the tests", "state": "going" }] });
         assert_eq!(serde_json::to_value(&todos).unwrap(), json);
         assert_eq!(serde_json::from_value::<Item>(json).unwrap(), todos);
+    }
+
+    #[test]
+    fn a_to_do_skipped_or_failed_goes_as_done_with_how_it_ended_for_apps_that_know_only_done() {
+        let todo = |state| Todo { text: "Run the tests".into(), state };
+        for (state, ended) in [(TodoState::Skipped, "skipped"), (TodoState::Failed, "failed")] {
+            let json = json!({ "text": "Run the tests", "state": "done", "ended": ended });
+            assert_eq!(serde_json::to_value(todo(state)).unwrap(), json);
+            assert_eq!(serde_json::from_value::<Todo>(json).unwrap(), todo(state));
+        }
+        let done = json!({ "text": "Run the tests", "state": "done" });
+        assert_eq!(serde_json::to_value(todo(TodoState::Done)).unwrap(), done, "a step done carries nothing more");
+        let later = json!({ "text": "Run the tests", "state": "done", "ended": "handed_over" });
+        assert_eq!(serde_json::from_value::<Todo>(later).unwrap(), todo(TodoState::Done), "an ending added later");
+        let unheard = json!({ "text": "Run the tests", "state": "paused" });
+        assert_eq!(serde_json::from_value::<Todo>(unheard).unwrap(), todo(TodoState::Waiting), "a state added later");
+        let bare = json!({ "text": "Run the tests" });
+        assert_eq!(serde_json::from_value::<Todo>(bare).unwrap(), todo(TodoState::Waiting));
     }
 
     #[test]

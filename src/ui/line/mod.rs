@@ -1,10 +1,13 @@
 mod agent;
 mod along;
+mod branch;
 mod composer;
+mod menu;
 mod picker;
 
 pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, offer_list, went_along};
+pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
 pub use picker::{Computer, Place, WherePicker};
 

@@ -13,9 +13,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    AGENT_AUTO, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile, Item, Mention, Patched,
-    PatchedProject, PatchedTurn, Point, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq,
-    SessionId, SessionState, SessionSummary, Shell, Task,
+    AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile,
+    Item, Mention, Patched, PatchedProject, PatchedTurn, Point, Project, ProjectId, QuestionAnswer, Quote, Ran,
+    Request, Saying, Seq, SessionId, SessionState, SessionSummary, Shell, Task,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -76,6 +76,13 @@ impl Sent {
 fn first_repository(mut folders: Vec<PathBuf>, is_repository: impl Fn(&Path) -> bool) -> PathBuf {
     let at = folders.iter().position(|folder| is_repository(folder)).unwrap_or(0);
     folders.swap_remove(at)
+}
+
+/// Where a new session's work goes: as it is said, or, from an app that only ticks a worktree, on a
+/// new branch from the one checked out.
+fn branching(said: &Saying) -> Branching {
+    let ticked = if said.worktree { Branching::New { from: Base::Current } } else { Branching::Here };
+    said.branching.clone().unwrap_or(ticked)
 }
 
 const LOOKING: Duration = Duration::from_secs(3);
@@ -389,8 +396,9 @@ impl Sessions {
                 }
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
                 let session = self.begin(text, &projects, choice, hops)?;
-                if said.worktree {
-                    self.work_apart(&session)?;
+                let branching = branching(said);
+                if branching != Branching::Here {
+                    self.work_apart(&session, &branching)?;
                 }
                 if let Some(asker) = &asker {
                     self.moment(&session, &format!("Asked by the agent of {asker}"));
@@ -405,9 +413,9 @@ impl Sessions {
             why
         };
         for chosen in &said.chosen {
-            self.prefer(&session, &chosen.id, &chosen.value).map_err(&fail_back)?;
+            self.prefer(&session, &chosen.id, &chosen.value).map_err(fail_back)?;
         }
-        if let Some(event) = self.store().attach(&session, &kept).map_err(&fail_back)? {
+        if let Some(event) = self.store().attach(&session, &kept).map_err(fail_back)? {
             self.tell(Change::Shell(event));
         }
         let names: Vec<String> =
@@ -422,7 +430,7 @@ impl Sessions {
             .map(|session| Mention { title: session.title.trim().to_owned(), on: Some(session.on.trim().to_owned()) });
         let sessions: Vec<Mention> = here.chain(there).collect();
         if !sessions.is_empty() {
-            self.record(&session, Item::Mentions { sessions }, None).map_err(&fail_back)?;
+            self.record(&session, Item::Mentions { sessions }, None).map_err(fail_back)?;
         }
         let mut asked = attached::asked_about(&about, text);
         if let Some(ran) = &said.ran {
@@ -462,8 +470,8 @@ impl Sessions {
             })?;
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
-        let turn = self.store().turn(&session).map_err(&fail_back)?;
-        self.ask(&session, &asked, files, of).map_err(&fail_back)?;
+        let turn = self.store().turn(&session).map_err(fail_back)?;
+        self.ask(&session, &asked, files, of).map_err(fail_back)?;
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
@@ -480,7 +488,8 @@ impl Sessions {
         }
         let folder = self.shell_folder(Some(session), &[])?;
         let (terminals, of) = (self.terminals.clone(), session.clone());
-        let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run(&folder, of, size, &command)).await??;
+        let (shell, ran) =
+            tokio::task::spawn_blocking(move || terminals.run(&folder, Some(of), size, &command)).await??;
         let (host, session) = (Arc::downgrade(self), session.clone());
         tokio::spawn(async move {
             let Ok(ran) = ran.await else { return };
@@ -555,6 +564,7 @@ impl Sessions {
         let sessions = Arc::downgrade(self);
         self.landings.watch(move |session| {
             if let Some(sessions) = sessions.upgrade() {
+                sessions.ci.landed(session);
                 let _ = sessions.settle_seen(session);
             }
         });
@@ -574,24 +584,50 @@ impl Sessions {
         Ok(())
     }
 
-    fn work_apart(&self, session: &SessionId) -> Result<()> {
+    /// Puts a new session in a folder of its own: in each repository it works in, on a new branch
+    /// that starts from the trunk or from what the folder has checked out; or, in the first one, on
+    /// a branch the person chose, the others staying as they are.
+    fn work_apart(&self, session: &SessionId, branching: &Branching) -> Result<()> {
         let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let places = self.store().places(session)?;
-        let mut branch = None;
-        for place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
-            let worktree = Worktree::of(self.shared.home(), &session.0, &place.name, place.path);
-            if let Err(why) = worktree.make() {
-                self.asking.end(session, SessionState::Stopped, &format!("{why:#}"))?;
-                return Err(why);
-            }
+        let mut moment = None;
+        for (at, place) in places.into_iter().filter(|place| files::is_repository(&place.path)).enumerate() {
+            let home = self.shared.home();
+            let (worktree, from) = match branching {
+                Branching::New { from } => (Worktree::of(home, &session.0, &place.name, place.path), *from),
+                Branching::Existing { branch } if at == 0 => {
+                    (Worktree::on(home, &session.0, &place.name, place.path, branch.clone()), Base::Current)
+                }
+                Branching::Existing { .. } | Branching::Here => continue,
+            };
+            let named = match worktree.make_from(from) {
+                Ok(named) => named,
+                Err(why) => {
+                    self.asking.end(session, SessionState::Stopped, &format!("{why:#}"))?;
+                    return Err(why);
+                }
+            };
             let apart = self.store().work_apart(session, place.position, &worktree)?;
             self.tell(Change::Shell(apart));
-            branch = Some(worktree.branch);
+            let branch = &worktree.branch;
+            moment = Some(if worktree.made {
+                let from = named.map(|named| format!(" from {named}")).unwrap_or_default();
+                format!("Works on a new branch{from}, {branch}, in a folder of its own")
+            } else {
+                format!("Works on {branch} in a folder of its own")
+            });
         }
-        if let Some(branch) = branch {
-            self.moment(session, &format!("Works in a worktree of its own, on {branch}"));
+        if let Some(moment) = moment {
+            self.moment(session, &moment);
         }
         Ok(())
+    }
+
+    /// What a project's repository says about its branches, its trunk fetched first when it can be.
+    pub(super) async fn branches(&self, project: &ProjectId) -> Result<Branches> {
+        let known = self.store().projects()?.into_iter().find(|known| known.id == *project);
+        let folder = PathBuf::from(known.context("That project is no longer on this host.")?.path);
+        files::branches(project.clone(), &folder).await
     }
 
     fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {

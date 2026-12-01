@@ -1,4 +1,5 @@
 mod base64;
+mod branch;
 mod control;
 mod errand;
 mod folder;
@@ -13,6 +14,7 @@ mod simulator;
 mod terminal;
 
 pub use base64::Bytes;
+pub use branch::{Base, Branches, Branching, KnownBranch, OpenPull};
 pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
@@ -29,7 +31,7 @@ pub use session::{
     Task, TaskState,
 };
 pub use settings::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HandedFile, HostSettings, OptionChoice, SignIn,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

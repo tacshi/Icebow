@@ -1,9 +1,9 @@
 //! What GitHub says about a repository, asked through `gh` in its folder: the pull request of a
-//! branch here, and the CI runs of a commit for `ci`.
+//! branch here, the open ones to carry on, and the CI runs of a commit for `ci`.
 
 use std::{path::Path, process::Stdio, time::Duration};
 
-use gannet_proto::PullRequest;
+use gannet_proto::{OpenPull, PullRequest};
 use serde_json::Value;
 
 const ASKS_FOR: Duration = Duration::from_secs(20);
@@ -50,6 +50,22 @@ impl BranchPr {
     }
 }
 
+/// The open pull requests of the repository in `folder` from branches of its own, a fork's left out;
+/// none when GitHub could not be asked.
+pub(super) async fn open_pulls(folder: &Path) -> Vec<OpenPull> {
+    let fields = "number,title,headRefName,isCrossRepository";
+    let asked = ask(folder, &["pr", "list", "--state", "open", "--limit", "30", "--json", fields]).await;
+    asked.as_ref().and_then(Value::as_array).map(|told| told.iter().filter_map(pull).collect()).unwrap_or_default()
+}
+
+fn pull(told: &Value) -> Option<OpenPull> {
+    if told["isCrossRepository"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let (title, branch) = (told["title"].as_str()?.to_owned(), told["headRefName"].as_str()?.to_owned());
+    Some(OpenPull { number: told["number"].as_u64()?, title, branch })
+}
+
 fn read(newest: Option<&Value>) -> BranchPr {
     let Some(newest) = newest else { return BranchPr::None };
     let text = |field: &str| newest[field].as_str().unwrap_or_default().to_owned();
@@ -77,5 +93,14 @@ mod tests {
         assert_eq!(read(Some(&newest("MERGED"))), BranchPr::Merged { head: "f1ac048".into() });
         assert_eq!(read(Some(&newest("CLOSED"))), BranchPr::None, "one closed unmerged is as good as none");
         assert_eq!(read(None), BranchPr::None);
+    }
+
+    #[test]
+    fn an_open_pull_request_is_carried_on_by_its_branch_and_a_forks_is_left_out() {
+        let own = json!({ "number": 12, "title": "Fix the Tuesday times", "headRefName": "tide-fix", "isCrossRepository": false });
+        let fork = json!({ "number": 13, "title": "Add Staithes", "headRefName": "main", "isCrossRepository": true });
+        let fix = OpenPull { number: 12, title: "Fix the Tuesday times".into(), branch: "tide-fix".into() };
+        assert_eq!(pull(&own), Some(fix));
+        assert_eq!(pull(&fork), None);
     }
 }

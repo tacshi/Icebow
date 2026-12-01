@@ -18,6 +18,16 @@ fn pull_request(branch: &str) -> Value {
     json!([{ "number": 7, "state": state.trim(), "headRefOid": head, "url": url }])
 }
 
+/// The open pull requests: one from the branch a test named in `fake-open-pr` in the repository's git
+/// folder, or none.
+fn open_pulls() -> Value {
+    let kept = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let Ok(branch) = std::fs::read_to_string(std::path::Path::new(&kept).join("fake-open-pr")) else {
+        return json!([]);
+    };
+    json!([{ "number": 12, "title": "Fix the Tuesday times", "headRefName": branch.trim(), "isCrossRepository": false }])
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let ends = std::env::var("GANNET_FAKE_CI").unwrap_or_else(|_| "success".to_owned());
@@ -35,6 +45,7 @@ fn main() {
             { "name": "app", "conclusion": "success" },
         ]}),
         ["pr", "list", "--head", branch, ..] => pull_request(branch),
+        ["pr", "list", "--state", "open", ..] => open_pulls(),
         _ => std::process::exit(1),
     };
     println!("{told}");

@@ -23,6 +23,26 @@ pub struct AgentOffer {
     pub options: Vec<AgentOption>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<AgentCommand>,
+    /// Whether it could open a session the last time Gannet heard from it: `Some(false)` once it
+    /// said it must be signed in first, `None` until Gannet knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
+    /// Who it is signed in as, as it says: an email and a plan, or how it signed in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    /// The ways it signs in, each its own login, run in a terminal of Gannet's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignIn>,
+}
+
+/// A way an agent signs in: a login of its own that runs in a terminal, so that Gannet never holds
+/// what it signs in with.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SignIn {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -60,6 +80,9 @@ pub struct OptionChoice {
 pub struct HostSettings {
     #[serde(default)]
     pub name: String,
+    /// When the host last asked its agents whether they are signed in.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checked_ms: u64,
     #[serde(default)]
     pub agents: Vec<AgentOffer>,
     #[serde(default)]
@@ -101,6 +124,10 @@ pub struct HandedFile {
     pub at: String,
     #[serde(default)]
     pub place: String,
+}
+
+fn is_zero(ms: &u64) -> bool {
+    *ms == 0
 }
 
 #[cfg(test)]

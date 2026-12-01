@@ -1092,6 +1092,77 @@ fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itse
 }
 
 #[test]
+fn a_branch_renamed_in_a_sessions_worktree_is_the_sessions_and_goes_by_its_new_name_once_settled() {
+    let home = home("renamed");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = gannet_proto::Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let made = format!("gannet/{}", session.0);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some(made.as_str()));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+
+    git(&tree, &["branch", "--move", "tide-fix"]);
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.worktree_branch.as_deref() == Some("tide-fix"))
+    });
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", "tide-fix"]).is_empty().then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &made]), "", "the name it was made with is not made again");
+}
+
+#[test]
+fn a_session_carries_on_a_branch_there_already_in_a_folder_of_its_own_and_leaves_it_once_settled() {
+    let home = home("carried");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&repo, &["branch", "tide-fix"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let carried = gannet_proto::Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(gannet_proto::Branching::Existing { branch: "tide-fix".into() }),
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(carried)));
+    let session = started(&updates);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some("tide-fix"));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert_eq!(git(&tree, &["branch", "--show-current"]), "tide-fix");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main", "the folder itself stays on main");
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    let kept = git(&repo, &["branch", "--list", "tide-fix"]);
+    assert_eq!(kept, "tide-fix", "all of it is in main, and it stays: the person chose it");
+}
+
+#[test]
 fn a_branch_switched_in_a_project_is_told_to_every_device() {
     let home = home("switched");
     let _host = host(&home, 5);

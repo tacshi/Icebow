@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, CiState, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
@@ -20,13 +20,13 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, Going, brief, is_picture},
     ui::{
-        Act, Adding, AgentMenu, Along, BarButton, Choosable, Choosing, Computer, Face, FolderBrowser, Given, Icon,
-        Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, SessionRow, Sessions, Shot, Shown, Size, Stop,
-        TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, button,
-        column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
-        leave_room_underneath, listed as named_row, listing, note, notice, offer_card, offer_list, offering, open_in,
-        pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark, quoted,
-        result_frame, row, row_button, search_field, segmented, side_list, small_icon_button, stack, stacked,
+        Act, Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Face,
+        FolderBrowser, Given, Icon, Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, SessionRow, Sessions,
+        Shot, Shown, Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row,
+        away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group,
+        history, home, leave_room_underneath, listed as named_row, listing, note, notice, offer_card, offer_list,
+        offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark,
+        quoted, result_frame, row, row_button, search_field, segmented, side_list, small_icon_button, stack, stacked,
         suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list,
         way_button, where_chip, worktree_check,
     },
@@ -1222,18 +1222,128 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
     let chip = where_chip(
         move || other_computer(desk, desk.current()),
         move || desk.current().chosen_names(),
-        move || desk.current().chosen_branch(),
+        move || (!desk.current().chooses_branches()).then(|| desk.current().chosen_branch()).flatten(),
     );
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(picker.build(chip))
 }
 
 const CHIP_GAP: f32 = 4.0;
 
-fn worktree(desk: Desk) -> impl IntoElement {
-    when(
-        move || desk.current().can_work_apart(),
-        move || worktree_check(move || desk.current().works_apart(), move |apart| desk.current().work_apart(apart)),
-    )
+/// Where the next session's work goes, beside its folders: the branch chip and its menu, or, with a
+/// host from before the choice, the tick of a worktree.
+fn branching(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    let shown = computed(move || host().can_branch().then(|| host().chooses_branches()));
+    dynamic(move || match shown.get() {
+        None => view().into_element(),
+        Some(true) => untracked(|| branch_menu(desk)),
+        Some(false) => untracked(|| {
+            let apart = move || matches!(host().branching(), Branching::New { .. });
+            let tick = move |apart: bool| {
+                host().choose_branching(if apart { Branching::New { from: Base::Current } } else { Branching::Here })
+            };
+            worktree_check(apart, tick).into_element()
+        }),
+    })
+}
+
+const HERE: &str = "here";
+const FROM_TRUNK: &str = "trunk";
+const FROM_CURRENT: &str = "current";
+const BRANCH: &str = "branch:";
+const PULL: &str = "pull:";
+
+/// The choice a key of the branch menu names: a pull request's says its number, then its branch.
+fn branching_of(key: &str) -> Option<Branching> {
+    let existing = |branch: &str| Some(Branching::Existing { branch: branch.to_owned() });
+    match key {
+        HERE => Some(Branching::Here),
+        FROM_TRUNK => Some(Branching::New { from: Base::Trunk }),
+        FROM_CURRENT => Some(Branching::New { from: Base::Current }),
+        _ => match (key.strip_prefix(BRANCH), key.strip_prefix(PULL).and_then(|pull| pull.split_once(':'))) {
+            (Some(branch), _) | (None, Some((_, branch))) => existing(branch),
+            (None, None) => None,
+        },
+    }
+}
+
+fn branch_menu(desk: Desk) -> AnyElement {
+    let host = move || desk.current();
+    let known = move || host().branches();
+    let current = move || {
+        let checked_out = known().and_then(|known| known.current);
+        checked_out.or_else(|| host().chosen_branch().map(|branch| branch.to_string())).unwrap_or_default()
+    };
+    let trunk = move || known().and_then(|known| known.trunk).unwrap_or_else(|| "the trunk".to_owned());
+    let choice = move |key: String, title: String, about: String, enabled: bool| {
+        let chosen = branching_of(&key).as_ref() == Some(&host().branching());
+        BranchChoice { key: key.into(), title: title.into(), about: about.into(), chosen, enabled }
+    };
+    let ways = move || {
+        let apart = || "In a folder of its own".to_owned();
+        let mut ways = vec![
+            choice(HERE.to_owned(), format!("Here, on {}", current()), "In the folder itself".to_owned(), true),
+            choice(FROM_TRUNK.to_owned(), format!("A new branch from {}", trunk()), apart(), true),
+        ];
+        if known().is_some_and(|known| known.own_work) {
+            ways.push(choice(FROM_CURRENT.to_owned(), format!("A new branch from {}", current()), apart(), true));
+        }
+        ways
+    };
+    let others = move || {
+        let Some(known) = known().filter(|_| host().can_carry_on()) else { return Vec::new() };
+        let taken = |branch: &str| {
+            let here = known.local.iter().find(|local| local.name == branch);
+            here.and_then(|local| local.checked_out.as_deref()).map(|folder| host().written(folder))
+        };
+        let in_folder = |folder: SharedString| format!("Checked out in {folder}");
+        let mut shown: Vec<String> = known.current.iter().cloned().collect();
+        let mut others = Vec::new();
+        for pull in &known.pulls {
+            if shown.contains(&pull.branch) {
+                continue;
+            }
+            let (key, title) =
+                (format!("{PULL}{}:{}", pull.number, pull.branch), format!("#{} {}", pull.number, pull.title));
+            let about = taken(&pull.branch).map_or_else(|| pull.branch.clone(), in_folder);
+            others.push(choice(key, title, about, taken(&pull.branch).is_none()));
+            shown.push(pull.branch.clone());
+        }
+        for branch in known.local.iter().filter(|branch| !shown.contains(&branch.name)) {
+            let taken = taken(&branch.name);
+            let about = taken.clone().map(in_folder).unwrap_or_default();
+            others.push(choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), about, taken.is_none()));
+        }
+        let remote = known.remote.iter().filter(|branch| !shown.contains(&branch.name));
+        others.extend(remote.map(|branch| {
+            choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), "On the remote".to_owned(), true)
+        }));
+        others
+    };
+    let take = move |key: &SharedString| {
+        if let Some(branching) = branching_of(key) {
+            host().choose_branching(branching);
+        }
+    };
+    let from = move |from: Base| match from {
+        Base::Trunk => trunk(),
+        Base::Current => current(),
+    };
+    let says = move || {
+        SharedString::from(match host().branching() {
+            Branching::Here => current(),
+            Branching::New { from: base } => format!("New from {}", from(base)),
+            Branching::Existing { branch } => format!("Carry on {branch}"),
+        })
+    };
+    let spoken = move || {
+        SharedString::from(match host().branching() {
+            Branching::Here => format!("Branch: {}, in the folder itself", current()),
+            Branching::New { from: base } => format!("Branch: a new one from {}, in a folder of its own", from(base)),
+            Branching::Existing { branch } => format!("Branch: carry on {branch}, in a folder of its own"),
+        })
+    };
+    BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
 }
 
 fn scope(desk: Desk) -> impl IntoElement {
@@ -1255,7 +1365,7 @@ fn scope(desk: Desk) -> impl IntoElement {
         .items_center()
         .gap(px(CHIP_GAP))
         .child(place)
-        .child(worktree(desk));
+        .child(branching(desk));
     view()
         .flex_1()
         .flex_row()

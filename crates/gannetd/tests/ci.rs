@@ -190,5 +190,7 @@ fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_ar
     assert!(device.does(Call::InFront {}));
     let merged = when(&updates, &session, |known| known.settled);
     assert_eq!(merged.state, SessionState::Done, "merged on GitHub, it settles as soon as the person looks");
+    let ci = merged.ci.expect("the pull request stays on the session");
+    assert_eq!((ci.state, ci.pr.map(|pr| pr.number)), (CiState::Merged, Some(7)), "its checks are followed no more");
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -1,15 +1,38 @@
 use std::{
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
 
-use super::{git, github::BranchPr, out, word};
+use anyhow::{Context, Result};
+use gannet_proto::{Branches, KnownBranch, ProjectId};
+
+use super::{
+    git,
+    github::{BranchPr, open_pulls},
+    out, word,
+};
 
 const SHORT_COMMIT: usize = 7;
 
 /// The branch a repository has checked out, read from its HEAD without running git, or the start
-/// of its commit when it is on no branch. A worktree's `.git` is a file naming where its HEAD is.
+/// of its commit when it is on no branch.
 pub(crate) fn checked_out(folder: &Path) -> Option<String> {
+    let head = head(folder)?;
+    if let Some(branch) = named(&head) {
+        return Some(branch);
+    }
+    let commit = head.get(..SHORT_COMMIT)?;
+    commit.chars().all(|c| c.is_ascii_hexdigit()).then(|| commit.to_owned())
+}
+
+/// The branch a repository has checked out, and none when it is on no branch.
+pub(crate) fn on_branch(folder: &Path) -> Option<String> {
+    named(&head(folder)?)
+}
+
+/// What a repository's HEAD says. A worktree's `.git` is a file naming where its HEAD is.
+fn head(folder: &Path) -> Option<String> {
     let dot_git = folder.join(".git");
     let kept = if dot_git.is_dir() {
         dot_git
@@ -17,14 +40,12 @@ pub(crate) fn checked_out(folder: &Path) -> Option<String> {
         let pointer = std::fs::read_to_string(&dot_git).ok()?;
         folder.join(pointer.strip_prefix("gitdir:")?.trim())
     };
-    let head = std::fs::read_to_string(kept.join("HEAD")).ok()?;
-    let head = head.trim();
-    if let Some(named) = head.strip_prefix("ref:") {
-        let named = named.trim();
-        return Some(named.strip_prefix("refs/heads/").unwrap_or(named).to_owned());
-    }
-    let commit = head.get(..SHORT_COMMIT)?;
-    commit.chars().all(|c| c.is_ascii_hexdigit()).then(|| commit.to_owned())
+    Some(std::fs::read_to_string(kept.join("HEAD")).ok()?.trim().to_owned())
+}
+
+fn named(head: &str) -> Option<String> {
+    let named = head.strip_prefix("ref:")?.trim();
+    Some(named.strip_prefix("refs/heads/").unwrap_or(named).to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +99,68 @@ pub(super) fn trunk(folder: &Path) -> Option<String> {
     let named =
         |name: &&str| succeeds(git(folder).args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]));
     ["main", "master", "trunk"].into_iter().find(named).map(str::to_owned)
+}
+
+/// Where a new branch from the trunk starts: the remote's trunk when it holds the one here, as it
+/// does once fetched past it, or else the trunk here.
+pub(super) fn trunk_base(folder: &Path) -> Option<String> {
+    let trunk = trunk(folder)?;
+    let (here, there) = (format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}"));
+    let known = |name: &str| succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", name]));
+    match (known(&here), known(&there)) {
+        (true, true) if succeeds(git(folder).args(["merge-base", "--is-ancestor", &here, &there])) => Some(there),
+        (true, _) => Some(here),
+        (false, true) => Some(there),
+        (false, false) => None,
+    }
+}
+
+const FETCHES_FOR: Duration = Duration::from_secs(10);
+const LOOKS_FOR: Duration = Duration::from_secs(3);
+
+/// What a project's repository says about its branches, to choose where a new session's work goes:
+/// the branch checked out, the trunk, the branches to carry on and the open pull requests. The
+/// remote is fetched first, so a new branch from the trunk starts from what the remote has now; one
+/// that does not answer in time is left as it was.
+pub(crate) async fn branches(project: ProjectId, folder: &Path) -> Result<Branches> {
+    let ((), pulls) = tokio::join!(fetch(folder), open_pulls(folder));
+    let folder = folder.to_path_buf();
+    let looked = tokio::task::spawn_blocking(move || {
+        let local = listed(&folder, "refs/heads");
+        let elsewhere = |known: &KnownBranch| known.name != "HEAD" && !local.iter().any(|here| here.name == known.name);
+        let remote = listed(&folder, "refs/remotes/origin").into_iter().filter(elsewhere).collect();
+        Branches {
+            project,
+            current: checked_out(&folder),
+            trunk: trunk(&folder),
+            own_work: Branch::of_its_own(&folder).is_some(),
+            local,
+            remote,
+            pulls,
+        }
+    });
+    let looked = tokio::time::timeout(LOOKS_FOR, looked).await;
+    Ok(looked.context("The repository did not say its branches in time.")??)
+}
+
+async fn fetch(folder: &Path) {
+    let mut fetch = tokio::process::Command::from(git(folder));
+    fetch.args(["fetch", "--quiet", "origin"]).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    let _ = tokio::time::timeout(FETCHES_FOR, fetch.status()).await;
+}
+
+const LISTED: usize = 30;
+
+/// The newest branches under `refs`, named without it, each with the folder it is checked out in.
+fn listed(folder: &Path, refs: &str) -> Vec<KnownBranch> {
+    let newest = ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(worktreepath)", refs];
+    let told = out(git(folder).args(newest)).unwrap_or_default();
+    let known = |line: &str| {
+        let (name, at) = line.split_once('\0')?;
+        let name = name.strip_prefix(refs)?.strip_prefix('/')?.to_owned();
+        Some(KnownBranch { name, checked_out: Some(at.to_owned()).filter(|at| !at.is_empty()) })
+    };
+    String::from_utf8_lossy(&told).lines().filter_map(known).take(LISTED).collect()
 }
 
 fn in_trunk(folder: &Path, head: &str, trunk: &str) -> bool {
@@ -156,13 +239,36 @@ mod tests {
         assert_eq!(checked_out(&repo).as_deref(), Some("main"));
         run(&["switch", "--quiet", "-c", "feature/tide-fix"]);
         assert_eq!(checked_out(&repo).as_deref(), Some("feature/tide-fix"));
+        assert_eq!(on_branch(&repo).as_deref(), Some("feature/tide-fix"));
         run(&["switch", "--quiet", "--detach"]);
         let commit = word(git(&repo).args(["rev-parse", "--short=7", "HEAD"])).unwrap();
         assert_eq!(checked_out(&repo), Some(commit), "on no branch it is the commit");
+        assert_eq!(on_branch(&repo), None, "and it is on no branch");
         let apart = home.join("apart");
         run(&["worktree", "add", "--quiet", "-b", "gannet/w7", &apart.to_string_lossy(), "main"]);
         assert_eq!(checked_out(&apart).as_deref(), Some("gannet/w7"));
+        assert_eq!(on_branch(&apart).as_deref(), Some("gannet/w7"));
         assert_eq!(checked_out(&home), None, "a folder that is no repository has no branch");
+        assert_eq!(on_branch(&home), None);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_branch_from_the_trunk_starts_from_the_remotes_when_it_holds_the_one_here_and_else_from_this_one() {
+        let (home, repo) = repository("trunk-base");
+        let run = |args: &[&str]| {
+            let done = git(&repo).args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]).args(args).output();
+            assert!(done.unwrap().status.success(), "git {args:?}");
+        };
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "with no remote, the trunk here");
+        run(&["commit", "--quiet", "--allow-empty", "-m", "fetched"]);
+        run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run(&["reset", "--quiet", "--hard", "HEAD~1"]);
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/remotes/origin/main"), "the remote's, ahead");
+        run(&["commit", "--quiet", "--allow-empty", "-m", "only here"]);
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "the one here, gone its own way");
+        run(&["switch", "--quiet", "-c", "tide-fix"]);
+        assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "whatever the folder has checked out");
         let _ = std::fs::remove_dir_all(home);
     }
 }

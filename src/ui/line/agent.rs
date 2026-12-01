@@ -1,14 +1,14 @@
-use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
+use super::menu::{card, heading, row, tick, words};
 use crate::ui::{
-    button::{focus_ring, glyph_tile, system_menu, tile_row},
+    button::{glyph_tile, system_menu, tile_row},
     chip::{agent_chip, agent_spoken},
     icons::{Icon, icon},
-    motion,
     settings::Pick,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+    tokens,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,34 +35,6 @@ pub struct AgentMenu<Takers, Take, Title, All, Open, Choose> {
     pub options: All,
     pub on_open: Open,
     pub on_choose: Choose,
-}
-
-fn row() -> ButtonElement {
-    nsh_base::button()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .py_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .focus_visible(focus_ring)
-}
-
-fn heading(says: impl IntoReactive<SharedString>) -> Text {
-    label(says, Type::Meta).px_2().py_1p5().font_weight(STRONG).text_color(|| theme().muted_foreground)
-}
-
-fn tick(size: f32, shown: impl Fn() -> bool + 'static) -> View {
-    view()
-        .size(px(size))
-        .flex_shrink_0()
-        .text_color(|| tokens::ink(Ink::Live))
-        .style_when(move || !shown(), |s| s.opacity(0.0))
-        .child(icon(Icon::Check, size))
 }
 
 impl<Takers, Take, Title, All, Open, Choose> AgentMenu<Takers, Take, Title, All, Open, Choose>
@@ -179,18 +151,7 @@ where
                     let value = value.clone();
                     move || chosen.with(|of| of()).is_some_and(|option| option.chosen == value)
                 };
-                let words = view()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(label(move || one.with(|one| one.name.clone()), Type::Step).font_weight(FontWeight::MEDIUM))
-                    .child(when(
-                        move || one.with(|one| !one.about.is_empty()),
-                        move || {
-                            label(move || one.with(|one| one.about.clone()), Type::Micro)
-                                .text_pretty()
-                                .text_color(|| theme().muted_foreground)
-                        },
-                    ));
+                let words = words(move || one.with(|one| one.name.clone()), move || one.with(|one| one.about.clone()));
                 row()
                     .accessibility_label(move || Some(one.with(|one| one.name.clone())))
                     .on_press(move || {
@@ -207,15 +168,7 @@ where
                 None => untracked(|| top().into_element()),
                 Some(key) => untracked(|| choices(key).into_element()),
             };
-            view()
-                .w(px(tokens::floating(320.0)))
-                .p_1p5()
-                .rounded(|| tokens::corner(Corner::Large))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .shadow_lg()
-                .child(panel)
+            card(320.0).child(panel)
         };
         popover()
             .open(move || Some(listed.get()))

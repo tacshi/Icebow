@@ -59,24 +59,28 @@ impl Kind {
     }
 }
 
-/// One line of the list: what it is, what it says of it, and whether it is under way.
+/// One line of the list: what it is, what it says of it, whether it is under way, and (checks)
+/// whether their pull request is merged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
     kind: Kind,
     says: String,
     live: bool,
+    merged: bool,
 }
 
 /// The session's lines, in an order that stays: what it changed and handed over first, what it
 /// was given last; one only when there is something to say.
 fn rows(session: &SessionSummary) -> Vec<Row> {
-    let row = |kind, says: String, live| Row { kind, says, live };
+    let row = |kind, says: String, live| Row { kind, says, live, merged: false };
     let changes =
         session.changes.as_ref().map(|changes| row(Kind::Changes, files_of(changes, session.projects.len()), false));
     let handed =
         session.handed.as_ref().map(|handed| row(Kind::Files, format!("{} to save", file_count(handed.files)), false));
-    let checks =
-        session.ci.as_ref().and_then(|ci| Some(row(Kind::Checks, checks_say(ci)?, ci.state == CiState::Running)));
+    let checks = session.ci.as_ref().and_then(|ci| {
+        let line = row(Kind::Checks, checks_say(ci)?, ci.state == CiState::Running);
+        Some(Row { merged: ci.state == CiState::Merged, ..line })
+    });
     let live = session.tasks.iter().any(timeline::live);
     let background = tasks_say(&session.tasks).map(|says| row(Kind::Background, says, live));
     let attached = session.attached.as_ref().map(|attached| row(Kind::Attached, file_count(attached.files), false));
@@ -115,6 +119,7 @@ fn checks_say(ci: &Ci) -> Option<String> {
         CiState::Running => "Running",
         CiState::Passed => "Passed",
         CiState::Failed => "Failed",
+        CiState::Merged => "Merged",
         CiState::Offered | CiState::PrOffered | CiState::PrOpening | CiState::Unknown => return None,
     };
     Some(match &ci.pr {
@@ -190,7 +195,7 @@ fn lines(
     let session = move || of().and_then(|id| host.session(&id));
     let all = move || session().map(|session| rows(&session)).unwrap_or_default();
     let line = move |row: ReadSignal<Row>, _| {
-        let kind = row.with_untracked(|row| row.kind);
+        let (kind, merged) = row.with_untracked(|row| (row.kind, row.merged));
         let says = move || SharedString::from(row.with(|row| row.says.clone()));
         let live = move || row.with(|row| row.live);
         let glyph = if kind.leaves() { Icon::External } else { Icon::ChevronRight };
@@ -205,10 +210,10 @@ fn lines(
                     open(host, &session, kind);
                 }
             })
-            .child(listed(kind.glyph(), kind.name(), says, live, end))
+            .child(listed(if merged { Icon::Merged } else { kind.glyph() }, kind.name(), says, live, end))
             .into_element()
     };
-    view().gap_1().test_id("results").child(each(all, |row: &Row| row.kind, line))
+    view().gap_1().test_id("results").child(each(all, |row: &Row| (row.kind, row.merged), line))
 }
 
 /// The button in a computer's bar, while the open session has something to list: it opens the
@@ -397,6 +402,8 @@ mod tests {
         session.ci = Some(ci(CiState::Running, None));
         assert_eq!(rows(&session)[0].says, "Running");
         assert!(rows(&session)[0].live);
+        session.ci = Some(ci(CiState::Merged, Some(12)));
+        assert_eq!((rows(&session)[0].says.as_str(), rows(&session)[0].merged), ("PR #12 \u{b7} Merged", true));
         assert_eq!(checks_running(&ci(CiState::Running, None)), "Checks running");
         assert_eq!(checks_running(&ci(CiState::Running, Some(7))), "PR #7 \u{b7} Running");
     }
