@@ -26,7 +26,6 @@ const REACH: Duration = Duration::from_secs(20);
 const USUAL: u64 = 50;
 const LONGEST: u64 = 600;
 const STEP: usize = 140;
-const MOST_GOING: usize = 4;
 
 const YES: &str = "ask";
 const ALWAYS: &str = "always";
@@ -319,14 +318,6 @@ impl Errands {
             bail!(
                 "Agents have passed this work along {MOST_HOPS} times since the person last said something: it goes \
                  no further from here. Say what is needed in your own answer instead."
-            )
-        }
-        let going =
-            self.lock().values().filter(|entry| entry.session == *session && !over(entry.now.borrow().state)).count();
-        if going >= MOST_GOING {
-            bail!(
-                "This session has {MOST_GOING} pieces of work going in other sessions already: wait for one with \
-                 wait_for_session first."
             )
         }
         let own = host.name();

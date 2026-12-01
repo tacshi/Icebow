@@ -251,8 +251,7 @@ names becomes a project, so a steered agent could have a session started in
 any folder of the host the person allows on the card; a message reaches
 another session's agent, which is told it is an agent's and not the
 person's, but may still be steered by it; and two agents could keep each
-other busy, which Gannet stops at three hops from the last thing a person said
-and four errands going from one session.
+other busy, which Gannet stops at three hops from the last thing a person said.
 
 What a person attaches (2026-11-29) is kept under `attached/` in the host's
 folder. A device the host trusts can write files there, each in a folder of
