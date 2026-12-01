@@ -103,6 +103,18 @@ fn two_computers_pair_with_one_code_and_each_sees_the_others_sessions() {
         _ => None,
     });
     assert_eq!(refused, "That is this computer itself.");
+    assert!(to_pc.does(Call::Join { host: HostId("not-a-host".into()), reach: Vec::new(), name: "Fake".into() }));
+    let refused = until(&to_pc_updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert_eq!(refused, "That is not a valid computer address.");
+    assert!(to_pc.does(Call::Files { session: gannet_proto::SessionId("..".into()) }));
+    let refused = until(&to_pc_updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert_eq!(refused, "That session is no longer on this host.");
 }
 
 #[test]

@@ -123,6 +123,7 @@ pub(super) struct Sessions {
     asking: Asking,
     terminals: Arc<Terminals>,
     rewinds: Mutex<HashMap<SessionId, PendingRewind>>,
+    worktrees: Mutex<()>,
 }
 
 impl Sessions {
@@ -149,6 +150,7 @@ impl Sessions {
             tool,
             terminals,
             rewinds: Mutex::new(HashMap::new()),
+            worktrees: Mutex::new(()),
         }))
     }
 
@@ -356,7 +358,8 @@ impl Sessions {
             let _ = self.choose(session, &plan, &back);
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
-        let steering = said.session.as_ref().filter(|_| queued.is_none()).and_then(|session| self.steering(session));
+        let is_queued = queued.is_some();
+        let steering = said.session.as_ref().filter(|_| !is_queued).and_then(|session| self.steering(session));
         if queued.is_none()
             && steering.is_none()
             && let Some(session) = &said.session
@@ -395,10 +398,16 @@ impl Sessions {
                 (session, None)
             }
         };
+        let fail_back = |why: anyhow::Error| -> anyhow::Error {
+            if steering.is_none() && !is_queued {
+                let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
+            }
+            why
+        };
         for chosen in &said.chosen {
-            self.prefer(&session, &chosen.id, &chosen.value)?;
+            self.prefer(&session, &chosen.id, &chosen.value).map_err(&fail_back)?;
         }
-        if let Some(event) = self.store().attach(&session, &kept)? {
+        if let Some(event) = self.store().attach(&session, &kept).map_err(&fail_back)? {
             self.tell(Change::Shell(event));
         }
         let names: Vec<String> =
@@ -413,7 +422,7 @@ impl Sessions {
             .map(|session| Mention { title: session.title.trim().to_owned(), on: Some(session.on.trim().to_owned()) });
         let sessions: Vec<Mention> = here.chain(there).collect();
         if !sessions.is_empty() {
-            self.record(&session, Item::Mentions { sessions }, None)?;
+            self.record(&session, Item::Mentions { sessions }, None).map_err(&fail_back)?;
         }
         let mut asked = attached::asked_about(&about, text);
         if let Some(ran) = &said.ran {
@@ -440,9 +449,21 @@ impl Sessions {
             if steered {
                 return Ok(Sent { session, turn: Some(turn), held: None });
             }
+            // The live agent closed before the steer reached it; start a fresh turn instead of
+            // overwriting the finished turn's before-snapshot.
+            let sent = kept.iter().filter(|file| file.place.is_empty()).cloned().collect();
+            let item = Item::Said { delivery: None, text: text.to_owned(), about, from: asker, files: sent };
+            let of = self.again(&session, item, hops, None)?;
+            let turn = self.store().turn(&session).inspect_err(|why| {
+                let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
+            })?;
+            self.ask(&session, &asked, files, Some(of)).inspect_err(|why| {
+                let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
+            })?;
+            return Ok(Sent { session, turn: Some(turn), held: None });
         }
-        let turn = self.store().turn(&session)?;
-        self.ask(&session, &asked, files, of)?;
+        let turn = self.store().turn(&session).map_err(&fail_back)?;
+        self.ask(&session, &asked, files, of).map_err(&fail_back)?;
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
@@ -554,6 +575,7 @@ impl Sessions {
     }
 
     fn work_apart(&self, session: &SessionId) -> Result<()> {
+        let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let places = self.store().places(session)?;
         let mut branch = None;
         for place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
@@ -574,22 +596,30 @@ impl Sessions {
 
     fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {
         let left = self.store().worktrees_left(session).unwrap_or_default();
-        if left.is_empty() || self.live().remove(session).is_some() {
+        if left.is_empty() {
             return;
         }
-        let host = Arc::downgrade(self);
+        if self.live().remove(session).is_some() {
+            let _ = self.keep_tasks(session, &[]);
+            return;
+        }
+        let (host, session) = (Arc::downgrade(self), session.clone());
         tokio::task::spawn_blocking(move || {
-            for worktree in &left {
-                let Some(host) = host.upgrade() else { return };
-                // The store is held while the worktree goes, so a session going on meanwhile finds
-                // it still there, or gone with its folders already told, never half-way.
-                let mut store = host.store();
+            let Some(host) = host.upgrade() else { return };
+            let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if host.live().contains_key(&session) {
+                return;
+            }
+            let current = host.store().worktrees_left(&session).unwrap_or_default();
+            for worktree in &current {
+                if host.live().contains_key(&session) {
+                    return;
+                }
                 if !worktree.remove() {
                     continue;
                 }
                 let gone = worktree.forget_branch();
-                let told = store.cleared(worktree, gone).unwrap_or_default();
-                drop(store);
+                let told = host.store().cleared(worktree, gone).unwrap_or_default();
                 for told in told {
                     host.tell(Change::Shell(told));
                 }
@@ -597,12 +627,17 @@ impl Sessions {
         });
     }
 
-    pub(super) fn archive(&self, session: &SessionId, archived: bool) -> Result<()> {
+    pub(super) fn archive(self: &Arc<Self>, session: &SessionId, archived: bool) -> Result<()> {
         if archived {
             self.terminals.forget(session);
+            self.results.close_doors(session);
+            self.ci.forget(session);
         }
         if let Some(event) = self.store().archive(session, archived)? {
             self.tell(Change::Shell(event));
+        }
+        if archived {
+            self.clear_worktrees(session);
         }
         Ok(())
     }
@@ -643,8 +678,11 @@ impl Sessions {
     }
 
     fn again(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&mut QueueClaim<'_>>) -> Result<u64> {
-        for worktree in self.store().worktrees(session)? {
-            worktree.make()?;
+        {
+            let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            for worktree in self.store().worktrees(session)? {
+                worktree.make()?;
+            }
         }
         let live = self.live().get(session).map(|agent| agent.name.clone()).filter(|name| !name.is_empty());
         let agent = live.or_else(|| self.setup.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
@@ -741,6 +779,7 @@ impl Sessions {
             };
             if own {
                 let _ = host.keep_tasks(&session, &[]);
+                host.ci.forget(&session);
             }
             host.clear_worktrees(&session);
         });
@@ -775,6 +814,12 @@ impl Sessions {
                 },
                 report = reported.recv() => match report {
                     Some((turn, did)) => {
+                        let asked_any = matches!(did, Did::Asked(_) | Did::Rewound { .. });
+                        let current =
+                            self.live().get(session).is_some_and(|live| live.id == id && (live.turn == turn || asked_any));
+                        if !current {
+                            continue;
+                        }
                         let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_));
                         let pushes = if ended { self.keep_after(session, turn).await } else { Vec::new() };
                         if ended {
@@ -858,7 +903,7 @@ impl Sessions {
         if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
             self.busy(session, |busy| *busy = Busy::default());
         }
-        let _ = match did {
+        let outcome = match did {
             Did::Step(text) => self.record(session, Item::Step { text: text.clone(), moment: false }, Some(&text)),
             Did::Moment(text) => self.record(session, Item::Step { text, moment: true }, None),
             Did::Said(text) => {
@@ -893,12 +938,13 @@ impl Sessions {
             Did::Finished(message) => {
                 let says = agent::opening(&message);
                 let says = if says.is_empty() { "Done." } else { &says };
-                self.record(session, Item::Message { text: message.clone(), turn }, None)
-                    .and_then(|()| self.asking.end(session, SessionState::Done, says))
-                    .and_then(|ended| match ended {
-                        Ended::Asks => Ok(()),
-                        Ended::Now | Ended::Before => self.release(session).map(drop),
-                    })
+                if let Err(why) = self.record(session, Item::Message { text: message.clone(), turn }, None) {
+                    eprintln!("gannetd: finished message for {} was not kept: {why:#}", session.0);
+                }
+                self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {
+                    Ended::Asks => Ok(()),
+                    Ended::Now | Ended::Before => self.release(session).map(drop),
+                })
             }
             Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
                 if !asked {
@@ -962,6 +1008,9 @@ impl Sessions {
             Did::Stopped => Ok(()),
             Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).map(drop),
         };
+        if let Err(why) = outcome {
+            eprintln!("gannetd: an agent update for {} was not kept: {why:#}", session.0);
+        }
     }
 
     fn busy(&self, session: &SessionId, change: impl FnOnce(&mut Busy)) {
@@ -1043,8 +1092,17 @@ impl Sessions {
             self.setup.taking_for(session).context("The agent of that session is no longer on this host.")?;
         let folder = self.folders(session)?.into_iter().next().context("a session has a folder to work in")?;
         let forked = agent::fork(&command, &folder, &agent_session, cursor.as_deref()).await?;
+        let mut store = self.store();
+        if before.is_none()
+            && store
+                .summary(session)?
+                .is_some_and(|now| matches!(now.state, SessionState::Running | SessionState::Waiting))
+        {
+            bail!("It started working again while forking. Fork from an earlier message, or wait for it to finish.")
+        }
         let says = format!("Forked from \u{201c}{}\u{201d}", known.title);
-        let made = self.store().fork(session, before, &forked, &says)?;
+        let made = store.fork(session, before, &forked, &says)?;
+        drop(store);
         let Event::Session { session: fork, .. } = &made else { bail!("a fork is a session") };
         let fork = fork.id.clone();
         self.tell(Change::Shell(made));
@@ -1059,6 +1117,7 @@ impl Sessions {
         screen: Screen,
     ) -> Result<Value> {
         let (done, outcome) = oneshot::channel();
+        let operation = self.starts.fetch_add(1, Ordering::Relaxed);
         {
             let mut pending = self.rewinds();
             if pending.contains_key(session) {
@@ -1071,19 +1130,33 @@ impl Sessions {
             let point = self.store().point(session, to)?.filter(|point| point.rewind);
             let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
             let turn = known.turns;
-            let operation = self.starts.fetch_add(1, Ordering::Relaxed);
             pending.insert(session.clone(), PendingRewind { operation, to, done });
             if let Err(why) = self.hand(session, turn, Ask::Rewind { turn, operation, cursor }) {
                 pending.remove(session);
                 return Err(why);
             }
         }
+        struct ClearRewind<'a> {
+            sessions: &'a Sessions,
+            session: SessionId,
+            operation: u64,
+        }
+        impl Drop for ClearRewind<'_> {
+            fn drop(&mut self) {
+                let mut pending = self.sessions.rewinds();
+                if pending.get(&self.session).is_some_and(|p| p.operation == self.operation) {
+                    pending.remove(&self.session);
+                }
+            }
+        }
+        let _clear = ClearRewind { sessions: self, session: session.clone(), operation };
         match tokio::time::timeout(REWINDING, outcome).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(why))) => bail!(why),
             Ok(Err(_)) => bail!("The agent stopped before it confirmed the rewind."),
             Err(_) => bail!("The agent has not confirmed the rewind yet."),
         }
+        drop(_clear);
         match then {
             Some(said) => Ok(self.send(&Saying { session: Some(session.clone()), ..said }, screen)?.answer()),
             None => Ok(Value::Null),
@@ -1168,12 +1241,12 @@ impl Sessions {
         if svg.len() > MOST_DRAWN {
             bail!("That picture is too big to show: keep the SVG under {} KB.", MOST_DRAWN / 1024)
         }
-        let whole = svg.contains("<svg") && svg.ends_with("</svg>");
+        let whole = svg.starts_with("<svg") && svg.ends_with("</svg>");
         if !whole {
             bail!("Give one whole SVG document, from <svg to </svg>.")
         }
-        if svg.to_lowercase().contains("<script") {
-            bail!("A picture here does not run scripts: draw it without them.")
+        if unsafe_svg(svg) {
+            bail!("A picture here does not run scripts or load outside links: draw it without them.")
         }
         let title = Some(title.trim()).filter(|title| !title.is_empty()).unwrap_or("A picture").to_owned();
         self.record(session, Item::Visual { title, svg: svg.to_owned() }, None)?;
@@ -1211,8 +1284,7 @@ impl Sessions {
     }
 
     pub(super) fn was_stopped(&self, session: &SessionId) -> bool {
-        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return false };
-        sessions.iter().any(|known| known.id == *session && known.state == SessionState::Stopped)
+        self.store().summary(session).ok().flatten().is_some_and(|known| known.state == SessionState::Stopped)
     }
 
     pub(super) fn attended(&self, session: &SessionId) -> bool {
@@ -1235,6 +1307,7 @@ impl Sessions {
             let Ok(chose) = answered.await else { return };
             let allows = |kind| matches!(kind, ChoiceKind::AllowOnce | ChoiceKind::AllowAlways);
             if !offered.iter().any(|offered| offered.id == chose && allows(offered.kind)) {
+                let _ = host.release(&session);
                 return;
             }
             let _ = host.prefer(&session, &option, &chose);
@@ -1291,6 +1364,7 @@ impl Sessions {
         for caller in answered.also {
             let _ = caller.send(word.clone());
         }
+        let caller_handled = matches!(answered.to, Answer::Caller(_));
         match answered.to {
             Answer::Caller(caller) => drop(caller.send(word)),
             Answer::Agent => {
@@ -1307,7 +1381,7 @@ impl Sessions {
                 }
             }
         }
-        if answered.rests {
+        if answered.rests && !caller_handled {
             let _ = self.release(session);
         }
         Ok(())
@@ -1323,4 +1397,60 @@ impl Sessions {
         }
         Ok(())
     }
+}
+
+fn unsafe_svg(svg: &str) -> bool {
+    let lower = svg.to_ascii_lowercase();
+    for bad in [
+        "<script",
+        ":script",
+        "<foreignobject",
+        ":foreignobject",
+        "<iframe",
+        "<object",
+        "<embed",
+        "<image",
+        "javascript:",
+        "vbscript:",
+        "data:text/html",
+    ] {
+        if lower.contains(bad) {
+            return true;
+        }
+    }
+    for attr in ["href", "src"] {
+        let mut rest = lower.as_str();
+        while let Some(pos) = rest.find(attr) {
+            let after = rest[pos + attr.len()..].trim_start();
+            if let Some(val) = after.strip_prefix('=') {
+                let val = val.trim_start().trim_start_matches(['"', '\'']).trim_start();
+                if val.starts_with("http://")
+                    || val.starts_with("https://")
+                    || val.starts_with("//")
+                    || val.starts_with("data:")
+                {
+                    return true;
+                }
+            }
+            rest = &rest[pos + attr.len()..];
+        }
+    }
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if bytes[i].is_ascii_whitespace() && &bytes[i + 1..i + 3] == b"on" {
+            let mut j = i + 3;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j > i + 3 {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

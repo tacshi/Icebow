@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -19,6 +19,7 @@ struct Listed {
     at: Instant,
     files: Arc<Vec<String>>,
     changed: Arc<Vec<String>>,
+    changed_set: Arc<HashSet<String>>,
 }
 
 fn kept() -> &'static Mutex<HashMap<PathBuf, Listed>> {
@@ -27,13 +28,18 @@ fn kept() -> &'static Mutex<HashMap<PathBuf, Listed>> {
 }
 
 fn listing(folder: &Path) -> Listed {
-    let mut all = kept().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(listed) = all.get(folder).filter(|listed| listed.at.elapsed() < KEPT_FOR) {
-        return listed.clone();
+    {
+        let all = kept().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(listed) = all.get(folder).filter(|listed| listed.at.elapsed() < KEPT_FOR) {
+            return listed.clone();
+        }
     }
     let (files, changed) =
         if is_repository(folder) { (tracked(folder), changed(folder)) } else { (walked(folder), Vec::new()) };
-    let listed = Listed { at: Instant::now(), files: Arc::new(files), changed: Arc::new(changed) };
+    let changed_set = Arc::new(changed.iter().cloned().collect());
+    let listed = Listed { at: Instant::now(), files: Arc::new(files), changed: Arc::new(changed), changed_set };
+    let mut all = kept().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    all.retain(|_, kept| kept.at.elapsed() < KEPT_FOR);
     all.insert(folder.to_path_buf(), listed.clone());
     listed
 }
@@ -121,7 +127,7 @@ pub(crate) fn find(folders: &[PathBuf], asked: &str, most: usize) -> Vec<FoundFi
     let mut found: Vec<(u8, bool, usize, FoundFile)> = Vec::new();
     for (place, folder) in folders.iter().enumerate() {
         let listed = listing(folder);
-        let changed = |path: &String| listed.changed.contains(path);
+        let changed = |path: &String| listed.changed_set.contains(path);
         let candidates: Box<dyn Iterator<Item = (&String, u8)>> = if asked.is_empty() {
             Box::new(listed.changed.iter().map(|path| (path, 0)))
         } else {

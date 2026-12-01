@@ -50,6 +50,10 @@ impl CiWatch {
         self.remotes().remove(&(session.clone(), folder.to_path_buf()))
     }
 
+    pub(super) fn forget(&self, session: &SessionId) {
+        self.remotes().retain(|(of, _), _| of != session);
+    }
+
     /// What follows the end of a turn: for each push it made, an offer or the checks of the pull
     /// request open for its branch; with none, the checks of the pull request its agent was asked
     /// to open.
@@ -111,12 +115,19 @@ impl CiWatch {
 
     /// The person's answer to the offer to watch the CI of a push to the trunk.
     pub(super) fn answer(self: &Arc<Self>, session: &SessionId, watch: bool) -> Result<()> {
-        let pending = self.store().ci_pending(session)?;
-        let Some((offered, folder)) = pending.filter(|(ci, _)| ci.state == CiState::Offered) else {
-            bail!("Watching that CI is no longer offered.")
+        let (watched, folder, event) = {
+            let mut store = self.store();
+            let pending = store.ci_pending(session)?;
+            let Some((offered, folder)) = pending.filter(|(ci, _)| ci.state == CiState::Offered) else {
+                bail!("Watching that CI is no longer offered.")
+            };
+            let watched = watch.then(|| ci::watching(offered.clone()));
+            let event = store.ci_heard(session, &offered.commit, watched.as_ref(), None)?;
+            (watched, folder, event)
         };
-        let watched = watch.then(|| ci::watching(offered.clone()));
-        self.heard(session, &offered.commit, watched.as_ref());
+        if let Some(event) = event {
+            self.tell(Change::Shell(event));
+        }
         if let Some(watched) = watched {
             self.follow(session.clone(), ci::Watch::new(watched, folder));
         }
@@ -125,14 +136,25 @@ impl CiWatch {
 
     /// The person's answer to the offer to open a pull request: no forgets it; yes has the session
     /// wait for it, and gives the words its agent is asked to open it with.
-    pub(super) fn open_pr(&self, session: &SessionId, open: bool) -> Result<Option<String>> {
-        let pending = self.store().ci_pending(session)?;
-        let Some((offered, _)) = pending.filter(|(ci, _)| ci.state == CiState::PrOffered) else {
-            bail!("Opening a pull request is no longer offered.")
+    pub(super) fn open_pr(&self, session: &SessionId, open: bool) -> Result<Option<(String, Ci)>> {
+        let (offered, opening, event) = {
+            let mut store = self.store();
+            let pending = store.ci_pending(session)?;
+            let Some((offered, _)) = pending.filter(|(ci, _)| ci.state == CiState::PrOffered) else {
+                bail!("Opening a pull request is no longer offered.")
+            };
+            let opening = open.then(|| Ci { state: CiState::PrOpening, ..offered.clone() });
+            let event = store.ci_heard(session, &offered.commit, opening.as_ref(), None)?;
+            (offered, opening, event)
         };
-        let opening = open.then(|| Ci { state: CiState::PrOpening, ..offered.clone() });
-        self.heard(session, &offered.commit, opening.as_ref());
-        Ok(opening.as_ref().map(ci::open_pr))
+        if let Some(event) = event {
+            self.tell(Change::Shell(event));
+        }
+        Ok(opening.as_ref().map(|opening| (ci::open_pr(opening), offered)))
+    }
+
+    pub(super) fn restore_pr(&self, session: &SessionId, offered: &Ci) {
+        self.heard(session, &offered.commit, Some(offered));
     }
 
     /// Takes back an offer once the person says something new to the session, as if they had said no.

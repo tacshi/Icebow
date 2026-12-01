@@ -92,7 +92,27 @@ impl Pairing {
         if self.linked.get().is_some_and(|linked| linked.host == *host) {
             bail!("That is this computer itself.")
         }
+        if !gannet_link::valid_host(host) {
+            bail!("That is not a valid computer address.")
+        }
         let folder = gannet_link::other(self.shared.home(), host);
+        if gannet_link::paired(&folder) && gannet_link::screen_of(&folder).as_ref() != Some(asking) {
+            bail!("That computer is already paired with this host.")
+        }
+        if vouch::computer_screened_by(self.shared.home(), asking).is_some_and(|other| other != *host) {
+            bail!("This device already belongs to another computer.")
+        }
+        let now_ms =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let fresh = self
+            .store()
+            .devices()?
+            .into_iter()
+            .find(|device| device.id == *asking)
+            .is_some_and(|device| now_ms.saturating_sub(device.added_ms) <= 60_000);
+        if !gannet_link::paired(&folder) && !fresh {
+            bail!("A computer can only be joined right after it is paired.")
+        }
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
         let screen = gannet_link::pair_with(&folder, host, reach, name.trim())?;
         gannet_link::keep_screen(&folder, asking);
@@ -170,6 +190,23 @@ impl Pairing {
             linked.disconnect(device);
         }
         self.forget_vouched(device)?;
+        if let Some(computer) = vouch::computer_screened_by(self.shared.home(), device) {
+            let folder = gannet_link::other(self.shared.home(), &computer);
+            let _ = std::fs::remove_dir_all(&folder);
+            let vouched: Vec<DeviceId> = self
+                .store()
+                .settings_under(VOUCHED)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    let (by, _) = value.split_once(' ')?;
+                    (by == computer.0).then_some(key.strip_prefix(VOUCHED)?).map(|id| DeviceId(id.to_owned()))
+                })
+                .collect();
+            for other in vouched {
+                let _ = self.untrust(&other);
+            }
+        }
         self.tell_devices();
         for computer in self.computers() {
             self.store().set(&format!("{DISOWN}{}:{}", computer.id.0, device.0), "")?;
@@ -182,10 +219,22 @@ impl Pairing {
         let mut store = self.store();
         if let Some(vouched) = store.setting(&format!("{VOUCHED}{}", device.0))? {
             let (computer, of) = vouched.split_once(' ').unwrap_or_default();
-            store.unset(&format!("{VOUCHED_FOR}{computer}:{of}"))?;
+            let key = format!("{VOUCHED_FOR}{computer}:{of}");
+            let mut kept = Self::vouched_list(store.setting(&key)?.as_deref());
+            kept.retain(|id| id != &device.0);
+            if kept.is_empty() {
+                store.unset(&key)?;
+            } else {
+                store.set(&key, &serde_json::to_string(&kept)?)?;
+            }
             store.unset(&format!("{VOUCHED}{}", device.0))?;
         }
         Ok(())
+    }
+
+    fn vouched_list(raw: Option<&str>) -> Vec<String> {
+        let Some(raw) = raw.filter(|raw| !raw.is_empty()) else { return Vec::new() };
+        serde_json::from_str::<Vec<String>>(raw).unwrap_or_else(|_| vec![raw.to_owned()])
     }
 
     pub(super) async fn introduce(
@@ -210,6 +259,9 @@ impl Pairing {
         let Some(computer) = vouch::computer_screened_by(self.shared.home(), by) else {
             bail!("Only a computer this host is paired with can vouch for a device.")
         };
+        if !gannet_link::valid_host(&HostId(device.0.clone())) {
+            bail!("That is not a valid device key.")
+        }
         if self.store().setting(&format!("{REFUSED}{}:{}", computer.0, of.0))?.is_some() {
             let here = self.shared.name().unwrap_or_else(|| "this computer".to_owned());
             bail!("That device was removed on {here}. It can be paired there again with a code.")
@@ -217,7 +269,12 @@ impl Pairing {
         let mut store = self.store();
         store.trust(device, name.trim())?;
         store.set(&format!("{VOUCHED}{}", device.0), &format!("{} {}", computer.0, of.0))?;
-        store.set(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0), &device.0)?;
+        let key = format!("{VOUCHED_FOR}{}:{}", computer.0, of.0);
+        let mut kept = Self::vouched_list(store.setting(&key)?.as_deref());
+        if !kept.contains(&device.0) {
+            kept.push(device.0.clone());
+        }
+        store.set(&key, &serde_json::to_string(&kept)?)?;
         drop(store);
         self.tell_devices();
         Ok(())
@@ -228,11 +285,11 @@ impl Pairing {
             bail!("Only a computer this host is paired with can take back a device.")
         };
         self.store().unset(&format!("{REFUSED}{}:{}", computer.0, of.0))?;
-        let vouched = self.store().setting(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0))?;
-        match vouched {
-            Some(device) => self.untrust(&DeviceId(device)),
-            None => Ok(()),
+        let raw = self.store().setting(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0))?;
+        for device in Self::vouched_list(raw.as_deref()) {
+            let _ = self.untrust(&DeviceId(device));
         }
+        Ok(())
     }
 
     pub(super) fn disown_later(self: &Arc<Self>) {

@@ -32,13 +32,13 @@ const LOOKED_EVERY: Duration = Duration::from_secs(10);
 /// landed; settling the session is its host's.
 pub(super) struct Landings {
     shared: Arc<Shared>,
-    wake: Notify,
+    wake: Arc<Notify>,
     looked: AtomicBool,
 }
 
 impl Landings {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
-        Arc::new(Self { shared, wake: Notify::new(), looked: AtomicBool::new(false) })
+        Arc::new(Self { shared, wake: Arc::new(Notify::new()), looked: AtomicBool::new(false) })
     }
 
     /// A turn ended: what it left may have landed already, merged by its agent.
@@ -56,12 +56,14 @@ impl Landings {
     /// keeps this watch.
     pub(super) fn watch(self: &Arc<Self>, settle: impl Fn(&SessionId) + Send + 'static) {
         let landings: Weak<Self> = Arc::downgrade(self);
+        let wake = Arc::clone(&self.wake);
         tokio::spawn(async move {
             let mut watched: HashMap<SessionId, Watched> = HashMap::new();
             loop {
-                let Some(landings) = landings.upgrade() else { return };
-                let looked = landings.looked.swap(false, Ordering::AcqRel);
-                let waiting = landings.waiting();
+                let (looked, waiting) = {
+                    let Some(landings) = landings.upgrade() else { return };
+                    (landings.looked.swap(false, Ordering::AcqRel), landings.waiting())
+                };
                 watched.retain(|session, _| waiting.iter().any(|(known, _)| known == session));
                 for (session, left) in waiting {
                     let now = Instant::now();
@@ -74,8 +76,7 @@ impl Landings {
                             settle(&session);
                         }
                         Looked::Waiting { open } => {
-                            let asked = github.then_some(open);
-                            watched.entry(session).or_insert_with(|| Watched::new(now)).looked(now, asked);
+                            watched.entry(session).or_insert_with(|| Watched::new(now)).looked(now, open);
                         }
                     }
                 }
@@ -83,7 +84,7 @@ impl Landings {
                 let next = watched.values().map(Watched::next).min().map_or(latest, |next| next.min(latest));
                 tokio::select! {
                     () = tokio::time::sleep_until(next) => {}
-                    () = landings.wake.notified() => {}
+                    () = wake.notified() => {}
                 }
             }
         });
@@ -103,10 +104,10 @@ impl Landings {
 }
 
 /// What one look found of a session's work: all of it landed, or some still waiting, with a pull
-/// request of it open on GitHub or not (known only when GitHub was asked).
+/// request of it open on GitHub or not (known only when GitHub answered).
 enum Looked {
     Landed,
-    Waiting { open: bool },
+    Waiting { open: Option<bool> },
 }
 
 async fn look(left: &[Landing], github: bool) -> Looked {
@@ -118,10 +119,12 @@ async fn look(left: &[Landing], github: bool) -> Looked {
         let pr = if github { BranchPr::of(&landing.path, &landing.branch).await } else { None };
         match pr {
             Some(pr) if branch.merged_in(&landing.path, &pr).await => {}
-            pr => return Looked::Waiting { open: matches!(pr, Some(BranchPr::Open { .. })) },
+            Some(BranchPr::Open { .. }) => return Looked::Waiting { open: Some(true) },
+            Some(_) => return Looked::Waiting { open: Some(false) },
+            None => return Looked::Waiting { open: None },
         }
     }
-    if left.is_empty() { Looked::Waiting { open: false } } else { Looked::Landed }
+    if left.is_empty() { Looked::Waiting { open: None } } else { Looked::Landed }
 }
 
 /// When a session's work was last looked for here and on GitHub, and since when GitHub has said a
