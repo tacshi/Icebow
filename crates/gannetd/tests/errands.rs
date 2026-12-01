@@ -9,10 +9,15 @@ use std::{
 use common::{Person, connected, device, elsewhere, home, invited, scripted_agent, sessions_when, until};
 use gannet_client::{By, Client, Update};
 use gannet_proto::{Asker, Call, Computer, Request, Saying, SessionId, SessionState, SessionSummary};
-use gannetd::{Config, KnownAgent, Running};
+use gannetd::{Config, KnownAgent, Program, Running};
+
+/// How long a program copied anew may take to start: macOS checks it the first time it runs, for
+/// longer on a busy Mac.
+#[cfg(unix)]
+const FIRST_RUN: Duration = Duration::from_secs(60);
 
 fn computer(home: &Path, tools: bool) -> Running {
-    let tool = tools.then(|| vec![env!("CARGO_BIN_EXE_gannetd").to_owned(), "tool".to_owned()]);
+    let tool = tools.then(|| Program::At(env!("CARGO_BIN_EXE_gannetd").into()));
     gannetd::start(Config {
         home: home.to_path_buf(),
         pace: Duration::ZERO,
@@ -227,7 +232,7 @@ fn on_its_own(name: &str) -> (PathBuf, Running, Client, Receiver<Update>) {
         agent: None,
         agents: vec![known("quill-acp", "Quill"), known("wren-acp", "Wren")],
         editors: Vec::new(),
-        tool: Some(vec![env!("CARGO_BIN_EXE_gannetd").to_owned(), "tool".to_owned()]),
+        tool: Some(Program::At(env!("CARGO_BIN_EXE_gannetd").into())),
         link: false,
         relays: Some(gannet_link::Relays::Off),
     })
@@ -581,4 +586,32 @@ fn a_session_doing_work_for_the_holder_uses_what_the_holder_claimed() {
     let helper = all.iter().find(|session| session.id != asking).unwrap().id.clone();
     let said = last_message(&home, &helper);
     assert!(said.contains("so it holds it for you too: go ahead without a claim of your own"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_whose_folder_is_moved_while_it_runs_gives_its_agents_gannets_tools_from_where_it_is_now() {
+    let (home, place) = (home("folder-moved"), home("folder-moved-program"));
+    let (before, after) = (place.join("before"), place.join("after"));
+    std::fs::create_dir_all(&before).unwrap();
+    let program = before.join("gannetd");
+    std::fs::copy(env!("CARGO_BIN_EXE_gannetd"), &program).unwrap();
+    let serving = std::process::Command::new(&program)
+        .arg("serve")
+        .env("GANNET_HOME", &home)
+        .env("GANNET_RELAY", "off")
+        .env("GANNET_AGENT", serde_json::to_string(&scripted_agent()).unwrap())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let _host = common::Daemon(serving);
+    let (own, updates) = device(&home);
+    let up = |update: &Update| (*update == Update::Link(gannet_client::Link::Connected)).then_some(());
+    common::until_within(&updates, FIRST_RUN, up);
+    std::fs::rename(&before, &after).unwrap();
+    assert!(own.send("use gannet.list_computers {}", &[], None, None));
+    let session = sessions_when(&updates, first_is(SessionState::Done)).remove(0).id;
+    let said = last_message(&home, &session);
+    assert!(said.starts_with("**Asked.**"), "{said}");
+    let _ = std::fs::remove_dir_all(&place);
 }

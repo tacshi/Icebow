@@ -17,7 +17,7 @@ pub use dial::{
 };
 pub use doors::{Doors, Way};
 pub use listen::{Gate, Hears, Invitation, Linked, Listening, Reached, Says, listen};
-pub use local::{Local, LocalDoor, home, machine_name, open_locally, other, others, reach_locally};
+pub use local::{Local, LocalDoor, home, machine_name, open_locally, other, others, own_program, reach_locally};
 pub use nearby::ask_leave_to_look;
 pub use pairing::{PairError, pair};
 pub use ticket::{Given, NotACode, Ticket};

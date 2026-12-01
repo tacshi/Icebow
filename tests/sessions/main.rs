@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use gannetd::{Config, Running};
+use gannetd::{Config, Program, Running};
 use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
@@ -1531,7 +1531,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
 
 fn computer(home: &std::path::Path, tools: bool) -> Running {
     let agent = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let tool = tools.then(|| vec![built("gannetd").to_string_lossy().into_owned(), "tool".to_owned()]);
+    let tool = tools.then(|| Program::At(built("gannetd")));
     gannetd::start(Config {
         home: home.to_path_buf(),
         pace: Duration::ZERO,

@@ -466,17 +466,6 @@ fn a_phone_far_away_pairs_through_a_relay_of_ones_own() {
 }
 
 #[cfg(unix)]
-struct Daemon(std::process::Child);
-
-#[cfg(unix)]
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-#[cfg(unix)]
 #[test]
 fn a_host_asked_to_stop_tells_its_devices_and_ends_well() {
     let (host_home, phone_home) = (home("stopped"), home("stopped-phone"));
@@ -487,7 +476,7 @@ fn a_host_asked_to_stop_tells_its_devices_and_ends_well() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let mut daemon = Daemon(serving);
+    let mut daemon = common::Daemon(serving);
     let (own, own_updates) = device(&host_home);
     connected(&own_updates);
     assert!(own.does(Call::Invite {}));

@@ -39,7 +39,7 @@ pub(crate) use self::{
 };
 use crate::{
     agent::{Agents, KnownAgent},
-    machine::{editors::Editor, screen, terminals::Terminals},
+    machine::{editors::Editor, program::Program, screen, terminals::Terminals},
     store::Timed,
 };
 
@@ -69,7 +69,7 @@ impl Host {
         given: Option<Vec<String>>,
         agents: Vec<KnownAgent>,
         editors: Vec<Editor>,
-        tool: Option<Vec<String>>,
+        tool: Option<Program>,
         terminals: Arc<Terminals>,
     ) -> Result<Arc<Self>> {
         let shared = Shared::open(home)?;
@@ -304,7 +304,7 @@ impl Host {
         self.sessions.raise(session, request)
     }
 
-    pub(crate) fn program(&self) -> Option<&Path> {
+    pub(crate) fn program(&self) -> Option<PathBuf> {
         self.sessions.program()
     }
 

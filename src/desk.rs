@@ -180,7 +180,7 @@ fn daemon() -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("GANNET_DAEMON") {
         return there(PathBuf::from(named));
     }
-    let beside = std::env::current_exe().ok().and_then(|app| there(app.parent()?.join(name)));
+    let beside = gannet_link::own_program().and_then(|app| there(app.parent()?.join(name)));
     let on_path = || std::env::split_paths(&std::env::var_os("PATH")?).find_map(|folder| there(folder.join(name)));
     let built = || {
         let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("debug").join(name);

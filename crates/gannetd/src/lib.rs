@@ -18,7 +18,12 @@ use anyhow::Result;
 
 pub use agent::{KnownAgent, Listing, serve_tools};
 use machine::terminals::Terminals;
-pub use machine::{editors::Editor, permissions::here as permissions, service::start as keep_running};
+pub use machine::{
+    editors::Editor,
+    permissions::here as permissions,
+    program::{Program, keep_own_bundle},
+    service::start as keep_running,
+};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -27,7 +32,9 @@ pub struct Config {
     pub agent: Option<Vec<String>>,
     pub agents: Vec<KnownAgent>,
     pub editors: Vec<Editor>,
-    pub tool: Option<Vec<String>>,
+    /// The gannetd the host starts for an agent's Gannet tools and to find what the system allows.
+    /// With none, agents have no Gannet tools and the host finds what is allowed by itself.
+    pub tool: Option<Program>,
     pub link: bool,
     pub relays: Option<gannet_link::Relays>,
 }
@@ -49,7 +56,7 @@ impl Config {
             agent: agent_of_this_run(),
             agents: KnownAgent::known(),
             editors: Editor::found(),
-            tool: std::env::current_exe().ok().map(|own| vec![own.to_string_lossy().into_owned(), "tool".to_owned()]),
+            tool: Some(Program::Own),
             link: true,
             relays: std::env::var("GANNET_RELAY").ok().and_then(|named| gannet_link::Relays::named(&named).ok()),
         }

@@ -29,7 +29,7 @@ fn a_real_agent_draws_with_gannets_tool_and_gannet_knows_the_call_as_its_own() {
         agent,
         agents: Vec::new(),
         editors: Vec::new(),
-        tool: Some(vec![env!("CARGO_BIN_EXE_gannetd").to_owned(), "tool".to_owned()]),
+        tool: Some(gannetd::Program::At(env!("CARGO_BIN_EXE_gannetd").into())),
         link: false,
         relays: Some(gannet_link::Relays::Off),
     })

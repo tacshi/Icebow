@@ -30,7 +30,10 @@ use crate::{
     agent::{self, Ask, Did, Start},
     attached::{self, Pointed},
     files::{self, Worktree, ci},
-    machine::terminals::{Terminals, run},
+    machine::{
+        program::Program,
+        terminals::{Terminals, run},
+    },
     projects,
     store::{Begun, Landing, Left, Store, Taken, Timed},
 };
@@ -121,7 +124,7 @@ pub(super) struct Sessions {
     live: Mutex<HashMap<SessionId, Live>>,
     starts: AtomicU64,
     pace: Duration,
-    tool: Option<Vec<String>>,
+    tool: Option<Program>,
     raised: Mutex<HashMap<SessionId, Raised>>,
     terminals: Arc<Terminals>,
     rewinds: Mutex<HashMap<SessionId, oneshot::Sender<Result<(), String>>>>,
@@ -134,7 +137,7 @@ impl Sessions {
         results: Arc<Results>,
         ci: Arc<CiWatch>,
         pace: Duration,
-        tool: Option<Vec<String>>,
+        tool: Option<Program>,
         terminals: Arc<Terminals>,
     ) -> Result<Arc<Self>> {
         shared.store().interrupt("Interrupted: the host stopped while this was running.")?;
@@ -177,8 +180,9 @@ impl Sessions {
         }
     }
 
-    pub(super) fn program(&self) -> Option<&Path> {
-        self.tool.as_ref()?.first().map(Path::new)
+    /// Where the host's gannetd is now.
+    pub(super) fn program(&self) -> Option<PathBuf> {
+        self.tool.as_ref()?.now()
     }
 
     /// What the person chose of the agent's own options for a session, which its agent is told at
@@ -697,10 +701,10 @@ impl Sessions {
                 return Ok(());
             }
         }
-        let tool = self.tool.clone().map(|mut tool| {
-            tool.extend(["--home".to_owned(), self.shared.home().to_string_lossy().into_owned()]);
-            tool.extend(["--session".to_owned(), session.0.clone()]);
-            tool
+        let home = self.shared.home().to_string_lossy().into_owned();
+        let tool = self.program().map(|program| {
+            let program = program.to_string_lossy().into_owned();
+            [program, "tool".into(), "--home".into(), home, "--session".into(), session.0.clone()].into()
         });
         let start = Start {
             folders: self.folders(session)?,

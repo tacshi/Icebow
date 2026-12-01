@@ -46,6 +46,28 @@ pub fn machine_name() -> Option<String> {
     .clone()
 }
 
+/// Where this program's file is now, asked afresh at each use: a program that runs on while its
+/// folder is moved or renamed is found where it went. macOS tells a program only the path it was
+/// started from, so there the system is asked where its file is; elsewhere `current_exe` reads that
+/// itself.
+pub fn own_program() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if let Some(now) = program_file() {
+        return Some(now);
+    }
+    std::env::current_exe().ok()
+}
+
+/// None once its file has been deleted.
+#[cfg(target_os = "macos")]
+fn program_file() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let written = unsafe { libc::proc_pidpath(libc::getpid(), path.as_mut_ptr().cast(), path.len() as u32) };
+    path.truncate(usize::try_from(written).ok().filter(|&written| written > 0)?);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+}
+
 pub fn other(home: &Path, host: &HostId) -> PathBuf {
     let name: String = host.0.chars().filter(char::is_ascii_alphanumeric).collect();
     home.join("hosts").join(name)

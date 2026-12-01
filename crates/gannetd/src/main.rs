@@ -116,6 +116,7 @@ fn invite() -> Result<String, String> {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    gannetd::keep_own_bundle();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [command, home, folder, session, id] = arguments.as_slice()
         && (command.as_str(), home.as_str(), session.as_str()) == ("tool", "--home", "--session")

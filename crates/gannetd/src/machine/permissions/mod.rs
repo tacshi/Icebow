@@ -1,4 +1,8 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use anyhow::Result;
 use gannet_proto::Permissions;
@@ -10,9 +14,9 @@ use macos as system;
 
 const CHECKING: Duration = Duration::from_secs(5);
 
-pub(crate) async fn stand(program: Option<&Path>) -> Permissions {
+pub(crate) async fn stand(program: Option<PathBuf>) -> Permissions {
     if let Some(program) = program
-        && let Some(told) = checked_by(program).await
+        && let Some(told) = checked_by(&program).await
     {
         return told;
     }

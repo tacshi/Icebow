@@ -87,6 +87,16 @@ pub fn home(name: &str) -> PathBuf {
     home
 }
 
+/// A host running in a process of its own, as `gannetd serve` runs it, ended when this is dropped.
+pub struct Daemon(pub std::process::Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub fn host(home: &Path, pace_ms: u64) -> Running {
     gannetd::start(Config {
         home: home.to_path_buf(),

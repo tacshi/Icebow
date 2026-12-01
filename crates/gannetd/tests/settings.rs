@@ -7,7 +7,7 @@ use gannet_client::Update;
 use gannet_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, HostSettings, SessionState, SessionSummary};
 #[cfg(unix)]
 use gannetd::Listing;
-use gannetd::{Config, KnownAgent};
+use gannetd::{Config, KnownAgent, Program};
 
 fn settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
     until(updates, |update| match update {
@@ -590,7 +590,7 @@ fn a_host_says_what_its_system_allows_its_agents_as_a_program_it_starts_finds_it
         agent: None,
         agents: Vec::new(),
         editors: Vec::new(),
-        tool: Some(vec![env!("CARGO_BIN_EXE_gannetd").to_owned(), "tool".to_owned()]),
+        tool: Some(Program::At(env!("CARGO_BIN_EXE_gannetd").into())),
         link: false,
         relays: Some(gannet_link::Relays::Off),
     })
