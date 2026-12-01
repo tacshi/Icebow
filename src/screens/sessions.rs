@@ -83,6 +83,15 @@ fn projects_line(projects: &[String]) -> SharedString {
     if projects.is_empty() { "No folder".into() } else { projects.join(" · ").into() }
 }
 
+/// What the bar over the open session calls it on a computer or a tablet: the folder its agent
+/// runs in, then its title (`Leaflet/Bump MyGo`). One in no folder goes by its title alone.
+fn bar_title(session: &SessionSummary) -> SharedString {
+    match session.projects.first() {
+        Some(folder) => format!("{folder}/{}", session.title).into(),
+        None => session.title.clone().into(),
+    }
+}
+
 fn link_note(desk: Desk, link: &Link) -> &'static str {
     match link {
         Link::Connected => "",
@@ -203,7 +212,7 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let host = move || desk.current();
     let title = move || match host().open_session() {
         _ if !host().connected() => SharedString::default(),
-        Some(session) => session.title.into(),
+        Some(session) => bar_title(&session),
         None => "Gannet".into(),
     };
     let toggle = panes().then(|| {
@@ -375,7 +384,7 @@ impl Bars {
             BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.toggle_side());
         let title = move || match away(desk) {
             away if !away.is_empty() => away,
-            _ => desk.current().open_session().map(|session| SharedString::from(session.title)).unwrap_or_default(),
+            _ => desk.current().open_session().as_ref().map(bar_title).unwrap_or_default(),
         };
         let hidden = move || !beside(desk);
         let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
