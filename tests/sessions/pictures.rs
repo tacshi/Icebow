@@ -35,8 +35,9 @@ fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), 
     app.wait_for(FOLDED)?;
     app.press(FOLDED)?;
     app.wait_for("text:/^Attached Pasted image\\.png and tide notes\\.txt$/")?;
-    app.wait_for("label:Attached, 2 attached")?;
-    app.press("label:Attached, 2 attached")?;
+    results(&mut app)?;
+    app.wait_for("label:Attached, 2 files")?;
+    app.press("label:Attached, 2 files")?;
     app.wait_for("label:Picture: Pasted image.png")?;
     app.wait_for("label:Save tide notes.txt")?;
     app.press("id:result >> label:Look at Pasted image.png")?;

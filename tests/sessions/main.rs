@@ -9,6 +9,7 @@ use nsh_engine::{Bounds, EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
 mod asking;
+mod background;
 mod pairing;
 mod pictures;
 mod projects;
@@ -201,6 +202,16 @@ fn close_settings(app: &mut Headless) -> Result<(), String> {
 fn say(app: &mut Headless, words: &str) -> Result<(), String> {
     app.type_text(LINE, words)?;
     app.press("label:Send")
+}
+
+const RESULTS: &str = "id:open-results";
+
+/// Opens the list of what the open session made, runs and was given, from its button at the top
+/// right.
+fn results(app: &mut Headless) -> Result<(), String> {
+    app.wait_for(RESULTS)?;
+    app.press(RESULTS)?;
+    app.wait_for("id:results")
 }
 
 struct Told(Vec<&'static str>);
@@ -859,104 +870,6 @@ fn what_is_running_keeps_the_order_it_began_in() -> Result<(), String> {
 }
 
 #[test]
-fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_and_stopped() -> Result<(), String> {
-    let bench = Bench::new("background");
-    let _host = bench.host_with_agent();
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Build it in the background and keep it")?;
-    app.wait_for("text:/^Running in the background · Build the app$/ >> nth=0")?;
-    app.wait_for("id:in-background")?;
-    app.wait_for("id:inbox >> text:/^In the background$/")?;
-    assert_eq!(app.screen().count("Nothing is running")?, 0);
-    app.press("label:Details of what runs in the background")?;
-    app.wait_for("id:dialog >> text:/^Background Tasks$/")?;
-    app.wait_for("id:dialog >> text:Build the app")?;
-    app.wait_for("id:dialog >> text:/Linking/")?;
-    app.press("id:dialog >> text:/^Stop$/")?;
-    app.wait_for("id:dialog >> text:/^Stopped/")?;
-    app.press("id:dialog >> label:Close")?;
-    app.wait_for_gone("id:dialog", GONE)?;
-    app.wait_for("text:/^Stopped in the background · Build the app$/")?;
-    app.wait_for("id:inbox >> Nothing is running")?;
-    Ok(())
-}
-
-#[test]
-fn a_watch_the_agent_left_says_only_the_agent_sees_it_and_stops_it() -> Result<(), String> {
-    let bench = Bench::new("watching");
-    let _host = bench.host_with_agent();
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Keep a watch on the deploy")?;
-    app.wait_for("id:in-background")?;
-    app.press("label:Details of what runs in the background")?;
-    app.wait_for("id:dialog >> text:/^Watching/")?;
-    app.wait_for("id:dialog >> text:What this one notices goes to the agent alone.")?;
-    app.wait_for("id:dialog >> text:Only the agent can stop it.")?;
-    assert_eq!(app.screen().count("id:dialog >> text:/^Stop$/")?, 0);
-    assert_eq!(app.screen().count("id:dialog >> text:/^Looking/")?, 0);
-    Ok(())
-}
-
-#[test]
-fn what_runs_in_the_background_closes_with_escape_or_a_press_beside_it_and_its_session_stays() -> Result<(), String> {
-    let bench = Bench::new("closing");
-    let _host = bench.host_with_agent();
-    let mut app = bench.mac(COLUMN);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Build it in the background and keep it")?;
-    app.wait_for("id:in-background")?;
-    app.press("label:Details of what runs in the background")?;
-    app.wait_for("id:dialog >> text:Build the app")?;
-    app.press_key("escape")?;
-    app.wait_for_gone("id:dialog", GONE)?;
-    app.wait_for("id:in-background")?;
-    app.press("label:Details of what runs in the background")?;
-    app.wait_for("id:dialog >> text:Build the app")?;
-    app.press_at("id:backdrop", nsh_core::geometry::Point::new(Points(8.0), Points(8.0)))?;
-    app.wait_for_gone("id:dialog", GONE)?;
-    app.wait_for("id:in-background")?;
-    Ok(())
-}
-
-#[test]
-fn on_a_touch_screen_what_runs_in_the_background_opens_as_a_sheet_half_the_screen_tall() -> Result<(), String> {
-    let bench = Bench::new("tasksheet");
-    let _host = bench.host_with_agent();
-    let mut app = bench.touch(COLUMN);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Build it in the background and keep it")?;
-    app.wait_for("id:in-background")?;
-    app.press("label:Details of what runs in the background")?;
-    app.wait_for("id:result >> text:Build the app")?;
-    assert_eq!(app.screen().sheet_detent("id:sheet")?, Some(nsh_core::SheetDetent::Medium));
-    assert!(app.screen().sheet_grabber("id:sheet")?);
-    assert_eq!(app.screen().count("id:dialog")?, 0);
-    app.press("label:Back to sessions")?;
-    app.wait_for_gone("id:sheet", GONE)?;
-    app.wait_for("id:in-background")?;
-    Ok(())
-}
-
-#[test]
-fn an_agent_that_goes_on_by_itself_keeps_each_answer_in_its_session() -> Result<(), String> {
-    let bench = Bench::new("onitsown");
-    let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Build it in the background")?;
-    app.wait_for("text:/^Built\\. The build finished, so I went on and checked it\\.$/")?;
-    let texts: Vec<String> = app.screen().texts().into_iter().map(str::to_owned).collect();
-    let at = |start: &str| texts.iter().rposition(|text| text.starts_with(start));
-    let (started, built) = (at("Started. The build runs"), at("Built. The build finished"));
-    assert!(started.is_some() && started < built, "{texts:?}");
-    app.wait_for("text:/^Finished in the background · Build the app$/")?;
-    assert_eq!(app.screen().count(FOLDED)?, 1);
-    Ok(())
-}
-
-#[test]
 fn the_inbox_puts_what_is_running_under_working() -> Result<(), String> {
     let bench = Bench::new("groups");
     let _host = bench.host(1500);
@@ -1022,9 +935,11 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     app.wait_for("label:Runs in tide-tables, branch main")?;
     assert_eq!(app.screen().count("label:Where: tide-tables, branch main")?, 0);
+    results(&mut app)?;
     app.wait_for("label:Changes, 2 files")?;
-    app.wait_for("text:/^2 files$/")?;
+    app.wait_for("id:results >> text:/^2 files$/")?;
     app.press("label:Changes, 2 files")?;
+    app.wait_for_gone("id:results", GONE)?;
     app.wait_for("label:Back to sessions")?;
     app.wait_for("2 files · tide-tables")?;
     app.wait_for("text:/^Side by side$/")?;
@@ -1083,6 +998,7 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     app.press("label:tide-tables")?;
     app.wait_for("label:Where: tide-tables, branch main")?;
     say(&mut app, "Please note it")?;
+    results(&mut app)?;
     app.wait_for("label:Changes, 2 files")?;
     app.press("label:Changes, 2 files")?;
     app.wait_for("text:/^Open in Browser$/")?;
@@ -1378,6 +1294,7 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Build it and deliver the build")?;
+    results(&mut app)?;
     app.wait_for("label:Files, 1 file to save")?;
     app.press("label:Files, 1 file to save")?;
     app.wait_for("text:/^17 bytes$/ >> nth=0")?;
@@ -1388,6 +1305,7 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
     app.press("label:Back to sessions")?;
     say(&mut app, "Now deliver the second build")?;
+    results(&mut app)?;
     app.wait_for("label:Files, 2 files to save")?;
     app.press("label:Files, 2 files to save")?;
     app.wait_for("text:/^2 files \u{00b7} 34 bytes$/")?;
@@ -1444,9 +1362,10 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Where: windows-build, on The studio PC")?;
     done_choosing(&mut app)?;
     say(&mut app, "Build the Windows version and deliver it")?;
-    app.wait_for("label:Files, 1 file to save")?;
     app.wait_for("label:Runs in windows-build")?;
     assert_eq!(app.screen().count("label:/^Where: /")?, 0);
+    results(&mut app)?;
+    app.wait_for("label:Files, 1 file to save")?;
     app.press("label:Files, 1 file to save")?;
     app.wait_for("label:Save tide tables 1.txt")?;
     app.press("label:Save tide tables 1.txt")?;
@@ -1478,7 +1397,10 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> Build the Windows version and deliver it")?;
     app.wait_for("label:Runs in windows-build")?;
+    results(&mut app)?;
     app.wait_for("label:Files, 1 file to save")?;
+    app.press("label:Back to sessions")?;
+    app.wait_for_gone("id:results", GONE)?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
     app.wait_for("text:/^Here now \u{00b7} sees this computer too$/")?;
@@ -1596,8 +1518,9 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     app.press(FOLDED)?;
     app.wait_for("text:/^Attached tide notes\\.txt, chart\\.png and photos$/")?;
     app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
-    app.wait_for("label:Attached, 3 attached")?;
-    app.press("label:Attached, 3 attached")?;
+    results(&mut app)?;
+    app.wait_for("label:Attached, 3 files")?;
+    app.press("label:Attached, 3 files")?;
     app.wait_for("label:Save tide notes.txt")?;
     app.wait_for("label:Picture: chart.png")?;
     assert_eq!(app.screen().count("label:/^Picture: /")?, 1);

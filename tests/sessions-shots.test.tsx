@@ -140,7 +140,7 @@ for (const size of sizes) {
     await eventually(app, "id:in-background");
     await app.wait(600);
     await app.screenshot(`out/history-${size.name}-background.png`);
-    await app.press("label:Details of what runs in the background");
+    await app.press("id:in-background");
     await eventually(app, "text:/Linking/");
     await app.screenshot(`out/history-${size.name}-details.png`);
     await app.press("label:Close");
@@ -187,16 +187,41 @@ for (const shot of [
     await app.press("label:Where: tide-tables, branch main");
     await app.type(line, "Please note it: Wednesday's high water, and Tuesday's corrected.");
     await app.press("label:Send");
-    await app.waitFor("label:Changes, 2 files >> nth=0");
+    await app.waitFor("id:open-results");
     await new Promise((there) => setTimeout(there, 900));
     await app.screenshot(`out/sessions-${shot.name}-changed.png`);
-    await app.press("label:Changes, 2 files >> nth=0");
+    await app.press("id:open-results");
+    await app.waitFor("label:Changes, 2 files");
+    await new Promise((there) => setTimeout(there, 600));
+    await app.screenshot(`out/sessions-${shot.name}-results.png`);
+    await app.press("label:Changes, 2 files");
     await app.waitFor("label:Back to sessions");
     await new Promise((there) => setTimeout(there, 2500));
     await app.screenshot(`out/sessions-${shot.name}-changes.png`);
     await app.press("label:Open somewhere else");
     await new Promise((there) => setTimeout(there, 700));
     await app.screenshot(`out/sessions-${shot.name}-open-in.png`);
+  });
+}
+
+for (const colorScheme of schemes) {
+  test(`the results, computer, ${colorScheme}`, async () => {
+    const app = await open("..", { width: 900, height: 700, colorScheme });
+    await app.waitFor("label:New session");
+    await app.press("label:Where: No folder");
+    await app.waitFor("label:tide-tables");
+    await app.press("label:tide-tables");
+    await app.press("label:Where: tide-tables, branch main");
+    await app.type(line, "Please note it and deliver the build");
+    await app.press("label:Send");
+    await app.waitFor("id:open-results");
+    await eventually(app, "text:/^Worked for /");
+    await app.type("label:/^Say /", "Build it in the background and keep it");
+    await app.press("label:Send");
+    await eventually(app, "id:in-background");
+    await app.waitFor("id:todos >> nth=1");
+    await app.wait(2500);
+    await app.screenshot(`out/results-computer-${colorScheme}-running.png`);
   });
 }
 

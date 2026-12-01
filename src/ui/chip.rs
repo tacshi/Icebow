@@ -1,4 +1,3 @@
-use gannet_proto::CiState;
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -6,6 +5,7 @@ use super::{
     button::focus_ring,
     icons::{Icon, icon, icon_of},
     motion,
+    status::breathing_dot,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
@@ -221,50 +221,43 @@ pub fn place_mark(
         .child(place_named(|| None, names, branch))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ResultKind {
-    Changes,
-    File,
-    Attached,
-    Ci(CiState),
+/// What runs now beside where the session runs: a task its agent left running in the background,
+/// or the checks of a push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Running {
+    Task,
+    Checks,
 }
 
-fn ci_mark(state: CiState) -> View {
-    match state {
-        CiState::Running => {
+fn running_mark(running: Running) -> View {
+    match running {
+        Running::Task => breathing_dot(Ink::Live),
+        Running::Checks => {
             let turn = motion();
             let _ = turn.play(MotionPreset::Spin);
             view().bind_motion(&turn).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, 13.0))
         }
-        CiState::Passed => view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 13.0)),
-        CiState::Failed => view().text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)),
-        CiState::Offered | CiState::PrOffered | CiState::PrOpening | CiState::Unknown => view(),
     }
 }
 
-pub fn result_chip(
-    kind: ResultKind,
+pub fn running_chip(
+    running: Running,
     name: &'static str,
     says: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
     let arrives = motion().entering(motion::result_arrives());
-    let mark = match kind {
-        ResultKind::Changes => icon(Icon::Changes, 13.0).into_element(),
-        ResultKind::File => icon(Icon::File, 13.0).into_element(),
-        ResultKind::Attached => icon(Icon::Attach, 13.0).into_element(),
-        ResultKind::Ci(state) => ci_mark(state).into_element(),
-    };
     nsh_base::button()
         .bind_motion(&arrives)
-        .h(px(if tokens::fingers() { 28.0 } else { 22.0 }))
+        .h(px(tokens::small()))
         .flex_row()
-        .flex_shrink_0()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .items_center()
-        .gap_1()
-        .pl_1p5()
+        .gap_1p5()
+        .pl_2()
         .pr_2()
         .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
+        .bg(|| tokens::ink(Ink::LiveWash))
         .text_color(|| theme().foreground)
         .transition_all()
         .duration(motion::INSTANT)
@@ -273,7 +266,7 @@ pub fn result_chip(
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("{name}, {}", says()))))
-        .child(mark)
+        .child(view().size(px(13.0)).flex_shrink_0().items_center().justify_center().child(running_mark(running)))
         .child(label(says, Type::Meta).font_weight(STRONG).number_of_lines(1).tabular_nums())
 }
 

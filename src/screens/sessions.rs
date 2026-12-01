@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Changes, CiState, Handed, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
+    AgentCommand, CiState, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
@@ -12,7 +12,7 @@ use super::{
     history::{Go, History},
     looking, notices, requests, review,
     settings::{self, Open},
-    simulator, terminal,
+    simulator, terminal, tray,
 };
 use crate::{
     desk::{self, Desk, Folds, Listed, Offered},
@@ -21,14 +21,14 @@ use crate::{
     timeline::{self, Block, Going, brief, is_picture},
     ui::{
         Act, Adding, AgentMenu, Along, BarButton, Choosable, Choosing, Computer, Face, FolderBrowser, Given, Icon,
-        Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, ResultKind, SessionRow, Sessions, Shot, Shown,
-        Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark,
-        bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history,
-        home, in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_card, offer_list,
-        offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark,
-        quoted, result_chip, result_frame, row, row_button, search_field, segmented, side_list, small_icon_button,
-        stack, stacked, suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
-        waiting_list, way_button, where_chip, worktree_check,
+        Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, SessionRow, Sessions, Shot, Shown, Size, Stop,
+        TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, button,
+        column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history, home,
+        leave_room_underneath, listed as named_row, listing, note, notice, offer_card, offer_list, offering, open_in,
+        pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark, quoted,
+        result_frame, row, row_button, search_field, segmented, side_list, small_icon_button, stack, stacked,
+        suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list,
+        way_button, where_chip, worktree_check,
     },
 };
 
@@ -78,26 +78,6 @@ fn shown_state(session: &SessionSummary) -> SessionState {
     }
 }
 
-fn background_says(session: &SessionSummary) -> Option<(SharedString, u64)> {
-    let live: Vec<&gannet_proto::Task> = session.tasks.iter().filter(|task| timeline::live(task)).collect();
-    match live.as_slice() {
-        [one] => Some((format!("Running in the background \u{00b7} {}", one.name).into(), one.since_ms.max(1))),
-        [] => {
-            let last = session.tasks.first()?;
-            let how = match last.state {
-                gannet_proto::TaskState::Failed => "Failed",
-                gannet_proto::TaskState::Stopped => "Stopped",
-                _ => "Finished",
-            };
-            Some((format!("{how} in the background \u{00b7} {}", last.name).into(), 0))
-        }
-        many => {
-            let since = many.iter().map(|task| task.since_ms).min().unwrap_or_default().max(1);
-            Some((format!("{} running in the background", many.len()).into(), since))
-        }
-    }
-}
-
 fn projects_line(projects: &[String]) -> SharedString {
     if projects.is_empty() { "No folder".into() } else { projects.join(" · ").into() }
 }
@@ -144,7 +124,7 @@ impl Ways {
     fn covered(&self) -> bool {
         let host = self.desk.current();
         let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
-        let over = over || host.reviewed().is_some();
+        let over = over || host.reviewed().is_some() || host.tray().is_some();
         self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
 
@@ -171,6 +151,7 @@ impl Ways {
             return host.close_pictures();
         }
         batch(|| {
+            host.close_tray();
             host.close_result();
             host.close_plan();
             host.close_files();
@@ -258,7 +239,8 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let away = when(move || !away().is_empty(), move || away_mark(away));
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
     let tools = panels_hang().then(|| tools(desk, field));
-    let trail = view().flex_row().items_center().gap_0p5().child(tools).child(screen).child(gear);
+    let results = tray::button(host);
+    let trail = view().flex_row().items_center().gap_0p5().child(results).child(tools).child(screen).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }
 
@@ -383,16 +365,23 @@ impl Bars {
         };
         let hidden = move || !beside(desk);
         let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
-        PageBar::new(title).lead(toggle).trail([self.screen(), self.settings().shown_when(hidden), new])
+        let open = move || {
+            let host = desk.current();
+            host.open_session().map(|session| (host, session.id))
+        };
+        let results = tray::bar_button(open);
+        PageBar::new(title).lead(toggle).trail([self.screen(), results, self.settings().shown_when(hidden), new])
     }
 
     fn session(self, host: Host, id: SessionId) -> PageBar {
         let desk = self.desk;
+        let id = stored(id);
         let title = move || match away(desk) {
             away if !away.is_empty() => away,
-            _ => host.session(&id).map(|session| SharedString::from(session.title)).unwrap_or_default(),
+            _ => host.session(&id.get()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
         };
-        PageBar::new(title).trail([self.screen(), self.new_session()])
+        let results = tray::bar_button(move || Some((host, id.get())));
+        PageBar::new(title).trail([self.screen(), results, self.new_session()])
     }
 }
 
@@ -490,30 +479,6 @@ fn pushed_line(ci: &gannet_proto::Ci) -> SharedString {
     }
 }
 
-fn file_count(count: u32) -> String {
-    if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
-}
-
-fn files_of(changes: &Changes, projects: usize) -> SharedString {
-    let files = file_count(changes.files);
-    match changes.projects.as_slice() {
-        [only] if projects > 1 => format!("{files} in {only}").into(),
-        several if several.len() < projects && !several.is_empty() => {
-            format!("{files} in {} projects", several.len()).into()
-        }
-        _ => files.into(),
-    }
-}
-
-fn files_in(changes: &Changes) -> SharedString {
-    let files = file_count(changes.files);
-    match changes.projects.as_slice() {
-        [] => files.into(),
-        [only] => format!("{files} · {only}").into(),
-        several => format!("{files} · {} projects", several.len()).into(),
-    }
-}
-
 fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1000 {
@@ -525,10 +490,6 @@ fn size(bytes: u64) -> String {
         unit += 1;
     }
     if amount >= 100.0 { format!("{amount:.0} {}", UNITS[unit]) } else { format!("{amount:.1} {}", UNITS[unit]) }
-}
-
-fn handed_says(handed: &Handed) -> SharedString {
-    format!("{} to save", file_count(handed.files)).into()
 }
 
 fn handed(host: Host) -> impl IntoElement {
@@ -664,8 +625,9 @@ fn result(host: Host) -> impl IntoElement {
         move || host.shown().is_some(),
         move || {
             let of = move || host.shown().and_then(|shown| host.session(&shown.session));
-            let files =
-                move || of().and_then(|session| session.changes).map(|changes| files_in(&changes)).unwrap_or_default();
+            let files = move || {
+                of().and_then(|session| session.changes).map(|changes| tray::files_in(&changes)).unwrap_or_default()
+            };
             let shown = move || host.shown();
             let places = move || {
                 let openers = shown().map(|shown| shown.openers).unwrap_or_default();
@@ -933,71 +895,6 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         .child(pr_offer)
         .child(queued(host, id, live));
     following(unfolded(detail), sent, live)
-}
-
-fn results(host: Host, id: SessionId) -> View {
-    let id = stored(id);
-    let id = move || id.get();
-    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
-    let changed = move || of().changes;
-    let changes = when(
-        move || changed().is_some(),
-        move || {
-            let says = move || changed().map(|changes| files_of(&changes, of().projects.len())).unwrap_or_default();
-            result_chip(ResultKind::Changes, "Changes", says).on_press(move || host.open_changes(&id()))
-        },
-    );
-    let gave = move || of().handed;
-    let files = when(
-        move || gave().is_some(),
-        move || {
-            let says = move || gave().map(|handed| handed_says(&handed)).unwrap_or_default();
-            result_chip(ResultKind::File, "Files", says).on_press(move || host.open_files(&id(), false))
-        },
-    );
-    let went = move || of().attached;
-    let attached = when(
-        move || went().is_some(),
-        move || {
-            let says = move || {
-                went().map(|attached| SharedString::from(format!("{} attached", attached.files))).unwrap_or_default()
-            };
-            result_chip(ResultKind::Attached, "Attached", says).on_press(move || host.open_files(&id(), true))
-        },
-    );
-    let ci = computed(move || of().ci);
-    let checks = dynamic(move || match ci.get() {
-        Some(ci) if matches!(ci.state, CiState::Running | CiState::Passed | CiState::Failed) => untracked(|| {
-            let state = match ci.state {
-                CiState::Running => "Running",
-                CiState::Passed => "Passed",
-                _ => "Failed",
-            };
-            let says = stored(SharedString::from(match &ci.pr {
-                Some(pr) => format!("PR #{} \u{b7} {state}", pr.number),
-                None => state.to_owned(),
-            }));
-            let url = ci.pr.map_or(ci.url, |pr| pr.url);
-            result_chip(ResultKind::Ci(ci.state), "CI", move || says.get())
-                .on_press(move || {
-                    if !url.is_empty() {
-                        drop(open_url(url.clone()));
-                    }
-                })
-                .into_element()
-        }),
-        _ => view().into_element(),
-    });
-    view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_x_2()
-        .gap_y_1()
-        .child(changes)
-        .child(files)
-        .child(attached)
-        .child(checks)
 }
 
 fn queued(
@@ -1347,7 +1244,7 @@ fn scope(desk: Desk) -> impl IntoElement {
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
-        Some((host, id)) => untracked(|| results(host, id)).into_element(),
+        Some((host, id)) => untracked(|| tray::running(host, id)).into_element(),
         None => view().into_element(),
     });
     let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
@@ -1617,17 +1514,13 @@ fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'stati
 fn dock(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let open = move || host().open_session();
-    let live =
-        move || open().is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting));
-    let todos = move || open().filter(|_| live()).map(|session| host().todos_of(&session.id)).unwrap_or_default();
-    let listed = computed(move || !todos().is_empty());
-    let tasks = computed(move || open().is_some_and(|session| !session.tasks.is_empty()));
-    let says = move || open().and_then(|session| background_says(&session));
-    let details = move || {
-        if let Some(session) = open() {
-            host().open_background(&session.id);
-        }
+    let todos = move || {
+        let session =
+            open().filter(|session| matches!(shown_state(session), SessionState::Running | SessionState::Waiting));
+        let turn = |session: &SessionSummary| matches!(session.state, SessionState::Running | SessionState::Waiting);
+        session.map(|session| host().todos_of(&session.id, turn(&session))).unwrap_or_default()
     };
+    let listed = computed(move || !todos().is_empty());
     let shown = computed(move || open().map(|session| session.id));
     view().gap_1p5().pointer_events(PointerEvents::BoxNone).child(dynamic(move || {
         drop(shown.get());
@@ -1636,7 +1529,6 @@ fn dock(desk: Desk) -> impl IntoElement {
                 .gap_1p5()
                 .pointer_events(PointerEvents::BoxNone)
                 .child(when(move || listed.get(), move || todos_card(todos, true, true)))
-                .child(when(move || tasks.get(), move || in_background(says, details)))
         })
     }))
 }
@@ -1707,6 +1599,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
         .child(when(move || is_desktop() && panes() && desk.side() && !beside(desk), move || corner_foot(desk, open)))
+        .child(over(|host| tray::sheet(host).into_element()))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| review::review(host).into_element()))
         .child(over(|host| handed(host).into_element()))
@@ -1830,21 +1723,6 @@ mod tests {
     #[test]
     fn a_clock_that_runs_behind_the_hosts_still_says_now() {
         assert_eq!(brief(1_000.0, 90_000), "now");
-    }
-
-    #[test]
-    fn a_sessions_changes_say_how_many_files_and_where() {
-        let changes = |files, projects: &[&str]| Changes {
-            turn: 1,
-            files,
-            projects: projects.iter().map(|name| (*name).to_owned()).collect(),
-        };
-        assert_eq!(files_in(&changes(1, &["storefront"])), "1 file · storefront");
-        assert_eq!(files_of(&changes(1, &["storefront"]), 1), "1 file");
-        assert_eq!(files_of(&changes(5, &["storefront", "storefront-web", "storefront-ios"]), 3), "5 files");
-        assert_eq!(files_of(&changes(2, &["storefront-web"]), 3), "2 files in storefront-web");
-        assert_eq!(files_of(&changes(4, &["storefront", "storefront-web"]), 3), "4 files in 2 projects");
-        assert_eq!(files_in(&changes(5, &["storefront", "storefront-web", "storefront-ios"])), "5 files · 3 projects");
     }
 
     #[test]

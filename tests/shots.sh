@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-parts="${*:-works history devices choices changes settings agent ask}"
+parts="${*:-works history devices choices changes results settings agent ask}"
 adapter="$(command -v claude-agent-acp || true)"
 
 daemon=""
@@ -97,6 +97,14 @@ if [[ " $parts " == *" changes "* ]]; then
   GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the changes"
+  gone
+fi
+
+if [[ " $parts " == *" results "* ]]; then
+  cargo build -p gannetd --examples
+  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  tides
+  nsh test --target macos tests/sessions-shots.test.tsx --filter "the results"
   gone
 fi
 

@@ -8,5 +8,6 @@ mod sessions;
 mod settings;
 mod simulator;
 mod terminal;
+mod tray;
 
 pub(crate) use sessions::sessions;

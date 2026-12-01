@@ -55,7 +55,7 @@ for (const size of sizes) {
       await app.wait(300);
       await app.type(line, `Build the Windows version and deliver it (${name})`);
       await app.press("label:Send");
-      await app.waitFor("label:/^Files, /");
+      await app.waitFor("id:open-results");
       await app.wait(600);
       await app.screenshot(`out/settings-${name}-handed.png`);
       if (await shows(app, "label:/^Agent: /")) {
@@ -72,6 +72,7 @@ for (const size of sizes) {
         await app.press("label:/^The agent\u2019s settings/");
         await app.wait(250);
       }
+      await app.press("id:open-results");
       await app.press("label:/^Files, /");
       await app.waitFor("label:/^Save tide tables/");
       await app.wait(400);
@@ -114,10 +115,11 @@ for (const size of sizes) {
       await app.waitFor("label:Attached: tide chart.png");
       await app.type(line, ` with this chart (${name})`);
       await app.press("label:Send");
-      await app.waitFor("label:Attached, 1 attached");
-      await app.wait(600);
+      await app.wait(1200);
       await app.screenshot(`out/settings-${name}-sent.png`);
-      await app.press("label:Attached, 1 attached");
+      await app.press("id:open-results");
+      await app.waitFor("label:Attached, 1 file");
+      await app.press("label:Attached, 1 file");
       await app.waitFor("label:Picture: tide chart.png");
       await app.wait(1200);
       await app.screenshot(`out/settings-${name}-attached.png`);
