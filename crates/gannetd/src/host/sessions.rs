@@ -14,14 +14,14 @@ use std::{
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
     AGENT_AUTO, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile, Item, Mention, Patched,
-    PatchedProject, PatchedTurn, Point, Project, ProjectId, Quote, Ran, Request, Saying, Seq, SessionId, SessionState,
-    SessionSummary, Shell, Task,
+    PatchedProject, PatchedTurn, Point, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq,
+    SessionId, SessionState, SessionSummary, Shell, Task,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    asking::{Answer, Asking, Ended},
+    asking::{Answer, Asking, Ended, Given},
     ci_watch::CiWatch,
     landings::Landings,
     results::Results,
@@ -43,6 +43,9 @@ use crate::{
 const FOUND: usize = 6;
 const REWINDING: Duration = Duration::from_secs(120);
 const MOST_DRAWN: usize = 256 * 1024;
+
+/// What an agent that asks for its plan only in words is told once the person approves it.
+const GO_AHEAD: &str = "Approved. Go ahead with the plan.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Sent {
@@ -277,6 +280,7 @@ impl Sessions {
                 | Item::Visual { .. }
                 | Item::Picture { .. }
                 | Item::Plan { .. }
+                | Item::Proposal { .. }
                 | Item::Point { .. }
                 | Item::Rewound { .. }
                 | Item::Withdrawn { .. }
@@ -341,6 +345,17 @@ impl Sessions {
             self.setup.offered(&agent, &chosen.id, &chosen.value)?;
         }
         let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
+        // What the person says while the agent waits on its plan says what to change in it: the agent
+        // is sent back to planning, and this goes to it as soon as that turn ends.
+        if queued.is_none()
+            && said.from.is_none()
+            && let Some(session) = &said.session
+            && let Some((plan, back)) = self.asking.plan_shown(session)
+            && let Some(held) = self.hold(session, said, screen)?
+        {
+            let _ = self.choose(session, &plan, &back);
+            return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
+        }
         let steering = said.session.as_ref().filter(|_| queued.is_none()).and_then(|session| self.steering(session));
         if queued.is_none()
             && steering.is_none()
@@ -856,6 +871,8 @@ impl Sessions {
                 kept.and_then(|file| file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None)))
             }
             Did::Plan(items) => self.record(session, Item::Plan { items }, None),
+            Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
+            Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::Named(name) => self.store().name(session, &name).map(|named| {
                 if let Some(event) = named {
@@ -865,6 +882,11 @@ impl Sessions {
             Did::Offers(options) => {
                 self.speaking(session).map_or(Ok(()), |agent| self.setup.keep_options(&agent, &options))
             }
+            Did::Switched { option, value } => self.store().prefer(session, &option, Some(&value)).map(|kept| {
+                if let Some(event) = kept {
+                    self.tell(Change::Shell(event));
+                }
+            }),
             Did::Commands(commands) => {
                 self.speaking(session).map_or(Ok(()), |agent| self.setup.keep_commands(&agent, &commands))
             }
@@ -1197,6 +1219,31 @@ impl Sessions {
         self.live().contains_key(session)
     }
 
+    /// Puts to the person the plan its agent asked, in words only, to have approved, once its turn
+    /// has ended, as an agent that asks would put it. Their yes sets the agent's mode to the one they
+    /// chose and tells it to go ahead; their no, or what they say instead, leaves it planning. A turn
+    /// begun meanwhile, as one sending what they had said already, keeps the plan as written.
+    fn put_plan(self: &Arc<Self>, session: &SessionId, request: Request, option: String) -> Result<()> {
+        if self.summary(session)?.is_some_and(|known| known.state != SessionState::Done) {
+            let text = request.plan.unwrap_or_default();
+            return self.record(session, Item::Proposal { text }, None);
+        }
+        let offered = request.choices.clone();
+        let answered = self.raise(session, request)?;
+        let (host, session) = (Arc::clone(self), session.clone());
+        tokio::spawn(async move {
+            let Ok(chose) = answered.await else { return };
+            let allows = |kind| matches!(kind, ChoiceKind::AllowOnce | ChoiceKind::AllowAlways);
+            if !offered.iter().any(|offered| offered.id == chose && allows(offered.kind)) {
+                return;
+            }
+            let _ = host.prefer(&session, &option, &chose);
+            let said = Saying { text: GO_AHEAD.to_owned(), session: Some(session.clone()), ..Saying::default() };
+            let _ = host.send(&said, Screen::Own);
+        });
+        Ok(())
+    }
+
     pub(super) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         let (answer, answered) = oneshot::channel();
         if !self.asking.put(session, request, Answer::Caller(answer))? {
@@ -1222,17 +1269,37 @@ impl Sessions {
     }
 
     pub(super) fn choose(self: &Arc<Self>, session: &SessionId, request: &str, choice: &str) -> Result<()> {
-        let answered = self.asking.answer(session, request, choice)?;
+        self.answer(session, request, Given::Choice(choice))
+    }
+
+    /// The person's answers to the questions the agent asked as `request`.
+    pub(super) fn reply(
+        self: &Arc<Self>,
+        session: &SessionId,
+        request: &str,
+        answers: &[QuestionAnswer],
+    ) -> Result<()> {
+        self.answer(session, request, Given::Answers(answers))
+    }
+
+    fn answer(self: &Arc<Self>, session: &SessionId, request: &str, given: Given<'_>) -> Result<()> {
+        let answered = self.asking.answer(session, request, given)?;
+        let word = match given {
+            Given::Choice(choice) => choice.to_owned(),
+            Given::Answers(_) => String::new(),
+        };
         for caller in answered.also {
-            let _ = caller.send(choice.to_owned());
+            let _ = caller.send(word.clone());
         }
         match answered.to {
-            Answer::Caller(caller) => drop(caller.send(choice.to_owned())),
+            Answer::Caller(caller) => drop(caller.send(word)),
             Answer::Agent => {
+                let ask = match given {
+                    Given::Choice(choice) => Ask::Answer { request: request.to_owned(), choice: choice.to_owned() },
+                    Given::Answers(answers) => Ask::Reply { request: request.to_owned(), answers: answers.to_vec() },
+                };
                 let asked = self.live().get(session).map(|agent| agent.asks.clone());
-                let heard = asked.is_some_and(|asks| {
-                    asks.send(Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }).is_ok()
-                });
+                let heard = asked.is_some_and(|asks| asks.send(ask).is_ok());
                 if !heard {
                     let gone = "The agent that asked is no longer there. Say more to go on.";
                     self.asking.end(session, SessionState::Stopped, gone)?;

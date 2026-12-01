@@ -205,6 +205,8 @@ fn request(errand: &str, aim: &Aim, text: &str) -> Request {
             choice(ALWAYS, aim.always(), ChoiceKind::AllowAlways),
             choice(NO, "No".to_owned(), ChoiceKind::RejectOnce),
         ],
+        plan: None,
+        questions: Vec::new(),
     }
 }
 

@@ -36,6 +36,8 @@ pub enum By {
     Mentions,
     Picture,
     Plan,
+    /// A plan the agent put to the person to approve, kept in the conversation.
+    Proposal,
     Person,
     Answer,
     Visual,

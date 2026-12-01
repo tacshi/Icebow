@@ -2,8 +2,7 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Changes, Choice, ChoiceKind, CiState, Handed, HandedFile, PatchedTurn, ProjectId, Request, SessionId,
-    SessionState, SessionSummary,
+    AgentCommand, Changes, CiState, Handed, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
@@ -11,7 +10,7 @@ use nsh_core::{keymap::When, prelude::*};
 use super::{
     background,
     history::{Go, History},
-    looking, notices,
+    looking, notices, requests, review,
     settings::{self, Open},
     simulator, terminal,
 };
@@ -27,9 +26,9 @@ use crate::{
         away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group,
         history, home, in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_card,
         offer_list, offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark,
-        plan_card, project_mark, quoted, request_card, result_chip, result_frame, row, row_button, search_field,
-        segmented, side_list, small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button,
-        waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        plan_card, project_mark, quoted, result_chip, result_frame, row, row_button, search_field, segmented,
+        side_list, small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button, waiting,
+        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -139,6 +138,7 @@ impl Ways {
     fn covered(&self) -> bool {
         let host = self.desk.current();
         let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
+        let over = over || host.reviewed().is_some();
         self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
 
@@ -166,6 +166,7 @@ impl Ways {
         }
         batch(|| {
             host.close_result();
+            host.close_plan();
             host.close_files();
             host.close_background();
             host.stop_looking();
@@ -472,78 +473,6 @@ fn gone(id: &SessionId) -> SessionSummary {
         worktree_branch: None,
         claims: Vec::new(),
     }
-}
-
-fn asks(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
-    let first_yes = request
-        .choices
-        .iter()
-        .position(|offered| matches!(offered.kind, ChoiceKind::AllowOnce | ChoiceKind::AllowAlways));
-    let named = named(&request.choices);
-    let means = named.iter().filter_map(|(_, means)| means.clone()).collect();
-    let choices: Vec<_> = request
-        .choices
-        .iter()
-        .zip(named)
-        .enumerate()
-        .map(|(at, (offered, (name, _)))| {
-            let variant = match offered.kind {
-                ChoiceKind::RejectOnce | ChoiceKind::RejectAlways => Variant::Danger,
-                _ if Some(at) == first_yes => Variant::Primary,
-                _ => Variant::Default,
-            };
-            let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
-            button(variant, Size::Md, name).on_press(move || host.choose(&session, &asked, &chosen))
-        })
-        .collect();
-    request_card(
-        SharedString::from(request.title),
-        SharedString::from(request.what.unwrap_or_default()),
-        place,
-        choices,
-        means,
-    )
-}
-
-const SHORT: usize = 16;
-
-fn named(choices: &[Choice]) -> Vec<(SharedString, Option<SharedString>)> {
-    let short = |name: &str| name.chars().count() <= SHORT;
-    let named: Vec<(String, Option<String>)> = choices
-        .iter()
-        .map(|offered| {
-            let name = offered.name.trim();
-            let never = match offered.kind {
-                ChoiceKind::AllowAlways => false,
-                ChoiceKind::RejectAlways => true,
-                _ => return (name.to_owned(), None),
-            };
-            if short(name) {
-                return (name.to_owned(), None);
-            }
-            let further = choices.iter().map(|other| other.name.trim()).find_map(|plain| {
-                let more =
-                    name.strip_prefix(plain).filter(|_| !plain.is_empty() && short(plain))?.strip_prefix(", ")?;
-                Some((plain, more.strip_prefix("and ").unwrap_or(more)))
-            });
-            match further {
-                Some((plain, more)) => (format!("{plain}, always"), Some(more.to_owned())),
-                None if never => ("Never allow".to_owned(), Some(name.to_owned())),
-                None => ("Always allow".to_owned(), Some(name.to_owned())),
-            }
-        })
-        .collect();
-    named
-        .iter()
-        .zip(choices)
-        .map(|((button, means), offered)| {
-            let alone = named.iter().filter(|(other, _)| other == button).count() == 1;
-            match means {
-                Some(means) if alone => (button.clone().into(), Some(format!("{button}: {means}").into())),
-                _ => (offered.name.trim().to_owned().into(), None),
-            }
-        })
-        .collect()
 }
 
 fn pushed_line(ci: &gannet_proto::Ci) -> SharedString {
@@ -935,7 +864,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         when(waits, move || {
             let session = of();
             let place = request_place(desk, host, &session.projects);
-            session.request.map(|request| asks(host, session.id, request, place))
+            session.request.map(|request| requests::asks(host, session.id, request, place))
         })
     };
     let offered = move |state: CiState| computed(move || of().ci.filter(|ci| ci.state == state));
@@ -981,6 +910,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
                 }
             },
             move |command| host.run(&id(), command),
+            move |plan| host.read_plan(&id(), plan),
         ))
         .child(stopped)
         .child(request())
@@ -1659,9 +1589,14 @@ fn agent(desk: Desk) -> impl IntoElement {
     })
 }
 
-fn placeholder(quoting: bool, open: bool, going: bool) -> &'static str {
+/// What the line asks for: `planned` when the open session waits on its agent's plan, which what
+/// is said then changes.
+fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'static str {
     let short = compact();
     match (quoting, open, going) {
+        (true, ..) if planned => "Say what to change about this\u{2026}",
+        _ if planned && short => "Say what to change in the plan\u{2026}",
+        _ if planned => "Say what to change in the plan, and it plans again",
         (true, ..) => "Ask about this\u{2026}",
         (false, true, true) if short => "Say what to do next\u{2026}",
         (false, true, true) => "Say what to do next. It hears you while it works",
@@ -1719,11 +1654,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 quotes: desk.quotes(),
                 predicts: move || host().prediction(),
                 asks: move || {
-                    placeholder(
-                        desk.quotes().with(|quotes| !quotes.is_empty()),
-                        host().open_session().is_some(),
-                        going(),
-                    )
+                    let open = host().open_session();
+                    let planned =
+                        open.as_ref().and_then(|open| open.request.as_ref()).is_some_and(|asks| asks.plan.is_some());
+                    placeholder(desk.quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
                 },
                 field,
                 ready: move || host().can_send(),
@@ -1766,6 +1700,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .child(when(move || is_desktop() && panes() && desk.side() && !beside(desk), move || corner_foot(desk, open)))
         .child(over(|host| result(host).into_element()))
+        .child(over(|host| review::review(host).into_element()))
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
         .child(over(|host| looked_at(host).into_element()))
@@ -1887,50 +1822,6 @@ mod tests {
     #[test]
     fn a_clock_that_runs_behind_the_hosts_still_says_now() {
         assert_eq!(brief(1_000.0, 90_000), "now");
-    }
-
-    fn offered(name: &str, kind: ChoiceKind) -> Choice {
-        Choice { id: name.into(), name: name.into(), kind }
-    }
-
-    fn names(choices: &[Choice]) -> Vec<(String, Option<String>)> {
-        named(choices)
-            .into_iter()
-            .map(|(button, means)| (button.to_string(), means.map(|means| means.to_string())))
-            .collect()
-    }
-
-    #[test]
-    fn a_choice_for_more_than_this_once_is_short_on_its_button_and_whole_under_it() {
-        let claude = [
-            offered("Yes", ChoiceKind::AllowOnce),
-            offered("Yes, and allow access to tide-tables/ and similar commands", ChoiceKind::AllowAlways),
-            offered("No", ChoiceKind::RejectOnce),
-        ];
-        let always = "Yes, always: allow access to tide-tables/ and similar commands";
-        assert_eq!(
-            names(&claude),
-            [("Yes".into(), None), ("Yes, always".into(), Some(always.into())), ("No".into(), None)]
-        );
-        let alone = [offered("Allow every edit for the rest of this host", ChoiceKind::AllowAlways)];
-        let whole = "Always allow: Allow every edit for the rest of this host";
-        assert_eq!(names(&alone), [("Always allow".into(), Some(whole.into()))]);
-    }
-
-    #[test]
-    fn a_choice_keeps_its_agents_name_where_a_short_one_would_not_tell_it_apart() {
-        let short = [offered("Allow", ChoiceKind::AllowOnce), offered("Always allow", ChoiceKind::AllowAlways)];
-        assert_eq!(names(&short), [("Allow".into(), None), ("Always allow".into(), None)]);
-        let told = [offered("No, and tell it what to do differently", ChoiceKind::RejectOnce)];
-        assert_eq!(names(&told), [("No, and tell it what to do differently".into(), None)]);
-        let two = [
-            offered("Allow every edit in this folder", ChoiceKind::AllowAlways),
-            offered("Allow every edit on this computer", ChoiceKind::AllowAlways),
-        ];
-        assert_eq!(
-            names(&two),
-            [("Allow every edit in this folder".into(), None), ("Allow every edit on this computer".into(), None)]
-        );
     }
 
     #[test]

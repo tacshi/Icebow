@@ -1,0 +1,107 @@
+//! What a session's agent asks besides leave to do something: its plan, read whole on a page of
+//! its own and approved or sent back with what the person says, and its questions, answered by
+//! picking or in the person's own words.
+
+use super::*;
+
+/// A session set to plan only, whose agent is then asked `words` and puts a plan to the person.
+fn planned(app: &mut Headless, words: &str) -> Result<(), String> {
+    say(app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    app.press(AGENT)?;
+    app.wait_for("text:/^For this session$/")?;
+    app.press("label:Mode: Ask first")?;
+    app.wait_for("label:Plan only")?;
+    app.press("label:Plan only")?;
+    app.wait_for("label:Mode: Plan only")?;
+    app.press_key("Escape")?;
+    say(app, words)?;
+    app.wait_for("text:It has a plan for you to approve.")
+}
+
+/// A session whose agent asks to carry out its plan, as Claude asks.
+fn proposed(app: &mut Headless) -> Result<(), String> {
+    planned(app, "Please propose how to fix the tides")
+}
+
+#[test]
+fn a_plan_its_agent_asks_about_only_in_words_gets_the_same_card_and_a_yes_goes_on_in_auto_mode() -> Result<(), String> {
+    let bench = Bench::new("plan-in-words");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    planned(&mut app, "Please plan it in words")?;
+    app.wait_for("text:/please approve it and I.ll proceed/")?;
+    app.wait_for("label:Read the whole plan: Chart Staithes")?;
+    app.press("text:/^Yes, and use auto mode$/")?;
+    app.wait_for("text:/You said: Approved\\. Go ahead with the plan\\./")?;
+    app.wait_for("text:/Set to: model default, mode auto\\.$/")?;
+    app.press(AGENT)?;
+    app.wait_for("label:Mode: Auto")?;
+    Ok(())
+}
+
+const READ_PLAN: &str = "label:Read the whole plan: Fix the Tuesday times";
+
+#[test]
+fn a_plan_is_read_whole_on_its_page_and_approved_in_auto_mode_which_the_session_keeps() -> Result<(), String> {
+    let bench = Bench::new("plan-approved");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    proposed(&mut app)?;
+    app.wait_for("text:/^Or say below what to change in it/")?;
+    app.press(READ_PLAN)?;
+    app.wait_for("id:plan-review")?;
+    app.wait_for("text:/Proposed in turn 2\\./")?;
+    app.press("id:result >> text:/^Yes, and use auto mode$/")?;
+    app.wait_for_gone("id:plan-review", GONE)?;
+    app.wait_for("text:/^Building\\. In mode auto from here on\\.$/")?;
+    app.press(AGENT)?;
+    app.wait_for("label:Mode: Auto")?;
+    app.press_key("Escape")?;
+    app.press(READ_PLAN)?;
+    app.wait_for("id:plan-review")?;
+    app.wait_for("text:/Proposed in turn 2\\./")?;
+    assert_eq!(app.screen().count("label:What to change in the plan")?, 0, "a plan kept from before is to read");
+    app.press_key("Escape")?;
+    app.wait_for_gone("id:plan-review", GONE)?;
+    app.wait_for(READ_PLAN)
+}
+
+#[test]
+fn what_is_said_about_a_plan_on_its_page_sends_it_back_to_planning_with_those_words() -> Result<(), String> {
+    let bench = Bench::new("plan-revised");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    proposed(&mut app)?;
+    app.press(READ_PLAN)?;
+    app.wait_for("id:plan-review")?;
+    assert_eq!(app.screen().count("id:result >> text:/^Revise the plan$/")?, 0, "nothing said yet");
+    app.type_text("label:What to change in the plan", "Keep Monday as it is")?;
+    app.press("id:result >> text:/^Revise the plan$/")?;
+    app.wait_for_gone("id:plan-review", GONE)?;
+    app.wait_for("text:/You said: Keep Monday as it is/")?;
+    assert_eq!(app.screen().count("text:It has a plan for you to approve.")?, 0);
+    Ok(())
+}
+
+#[test]
+fn the_agents_questions_are_answered_on_their_card_by_picking_and_in_ones_own_words() -> Result<(), String> {
+    let bench = Bench::new("questions");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Please ask me where the tides go")?;
+    app.wait_for("id:questions")?;
+    app.wait_for("text:Which database should hold the tide tables?")?;
+    app.press("label:SQLite")?;
+    app.press("label:Whitby")?;
+    app.press("label:Robin Hood's Bay")?;
+    app.type_text("label:Your own answer to Database", "for now")?;
+    app.press("text:/^Answer$/")?;
+    app.wait_for_gone("id:questions", GONE)?;
+    app.wait_for("text:/^Answered\\./")?;
+    Ok(())
+}

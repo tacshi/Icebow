@@ -103,11 +103,16 @@ impl Attached {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Entry {
-    Step { text: SharedString, times: u32 },
+    Step {
+        text: SharedString,
+        times: u32,
+    },
     Moment(SharedString),
     Note(SharedString),
     Picture(Picture),
     Plan(Vec<PlanItem>),
+    /// A plan the agent put to the person to approve, kept in the conversation.
+    Proposal(SharedString),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +180,7 @@ impl Work {
             .map(|entry| match entry {
                 Entry::Step { times, .. } => *times,
                 Entry::Moment(_) => 1,
-                Entry::Note(_) | Entry::Picture(_) | Entry::Plan(_) => 0,
+                Entry::Note(_) | Entry::Picture(_) | Entry::Plan(_) | Entry::Proposal(_) => 0,
             })
             .sum()
     }
@@ -192,7 +197,7 @@ impl Work {
         match self.entries.last()? {
             Entry::Step { text, times: 1 } => Some(text.clone()),
             Entry::Step { text, times } => Some(format!("{text} \u{00d7}{times}").into()),
-            Entry::Moment(_) | Entry::Note(_) | Entry::Picture(_) | Entry::Plan(_) => None,
+            Entry::Moment(_) | Entry::Note(_) | Entry::Picture(_) | Entry::Plan(_) | Entry::Proposal(_) => None,
         }
     }
 
@@ -202,7 +207,7 @@ impl Work {
         let live = self.stands == Stands::Live;
         let kept = |entry: &Entry| match entry {
             Entry::Plan(_) => !live,
-            Entry::Note(_) | Entry::Picture(_) => true,
+            Entry::Note(_) | Entry::Picture(_) | Entry::Proposal(_) => true,
             Entry::Step { .. } | Entry::Moment(_) => open,
         };
         behind.iter().enumerate().filter(|(_, entry)| kept(entry)).map(|(at, entry)| (at, entry.clone())).collect()
@@ -398,6 +403,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 built.work.extend(shown.into_iter().map(Entry::Picture));
             }
             By::AgentSaid => built.work.push(Entry::Note(step.text.clone().into())),
+            By::Proposal => built.work.push(Entry::Proposal(step.text.clone().into())),
         }
     }
     if now.live {
@@ -710,6 +716,20 @@ mod tests {
         let plan = vec![item("Rename the field", PlanState::Done), item("Run the tests", PlanState::Going)];
         assert_eq!(done.shown(false), [(0, Entry::Plan(plan))]);
         assert_eq!(done.steps(), 2);
+    }
+
+    #[test]
+    fn a_plan_answered_stays_in_sight_in_its_turn_and_is_no_step() {
+        let plan = "# Fix the Tuesday times\n\n1. Read the tables";
+        let steps = [
+            step(By::Agent, "Read tides.csv", 1_000),
+            step(By::Proposal, plan, 2_000),
+            step(By::Moment, "You chose \u{201c}Yes, and use auto mode\u{201d}", 2_000),
+        ];
+        let blocks = build(&steps, Now::default(), first());
+        let Block::Work(work) = &blocks[1] else { panic!("work") };
+        assert_eq!(work.steps(), 2);
+        assert_eq!(work.shown(false), [(1, Entry::Proposal(plan.into()))]);
     }
 
     fn live() -> Now {

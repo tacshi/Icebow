@@ -4,8 +4,8 @@ use gannet_client::{By, Client, Link, Printed, Step, Update};
 use gannet_link::{Given, Invitation};
 use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing, Found,
-    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, Quote, Saying,
-    SessionId, SessionState, SessionSummary,
+    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, QuestionAnswer,
+    Quote, Request, Saying, SessionId, SessionState, SessionSummary,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -350,6 +350,21 @@ impl Shared {
     }
 }
 
+/// The plan open to read whole: one the session keeps, else the one its agent asks to carry out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reviewing {
+    session: SessionId,
+    kept: Option<SharedString>,
+}
+
+/// A plan open to read whole, with the request that asks to carry it out, while it asks.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reviewed {
+    pub session: SessionId,
+    pub plan: SharedString,
+    pub asks: Option<Request>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Background {
     pub session: SessionId,
@@ -416,6 +431,8 @@ pub(crate) struct Host {
     side_by_side: Signal<Option<bool>>,
     preferred: Signal<Vec<Chosen>>,
     shown: Signal<Option<Shown>>,
+    /// The plan open to read whole.
+    reviewing: Signal<Option<Reviewing>>,
     files: Signal<Option<Files>>,
     saved: Signal<HashMap<String, Saved>>,
     place: Stored<Place>,
@@ -484,6 +501,7 @@ impl Host {
             preferred: shared.preferred,
             side_by_side: shared.side_by_side,
             shown: signal(None),
+            reviewing: signal(None),
             files: signal(None),
             saved: signal(HashMap::new()),
             place: stored(place),
@@ -1200,6 +1218,49 @@ impl Host {
         self.shown.set(None);
     }
 
+    /// Opens, on a page of its own, the plan that `session`'s agent asks to carry out.
+    pub(crate) fn open_plan(&self, session: &SessionId) {
+        if !self.is_open(session) {
+            self.toggle(session);
+        }
+        self.reviewing.set(Some(Reviewing { session: session.clone(), kept: None }));
+    }
+
+    /// Opens, on a page of its own, a plan `session`'s agent asked to carry out, as the session keeps it.
+    pub(crate) fn read_plan(&self, session: &SessionId, plan: SharedString) {
+        self.reviewing.set(Some(Reviewing { session: session.clone(), kept: Some(plan) }));
+    }
+
+    /// The plan that is open: one the session keeps, or the one its agent asks to carry out, with
+    /// the request that asks it, while it asks.
+    pub(crate) fn reviewed(&self) -> Option<Reviewed> {
+        let Reviewing { session, kept } = self.reviewing.get()?;
+        if let Some(plan) = kept {
+            return Some(Reviewed { session, plan, asks: None });
+        }
+        let request = self.session(&session)?.request.filter(|request| request.plan.is_some())?;
+        let plan = SharedString::from(request.plan.clone().unwrap_or_default());
+        Some(Reviewed { session, plan, asks: Some(request) })
+    }
+
+    pub(crate) fn close_plan(&self) {
+        self.reviewing.set(None);
+    }
+
+    /// What is said about the open session's plan and not sent yet: the words written, and the
+    /// parts of the plan quoted with what was said of each.
+    pub(crate) fn feedback(&self) -> (Signal<String>, Signal<Vec<Quote>>) {
+        (self.draft, self.quotes)
+    }
+
+    /// Sends what was said about the plan, which sends the agent back to planning with it.
+    pub(crate) fn revise(&self) {
+        let said = self.draft.get_untracked();
+        self.draft.set(String::new());
+        self.reviewing.set(None);
+        self.send(said);
+    }
+
     pub(crate) fn look_at_screen(&self) {
         self.looking.set(Some(Looking::default()));
         self.look();
@@ -1635,6 +1696,13 @@ impl Host {
     pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
         if !self.ask(Call::Choose { session: session.clone(), request: request.to_owned(), choice: choice.to_owned() })
         {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// The person's answers to the questions the agent asked as `request`.
+    pub(crate) fn reply(&self, session: &SessionId, request: &str, answers: Vec<QuestionAnswer>) {
+        if !self.ask(Call::Reply { session: session.clone(), request: request.to_owned(), answers }) {
             self.say("The host did not hear that.");
         }
     }

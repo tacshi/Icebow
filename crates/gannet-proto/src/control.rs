@@ -111,6 +111,8 @@ pub enum Call {
     InFront {},
     #[serde(rename = "requests.answer")]
     Choose { session: SessionId, request: String, choice: String },
+    #[serde(rename = "requests.reply")]
+    Reply { session: SessionId, request: String, answers: Vec<crate::QuestionAnswer> },
     #[serde(rename = "results.open")]
     Open { session: SessionId },
     #[serde(rename = "results.openIn")]
@@ -489,6 +491,11 @@ pub enum Item {
     },
     Plan {
         items: Vec<PlanItem>,
+    },
+    /// A plan the agent put to the person to approve, kept in the conversation: where they answered
+    /// it, or where the agent wrote it, for one that then asks only in words.
+    Proposal {
+        text: String,
     },
     Point {
         of: u64,

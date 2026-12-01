@@ -15,7 +15,7 @@ use tokio::{
 };
 
 use super::{
-    Ask, Did, Start,
+    Ask, Did, Start, form,
     ran::Ran,
     shape,
     tasks::{Noticed, Tasks},
@@ -95,9 +95,21 @@ fn refusal(error: &Value) -> String {
 }
 
 enum Heard {
-    Answer { id: u64, result: Result<Value, String> },
-    Told { method: String, params: Value },
-    Asked { id: Value, method: String, params: Value },
+    Answer {
+        id: u64,
+        result: Result<Value, String>,
+    },
+    Told {
+        method: String,
+        params: Value,
+    },
+    /// A request of the agent's, with the line it came in, whose order `params` does not keep.
+    Asked {
+        id: Value,
+        method: String,
+        params: Value,
+        line: String,
+    },
 }
 
 impl Wire {
@@ -167,7 +179,7 @@ impl Wire {
             };
             let (method, params) = (method.to_owned(), message["params"].clone());
             return Ok(match message.get("id") {
-                Some(id) if !id.is_null() => Heard::Asked { id: id.clone(), method, params },
+                Some(id) if !id.is_null() => Heard::Asked { id: id.clone(), method, params, line },
                 _ => Heard::Told { method, params },
             });
         }
@@ -234,6 +246,7 @@ fn hello() -> Value {
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
+            "elicitation": { "form": {} },
             "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
             "_meta": {
                 "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
@@ -363,10 +376,48 @@ fn wanted(options: &[AgentOption], option: &str, value: &str) -> bool {
         .is_some_and(|offered| offered.current != value && offered.choices.iter().any(|choice| choice.value == value))
 }
 
+/// Each option whose value `now` differs from the one known `before`, with its new value.
+fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)> {
+    let changed = |option: &&AgentOption| before.iter().any(|was| was.id == option.id && was.current != option.current);
+    now.iter()
+        .filter(changed)
+        .filter(|option| !option.current.is_empty())
+        .map(|option| (option.id.clone(), option.current.clone()))
+        .collect()
+}
+
 fn own_tool(params: &Value) -> Option<&Value> {
     tool::own(&params["toolCall"])?;
     let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
     Some(&yes["optionId"])
+}
+
+/// Something the agent asked the person and waits to hear, in or after a turn.
+struct Pending {
+    /// The id of the request the person sees.
+    request: String,
+    /// The id of the agent's own call that asked it.
+    asked: Value,
+    /// For questions asked as a form, how their answers go back into it.
+    form: Option<form::Form>,
+}
+
+impl Pending {
+    /// What the agent hears of the person's choice: the option itself, or the form skipped.
+    fn chose(&self, choice: &str) -> Value {
+        match self.form {
+            None => json!({ "outcome": { "outcome": "selected", "optionId": choice } }),
+            Some(_) => json!({ "action": "decline" }),
+        }
+    }
+
+    /// What the agent hears when the turn that asked is stopped.
+    fn called_off(&self) -> Value {
+        match self.form {
+            None => json!({ "outcome": { "outcome": "cancelled" } }),
+            Some(_) => json!({ "action": "cancel" }),
+        }
+    }
 }
 
 struct Said {
@@ -431,6 +482,7 @@ fn did_of(shown: shape::Shown) -> Did {
         shape::Shown::Said(words) => Did::Said(words),
         shape::Shown::Picture(picture) => Did::Picture(picture),
         shape::Shown::Plan(items) => Did::Plan(items),
+        shape::Shown::Proposal(plan) => Did::Proposal(plan),
         shape::Shown::Busy(busy) => Did::Busy(busy),
     }
 }
@@ -440,12 +492,27 @@ struct Speaking {
     seen: shape::Turn,
     passed: Option<std::time::Instant>,
     quiet: Option<tokio::time::Instant>,
+    /// A plan the agent wrote for the person to review, held until its turn ends.
+    proposed: Option<String>,
+}
+
+/// What a turn that ended on a plan the agent wrote for the person to review comes to: while the
+/// agent is set to plan, the person is asked to approve it, as an agent that asks would ask them,
+/// since it asks only in words; else the plan is kept in the conversation as written.
+fn ended_on(plan: String, options: &[AgentOption], turn: u64) -> Did {
+    match shape::planning(options) {
+        Some(modes) => Did::Planned { request: shape::approval(&plan, modes, turn), option: modes.id.clone() },
+        None => Did::Proposal(plan),
+    }
 }
 
 impl Speaking {
     fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
         for shown in self.seen.shown(update) {
-            did(turn, did_of(shown));
+            match shown {
+                shape::Shown::Proposal(plan) => self.proposed = Some(plan),
+                shown => did(turn, did_of(shown)),
+            }
         }
         let writing = update["sessionUpdate"] == "agent_message_chunk";
         let quiet = match update["sessionUpdate"].as_str() {
@@ -533,10 +600,12 @@ struct Runner<F> {
     last: u64,
     answering: Option<u64>,
     open: bool,
-    /// What the agent asked the person and waits to hear, in or after a turn: each request's id,
-    /// and the id of the agent's own call that asked it.
-    pending: Vec<(String, Value)>,
+    /// What the agent asked the person and waits to hear, in or after a turn.
+    pending: Vec<Pending>,
     asked_for: u32,
+    /// Whether Gannet asked the agent to stop the turn it is in: a turn the agent ends as stopped
+    /// on its own, as Claude does when the person keeps it planning, has simply ended.
+    stopping: bool,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -591,6 +660,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     fn lost(&mut self) {
         self.session = None;
         self.choosing = None;
+        self.stopping = false;
         self.doing = Doing::Idle;
         self.pending.clear();
         self.steering.clear();
@@ -713,6 +783,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let asked = session.wire.say(&session.id, &said).await?;
         self.answering = said.of;
+        self.stopping = false;
         self.doing = Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::default() };
         Ok(())
     }
@@ -726,8 +797,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         if self.steering.is_empty() {
-            let (turn, message) = (*turn, speaking.seen.message().to_owned());
+            let (turn, message, plan) = (*turn, speaking.seen.message().to_owned(), speaking.proposed.take());
             (self.did)(turn, Did::Finished(message));
+            if let Some(plan) = plan {
+                (self.did)(turn, ended_on(plan, &self.options, turn));
+            }
             self.doing = self.after(turn);
         }
         Ok(())
@@ -739,9 +813,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.updated(&params["update"]);
                 Ok(())
             }
-            Heard::Asked { id, method, params } if method == "session/request_permission" => {
+            Heard::Asked { id, method, params, .. } if method == "session/request_permission" => {
                 self.permission(id, &params).await
             }
+            Heard::Asked { id, method, line, .. } if method == "elicitation/create" => self.elicited(id, &line).await,
             Heard::Asked { id, method, .. } => wire(&mut self.session)?.refuse(id, &method).await,
             Heard::Answer { id, result } => self.answered(id, result).await,
             Heard::Told { .. } => Ok(()),
@@ -762,6 +837,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Noticed::Rested => {
                 if let Doing::OnItsOwn { turn, speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
                     did(turn, Did::Finished(speaking.seen.message().to_owned()));
+                    if let Some(plan) = speaking.proposed {
+                        did(turn, ended_on(plan, &self.options, turn));
+                    }
                     self.doing = self.after(turn);
                 }
             }
@@ -770,8 +848,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let now = shape::options(update);
         if kind == "config_option_update" && !now.is_empty() {
+            let own = if self.choosing.is_none() { switched(&self.options, &now) } else { Vec::new() };
             self.options.clone_from(&now);
             did(self.last, Did::Offers(now));
+            for (option, value) in own {
+                did(self.last, Did::Switched { option, value });
+            }
         }
         if kind == "available_commands_update" {
             did(self.last, Did::Commands(shape::commands(update)));
@@ -815,9 +897,30 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.asked_for += 1;
         let request = shape::request(params, self.asked_for);
-        self.pending.push((request.id.clone(), id));
+        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
+    }
+
+    /// Puts the questions the agent asks as a form to the person; a form Gannet cannot show is
+    /// declined, as if the person had skipped it.
+    async fn elicited(&mut self, id: Value, line: &str) -> Result<()> {
+        self.asked_for += 1;
+        let Some((request, form)) = form::asked(line, self.asked_for) else {
+            let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
+            return wire(&mut self.session)?.send(declined).await;
+        };
+        self.pending.push(Pending { request: request.id.clone(), asked: id, form: Some(form) });
+        (self.did)(self.last, Did::Asked(request));
+        Ok(())
+    }
+
+    /// Answers what the agent asked as `request`, with what `answer` makes of it.
+    async fn reply(&mut self, request: &str, answer: impl FnOnce(&Pending) -> Option<Value>) -> Result<()> {
+        let Some(at) = self.pending.iter().position(|pending| pending.request == request) else { return Ok(()) };
+        let Some(result) = answer(&self.pending[at]) else { return Ok(()) };
+        let pending = self.pending.remove(at);
+        wire(&mut self.session)?.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": result })).await
     }
 
     async fn answered(&mut self, id: u64, result: Result<Value, String>) -> Result<()> {
@@ -836,9 +939,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return self.go_on().await;
         }
         match &mut self.doing {
-            Doing::Prompted { turn, asked, .. } if *asked == Some(id) => {
+            Doing::Prompted { turn, asked, speaking } if *asked == Some(id) => {
                 let ended = result.map_err(|why| anyhow::anyhow!("The agent could not go on: {why}"))?;
-                if ended["stopReason"] == "cancelled" {
+                if ended["stopReason"] == "cancelled" && std::mem::take(&mut self.stopping) {
+                    if let Some(plan) = speaking.proposed.take() {
+                        (self.did)(*turn, Did::Proposal(plan));
+                    }
                     (self.did)(*turn, Did::Stopped);
                     self.follow.clear();
                     self.steering.clear();
@@ -927,15 +1033,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 Ok(())
             }
-            Ask::Answer { request, choice } => {
-                let Some(at) = self.pending.iter().position(|(waiting, _)| *waiting == request) else {
-                    return Ok(());
-                };
-                let (_, id) = self.pending.remove(at);
-                let outcome = json!({ "outcome": "selected", "optionId": choice });
-                wire(&mut self.session)?
-                    .send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }))
-                    .await
+            Ask::Answer { request, choice } => self.reply(&request, |pending| Some(pending.chose(&choice))).await,
+            Ask::Reply { request, answers } => {
+                self.reply(&request, |pending| pending.form.as_ref().map(|form| form.filled(&answers))).await
             }
             Ask::StopTask(task) => {
                 let Some(session) = self.session.as_mut() else { return Ok(()) };
@@ -971,19 +1071,26 @@ impl<F: Fn(u64, Did)> Runner<F> {
         for task in self.tasks.stoppable() {
             session.wire.request(STOP_TASK, json!({ "sessionId": session.id, "asyncTaskId": task })).await?;
         }
-        for (_, id) in std::mem::take(&mut self.pending) {
-            let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
-            session.wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": cancelled })).await?;
+        for pending in std::mem::take(&mut self.pending) {
+            let called_off = pending.called_off();
+            session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off })).await?;
         }
         if !working {
             return Ok(());
         }
         session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
-        if let Doing::OnItsOwn { turn, .. } | Doing::Prompted { turn, asked: None, .. } = self.doing {
-            (self.did)(turn, Did::Stopped);
-            self.follow.clear();
-            self.steering.clear();
-            self.doing = Doing::Idle;
+        match &mut self.doing {
+            Doing::OnItsOwn { turn, speaking } | Doing::Prompted { turn, asked: None, speaking } => {
+                let turn = *turn;
+                if let Some(plan) = speaking.proposed.take() {
+                    (self.did)(turn, Did::Proposal(plan));
+                }
+                (self.did)(turn, Did::Stopped);
+                self.follow.clear();
+                self.steering.clear();
+                self.doing = Doing::Idle;
+            }
+            _ => self.stopping = true,
         }
         Ok(())
     }
@@ -1009,6 +1116,7 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
         open: true,
         pending: Vec::new(),
         asked_for: 0,
+        stopping: false,
     };
     if let Err(why) = runner.go(&mut asks).await {
         (runner.did)(runner.last, Did::Failed(format!("{why:#}")));

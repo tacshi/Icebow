@@ -110,8 +110,23 @@ fn config_options(model: &str, mode: &str) -> Value {
         {
             "id": "mode", "name": "Mode", "description": "How much it asks before it acts", "category": "mode",
             "type": "select", "currentValue": mode,
-            "options": [choice("ask", "Ask first", "Asks before it changes anything"), choice("plan", "Plan only", "Changes nothing")]
+            "options": [
+                choice("ask", "Ask first", "Asks before it changes anything"),
+                choice("plan", "Plan only", "Changes nothing"),
+                choice("auto", "Auto", "Asks only before what looks risky"),
+                choice("bypass", "Bypass", "Never asks")
+            ]
         }
+    ])
+}
+
+/// Claude's choices on a plan, in the order its adapter gives them: each "once" first.
+fn plan_choices() -> Value {
+    json!([
+        { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
+        { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
+        { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
+        { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" }
     ])
 }
 
@@ -288,6 +303,18 @@ impl Agent {
         }
         if asked.contains("crash") {
             std::process::exit(3);
+        }
+        if asked.contains("propose") {
+            self.propose(id);
+            return;
+        }
+        if asked.contains("ask me") {
+            self.ask_questions(id);
+            return;
+        }
+        if asked.contains("in words") && self.mode == "plan" {
+            self.plan_in_words(id);
+            return;
         }
         if asked.contains("ponder") {
             for words in ["Thinking it", " over, one", " word at a time.", " Done pondering."] {
@@ -496,6 +523,101 @@ test tides ... ok
         }
     }
 
+    /// Asks to carry out a plan as Claude does when it leaves plan mode: the plan is the input of the
+    /// call that asks.
+    fn propose(&mut self, prompt: &Value) {
+        let plan = format!(
+            "# Plan: Fix the Tuesday times\n\nThe Tuesday high tide is seven minutes early.\n\n1. Read the tide \
+             tables\n2. Fix the Tuesday times\n3. Run the tests\n\nProposed in turn {}.",
+            self.turns
+        );
+        let input = json!({ "plan": plan, "planFilePath": "/tmp/plans/tides.md" });
+        self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-plan", "title": "Approve Plan", "kind": "switch_mode", "rawInput": input, "status": "pending" }));
+        let call = json!({ "toolCallId": "t-plan", "title": "Approve Plan", "rawInput": input });
+        let params = json!({ "sessionId": self.session, "toolCall": call, "options": plan_choices() });
+        send(&json!({ "jsonrpc": "2.0", "id": "ask-plan", "method": "session/request_permission", "params": params }));
+        self.waiting = Some(prompt.clone());
+    }
+
+    /// Leaves plan mode for the mode the plan was approved with, telling its options as Claude does;
+    /// kept planning, it ends its turn as stopped, as Claude does.
+    fn planned(&mut self, chose: Option<&str>) {
+        let Some(prompt) = self.waiting.take() else { return };
+        let mode = match chose {
+            Some("exit-plan-auto") => "auto",
+            Some("exit-plan-bypass") => "bypass",
+            Some("exit-plan-default") => "ask",
+            _ => {
+                self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-plan", "status": "failed" }));
+                return answer(&prompt, json!({ "stopReason": "cancelled" }));
+            }
+        };
+        mode.clone_into(&mut self.mode);
+        self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }));
+        let options = config_options(&self.model, &self.mode);
+        self.update(json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
+        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-plan", "title": "Exited Plan Mode", "status": "completed" }));
+        self.says(&format!("**Building.** In mode {mode} from here on."));
+        answer(&prompt, json!({ "stopReason": "end_turn" }));
+    }
+
+    /// Plans as Antigravity does in plan mode: writes its plan to a file of its own for the person to
+    /// review, then asks for their approval only in words, and ends its turn.
+    fn plan_in_words(&mut self, prompt: &Value) {
+        let plan = format!(
+            "# Plan: Chart Staithes\n\nAdd Staithes to the tide chart.\n\n1. Read the Staithes table\n2. Chart it\n\n\
+             Written in turn {}.",
+            self.turns
+        );
+        let input = json!({ "ArtifactMetadata": { "RequestFeedback": true, "Summary": "Plan to chart Staithes", "UserFacing": true },
+            "Content": plan, "Overwrite": true, "Path": "/tmp/brain/implementation_plan.md" });
+        let call = |kind: &str, status: &str| {
+            json!({ "sessionUpdate": kind, "toolCallId": format!("t-artifact-{}", self.turns), "name": "write_file",
+                "status": status, "kind": "edit", "title": "File ../brain/implementation_plan.md", "rawInput": input })
+        };
+        self.update(call("tool_call", "in_progress"));
+        self.update(call("tool_call_update", "completed"));
+        self.says(
+            "I've written the plan for your review. No files have changed yet: please approve it and I'll proceed.",
+        );
+        answer(prompt, json!({ "stopReason": "end_turn" }));
+    }
+
+    /// Asks two questions as Claude asks with its AskUserQuestion tool: as a form, one pick of a
+    /// database and any number of ports, each with a field for the person's own words.
+    fn ask_questions(&mut self, prompt: &Value) {
+        let mine = |question: &str| json!({ "type": "string", "title": "Other", "_meta": { "jetbrains": { "air": { "customAnswer": { "questionId": question, "isCustomAnswer": true } } } } });
+        let picks =
+            |names: &[&str]| names.iter().map(|name| json!({ "const": name, "title": name })).collect::<Vec<_>>();
+        let schema = format!(
+            r#"{{"type":"object","properties":{{"question_0":{},"question_0_custom":{},"question_1":{},"question_1_custom":{}}}}}"#,
+            json!({ "type": "string", "title": "Database", "description": "Which database should hold the tide tables?", "oneOf": picks(&["Postgres", "SQLite"]) }),
+            mine("question_0"),
+            json!({ "type": "array", "title": "Ports", "description": "Which ports should it chart?", "items": { "anyOf": picks(&["Whitby", "Staithes", "Robin Hood's Bay"]) } }),
+            mine("question_1"),
+        );
+        self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-ask", "title": "Asking for your input", "kind": "other", "rawInput": {}, "status": "pending" }));
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":"ask-form","method":"elicitation/create","params":{{"mode":"form","sessionId":"{}","toolCallId":"t-ask","message":"Please answer the following questions.","requestedSchema":{schema}}}}}"#,
+            self.session
+        );
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+        self.waiting = Some(prompt.clone());
+    }
+
+    /// Says what the form came back with, and ends its turn; called off, its turn stops.
+    fn answered(&mut self, result: &Value) {
+        let Some(prompt) = self.waiting.take() else { return };
+        match result["action"].as_str() {
+            Some("accept") => self.says(&format!("**Answered.** {}", result["content"])),
+            Some("decline") => self.says("**Skipped.** I will choose for myself."),
+            _ => return answer(&prompt, json!({ "stopReason": "cancelled" })),
+        }
+        answer(&prompt, json!({ "stopReason": "end_turn" }));
+    }
+
     fn hello(&self, id: &Value) {
         answer(
             id,
@@ -599,7 +721,7 @@ test tides ... ok
                 let value = params["value"].as_str().unwrap_or_default().to_owned();
                 match (params["configId"].as_str(), value.as_str()) {
                     (Some("model"), "default" | "large") => self.model = value,
-                    (Some("mode"), "ask" | "plan") => self.mode = value,
+                    (Some("mode"), "ask" | "plan" | "auto" | "bypass") => self.mode = value,
                     _ => {
                         let error = json!({ "code": -32602, "message": "not a value this option takes" });
                         return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
@@ -699,6 +821,8 @@ test tides ... ok
                 self.says("I was not allowed Gannet\u{2019}s tool.");
                 answer(&prompt, json!({ "stopReason": "end_turn" }));
             }
+            None if *id == "ask-plan" => self.planned(message["result"]["outcome"]["optionId"].as_str()),
+            None if *id == "ask-form" => self.answered(&message["result"]),
             None if *id == "ask-later" => {
                 let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing");
                 self.later = Some(chose.to_owned());

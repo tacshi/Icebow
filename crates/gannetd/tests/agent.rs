@@ -450,6 +450,208 @@ fn saying_no_is_an_answer_the_agent_hears() {
     assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told no.");
 }
 
+/// A session set to plan mode, whose agent then asks to carry out its plan in its second turn.
+fn propose(device: &Client, updates: &Receiver<Update>, project: &Project) -> (SessionId, Request) {
+    device.send("Look around", std::slice::from_ref(&project.id), None, None);
+    let session = started(updates);
+    ended(updates, &session, SessionState::Done);
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "plan".into() }));
+    sessions_when(updates, |sessions| sessions.iter().any(|known| known.id == session && !known.chosen.is_empty()));
+    device.send("Please propose how to fix the tides", &[], Some(&session), None);
+    let request = asked(updates, &session);
+    (session, request)
+}
+
+#[test]
+fn a_plan_comes_whole_with_auto_mode_offered_first_and_the_session_keeps_the_mode_it_was_approved_with() {
+    let (_home, _host, device, updates, storefront) = bench("plan-approved");
+    let (session, plan) = propose(&device, &updates, &storefront);
+    assert_eq!(plan.title, "It has a plan for you to approve.");
+    assert_eq!(plan.what.as_deref(), Some("Fix the Tuesday times"));
+    assert!(plan.plan.as_deref().is_some_and(|plan| plan.contains("1. Read the tide tables")), "{plan:?}");
+    let ids: Vec<&str> = plan.choices.iter().map(|choice| choice.id.as_str()).collect();
+    assert_eq!(ids, ["exit-plan-auto", "exit-plan-default", "exit-plan-bypass", "reject"]);
+    assert_eq!(plan.choices[0].name, "Yes, and use auto mode", "auto mode is offered first");
+    assert!(device.choose(&session, &plan.id, "exit-plan-auto"));
+    let chose = |step: &Step| step.by == By::Moment && step.text.starts_with("You chose");
+    let steps = steps_of(&updates, &session, |steps| steps.iter().any(chose));
+    let at = steps.iter().position(chose).unwrap();
+    assert_eq!(steps[at - 1].by, By::Proposal, "the plan stays in the conversation, before the answer to it");
+    assert_eq!(Some(steps[at - 1].text.as_str()), plan.plan.as_deref());
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.says, "Building. In mode auto from here on.");
+    let mode: Vec<(&str, &str)> =
+        done.chosen.iter().map(|chosen| (chosen.id.as_str(), chosen.value.as_str())).collect();
+    assert_eq!(mode, [("mode", "auto")], "the session's mode follows the agent out of plan mode");
+    device.send("Look again", &[], Some(&session), None);
+    let again = answer_of(&updates, &session, "turn 3");
+    assert!(again.ends_with("Set to: model default, mode auto."), "the next turn stays out of plan mode: {again}");
+}
+
+#[test]
+fn keeping_the_agent_planning_ends_its_turn_and_the_session_rests_in_plan_mode() {
+    let (_home, _host, device, updates, storefront) = bench("plan-kept");
+    let (session, plan) = propose(&device, &updates, &storefront);
+    assert!(device.choose(&session, &plan.id, "reject"));
+    let steps = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.by == By::Moment));
+    assert!(steps.iter().any(|step| step.text == "You chose \u{201c}No, keep planning\u{201d}"), "{steps:?}");
+    let rests = ended(&updates, &session, SessionState::Done);
+    assert_eq!(rests.request, None);
+    assert_eq!(rests.chosen.iter().map(|chosen| chosen.value.as_str()).collect::<Vec<_>>(), ["plan"]);
+    device.send("Look again", &[], Some(&session), None);
+    assert!(answer_of(&updates, &session, "turn 3").ends_with("Set to: model default, mode plan."));
+}
+
+#[test]
+fn what_the_person_says_while_a_plan_waits_sends_the_agent_back_to_planning_and_goes_to_it_next() {
+    let (_home, _host, device, updates, storefront) = bench("plan-revised");
+    let (session, plan) = propose(&device, &updates, &storefront);
+    let about = Quote { words: "Fix the Tuesday times".into(), reply: "Monday too".into() };
+    let said = gannet_proto::Saying {
+        text: "Keep the old Wednesday times".into(),
+        session: Some(session.clone()),
+        about: vec![about],
+        ..Default::default()
+    };
+    assert!(device.does(Call::Send(said)));
+    let revised = answer_of(&updates, &session, "turn 3");
+    assert!(revised.contains("> Fix the Tuesday times\n\nMonday too"), "{revised}");
+    assert!(revised.contains("Keep the old Wednesday times"), "{revised}");
+    let answered = |step: &Step| step.by == By::Answer && step.text.contains("Wednesday");
+    let steps = steps_of(&updates, &session, |steps| steps.iter().any(answered));
+    let chose: Vec<&str> = steps.iter().filter(|step| step.by == By::Moment).map(|step| step.text.as_str()).collect();
+    assert_eq!(chose, ["You chose \u{201c}No, keep planning\u{201d}"]);
+    let rests = ended(&updates, &session, SessionState::Done);
+    assert!(rests.held.is_empty() && rests.request.is_none(), "{rests:?}");
+    device.choose(&session, &plan.id, "exit-plan-auto");
+    assert_eq!(refused(&updates), "That has already been answered.");
+}
+
+/// A session set to plan mode whose agent, as Antigravity does, writes its plan for the person to
+/// review and asks for their approval only in words, ending its turn on it.
+fn planned_in_words(device: &Client, updates: &Receiver<Update>, project: &Project) -> (SessionId, Request) {
+    device.send("Look around", std::slice::from_ref(&project.id), None, None);
+    let session = started(updates);
+    ended(updates, &session, SessionState::Done);
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "plan".into() }));
+    sessions_when(updates, |sessions| sessions.iter().any(|known| known.id == session && !known.chosen.is_empty()));
+    device.send("Please plan it in words", &[], Some(&session), None);
+    let request = asked(updates, &session);
+    (session, request)
+}
+
+#[test]
+fn a_plan_an_agent_asks_about_only_in_words_is_put_as_a_card_whose_yes_sets_its_mode_and_tells_it_to_go_on() {
+    let (_home, _host, device, updates, storefront) = bench("plan-in-words");
+    let (session, plan) = planned_in_words(&device, &updates, &storefront);
+    assert_eq!(
+        (plan.title.as_str(), plan.what.as_deref()),
+        ("It has a plan for you to approve.", Some("Chart Staithes"))
+    );
+    assert!(plan.plan.as_deref().is_some_and(|plan| plan.ends_with("Written in turn 2.")), "{plan:?}");
+    let offered: Vec<(&str, &str)> =
+        plan.choices.iter().map(|choice| (choice.id.as_str(), choice.name.as_str())).collect();
+    assert_eq!(
+        offered,
+        [
+            ("auto", "Yes, and use auto mode"),
+            ("ask", "Yes, in ask first mode"),
+            ("bypass", "Yes, in bypass mode"),
+            ("keep-planning", "No, keep planning")
+        ]
+    );
+    assert!(device.choose(&session, &plan.id, "auto"));
+    let went = answer_of(&updates, &session, "turn 3");
+    assert!(went.contains("You said: Approved. Go ahead with the plan."), "{went}");
+    assert!(went.ends_with("Set to: model default, mode auto."), "the agent left plan mode first: {went}");
+    let steps = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.by == By::Proposal));
+    let kept = steps.iter().position(|step| step.by == By::Proposal).unwrap();
+    assert_eq!(steps[kept + 1].text, "You chose \u{201c}Yes, and use auto mode\u{201d}");
+    assert!(steps.iter().all(|step| !step.text.contains("implementation_plan.md")), "the plan is no step: {steps:?}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.chosen.iter().map(|chosen| chosen.value.as_str()).collect::<Vec<_>>(), ["auto"]);
+}
+
+#[test]
+fn no_to_a_plan_asked_about_in_words_leaves_the_agent_planning_and_words_said_instead_go_to_it() {
+    let (_home, _host, device, updates, storefront) = bench("plan-in-words-no");
+    let (session, plan) = planned_in_words(&device, &updates, &storefront);
+    assert!(device.choose(&session, &plan.id, "keep-planning"));
+    let rests = ended(&updates, &session, SessionState::Done);
+    assert_eq!(rests.chosen.iter().map(|chosen| chosen.value.as_str()).collect::<Vec<_>>(), ["plan"]);
+    device.send("Please plan it in words", &[], Some(&session), None);
+    let again = asked(&updates, &session);
+    assert!(
+        again.plan.as_deref().is_some_and(|plan| plan.ends_with("Written in turn 3.")),
+        "no turn went on: {again:?}"
+    );
+    device.send("Chart Whitby instead", &[], Some(&session), None);
+    let revised = answer_of(&updates, &session, "turn 4");
+    assert!(revised.contains("You said: Chart Whitby instead"), "{revised}");
+    assert!(revised.ends_with("Set to: model default, mode plan."), "{revised}");
+}
+
+#[test]
+fn the_agents_questions_are_asked_whole_and_the_answers_go_back_in_its_own_form() {
+    let (_home, _host, device, updates, storefront) = bench("questions");
+    device.send("Please ask me where the tides go", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let asked = asked(&updates, &session);
+    assert_eq!(asked.title, "Please answer the following questions.");
+    let shown: Vec<(&str, &str, bool, bool)> = asked
+        .questions
+        .iter()
+        .map(|question| (question.header.as_str(), question.text.as_str(), question.many, question.own))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Database", "Which database should hold the tide tables?", false, true),
+            ("Ports", "Which ports should it chart?", true, true)
+        ]
+    );
+    let choose = Call::Choose { session: session.clone(), request: asked.id.clone(), choice: "nothing".into() };
+    assert!(device.does(choose));
+    assert_eq!(refused(&updates), "That is not one of the choices.");
+    let answers = vec![
+        gannet_proto::QuestionAnswer {
+            question: "question_0".into(),
+            picked: vec!["SQLite".into()],
+            written: "for now".into(),
+        },
+        gannet_proto::QuestionAnswer {
+            question: "question_1".into(),
+            picked: vec!["Whitby".into(), "Staithes".into()],
+            written: String::new(),
+        },
+    ];
+    assert!(device.does(Call::Reply { session: session.clone(), request: asked.id.clone(), answers }));
+    let heard = answer_of(&updates, &session, "Answered.");
+    assert!(
+        heard.contains(r#""question_0":"SQLite""#) && heard.contains(r#""question_0_custom":"for now""#),
+        "{heard}"
+    );
+    assert!(heard.contains(r#""question_1":["Whitby","Staithes"]"#), "{heard}");
+    let steps = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.by == By::Moment));
+    let said = steps.iter().find(|step| step.by == By::Moment).map(|step| step.text.as_str());
+    assert_eq!(said, Some("You answered \u{201c}SQLite, for now\u{201d} and \u{201c}Whitby, Staithes\u{201d}"));
+}
+
+#[test]
+fn questions_skipped_tell_the_agent_so_and_a_request_to_allow_takes_no_answers() {
+    let (_home, _host, device, updates, storefront) = bench("questions-skipped");
+    device.send("Please ask me where the tides go", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let asked = asked(&updates, &session);
+    assert!(device.choose(&session, &asked.id, "skip"));
+    assert_eq!(ended(&updates, &session, SessionState::Done).says, "Skipped. I will choose for myself.");
+    device.send("Please allow it", &[], Some(&session), None);
+    let allow = self::asked(&updates, &session);
+    assert!(allow.questions.is_empty());
+    assert!(device.does(Call::Reply { session: session.clone(), request: allow.id.clone(), answers: Vec::new() }));
+    assert_eq!(refused(&updates), "That asks for a choice, not answers.");
+}
+
 #[test]
 fn what_the_agent_asks_at_once_is_asked_in_turn_and_each_answer_goes_to_what_it_answers() {
     let (_home, _host, device, updates, storefront) = bench("both");

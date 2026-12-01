@@ -17,7 +17,44 @@ pub struct Request {
     pub title: String,
     #[serde(default)]
     pub what: Option<String>,
+    /// In the order to offer them: the first that lets the agent go on is the one offered first.
     pub choices: Vec<Choice>,
+    /// The plan, in Markdown, that the agent asks to have approved before it carries it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// What the agent asks the person to answer, by picking or in their own words: answered all at
+    /// once, or skipped with the choice that declines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
+}
+
+/// One thing the agent asks the person.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub text: String,
+    /// A word or two that names it, as "Database".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header: String,
+    /// What can be picked; with none, the answer is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<crate::OptionChoice>,
+    /// Whether more than one option can be picked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub many: bool,
+    /// Whether an answer of the person's own can be written beside or instead of a pick.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+}
+
+/// The person's answer to one question: what they picked, and what they wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub written: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

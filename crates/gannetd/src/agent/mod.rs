@@ -1,4 +1,5 @@
 mod acp;
+mod form;
 mod install;
 mod known;
 mod ran;
@@ -60,14 +61,39 @@ pub(crate) struct Start {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
-    Turn { turn: u64, of: Option<u64>, text: String, files: Vec<PathBuf>, chosen: Vec<(String, String)> },
+    Turn {
+        turn: u64,
+        of: Option<u64>,
+        text: String,
+        files: Vec<PathBuf>,
+        chosen: Vec<(String, String)>,
+    },
     Choose(Vec<(String, String)>),
-    Steer { turn: u64, text: String, files: Vec<PathBuf> },
+    Steer {
+        turn: u64,
+        text: String,
+        files: Vec<PathBuf>,
+    },
     Stop,
-    Answer { request: String, choice: String },
+    Answer {
+        request: String,
+        choice: String,
+    },
+    /// The person's answers to the questions the agent asked as `request`.
+    Reply {
+        request: String,
+        answers: Vec<gannet_proto::QuestionAnswer>,
+    },
     StopTask(String),
-    Rewind { turn: u64, operation: u64, cursor: String },
-    Ours { call: String, busy: String },
+    Rewind {
+        turn: u64,
+        operation: u64,
+        cursor: String,
+    },
+    Ours {
+        call: String,
+        busy: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,10 +110,25 @@ pub(crate) enum Did {
     Said(String),
     Picture(Picture),
     Plan(Vec<gannet_proto::PlanItem>),
+    /// A plan the agent wrote for the person to review, kept in the conversation as written.
+    Proposal(String),
+    /// The agent's turn ended on a plan it asked, in words only, to have approved while it planned:
+    /// the person is asked as an agent that asks would ask them. A yes is a value of `option`, the
+    /// agent's mode, to set before it is told to go ahead.
+    Planned {
+        request: gannet_proto::Request,
+        option: String,
+    },
     AgentSession(String),
     Named(String),
     Finished(String),
     Offers(Vec<AgentOption>),
+    /// The agent changed one of its options itself, as Claude leaves plan mode for the mode the
+    /// person approved its plan with: the session has that value from now on.
+    Switched {
+        option: String,
+        value: String,
+    },
     Commands(Vec<AgentCommand>),
     Asked(Request),
     Next(Option<String>),
@@ -97,10 +138,16 @@ pub(crate) enum Did {
     Tasks(Vec<Listed>),
     Woke(String),
     Ran(String),
-    Point { of: u64, point: Point },
+    Point {
+        of: u64,
+        point: Point,
+    },
     Replayed(Vec<(String, Point)>),
     Forks(bool),
-    Rewound { operation: u64, outcome: Result<(), String> },
+    Rewound {
+        operation: u64,
+        outcome: Result<(), String>,
+    },
     Stopped,
     Failed(String),
 }

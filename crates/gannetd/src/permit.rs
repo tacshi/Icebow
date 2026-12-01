@@ -23,6 +23,8 @@ fn asked(permission: &Permission, why: &str) -> Request {
             choice(ALLOW, "Allow\u{2026}", ChoiceKind::AllowOnce),
             choice(NOT_NOW, "Not now", ChoiceKind::RejectOnce),
         ],
+        plan: None,
+        questions: Vec::new(),
     }
 }
 

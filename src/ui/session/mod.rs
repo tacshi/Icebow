@@ -3,11 +3,13 @@ use gannet_proto::SessionState;
 use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
+mod asking;
 mod drawing;
 mod mention;
 pub(super) mod plan;
 pub(super) mod turn;
 
+pub use asking::{Answers, plan_name, plan_tile, questions_form};
 pub use mention::{Named, Sessions};
 
 use super::{
@@ -275,7 +277,18 @@ pub fn request_card<M>(
     choices: impl IntoChild<M>,
     means: Vec<SharedString>,
 ) -> View {
-    card(label(title, Type::Body).font_weight(STRONG), command, place, choices, means)
+    asking_card(title, code_tile(command).bg(|| theme().card), place, choices, means)
+}
+
+/// What the agent asks, about `what` it shows: its plan, or its questions.
+pub fn asking_card<W, M>(
+    title: impl IntoReactive<SharedString>,
+    what: impl IntoChild<W>,
+    place: impl IntoReactive<SharedString>,
+    choices: impl IntoChild<M>,
+    means: Vec<SharedString>,
+) -> View {
+    card(label(title, Type::Body).font_weight(STRONG), what, place, choices, means)
 }
 
 /// What Gannet itself offers, like watching the CI of a push: a request card with a cross in its
@@ -289,12 +302,13 @@ pub fn offer_card<M>(
 ) -> View {
     let title = label(title, Type::Body).font_weight(STRONG).pr(px(tokens::small()));
     let ignore = small_icon_button(Icon::Close, || "Ignore".into()).absolute().top_2().right_2().on_press(on_ignore);
+    let command = code_tile(command).bg(|| theme().card);
     card(title, command, place, choices, Vec::new()).relative().child(ignore)
 }
 
-fn card<M>(
+fn card<W, M>(
     title: impl IntoElement,
-    command: impl IntoReactive<SharedString>,
+    what: impl IntoChild<W>,
     place: impl IntoReactive<SharedString>,
     choices: impl IntoChild<M>,
     means: Vec<SharedString>,
@@ -314,7 +328,7 @@ fn card<M>(
         .rounded(|| tokens::corner(Corner::Large))
         .bg(|| tokens::ink(Ink::AttentionWash))
         .child(title)
-        .child(code_tile(command).bg(|| theme().card))
+        .child(what)
         .child(label(place, Type::Meta).text_color(|| theme().muted_foreground))
         .child(view().gap_2().child(choices).child(means))
 }
