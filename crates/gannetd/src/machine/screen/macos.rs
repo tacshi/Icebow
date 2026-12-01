@@ -8,6 +8,8 @@ use std::{
 use anyhow::{Result, bail};
 use gannet_proto::{Area, Bytes, Display, Key, Picture, Prompt};
 
+use super::{holds, inside};
+
 const NOT_SEEN: &str = "Gannet\u{2019}s host on that computer may not see its screen yet. Allow that in \
     Gannet\u{2019}s Settings, under Permissions, at the computer.";
 const NOT_MOVED: &str = "Gannet\u{2019}s host on that computer may not use its mouse and keyboard yet. Allow that \
@@ -184,12 +186,8 @@ fn described(displays: &[(u32, CGRect)]) -> Vec<Display> {
     displays.iter().map(display).collect()
 }
 
-fn inside(view: Area, width: f64, height: f64) -> Option<Area> {
-    let x = view.x.clamp(0.0, width);
-    let y = view.y.clamp(0.0, height);
-    let right = (view.x + view.width).clamp(0.0, width);
-    let bottom = (view.y + view.height).clamp(0.0, height);
-    (right - x >= 1.0 && bottom - y >= 1.0).then_some(Area { x, y, width: right - x, height: bottom - y })
+pub(super) fn shown() -> bool {
+    true
 }
 
 fn wake() {
@@ -339,10 +337,6 @@ fn mouse(kind: u32, at: CGPoint) {
     post(unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, at, LEFT) });
 }
 
-fn holds(area: &Area, x: f64, y: f64) -> bool {
-    (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
-}
-
 pub(super) fn click(display: usize, x: f64, y: f64) -> Result<()> {
     may_move()?;
     let Some(&(_, bounds)) = displays().get(display) else { bail!("That computer has no such display.") };
@@ -441,13 +435,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_area_holds_its_top_left_and_not_its_far_edges() {
-        let area = Area { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
-        assert!(holds(&area, 10.0, 20.0) && holds(&area, 109.5, 69.5));
-        assert!(!holds(&area, 110.0, 30.0) && !holds(&area, 50.0, 70.0) && !holds(&area, 9.0, 30.0));
-    }
-
-    #[test]
     fn a_password_is_typed_on_the_keys_it_is_written_with() {
         assert_eq!(keycode('a'), Some((0, false)));
         assert_eq!(keycode('A'), Some((0, true)));
@@ -464,12 +451,5 @@ mod tests {
     #[test]
     fn nothing_is_not_owned() {
         assert!(Owned::new(std::ptr::null()).is_none());
-    }
-
-    #[test]
-    fn a_view_is_kept_on_its_display() {
-        let asked = Area { x: -10.0, y: 900.0, width: 100.0, height: 200.0 };
-        assert_eq!(inside(asked, 1512.0, 982.0), Some(Area { x: 0.0, y: 900.0, width: 90.0, height: 82.0 }));
-        assert_eq!(inside(Area { x: 2000.0, y: 0.0, width: 10.0, height: 10.0 }, 1512.0, 982.0), None);
     }
 }

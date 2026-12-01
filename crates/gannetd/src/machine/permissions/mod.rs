@@ -65,7 +65,8 @@ mod system {
                 "input",
                 "Mouse and keyboard",
                 "Use the mouse and keyboard as a person at this computer does. Windows asks nothing for this, and \
-                 keeps two things for a person: windows run as administrator, and its own prompts to allow a change.",
+                 keeps some things for a person at it: its lock screen, its own prompts to allow a change or to \
+                 give a password, and windows run as administrator.",
             ),
         ];
         Permissions { program: String::new(), needed }

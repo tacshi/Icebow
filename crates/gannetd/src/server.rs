@@ -210,7 +210,7 @@ impl Connection {
     async fn run(mut self) -> Result<()> {
         let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
         let ours = Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) }
-            .showing_screen(screen::SHOWN);
+            .showing_screen(screen::shown());
         let Incoming::Hello(theirs) = Self::next(&mut self.read, &mut self.reader).await? else {
             return self.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
         };
