@@ -14,8 +14,8 @@ Needs Rust and the [NSH](https://nsh.dev) command line at the version in `Cargo.
 
 ```sh
 make daemon   # the host on this machine, in this terminal. It runs the agent chosen in
-              # Settings, else the one GANNET_AGENT names, else claude-agent-acp or codex-acp
-              # from your path, or a stand-in if there is none
+              # Settings, else the one GANNET_AGENT names, else claude-agent-acp, codex-acp or
+              # agy (Antigravity) from your path, or a stand-in if there is none
 make run      # the app on this machine: it starts a host itself when it finds none
 make test     # unit tests and the headless flows
 make check    # formatting, lints and deslop-please

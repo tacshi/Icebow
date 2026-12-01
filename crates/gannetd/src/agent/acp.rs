@@ -79,6 +79,21 @@ struct Wire {
     strays: VecDeque<(u64, Result<Value, String>)>,
 }
 
+/// ACP's code for an agent that must be signed in before it does what was asked.
+const SIGNED_OUT: i64 = -32000;
+
+fn refusal(error: &Value) -> String {
+    let said = error["message"].as_str().unwrap_or("it gave no reason");
+    match error["code"].as_i64() {
+        Some(SIGNED_OUT) => {
+            format!(
+                "it is not signed in on this computer (\u{201c}{said}\u{201d}). Sign in to it there, then try again"
+            )
+        }
+        _ => said.to_owned(),
+    }
+}
+
 enum Heard {
     Answer { id: u64, result: Result<Value, String> },
     Told { method: String, params: Value },
@@ -145,7 +160,7 @@ impl Wire {
             let Some(method) = message["method"].as_str() else {
                 let Some(id) = message["id"].as_u64() else { continue };
                 let result = match message.get("error") {
-                    Some(error) => Err(error["message"].as_str().unwrap_or("it gave no reason").to_owned()),
+                    Some(error) => Err(refusal(error)),
                     None => Ok(message["result"].clone()),
                 };
                 return Ok(Heard::Answer { id, result });
@@ -294,13 +309,22 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
             told = format!("{told} {ALLOWED}");
         }
     }
-    place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
+    tell(&mut place, &agent, &told);
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
     let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
     if let Ok(mode) = std::env::var("GANNET_MODE") {
         let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
     }
     Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
+}
+
+/// Adds Gannet's words to the end of the agent's system prompt: as the session's `systemPrompt`,
+/// and under `_meta.antigravity` for an agent that says it takes them there, as Antigravity does.
+fn tell(place: &mut Value, agent: &Value, told: &str) {
+    place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
+    if agent["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true {
+        place["_meta"]["antigravity"]["systemPrompt"]["append"] = json!(told);
+    }
 }
 
 pub(super) async fn fork(command: &[String], folder: &Path, session: &str, cursor: Option<&str>) -> Result<String> {
@@ -988,5 +1012,27 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
     };
     if let Err(why) = runner.go(&mut asks).await {
         (runner.did)(runner.last, Did::Failed(format!("{why:#}")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gannets_words_reach_the_system_prompt_where_each_agent_takes_them() {
+        let told = "You are working inside Gannet.";
+        let appended = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
+        let claude = json!({ "agentCapabilities": { "promptCapabilities": { "image": true } } });
+        let mut place = json!({ "cwd": "/code/web", "mcpServers": [] });
+        tell(&mut place, &claude, told);
+        assert_eq!(place["systemPrompt"], appended);
+        assert!(place["_meta"].is_null());
+        let antigravity = json!({ "agentCapabilities": { "loadSession": true,
+            "_meta": { "antigravity": { "tier": true, "systemPrompt": { "append": true } } } } });
+        let mut place = json!({ "cwd": "/code/web", "mcpServers": [] });
+        tell(&mut place, &antigravity, told);
+        assert_eq!(place["_meta"], json!({ "antigravity": { "systemPrompt": { "append": told } } }));
+        assert_eq!(place["systemPrompt"], appended);
     }
 }

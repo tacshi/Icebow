@@ -287,3 +287,56 @@ fn a_real_agent_that_leaves_a_command_running_is_seen_to_and_goes_on_when_it_end
     }
     panic!("listed {listed}, rested {rested}, woke {woke}: the agent was not seen going on by itself");
 }
+
+#[test]
+#[ignore = "runs a real agent: set GANNET_AGENT and pass --ignored"]
+fn a_real_agent_is_told_where_to_hand_the_person_a_file() {
+    let agent = std::env::var("GANNET_AGENT").expect("GANNET_AGENT names the agent's ACP command");
+    let agent = Some(agent.split_whitespace().map(str::to_owned).collect());
+    let home = home("real-told");
+    let repo = home.join("code/notes");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let _host = gannetd::start(gannetd::Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.add_project(repo.to_str().unwrap());
+    let project = loop {
+        if let Update::Projects(projects) = updates.recv_timeout(PATIENCE).unwrap()
+            && let Some(project) = projects.into_iter().next()
+        {
+            break project;
+        }
+    };
+    let asked = "Using no tools, only from your instructions: into which folder do you copy a file to hand it to me? \
+                 Reply with that folder's whole path only.";
+    device.send(asked, std::slice::from_ref(&project.id), None, None);
+    let mut said = String::new();
+    loop {
+        match updates.recv_timeout(PATIENCE).expect("the agent went quiet") {
+            Update::Message { text, .. } => said = text,
+            Update::Sessions(sessions)
+                if sessions
+                    .first()
+                    .is_some_and(|session| matches!(session.state, SessionState::Done | SessionState::Stopped)) =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    println!("  said: {said}");
+    let outbox = home.join("handed").join("w1");
+    let outbox = outbox.to_string_lossy();
+    let named = |path: &str| said.contains(path) || said.contains(path.trim_start_matches("/private"));
+    assert!(named(&outbox), "it did not name {outbox}: {said}");
+}

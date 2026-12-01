@@ -36,9 +36,9 @@ fn busy(tool: &str) -> Option<&'static str> {
 
 fn named(name: &str) -> Option<&'static str> {
     let name = name.trim();
-    let served = ["mcp__", "mcp.", "mcp/"].into_iter().find_map(|mcp| name.strip_prefix(mcp)).unwrap_or(name);
+    let served = ["mcp__", "mcp.", "mcp/", "mcp_"].into_iter().find_map(|mcp| name.strip_prefix(mcp)).unwrap_or(name);
     let rest = served.strip_prefix(SERVER)?;
-    busy(["__", ".", "/", ": "].into_iter().find_map(|gap| rest.strip_prefix(gap))?)
+    busy(["__", ".", "/", ": ", "_"].into_iter().find_map(|gap| rest.strip_prefix(gap))?)
 }
 
 pub(super) fn own(call: &Value) -> Option<&'static str> {
@@ -104,9 +104,9 @@ fn tools() -> Value {
             "description": "Starts a new session to do something, in plain words: a piece of work done by an \
                             agent of its own, with that computer's files and programs. Use it to have work done \
                             on another computer (building, running or testing something on its operating \
-                            system), in other folders, or by another agent (Claude Code, Codex: any installed \
-                            there). That agent knows nothing of this conversation, so say everything it needs, \
-                            and ask it to hand over any file you need back: such files then arrive on this \
+                            system), in other folders, or by another agent (Claude Code, Codex, Antigravity: any \
+                            installed there). That agent knows nothing of this conversation, so say everything it \
+                            needs, and ask it to hand over any file you need back: such files then arrive on this \
                             computer, and the answer says where. The person may be asked to allow this first. \
                             Returns when that session's agent has finished, with what it said, or after \
                             `seconds` with where things stand and an errand id for wait_for_session.",
@@ -126,7 +126,8 @@ fn tools() -> Value {
                     "agent": {
                         "type": "string",
                         "description": "The agent that does it, by its name as list_computers gives it (Claude \
-                                        Code, Codex). Leave it out for the one that computer uses."
+                                        Code, Codex, Antigravity). Leave it out for the one that computer \
+                                        uses."
                     },
                     "seconds": seconds
                 },
@@ -555,9 +556,15 @@ mod tests {
         assert_eq!(titled("gannet/wait_for_session"), Some("Waiting for another session\u{2026}"));
         assert_eq!(titled("mcp__gannet__claim"), Some("Claiming it\u{2026}"));
         assert_eq!(titled("mcp__gannet__release_claim"), Some("Letting it go\u{2026}"));
-        for not_ours in
-            ["echo mcp__gannet__start_session", "start_session", "mcp__gannets__draw", "mcp__gannet__drawing"]
-        {
+        assert_eq!(titled("mcp_gannet_ask_to_allow"), Some("Asking you to allow it\u{2026}"));
+        for not_ours in [
+            "echo mcp__gannet__start_session",
+            "start_session",
+            "mcp__gannets__draw",
+            "mcp__gannet__drawing",
+            "mcp_gannets_draw",
+            "Run mcp_gannet_draw",
+        ] {
             assert_eq!(titled(not_ours), None, "{not_ours}");
         }
         let claude = json!({ "title": "Draw", "name": "mcp__gannet__draw" });
@@ -588,7 +595,13 @@ mod tests {
             "sessionUpdate": "tool_call", "toolCallId": "guardian_assessment:7f93", "kind": "think",
             "title": "Guardian Review", "rawInput": { "action": { "type": "mcpToolCall", "server": "gannet", "toolName": "draw" } }
         });
-        for told in [&claude_0_113, &codex_2_12] {
+        let drawn =
+            json!({ "svg": "<svg viewBox=\"0 0 640 160\"/>", "title": "A circle", "toolSummary": "Draw a circle" });
+        let antigravity_1_5_20 = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "call_816651959658431795", "name": "mcp_gannet_draw",
+            "args": drawn, "status": "pending", "kind": "other", "title": "Run mcp_gannet_draw", "rawInput": drawn
+        });
+        for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20] {
             assert_eq!(own(told), Some("Drawing\u{2026}"), "{told}");
         }
         assert_eq!(own(&json!({ "title": "gannet: draw" })), Some("Drawing\u{2026}"));

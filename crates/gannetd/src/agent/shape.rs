@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use gannet_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, PlanItem, PlanState, Point, Request};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const STEP: usize = 140;
 const SENTENCE: usize = 240;
@@ -137,6 +137,17 @@ fn notice(update: &Value) -> Option<String> {
     Some(line(&told.replace("**", "").replace('`', ""), STEP))
 }
 
+/// Antigravity keeps its plan with a tool of its own, `update_steps`, each call of which carries the
+/// whole list: such a call is read as the plan, and is never a step.
+fn steps_planned(update: &Value) -> Option<Value> {
+    let call = matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update"));
+    (call && update["name"] == "update_steps").then(|| {
+        let entry = |step: &Value| json!({ "content": step["title"], "status": step["status"] });
+        let entries = update["rawInput"]["steps"].as_array().map(|steps| steps.iter().map(entry).collect::<Vec<_>>());
+        json!({ "sessionUpdate": "plan", "entries": entries })
+    })
+}
+
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
     if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
@@ -161,6 +172,8 @@ impl Turn {
     }
 
     pub(super) fn shown(&mut self, update: &Value) -> Vec<Shown> {
+        let planned = steps_planned(update);
+        let update = planned.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let step = self.step(update);
         let went_on = match kind {
@@ -742,6 +755,40 @@ mod tests {
         assert_eq!(turn.shown(&plan("in_progress")), [], "the same plan again shows nothing");
         let done = turn.shown(&plan("completed"));
         assert!(matches!(&done[..], [Shown::Plan(items)] if items[1].state == PlanState::Done));
+    }
+
+    #[test]
+    fn the_steps_antigravity_keeps_with_its_own_tool_are_its_plan_and_the_call_no_step() {
+        let mut turn = Turn::default();
+        let steps = |second: &str| {
+            json!({ "steps": [
+                { "status": "completed", "title": "Create a.txt" },
+                { "status": second, "title": "Create b.txt" },
+                { "status": "pending", "title": "List the folder" } ] })
+        };
+        let call = |kind: &str, status: &str, second: &str| {
+            json!({ "sessionUpdate": kind, "toolCallId": "call_11128023967374919546", "name": "update_steps",
+                "args": steps(second), "status": status, "kind": "other", "title": "Run update_steps",
+                "rawInput": steps(second) })
+        };
+        let item = |text: &str, state| PlanItem { text: text.to_owned(), state };
+        assert_eq!(
+            turn.shown(&call("tool_call", "in_progress", "in_progress")),
+            [
+                Shown::Plan(vec![
+                    item("Create a.txt", PlanState::Done),
+                    item("Create b.txt", PlanState::Going),
+                    item("List the folder", PlanState::Waiting),
+                ]),
+                Shown::Step("Create b.txt".to_owned()),
+            ]
+        );
+        assert_eq!(turn.shown(&call("tool_call_update", "completed", "in_progress")), []);
+        let bare = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call_11128023967374919546",
+            "name": "update_steps", "status": "completed", "kind": "other", "title": "Run update_steps" });
+        assert_eq!(turn.shown(&bare), []);
+        let done = turn.shown(&call("tool_call", "in_progress", "completed"));
+        assert!(matches!(&done[..], [Shown::Plan(items)] if items[1].state == PlanState::Done), "{done:?}");
     }
 
     #[test]
