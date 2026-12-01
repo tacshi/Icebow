@@ -925,6 +925,11 @@ fn top_of(app: &Headless, selector: &str) -> Result<f32, String> {
     Ok(laid.bounds.origin.y.0)
 }
 
+fn bottom_of(app: &Headless, selector: &str) -> Result<f32, String> {
+    let laid = app.screen().layout(selector)?.ok_or_else(|| format!("{selector} is not laid out"))?;
+    Ok(laid.bounds.origin.y.0 + laid.bounds.size.height.0)
+}
+
 #[test]
 fn what_is_running_keeps_the_order_it_began_in() -> Result<(), String> {
     let bench = Bench::new("order");

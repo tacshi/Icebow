@@ -43,6 +43,28 @@ fn on_a_tablet_the_terminal_is_in_the_bar_and_hangs_below_it_and_a_phone_keeps_i
 }
 
 #[test]
+fn on_a_phone_the_terminal_always_fills_the_screen_over_the_line_and_a_wider_screen_offers_it() -> Result<(), String> {
+    let bench = Bench::new("phone-terminal");
+    let _host = bench.host(5);
+    let fill = "label:Fill the window";
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert!(bottom_of(&phone, "id:terminal")? >= bottom_of(&phone, LINE)?, "the terminal covers the Line");
+    assert_eq!(phone.screen().count(fill)?, 0, "nothing to fill: it fills the phone already");
+    phone.press("label:Hide the terminal")?;
+    phone.wait_for_gone("id:terminal", GONE)?;
+    let mut wider = bench.app(COLUMN);
+    wider.wait_for("Nothing here yet")?;
+    wider.press("id:terminal-button")?;
+    wider.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert!(bottom_of(&wider, "id:terminal")? < top_of(&wider, LINE)?, "the terminal stands above the Line");
+    assert_eq!(wider.screen().count(fill)?, 1, "and offers to fill the screen");
+    Ok(())
+}
+
+#[test]
 fn on_a_computer_what_a_shell_prints_while_the_terminal_is_away_is_in_its_place_when_it_comes_back()
 -> Result<(), String> {
     let bench = Bench::new("away");

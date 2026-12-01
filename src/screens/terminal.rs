@@ -281,10 +281,13 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
             .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown)))
             .child(tool(Icon::Plus, "New shell").on_press(move || shells.new_tab(start()))),
     );
-    let resize = dynamic(move || {
-        let (glyph, name) = if full() { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
-        untracked(|| tool(glyph, name).on_press(move || shells.toggle_full()))
-    });
+    let resize = move || {
+        dynamic(move || {
+            let (glyph, name) =
+                if full() { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
+            untracked(|| tool(glyph, name).on_press(move || shells.toggle_full()))
+        })
+    };
     view()
         .flex_row()
         .items_center()
@@ -297,7 +300,7 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
         .child(elsewhere(host, visit))
         .child(tool(Icon::SideBySide, "Split right").on_press(move || shells.split(Across::Right, start())))
         .child(tool(Icon::Stacked, "Split down").on_press(move || shells.split(Across::Down, start())))
-        .child(resize)
+        .child(when(move || !compact(), resize))
         .child(tool(away_glyph(), "Hide the terminal").on_press(move || shells.close()))
 }
 
@@ -513,9 +516,15 @@ pub(crate) enum Stands {
     Filling,
 }
 
+/// Whether the terminal fills the window, over the Line too: as the person chose, and always in a
+/// narrow window, which leaves it no room to stand beside the conversation.
+fn fills(shells: Shells) -> bool {
+    shells.full() || compact()
+}
+
 pub(crate) fn stands(shells: Shells) -> impl Fn() -> Stands + Copy + 'static {
     let below = room_below();
-    move || match (shells.is_open(), shells.full() || compact()) {
+    move || match (shells.is_open(), fills(shells)) {
         (false, _) => Stands::Away,
         (true, true) => Stands::Filling,
         (true, false) => Stands::Floating(float_size(shells, below()).0),
@@ -527,8 +536,7 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
     let whole = element_ref();
     hand_back(whole, shells, field);
     let below = room_below();
-    let full = move || shells.full();
-    let filled = move || full() || compact();
+    let filled = move || fills(shells);
     let (lift, shown) = arriving(move || shells.is_open());
     let hangs = panels_hang();
     let size = move || float_size(shells, below());
@@ -591,11 +599,10 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
         (false, true) => px(above() + MARGIN).into(),
         (false, false) => auto(),
     };
-    let bottom = move || match (full(), filled(), hangs) {
-        (true, ..) => Length::from(px(0.0)),
-        (false, true, _) => px(below()).into(),
-        (false, false, true) => auto(),
-        (false, false, false) => px(below() + MARGIN).into(),
+    let bottom = move || match (filled(), hangs) {
+        (true, _) => Length::from(px(0.0)),
+        (false, true) => auto(),
+        (false, false) => px(below() + MARGIN).into(),
     };
     let window = view()
         .element_ref(&whole)
