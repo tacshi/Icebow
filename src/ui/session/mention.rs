@@ -1,14 +1,15 @@
 //! The sessions an agent names in its words, by their ids: `w4` for one on the computer it works
 //! on, `w7 on The studio PC` for one on another. Each shows as a chip with its project's mark, its
 //! state and its id, and opens the session when pressed; the first time a message names a
-//! session, its chip has the session's title too. An id no session has stays as it was written.
+//! session, its chip has the session's title too. An id no session has stays as it was written,
+//! and so does one inside another name: a branch or a path (`gannet/w4`), a web address (`w3.org`).
 
 use std::{collections::HashSet, rc::Rc};
 
 use gannet_proto::SessionState;
 use nsh_base::{
     TextView, TextViewElement,
-    text_view::{Block, CustomNode, Document, Inline, MarkdownExtension},
+    text_view::{Block, CustomNode, Document, Inline, MarkdownExtension, MarkdownPlugin, MarkdownPlugins},
     theme,
 };
 use nsh_core::prelude::*;
@@ -20,10 +21,12 @@ use crate::ui::{
 };
 
 /// The custom nodes the sessions named are read as.
-pub(super) const SESSION: &str = "session";
+const SESSION: &str = "session";
 const ID: &str = "id";
 const ON: &str = "on";
-const DOMAIN: &str = "domain";
+/// What joins an id to the name around it: a slash before it, a slash or a web address's dot after.
+const BEFORE: &str = "before";
+const AFTER: &str = "after";
 const FIRST: &str = "first";
 const CHIP: f32 = 20.0;
 const MARK: f32 = 14.0;
@@ -94,9 +97,10 @@ fn may_name(words: &str) -> bool {
 }
 
 /// How words name a session: `w4`, and `w7 on The studio PC` for one on computer The studio PC,
-/// one of `computers`. A web address (`w3.org`) is not a name.
+/// one of `computers`. An id joined to the name around it (`gannet/w4`, `w4/src`, `w3.org`) is not
+/// a name of a session; the pattern matches it with what joins it, to be read as words.
 fn pattern(computers: &[SharedString]) -> String {
-    let id = format!(r"\bw(?P<{ID}>[1-9][0-9]*)\b(?P<{DOMAIN}>\.\w)?");
+    let id = format!(r"(?P<{BEFORE}>[/\\])?\bw(?P<{ID}>[1-9][0-9]*)\b(?P<{AFTER}>[/\\]|\.\w)?");
     if computers.is_empty() {
         return id;
     }
@@ -184,8 +188,8 @@ impl Chips<'_> {
     fn named(&mut self, node: CustomNode, read: &mut Vec<Inline>) {
         let id = node.attributes.get(ID).map(|digits| format!("w{digits}")).unwrap_or_default();
         let on = node.attributes.get(ON).filter(|on| !on.is_empty()).cloned();
-        let address = node.attributes.get(DOMAIN).is_some_and(|domain| !domain.is_empty());
-        if id.is_empty() || address || !(self.known)(&id, on.as_deref()) {
+        let joined = [BEFORE, AFTER].iter().any(|side| node.attributes.get(*side).is_some_and(|by| !by.is_empty()));
+        if id.is_empty() || joined || !(self.known)(&id, on.as_deref()) {
             read.push(Inline::text(node.text));
             return;
         }
@@ -205,11 +209,30 @@ impl Chips<'_> {
     }
 }
 
+/// The plugin the views below read with to show the sessions their words name: each chip is then
+/// the words' own inline view, which sits in its line and copies as its id. (`renderCustom` would
+/// set it in a holder of the text view's, which keeps neither.)
+pub(super) fn shown_as_chips(sessions: Naming) -> MarkdownPlugins {
+    use_context::<MarkdownPlugins>().unwrap_or_default().with(Chipped(sessions))
+}
+
+struct Chipped(Naming);
+
+impl MarkdownPlugin for Chipped {
+    fn name(&self) -> &str {
+        SESSION
+    }
+
+    fn render(&self, node: &CustomNode) -> Option<AnyElement> {
+        (node.name == SESSION).then(|| chip(node, &self.0))
+    }
+}
+
 /// A [`SESSION`] node as a chip that opens the session: its mark, its id, and its title the first
-/// time the words name it.
-pub(super) fn chip(node: &CustomNode, sessions: Option<&Naming>) -> AnyElement {
+/// time the words name it. It stands on its line's baseline by its id's, as the words around it do.
+fn chip(node: &CustomNode, sessions: &Naming) -> AnyElement {
     let written = SharedString::from(node.text.clone());
-    let Some(sessions) = sessions.cloned() else { return text(written).into_element() };
+    let sessions = sessions.clone();
     let id = SharedString::from(node.attributes.get(ID).cloned().unwrap_or_else(|| node.text.clone()));
     let on = node.attributes.get(ON).cloned();
     let first = node.attributes.contains_key(FIRST);
@@ -235,7 +258,6 @@ pub(super) fn chip(node: &CustomNode, sessions: Option<&Naming>) -> AnyElement {
     let open = move || sessions.open(&id, on.as_deref());
     view()
         .flex_row()
-        .align_middle()
         .items_center()
         .gap_1()
         .h(px(CHIP))
@@ -313,6 +335,13 @@ mod tests {
         let words = "Merged `gannet/w4`, see [w4](https://example.com) and w4.org; w4 is done.";
         let document = read(words, &[], &[("w4", None)]);
         assert_eq!(shown(&document), ["Merged gannet/w4, see w4 and w4.org; [w4*] is done."]);
+    }
+
+    #[test]
+    fn an_id_in_a_branch_or_a_path_keeps_its_words() {
+        let words = r"Rebased gannet/w4 in worktrees/w4/src and C:\work\w4, so w4 is done.";
+        let document = read(words, &[], &[("w4", None)]);
+        assert_eq!(shown(&document), [r"Rebased gannet/w4 in worktrees/w4/src and C:\work\w4, so [w4*] is done."]);
     }
 
     #[test]

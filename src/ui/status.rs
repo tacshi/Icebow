@@ -189,6 +189,8 @@ fn tint(name: &str) -> (AdaptiveColor, AdaptiveColor) {
     (ink, wash)
 }
 
+/// A project's tile: a picture of its initials, painted over it rather than set in its flow, so that
+/// a tile in a line of words (a session's chip) leaves the line's baseline to the words.
 fn tile(name: Option<&SharedString>, side: f32) -> View {
     let tile = view().size(px(side)).flex_shrink_0().items_center().justify_center().rounded(px(side * 0.3));
     match name {
@@ -196,6 +198,9 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
             let (ink, wash) = tint(name);
             tile.bg(move || wash).child(
                 label(initials(name), Type::Micro)
+                    .absolute()
+                    .inset_0()
+                    .text_center()
                     .text_size(px(side * 0.5))
                     .line_height(px(side))
                     .font_weight(FontWeight::BOLD)
@@ -276,24 +281,16 @@ pub fn session_mark(
 
 const BADGE: f32 = 18.0;
 const RING: f32 = 12.0;
-const CAP_TOP: f32 = 1.5;
 
 pub fn session_badge(
     folders: impl Fn() -> Vec<SharedString> + Copy + 'static,
     state: impl Fn() -> SessionState + Copy + 'static,
 ) -> View {
     let (marks, shown) = (computed(folders), computed(state));
-    view()
-        .w(px(GLYPH_SLOT))
-        .h(px(24.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .label(move || spoken(state()))
-        .child(view().relative().top(px(CAP_TOP)).child(dynamic(move || {
-            let (all, now) = (marks.get(), shown.get());
-            untracked(|| badge(&all).child(corner(now, RING)))
-        })))
+    view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().label(move || spoken(state())).child(dynamic(move || {
+        let (all, now) = (marks.get(), shown.get());
+        untracked(|| badge(&all).child(corner(now, RING)))
+    }))
 }
 
 #[cfg(test)]
