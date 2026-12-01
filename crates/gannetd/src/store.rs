@@ -558,6 +558,38 @@ impl Store {
         Ok(Some(event))
     }
 
+    /// The branch each session's worktree was last seen on, by the worktree's path.
+    pub(crate) fn worktree_branches(&self) -> Result<Vec<(String, String)>> {
+        let mut of = self.db.prepare(
+            "SELECT DISTINCT path, branch FROM session_projects WHERE origin IS NOT NULL AND branch IS NOT NULL",
+        )?;
+        let kept = of.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(kept.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Worktrees found on another branch than the one kept, switched or renamed in them: each keeps
+    /// the branch it is on now, and the sessions working in it are told again.
+    pub(crate) fn worktree_branches_switched(&mut self, switched: &[(String, String)]) -> Result<Vec<Event>> {
+        let tx = self.db.transaction()?;
+        let mut sessions = Vec::new();
+        for (path, branch) in switched {
+            let mut of =
+                tx.prepare("SELECT DISTINCT session_id FROM session_projects WHERE path = ?1 AND origin IS NOT NULL")?;
+            let working = of.query_map([path], |row| row.get::<_, i64>(0))?;
+            sessions.extend(working.collect::<rusqlite::Result<Vec<_>>>()?);
+            drop(of);
+            tx.execute(
+                "UPDATE session_projects SET branch = ?2 WHERE path = ?1 AND origin IS NOT NULL",
+                params![path, branch],
+            )?;
+        }
+        sessions.sort_unstable();
+        sessions.dedup();
+        let told = sessions.into_iter().map(|id| changed(&tx, id)).collect::<Result<Vec<_>>>()?;
+        tx.commit()?;
+        Ok(told)
+    }
+
     pub(crate) fn remove_project(&mut self, id: &ProjectId) -> Result<Option<Event>> {
         let tx = self.db.transaction()?;
         if tx.execute("DELETE FROM projects WHERE id = ?1", [project_row(id)?])? == 0 {
