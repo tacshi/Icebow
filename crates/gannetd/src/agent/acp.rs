@@ -112,6 +112,20 @@ enum Heard {
     },
 }
 
+impl Drop for Wire {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self._child.id().and_then(|pid| i32::try_from(pid).ok()) {
+            unsafe extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            unsafe {
+                kill(-pid, 9);
+            }
+        }
+    }
+}
+
 impl Wire {
     fn start(command: &[String], folder: Option<&Path>) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
@@ -123,6 +137,8 @@ impl Wire {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        child.process_group(0);
         if let Some(folder) = folder {
             child.current_dir(folder);
         }
@@ -387,7 +403,7 @@ fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)
 }
 
 fn own_tool(params: &Value) -> Option<&Value> {
-    tool::own(&params["toolCall"])?;
+    tool::auto_allow(&params["toolCall"])?;
     let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
     Some(&yes["optionId"])
 }
@@ -638,7 +654,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 },
                 came = next(asks, quiet), if self.open => match came {
                     Next::Ask(ask) => self.asked(ask).await?,
-                    Next::Closed => self.open = false,
+                    Next::Closed => {
+                        self.open = false;
+                        if !self.working() {
+                            return Ok(());
+                        }
+                    }
                     Next::Quiet => return Ok(()),
                 },
                 () = tokio::time::sleep_until(guess.unwrap_or_else(tokio::time::Instant::now)), if guess.is_some() => {
@@ -1061,12 +1082,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn stop(&mut self) -> Result<()> {
-        let working = self.working();
-        if !working {
-            for said in std::mem::take(&mut self.waiting) {
-                (self.did)(said.turn, Did::Stopped);
-            }
+        for said in std::mem::take(&mut self.waiting) {
+            (self.did)(said.turn, Did::Stopped);
         }
+        let working = self.working();
         let Some(session) = self.session.as_mut() else { return Ok(()) };
         for task in self.tasks.stoppable() {
             session.wire.request(STOP_TASK, json!({ "sessionId": session.id, "asyncTaskId": task })).await?;

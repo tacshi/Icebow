@@ -81,13 +81,24 @@ fn inline_picture(block: &Value) -> bool {
 
 fn picture(block: &Value, read: Option<&String>) -> Option<super::Picture> {
     let (kind, bytes, read) = match block["type"].as_str()? {
-        "image" => (block["mimeType"].as_str()?.to_owned(), bytes_of(&block["data"])?, read.cloned()),
+        "image" => {
+            let kind = picture_kind(block["mimeType"].as_str(), None)?;
+            let bytes = bytes_of(&block["data"])?;
+            if bytes.len() as u64 > MOST_PICTURE {
+                return None;
+            }
+            (kind.to_owned(), bytes, read.cloned())
+        }
         "resource" => {
             let resource = &block["resource"];
             let kind = picture_kind(resource["mimeType"].as_str(), None)?;
+            let bytes = bytes_of(&resource["blob"])?;
+            if bytes.len() as u64 > MOST_PICTURE {
+                return None;
+            }
             let named = resource["uri"].as_str().and_then(crate::attached::path_at);
             let read = named.map(|path| path.to_string_lossy().into_owned()).or_else(|| read.cloned());
-            (kind.to_owned(), bytes_of(&resource["blob"])?, read)
+            (kind.to_owned(), bytes, read)
         }
         "resource_link" => {
             let (kind, path) = linked_picture(block)?;
@@ -319,7 +330,7 @@ impl Turn {
             "agent_thought_chunk" => {
                 self.thought.push_str(update["content"]["text"].as_str().unwrap_or(""));
                 let Some((name, end)) = named(&self.thought) else {
-                    if !self.thought.contains("**") {
+                    if !self.thought.contains("**") || self.thought.len() > 8192 {
                         self.thought.clear();
                     }
                     return None;

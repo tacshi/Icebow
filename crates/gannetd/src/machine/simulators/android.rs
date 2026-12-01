@@ -57,6 +57,7 @@ impl Android {
 
     pub(super) async fn running(&self) -> Vec<Simulator> {
         let emulators = self.adb.emulators().await.unwrap_or_default();
+        self.names().retain(|serial, _| emulators.iter().any(|emulator| emulator.serial == *serial));
         let mut running = Vec::with_capacity(emulators.len());
         for emulator in emulators {
             let known = self.names().get(&emulator.serial).cloned();
@@ -202,13 +203,22 @@ fn screencap(raw: &[u8]) -> Result<Rgb> {
         4 => 2,
         _ => bail!("The emulator\u{2019}s screen is in a form Gannet does not read."),
     };
-    let size = width as usize * height as usize * each;
-    let header = [16, 12].into_iter().find(|header| raw.len() >= header + size);
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(each))
+        .context("The emulator\u{2019}s picture of its screen is too large.")?;
+    let header = [16_usize, 12].into_iter().find(|header| header.checked_add(size) == Some(raw.len())).or_else(|| {
+        [16_usize, 12].into_iter().find(|header| header.checked_add(size).is_some_and(|end| raw.len() >= end))
+    });
     let Some(header) = header.filter(|_| size > 0) else {
         bail!("The emulator\u{2019}s picture of its screen was cut short.")
     };
     let pixels = &raw[header..header + size];
-    let mut data = Vec::with_capacity(width as usize * height as usize * 3);
+    let out_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(3))
+        .context("The emulator\u{2019}s picture of its screen is too large.")?;
+    let mut data = Vec::with_capacity(out_len);
     for pixel in pixels.chunks_exact(each) {
         data.extend_from_slice(&match format {
             5 => [pixel[2], pixel[1], pixel[0]],

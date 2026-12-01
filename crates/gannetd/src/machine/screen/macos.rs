@@ -104,9 +104,10 @@ unsafe extern "C" {
     fn CFRelease(object: Ref);
     fn CFGetTypeID(object: Ref) -> usize;
     fn CFBooleanGetTypeID() -> usize;
-    fn CFBooleanGetValue(boolean: Ref) -> bool;
+    fn CFBooleanGetValue(boolean: Ref) -> u8;
+    fn CFStringGetTypeID() -> usize;
     fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
-    fn CFStringGetCString(string: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> bool;
+    fn CFStringGetCString(string: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
     fn CFNumberCreate(allocator: Ref, kind: isize, value: *const c_void) -> Ref;
     fn CFDictionaryCreate(
         allocator: Ref,
@@ -167,7 +168,7 @@ fn string(of: Ref) -> Option<String> {
     }
     let mut buffer = [0 as c_char; 256];
     let read = unsafe { CFStringGetCString(of, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) };
-    read.then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
+    (read != 0).then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
 }
 
 fn displays() -> Vec<(u32, CGRect)> {
@@ -236,6 +237,9 @@ fn jpeg(image: &Owned, width: u32) -> Result<(Vec<u8>, u32, u32)> {
     let height = (taken_height * width / taken_width).max(1);
     unsafe {
         let space = CGColorSpaceCreateDeviceRGB();
+        if space.is_null() {
+            bail!("The picture could not be made smaller.")
+        }
         let context = CGBitmapContextCreate(std::ptr::null_mut(), width, height, 8, 0, space, PIXELS);
         CGColorSpaceRelease(space);
         if context.is_null() {
@@ -256,21 +260,28 @@ fn jpeg(image: &Owned, width: u32) -> Result<(Vec<u8>, u32, u32)> {
             bail!("The picture could not be made a JPEG.")
         };
         let quality = Owned::new(CFNumberCreate(std::ptr::null(), DOUBLE, (&QUALITY as *const f64).cast()));
-        let keys = [kCGImageDestinationLossyCompressionQuality];
-        let values = [quality.as_ref().map_or(std::ptr::null(), |quality| quality.0)];
-        let properties = Owned::new(CFDictionaryCreate(
-            std::ptr::null(),
-            keys.as_ptr(),
-            values.as_ptr(),
-            1,
-            &kCFTypeDictionaryKeyCallBacks,
-            &kCFTypeDictionaryValueCallBacks,
-        ));
+        let properties = quality.as_ref().and_then(|quality| {
+            let keys = [kCGImageDestinationLossyCompressionQuality];
+            let values = [quality.0];
+            Owned::new(CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks,
+            ))
+        });
         CGImageDestinationAddImage(destination.0, smaller.0, properties.as_ref().map_or(std::ptr::null(), |p| p.0));
         if !CGImageDestinationFinalize(destination.0) {
             bail!("The picture could not be made a JPEG.")
         }
-        let bytes = std::slice::from_raw_parts(CFDataGetBytePtr(data.0), CFDataGetLength(data.0) as usize).to_vec();
+        let len = CFDataGetLength(data.0);
+        let ptr = CFDataGetBytePtr(data.0);
+        if len <= 0 || ptr.is_null() {
+            bail!("The picture could not be made a JPEG.")
+        }
+        let bytes = std::slice::from_raw_parts(ptr, len as usize).to_vec();
         Ok((bytes, width as u32, height as u32))
     }
 }
@@ -280,7 +291,7 @@ fn locked() -> bool {
     let Some(key) = text(c"CGSSessionScreenIsLocked") else { return false };
     unsafe {
         let value = CFDictionaryGetValue(session.0, key.0);
-        !value.is_null() && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value)
+        !value.is_null() && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0
     }
 }
 
@@ -290,7 +301,10 @@ pub(super) fn prompt() -> Option<Prompt> {
         let windows = Owned::new(CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | NOT_THE_DESKTOP, 0))?;
         for at in 0..CFArrayGetCount(windows.0) {
             let window = CFArrayGetValueAtIndex(windows.0, at);
-            let owner = string(CFDictionaryGetValue(window, kCGWindowOwnerName));
+            let owner_raw = CFDictionaryGetValue(window, kCGWindowOwnerName);
+            let owner = (!owner_raw.is_null() && CFGetTypeID(owner_raw) == CFStringGetTypeID())
+                .then(|| string(owner_raw))
+                .flatten();
             if !owner.is_some_and(|owner| ASKERS.contains(&owner.as_str())) {
                 continue;
             }
@@ -303,11 +317,13 @@ pub(super) fn prompt() -> Option<Prompt> {
                 continue;
             }
             let middle = (bounds.origin.x + bounds.size.x / 2.0, bounds.origin.y + bounds.size.y / 2.0);
-            let on = all.iter().position(|(_, display)| {
+            let Some(on) = all.iter().position(|(_, display)| {
                 let display =
                     Area { x: display.origin.x, y: display.origin.y, width: display.size.x, height: display.size.y };
                 holds(&display, middle.0, middle.1)
-            })?;
+            }) else {
+                continue;
+            };
             let display = all[on].1;
             let area = Area {
                 x: bounds.origin.x - display.origin.x,

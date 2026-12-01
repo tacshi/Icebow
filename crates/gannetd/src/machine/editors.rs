@@ -42,11 +42,15 @@ const KNOWN: [Known; 3] = [
 impl Editor {
     pub fn found() -> Vec<Editor> {
         let path = std::env::var_os("PATH").unwrap_or_default();
+        let endings: &[&str] = if cfg!(windows) { &[".cmd", ".exe", ".bat"] } else { &[""] };
         KNOWN
             .iter()
             .filter_map(|known| {
-                let on_path = std::env::split_paths(&path).map(|folder| folder.join(known.command));
-                let command = on_path.chain([PathBuf::from(known.in_app)]).find(|command| command.is_file())?;
+                let on_path = std::env::split_paths(&path).flat_map(|folder| {
+                    endings.iter().map(move |ending| folder.join(format!("{}{ending}", known.command)))
+                });
+                let app = cfg!(target_os = "macos").then(|| PathBuf::from(known.in_app));
+                let command = on_path.chain(app).find(|command| runnable_file(command))?;
                 Some(Editor {
                     id: known.id.to_owned(),
                     name: known.name.to_owned(),
@@ -83,6 +87,20 @@ impl Editor {
         std::thread::spawn(move || drop(started.wait()));
         Ok(())
     }
+}
+
+fn runnable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    true
 }
 
 #[cfg(test)]

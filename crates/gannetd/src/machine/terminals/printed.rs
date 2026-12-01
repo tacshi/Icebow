@@ -32,8 +32,13 @@ impl Page {
     }
 
     fn go_to(&mut self, row: usize) {
+        let row = row.min(4096);
         self.row = row;
         self.lowest = self.lowest.max(row);
+    }
+
+    fn set_col(&mut self, col: usize) {
+        self.col = col.min(MOST_CHARS + 1024);
     }
 
     fn line(&mut self) -> &mut Vec<char> {
@@ -88,7 +93,7 @@ impl Perform for Page {
             Some(cell) => *cell = c,
             None => line.push(c),
         }
-        self.col += 1;
+        self.set_col(self.col + 1);
     }
 
     fn execute(&mut self, byte: u8) {
@@ -99,7 +104,7 @@ impl Perform for Page {
             b'\n' | 0x0b | 0x0c => self.go_to(self.row + 1),
             b'\r' => self.col = 0,
             0x08 => self.col = self.col.saturating_sub(1),
-            b'\t' => self.col = (self.col / 8 + 1) * 8,
+            b'\t' => self.set_col((self.col / 8 + 1) * 8),
             _ => {}
         }
     }
@@ -121,21 +126,21 @@ impl Perform for Page {
         match action {
             'A' => self.row = self.row.saturating_sub(count).max(top),
             'B' | 'e' => self.go_to((self.row + count).min(bottom.max(self.row))),
-            'C' | 'a' => self.col += count,
+            'C' | 'a' => self.set_col(self.col.saturating_add(count)),
             'D' => self.col = self.col.saturating_sub(count),
             'E' => {
-                self.go_to(self.row + count);
+                self.go_to(self.row.saturating_add(count));
                 self.col = 0;
             }
             'F' => {
                 self.row = self.row.saturating_sub(count).max(top);
                 self.col = 0;
             }
-            'G' | '`' => self.col = count - 1,
-            'd' => self.go_to(top + count - 1),
+            'G' | '`' => self.set_col(count - 1),
+            'd' => self.go_to(top.saturating_add(count - 1)),
             'H' | 'f' => {
-                self.go_to(top + count - 1);
-                self.col = usize::from(values.next().unwrap_or(1).max(1)) - 1;
+                self.go_to(top.saturating_add(count - 1));
+                self.set_col(usize::from(values.next().unwrap_or(1).max(1)) - 1);
             }
             'K' => self.erase(first),
             'X' => {

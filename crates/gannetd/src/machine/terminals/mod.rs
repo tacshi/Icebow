@@ -225,7 +225,8 @@ impl Terminals {
         size: Cells,
         report: Option<Report>,
     ) -> Result<Shell> {
-        let shells = held(&self.all).values().filter(|pty| pty.process.is_some()).count();
+        let shells =
+            held(&self.all).values().filter(|pty| pty.process.is_some() && held(&pty.shell).ended.is_none()).count();
         if shells >= MOST {
             return Err(anyhow!("This host has {MOST} terminals open already. Close one first."));
         }
@@ -294,10 +295,10 @@ impl Terminals {
         report: Option<Report>,
     ) {
         let code = child.wait().map_or(1, |status| status.exit_code());
+        let _ = drained.recv_timeout(DRAINS);
         if let Some(process) = &pty.process {
             process.end();
         }
-        let _ = drained.recv_timeout(DRAINS);
         let id = {
             let mut shell = held(&pty.shell);
             shell.ended = Some(code);

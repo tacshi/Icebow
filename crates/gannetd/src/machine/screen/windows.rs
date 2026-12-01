@@ -138,8 +138,11 @@ fn locked() -> bool {
     if read == 0 || info.is_null() {
         return false;
     }
-    let locked =
-        unsafe { (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32 };
+    let locked = if (bytes as usize) >= size_of::<WTSINFOEXW>() {
+        unsafe { (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32 }
+    } else {
+        false
+    };
     unsafe { WTSFreeMemory(info.cast()) };
     locked
 }
@@ -219,6 +222,9 @@ pub(super) fn look(display: usize, view: Option<Area>, width: u32) -> Result<Pic
     let whole = monitor.whole();
     let view = in_pixels(view.and_then(|view| inside(view, whole.width, whole.height)).unwrap_or(whole));
     let (taken_width, taken_height) = (view.width as u32, view.height as u32);
+    if taken_width == 0 || taken_height == 0 {
+        bail!(NOT_TAKEN)
+    }
     let width = width.clamp(NARROWEST, WIDEST).min(taken_width);
     let height = (u64::from(taken_height) * u64::from(width) / u64::from(taken_width)).max(1) as u32;
     let from = Area { x: f64::from(monitor.left) + view.x, y: f64::from(monitor.top) + view.y, ..view };
@@ -257,7 +263,7 @@ fn take(from: Area, width: u32, height: u32) -> Option<Vec<u8>> {
         let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         let memory = CreateCompatibleDC(screen);
         let mut taken = None;
-        if !bitmap.is_null() && !memory.is_null() {
+        if !bitmap.is_null() && !bits.is_null() && !memory.is_null() {
             let before = SelectObject(memory, bitmap);
             SetStretchBltMode(memory, HALFTONE);
             SetBrushOrgEx(memory, 0, 0, null_mut());
@@ -267,8 +273,11 @@ fn take(from: Area, width: u32, height: u32) -> Option<Vec<u8>> {
             let copy = SRCCOPY | CAPTUREBLT;
             if StretchBlt(memory, 0, 0, to_width, to_height, screen, x, y, from_width, from_height, copy) != 0 {
                 GdiFlush();
-                let size = width as usize * height as usize * 4;
-                taken = Some(std::slice::from_raw_parts(bits.cast::<u8>(), size).to_vec());
+                if let Some(size) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4))
+                    && size > 0
+                {
+                    taken = Some(std::slice::from_raw_parts(bits.cast::<u8>(), size).to_vec());
+                }
             }
             SelectObject(memory, before);
         }
@@ -320,8 +329,19 @@ fn level(id: u32) -> Option<u32> {
     }
     unsafe {
         let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
-        let last = u32::from((*GetSidSubAuthorityCount(sid)).checked_sub(1)?);
-        Some(*GetSidSubAuthority(sid, last))
+        if sid.is_null() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() {
+            return None;
+        }
+        let last = u32::from((*count_ptr).checked_sub(1)?);
+        let auth_ptr = GetSidSubAuthority(sid, last);
+        if auth_ptr.is_null() {
+            return None;
+        }
+        Some(*auth_ptr)
     }
 }
 
