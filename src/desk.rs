@@ -613,6 +613,11 @@ impl Desk {
         self.hosts.get().iter().any(Host::has_sessions)
     }
 
+    /// The names of the projects on every computer, and of those their sessions work in.
+    pub(crate) fn project_names(&self) -> Vec<String> {
+        self.hosts.get().iter().flat_map(Host::project_names).collect()
+    }
+
     pub(crate) fn open(&self, home: &std::path::Path, session: &SessionId) {
         let host = self.hosts.get_untracked().into_iter().find(|host| host.place().home() == home);
         if let Some(host) = host.filter(|host| !host.open_session().is_some_and(|open| open.id == *session)) {

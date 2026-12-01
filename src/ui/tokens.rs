@@ -4,8 +4,8 @@ use nsh_core::{color::rgb, platform::Os, prelude::*};
 /// On an iPhone or an iPad Gannet takes iOS's own colours: its whites, blacks
 /// and greys, controls in the colour of the text, orange only for what
 /// waits for the person and red for what failed or destroys; and iOS's own
-/// font. The Mac keeps Gannet's theme. Values as iOS draws them, light then
-/// dark.
+/// font. The Mac keeps Gannet's theme, and a project's mark wears the same
+/// hue on every device. Values as iOS draws them, light then dark.
 const IOS: [(&str, u32, u32); 30] = [
     ("background", 0xFFFFFF, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
@@ -50,12 +50,6 @@ pub fn take_the_systems_colours() {
     ios.set_font("font-sans", "system-ui");
     ios.set_font("font-display", "system-ui");
     set_tokens(ios);
-}
-
-/// Whether projects wear hues of their own: not on iOS, whose colours keep
-/// hue for what waits for the person.
-pub fn tints_projects() -> bool {
-    os() != Os::Ios
 }
 
 /// A page that is one of the system's grouped lists (Settings on a phone or

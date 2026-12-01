@@ -46,6 +46,6 @@ pub(crate) use settings::{
     grouped_page, kept_field, listed, note, part_head, pick, row_button, segmented, setting, settings_frame,
     settings_list, swatches, ways,
 };
-pub(crate) use status::{Tone, away_mark, project_mark};
+pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};
 pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner, grouped_here, panels_hang, take_the_systems_colours};

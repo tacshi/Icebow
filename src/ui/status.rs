@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use gannet_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -88,7 +90,7 @@ fn spoken(state: SessionState) -> &'static str {
     }
 }
 
-const HUES: [f32; 9] = [4.0, 24.0, 42.0, 145.0, 172.0, 205.0, 235.0, 275.0, 325.0];
+const HUES: [u16; 9] = [4, 24, 42, 145, 172, 205, 235, 275, 325];
 
 pub(crate) fn initials(name: &str) -> String {
     let words: Vec<&str> =
@@ -106,23 +108,73 @@ pub(crate) fn initials(name: &str) -> String {
     }
 }
 
-fn hue(name: &str) -> f32 {
+/// The hue a project's name gives it, whatever the case of its letters: its place in `HUES`.
+fn own_hue(name: &str) -> usize {
     let hash = name
         .to_lowercase()
         .bytes()
         .fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
-    HUES[hash as usize % HUES.len()] / 360.0
+    hash as usize % HUES.len()
 }
 
-/// A project's colours: its own hue, or on iOS, where colour is kept for
-/// what waits for the person, the text's on grey.
-fn tint(name: &str) -> (AdaptiveColor, AdaptiveColor) {
-    if !tokens::tints_projects() {
-        return (theme().foreground, theme().muted);
+/// How far apart two of `HUES` are round the colour wheel, in degrees.
+fn apart(one: usize, other: usize) -> u16 {
+    let gap = HUES[one].abs_diff(HUES[other]);
+    gap.min(360 - gap)
+}
+
+/// The hue each project of `names` wears, by its name in lower case. Each wears its own, unless a
+/// name before it in the alphabet has the same hue: then it wears the hue left that stands furthest
+/// from all those worn, or its own once none is left. Nothing but the names decides it, so every
+/// device that knows the same projects shows them in the same colours.
+fn worn(names: &[String]) -> HashMap<String, usize> {
+    let mut names: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
+    names.sort();
+    names.dedup();
+    let mut worn = HashMap::new();
+    let mut taken = [false; HUES.len()];
+    let mut moved = Vec::new();
+    for name in names {
+        let own = own_hue(&name);
+        if taken[own] {
+            moved.push(name);
+        } else {
+            taken[own] = true;
+            worn.insert(name, own);
+        }
     }
-    let hue = hue(name);
-    let ink = AdaptiveColor { light: hsla(hue, 0.62, 0.36, 1.0), dark: hsla(hue, 0.7, 0.74, 1.0) };
-    let wash = AdaptiveColor { light: hsla(hue, 0.75, 0.55, 0.16), dark: hsla(hue, 0.65, 0.6, 0.22) };
+    for name in moved {
+        let nearest = |hue: usize| (0..HUES.len()).filter(|&other| taken[other]).map(|other| apart(hue, other)).min();
+        let furthest = (0..HUES.len()).filter(|&hue| !taken[hue]).max_by_key(|&hue| nearest(hue));
+        let hue = furthest.unwrap_or_else(|| own_hue(&name));
+        taken[hue] = true;
+        worn.insert(name, hue);
+    }
+    worn
+}
+
+/// The hues the person's projects wear, told apart.
+#[derive(Clone, Copy)]
+struct Worn(Memo<HashMap<String, usize>>);
+
+/// Tells apart the projects `names` lists in the marks made from now on: no two of them wear the
+/// same hue while there are hues enough. A mark of a project not listed wears its own.
+pub fn tell_projects_apart(names: impl Fn() -> Vec<String> + 'static) {
+    provide_context(Worn(computed(move || worn(&names()))));
+}
+
+/// A project's colours, its letters' and its tile's, in the hue it wears.
+fn tint(name: &str) -> (impl Fn() -> AdaptiveColor + Copy + use<>, impl Fn() -> AdaptiveColor + Copy + use<>) {
+    let name = name.to_lowercase();
+    let told = use_context::<Worn>();
+    let hue = computed(move || {
+        let given = told.and_then(|Worn(worn)| worn.with(|worn| worn.get(&name).copied()));
+        given.unwrap_or_else(|| own_hue(&name))
+    });
+    let degrees = move || f32::from(HUES[hue.get()]) / 360.0;
+    let ink = move || AdaptiveColor { light: hsla(degrees(), 0.62, 0.36, 1.0), dark: hsla(degrees(), 0.7, 0.74, 1.0) };
+    let wash =
+        move || AdaptiveColor { light: hsla(degrees(), 0.75, 0.55, 0.16), dark: hsla(degrees(), 0.65, 0.6, 0.22) };
     (ink, wash)
 }
 
@@ -133,7 +185,7 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
     match name {
         Some(name) => {
             let (ink, wash) = tint(name);
-            tile.bg(move || wash).child(
+            tile.bg(wash).child(
                 label(initials(name), Type::Micro)
                     .absolute()
                     .inset_0()
@@ -141,7 +193,7 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
                     .text_size(px(side * 0.5))
                     .line_height(px(side))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(move || ink),
+                    .text_color(ink),
             )
         }
         None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Chat, side * 0.6)),
@@ -159,7 +211,7 @@ fn badge(folders: &[SharedString]) -> View {
             view()
                 .size(px(BADGE))
                 .relative()
-                .child(view().absolute().top_0().right_0().size(px(BADGE - 3.0)).rounded(px(5.0)).bg(move || behind))
+                .child(view().absolute().top_0().right_0().size(px(BADGE - 3.0)).rounded(px(5.0)).bg(behind))
                 .child(
                     view()
                         .absolute()
@@ -243,9 +295,53 @@ mod tests {
         assert_eq!(initials("--"), "?");
     }
 
+    fn names(all: &[&str]) -> Vec<String> {
+        all.iter().map(|name| (*name).to_owned()).collect()
+    }
+
     #[test]
     fn a_project_keeps_its_color_however_its_name_is_written() {
-        assert_eq!(hue("Gannet"), hue("gannet"));
-        assert!(HUES.iter().any(|known| (known / 360.0 - hue("storefront")).abs() < f32::EPSILON));
+        assert_eq!(own_hue("Gannet"), own_hue("gannet"));
+        let worn = worn(&names(&["Gannet", "gannet", "GANNET"]));
+        assert_eq!(worn.len(), 1);
+        assert_eq!(worn["gannet"], own_hue("Gannet"));
+    }
+
+    #[test]
+    fn two_projects_whose_names_give_the_same_hue_wear_different_ones() {
+        assert_eq!(own_hue("Gannet"), own_hue("Leaflet"));
+        let worn = worn(&names(&["Leaflet", "Gannet"]));
+        assert_eq!(worn["gannet"], own_hue("Gannet"), "the first in the alphabet keeps its own");
+        assert_ne!(worn["leaflet"], worn["gannet"]);
+    }
+
+    #[test]
+    fn a_project_moved_off_its_hue_takes_the_one_furthest_from_those_worn() {
+        let worn = worn(&names(&["Gannet", "Leaflet", "MyGo"]));
+        let (gannet, mygo) = (worn["gannet"], worn["mygo"]);
+        assert_eq!(mygo, own_hue("MyGo"));
+        let nearest = |hue: usize| apart(hue, gannet).min(apart(hue, mygo));
+        let furthest = (0..HUES.len()).filter(|&hue| hue != gannet && hue != mygo).map(nearest).max();
+        assert_eq!(Some(nearest(worn["leaflet"])), furthest);
+    }
+
+    #[test]
+    fn as_many_projects_as_there_are_hues_all_wear_different_ones() {
+        let all: Vec<String> = (0..HUES.len()).map(|n| format!("project {n}")).collect();
+        let mut hues: Vec<usize> = worn(&all).into_values().collect();
+        hues.sort_unstable();
+        hues.dedup();
+        assert_eq!(hues.len(), HUES.len());
+    }
+
+    #[test]
+    fn with_more_projects_than_hues_every_hue_is_worn_and_each_project_wears_one() {
+        let all: Vec<String> = (0..=HUES.len()).map(|n| format!("project {n}")).collect();
+        let worn = worn(&all);
+        assert_eq!(worn.len(), all.len());
+        let mut hues: Vec<usize> = worn.values().copied().collect();
+        hues.sort_unstable();
+        hues.dedup();
+        assert_eq!(hues.len(), HUES.len());
     }
 }
