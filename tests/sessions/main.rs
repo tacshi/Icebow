@@ -1604,6 +1604,32 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
 }
 
 #[test]
+fn what_the_host_does_not_take_is_back_in_the_line_with_what_went_along() -> Result<(), String> {
+    let bench = Bench::new("not-sent");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.wait_for(PLUS)?;
+    let desk = bench.home.join("desk");
+    std::fs::create_dir_all(&desk).unwrap();
+    let notes = desk.join("tide notes.txt");
+    std::fs::write(&notes, "High water at 04:12.\n").unwrap();
+    app.drop_files(LINE, vec![file_address(&notes)])?;
+    app.wait_for("label:Attached: tide notes.txt")?;
+    std::fs::remove_file(&notes).unwrap();
+    say(&mut app, "Read the tide notes")?;
+    app.wait_for("text:/tide notes\\.txt is not there to attach\\. What you said is back in the line\\.$/")?;
+    app.wait_for("Read the tide notes")?;
+    app.wait_for("label:Attached: tide notes.txt")?;
+    assert_eq!(app.screen().count("text:/^Nothing was done/")?, 0, "no session began");
+    std::fs::write(&notes, "High water at 04:12.\n").unwrap();
+    app.press("label:Send")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
+    Ok(())
+}
+
+#[test]
 fn the_plus_attaches_files_and_a_folder_on_the_computer() -> Result<(), String> {
     use nsh_core::file_dialog::{FileRequest, OpenDialogKind};
     let bench = Bench::new("plus");

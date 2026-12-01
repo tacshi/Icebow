@@ -43,6 +43,12 @@ pub enum By {
     Visual,
 }
 
+/// What the person said, given to the host with `Client::say`. What becomes of it is heard with
+/// this: `Update::Taken` once the host takes it, or `Update::Unsent` with why when the host refuses
+/// it or the connection goes before the host answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Said(pub(crate) u64);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     Link(Link),
@@ -59,6 +65,8 @@ pub enum Update {
     Started(SessionId),
     Delivery { session: SessionId, held: String, turn: Option<u64> },
     Sent { session: SessionId, turn: Option<u64>, held: Option<String>, tracks_delivery: bool },
+    Taken(Said),
+    Unsent { said: Said, why: String },
     Opened { session: SessionId, url: String, openers: Vec<Opener>, opener: Option<String> },
     Refused(String),
     Devices(Vec<Device>),

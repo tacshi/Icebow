@@ -1,5 +1,6 @@
 mod app_icon;
 mod desk;
+mod drafts;
 mod host;
 mod looking;
 mod prefs;
