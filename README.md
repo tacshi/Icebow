@@ -5,9 +5,6 @@ the Line, watch sessions, open what they leave behind. A terminal is one gesture
 away, and your devices are one workspace. It was called Mayfly while it had
 no name.
 
-Why it exists: [docs/prd.md](docs/prd.md). What could go wrong, and what stops it:
-[docs/threat-model.md](docs/threat-model.md).
-
 ## Run it
 
 Needs Rust and the [NSH](https://nsh.dev) command line at the version in `Cargo.toml`.
