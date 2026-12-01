@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{Arc, OnceLock},
 };
@@ -52,6 +52,7 @@ struct Ivars {
     context: ComponentContext,
     preview: RefCell<Option<Retained<AVCaptureVideoPreviewLayer>>>,
     session: RefCell<Option<Retained<AVCaptureSession>>>,
+    stopped: Cell<bool>,
 }
 
 define_class!(
@@ -93,7 +94,8 @@ define_class!(
 
 impl ScannerView {
     fn new(context: ComponentContext, mtm: MainThreadMarker) -> Retained<Self> {
-        let ivars = Ivars { context, preview: RefCell::new(None), session: RefCell::new(None) };
+        let ivars =
+            Ivars { context, preview: RefCell::new(None), session: RefCell::new(None), stopped: Cell::new(false) };
         let this = Self::alloc(mtm).set_ivars(ivars);
         let view: Retained<Self> =
             unsafe { msg_send![super(this), initWithFrame: CGRect::new(CGPoint::ZERO, CGSize::ZERO)] };
@@ -116,6 +118,9 @@ impl ScannerView {
             DispatchQueue::main().exec_async(move || {
                 let Some(mtm) = MainThreadMarker::new() else { return };
                 let view = view.get(mtm);
+                if view.ivars().stopped.get() {
+                    return;
+                }
                 if granted.as_bool() { view.start() } else { view.tell("refused") }
             });
         });
@@ -127,7 +132,7 @@ impl ScannerView {
     }
 
     fn start(&self) {
-        if self.ivars().session.borrow().is_some() {
+        if self.ivars().stopped.get() || self.ivars().session.borrow().is_some() {
             return;
         }
         let (Some(video), Some(fills)) = (unsafe { AVMediaTypeVideo }, unsafe { AVLayerVideoGravityResizeAspectFill })
@@ -143,11 +148,18 @@ impl ScannerView {
         let session = unsafe { AVCaptureSession::new() };
         let output = unsafe { AVCaptureMetadataOutput::new() };
         unsafe {
-            if !session.canAddInput(&input) || !session.canAddOutput(&output) {
+            if !session.canAddInput(&input) {
                 return self.tell("unavailable");
             }
             session.addInput(&input);
+            if !session.canAddOutput(&output) {
+                return self.tell("unavailable");
+            }
             session.addOutput(&output);
+            let available = output.availableMetadataObjectTypes();
+            if !available.iter().any(|kind| &*kind == AVMetadataObjectTypeQRCode) {
+                return self.tell("unavailable");
+            }
             output.setMetadataObjectsDelegate_queue(Some(ProtocolObject::from_ref(self)), Some(DispatchQueue::main()));
             output.setMetadataObjectTypes(Some(&NSArray::from_slice(&[AVMetadataObjectTypeQRCode])));
         }
@@ -161,6 +173,7 @@ impl ScannerView {
     }
 
     fn stop(&self) {
+        self.ivars().stopped.set(true);
         if let Some(preview) = self.ivars().preview.borrow_mut().take() {
             preview.removeFromSuperlayer();
         }

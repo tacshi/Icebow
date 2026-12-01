@@ -726,7 +726,11 @@ fn changed(host: Host) -> impl IntoElement {
             pick(
                 || "Project".into(),
                 move || named().collect(),
-                move || at.get().to_string().into(),
+                move || {
+                    let count = projects().len();
+                    let current = if at.get() < count { at.get() } else { 0 };
+                    current.to_string().into()
+                },
                 move |key: &SharedString| at.set(key.parse().unwrap_or_default()),
             )
         },
@@ -850,7 +854,6 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
     let state = move || of().state;
     let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
-    let waits = move || of().request.is_some();
     let blocks = computed(move || host.timeline(&of()));
     let sent_along = computed(move || of().attached.map_or(0, |attached| attached.files));
     let pictured = computed(move || host.shows_pictures(&id()));
@@ -861,11 +864,17 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
     });
     let sent = move || blocks.with(|blocks| blocks.iter().filter(|block| matches!(block, Block::Said(_))).count());
     let request = move || {
-        when(waits, move || {
-            let session = of();
-            let place = request_place(desk, host, &session.projects);
-            session.request.map(|request| requests::asks(host, session.id, request, place))
-        })
+        let asked = computed(move || of().request.into_iter().collect::<Vec<_>>());
+        each(
+            move || asked.get(),
+            |request| request.id.clone(),
+            move |request, _| {
+                let request = request.get_untracked();
+                let session = untracked(of);
+                let place = request_place(desk, host, &session.projects);
+                requests::asks(host, session.id, request, place)
+            },
+        )
     };
     let offered = move |state: CiState| computed(move || of().ci.filter(|ci| ci.state == state));
     let (watch_offered, pr_offered) = (offered(CiState::Offered), offered(CiState::PrOffered));
@@ -1030,8 +1039,9 @@ fn resting(session: &SessionSummary) -> bool {
 }
 
 fn inbox(desk: Desk, finder: ElementRef) -> (impl IntoElement, impl IntoElement, impl IntoElement) {
+    let all_sessions = computed(move || desk.sessions());
     let held = move |holds: Holds| {
-        move || desk.sessions().into_iter().filter(|listed| holds(desk, listed)).collect::<Vec<_>>()
+        move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
     };
     let rows = move |holds: Holds| each(held(holds), Listed::key, listed_row(desk));
     let begun = move |holds: Holds| {

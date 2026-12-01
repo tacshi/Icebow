@@ -112,7 +112,6 @@ pub(super) fn kept(host: &str) -> bool {
 
 pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
     let (account, service) = names(host).ok_or("That computer has no name to keep it under.")?;
-    forget(host);
     let mut error: Ref = std::ptr::null();
     let access = Owned::new(unsafe {
         SecAccessControlCreateWithFlags(
@@ -128,6 +127,7 @@ pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
         .ok_or("The password could not be kept.")?;
     let more = unsafe { [(kSecValueData, data.0), (kSecAttrAccessControl, access.0)] };
     let item = query(&account, &service, &more).ok_or("The password could not be kept.")?;
+    forget(host);
     match unsafe { SecItemAdd(item.0, std::ptr::null_mut()) } {
         FOUND => Ok(()),
         status => Err(format!("This device would not keep the password ({status}). Is Face ID set up?")),
@@ -146,8 +146,12 @@ pub(super) fn recall(host: &str, reason: &str) -> Result<Option<String>, String>
     let found = Owned::new(found);
     match (status, found) {
         (FOUND, Some(data)) => {
-            let bytes =
-                unsafe { std::slice::from_raw_parts(CFDataGetBytePtr(data.0), CFDataGetLength(data.0) as usize) };
+            let len = unsafe { CFDataGetLength(data.0) };
+            let ptr = unsafe { CFDataGetBytePtr(data.0) };
+            if len <= 0 || ptr.is_null() {
+                return Ok(Some(String::new()));
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
             Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
         }
         (NOT_FOUND, _) => Ok(None),

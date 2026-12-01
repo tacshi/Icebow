@@ -374,25 +374,30 @@ pub(crate) struct Background {
 
 /// Opens the way to the host again when Gannet comes back from the background or a sleep, and tells
 /// the host whenever Gannet comes to the front, so it looks at once for work merged meanwhile.
-fn awake_on_return(client: Stored<Client>) {
+fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
     let (away, behind) = (stored(false), stored(false));
-    effect(move || match lifecycle() {
-        Lifecycle::Background => {
-            away.with(|away| *away = true);
-            behind.with(|behind| *behind = true);
+    effect(move || {
+        if ended.get_untracked() {
+            return;
         }
-        Lifecycle::Inactive => behind.with(|behind| *behind = true),
-        Lifecycle::Active => {
-            if away.replace(false) {
-                client.with(|client| client.awake());
+        match lifecycle() {
+            Lifecycle::Background => {
+                away.with(|away| *away = true);
+                behind.with(|behind| *behind = true);
             }
-            if behind.replace(false) {
-                client.with(|client| client.ask(Call::InFront {}));
+            Lifecycle::Inactive => behind.with(|behind| *behind = true),
+            Lifecycle::Active => {
+                if away.replace(false) {
+                    client.with(|client| client.awake());
+                }
+                if behind.replace(false) {
+                    client.with(|client| client.ask(Call::InFront {}));
+                }
             }
         }
     });
     effect(move || {
-        if wake_count() > 0 {
+        if !ended.get_untracked() && wake_count() > 0 {
             client.with(|client| client.awake());
         }
     });
@@ -434,7 +439,7 @@ pub(crate) struct Host {
     /// The plan open to read whole.
     reviewing: Signal<Option<Reviewing>>,
     files: Signal<Option<Files>>,
-    saved: Signal<HashMap<String, Saved>>,
+    saved: Signal<HashMap<(SessionId, bool, String), Saved>>,
     place: Stored<Place>,
     elsewhere: bool,
     settings: Signal<Option<HostSettings>>,
@@ -456,6 +461,7 @@ pub(crate) struct Host {
     client: Stored<Client>,
     shells: Shells,
     simulators: Simulators,
+    ended: Signal<bool>,
     owner: Owner,
 }
 
@@ -523,21 +529,32 @@ impl Host {
             now_ms: signal(unix_ms()),
             draft: shared.draft,
             client,
+            ended: signal(false),
             owner: Owner::current(),
         };
         spawn(async move {
             while let Some(update) = updates.recv().await {
+                if host.ended.get_untracked() {
+                    break;
+                }
                 host.hear(update);
             }
         });
         spawn(async move {
             loop {
                 timer(TICK).await;
+                if host.ended.get_untracked() {
+                    break;
+                }
                 host.now_ms.set(unix_ms());
             }
         });
-        awake_on_return(client);
+        awake_on_return(client, host.ended);
         host
+    }
+
+    pub(crate) fn trying(&self) -> bool {
+        self.trying.get()
     }
 
     pub(crate) fn place(&self) -> Place {
@@ -553,6 +570,7 @@ impl Host {
     }
 
     pub(crate) fn end(&self) {
+        self.ended.set(true);
         self.client.with(|client| {
             client.forget();
             client.close();
@@ -573,13 +591,31 @@ impl Host {
         self.sessions.set(Vec::new());
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
+        self.agent.set(None);
+        self.worktree.set(None);
+        self.adding.set(false);
+        self.listing.set(None);
+        self.found.set(None);
+        self.patched.set(None);
         self.steps.set(HashMap::new());
+        self.fleeting.set(HashMap::new());
+        self.sent_along.set(HashMap::new());
         self.background.set(None);
         self.open_as(None);
         self.shown.set(None);
+        self.reviewing.set(None);
         self.files.set(None);
+        self.saved.set(HashMap::new());
         self.settings.set(None);
+        self.updating.set(None);
         self.permissions.set(None);
+        self.looking.set(None);
+        self.asking.set(false);
+        self.home.set(None);
+        self.shows_screen.set(false);
+        self.devices.set(Vec::new());
+        self.computers.set(Vec::new());
+        self.invited.set(None);
     }
 
     fn hear(&self, update: Update) {
@@ -740,6 +776,8 @@ impl Host {
             }
             Update::Refused(why) => {
                 self.trying.set(false);
+                self.adding.set(false);
+                self.shared.hold_for_fork(None);
                 self.simulators.refused(&why);
                 if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting)) {
                     let why = SharedString::from(why.clone());
@@ -968,7 +1006,7 @@ impl Host {
         let busy = settings.updating || settings.agents.iter().any(|agent| agent.installing);
         if busy {
             self.updating.set(Some((before, true)));
-        } else if seen {
+        } else if seen || settings.agents != before {
             self.updating.set(None);
             self.say(updated(&before, &settings.agents));
         }
@@ -1002,16 +1040,26 @@ impl Host {
         self.files.set(None);
     }
 
+    fn saved_key(&self, name: &str) -> Option<(SessionId, bool, String)> {
+        self.files.with_untracked(|files| {
+            files.as_ref().map(|files| (files.session.clone(), files.attached, name.to_owned()))
+        })
+    }
+
     pub(crate) fn saved(&self, name: &str) -> Option<Saved> {
-        self.saved.with(|saved| saved.get(name).cloned())
+        let key = self.saved_key(name)?;
+        self.saved.with(|saved| saved.get(&key).cloned())
     }
 
     pub(crate) fn save(&self, name: &str) {
-        let Some(from) = self.files.with_untracked(|files| files.as_ref().and_then(|files| files.from.clone())) else {
+        let Some((session, attached, from)) = self.files.with_untracked(|files| {
+            files.as_ref().and_then(|files| Some((files.session.clone(), files.attached, files.from.clone()?)))
+        }) else {
             return;
         };
+        let key = (session, attached, name.to_owned());
         let (host, name) = (*self, name.to_owned());
-        self.saved.update(|saved| drop(saved.insert(name.clone(), Saved::Saving)));
+        self.saved.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
         self.task(async move {
             let (asked, called) = (from, name.clone());
             let fetched = off_thread(move || gannet_client::save(&asked, &called, &downloads())).await;
@@ -1027,7 +1075,7 @@ impl Host {
                 Some(Err(why)) => (Saved::Failed, why),
                 None => (Saved::Failed, format!("{called} could not be saved.")),
             };
-            host.saved.update(|saved| drop(saved.insert(name, now)));
+            host.saved.update(|saved| drop(saved.insert(key, now)));
             host.say(says);
         });
     }
@@ -1306,9 +1354,9 @@ impl Host {
     }
 
     fn look(&self) {
-        let next = self
-            .looking
-            .with_untracked(|looking| looking.as_ref().filter(|looking| !looking.waiting()).map(Looking::next));
+        let next = self.looking.with_untracked(|looking| {
+            looking.as_ref().filter(|looking| !looking.waiting() && looking.refused().is_none()).map(Looking::next)
+        });
         if let Some(next) = next
             && self.ask(next)
         {
@@ -1539,6 +1587,7 @@ impl Host {
             Going::Edit(to, words) => return self.shared.edit(to, &words),
         };
         if !self.ask(asked) {
+            self.shared.hold_for_fork(None);
             self.say("The host did not hear that.");
         }
     }
@@ -1560,15 +1609,18 @@ impl Host {
         self.pointed.set(Vec::new());
         self.preferred.set(Vec::new());
         let host = *self;
+        let open_before = open.clone();
         let back = {
             let (text, files, preferred, quotes) = (text.clone(), files.clone(), preferred.clone(), about.clone());
             move |why: SharedString| {
-                host.draft.set(text);
-                host.quotes.set(quotes);
-                host.shared.edit_again(editing);
-                host.attached.set(files);
-                host.pointed.set(pointed);
-                host.preferred.set(preferred);
+                if host.open.get_untracked() == open_before && host.draft.with_untracked(String::is_empty) {
+                    host.draft.set(text);
+                    host.quotes.set(quotes);
+                    host.shared.edit_again(editing);
+                    host.attached.set(files);
+                    host.pointed.set(pointed);
+                    host.preferred.set(preferred);
+                }
                 host.say(why);
             }
         };

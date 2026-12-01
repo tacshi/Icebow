@@ -27,6 +27,8 @@ struct Feed {
     waiting: Vec<u8>,
 }
 
+const MAX_WAITING: usize = 512 * 1024;
+
 impl Feed {
     fn api(&self) -> Option<std::rc::Rc<TerminalApi>> {
         self.view.filter(|_| self.sized).and_then(|view| view.api::<TerminalApi>())
@@ -45,6 +47,10 @@ impl Feed {
                     self.waiting.clear();
                 }
                 self.waiting.extend_from_slice(data);
+                if self.waiting.len() > MAX_WAITING {
+                    let drop_len = self.waiting.len() - MAX_WAITING;
+                    self.waiting.drain(..drop_len);
+                }
             }
         }
     }
@@ -319,6 +325,7 @@ impl Shells {
         for shell in self.change(|tabs| tabs.close_tab(at)) {
             self.ask(Call::CloseTerminal { terminal: shell });
         }
+        self.pending.with(|pending| pending.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
         if self.tabs.with_untracked(Tabs::is_empty) {
             self.close();
         }
@@ -375,6 +382,7 @@ impl Shells {
         self.feeds.with(|feeds| {
             if let Some(feed) = feeds.get_mut(id) {
                 (feed.view, feed.sized) = (None, false);
+                feed.waiting.clear();
             }
         });
         if self.listed.with_untracked(|all| all.iter().any(|shell| &shell.id == id)) {

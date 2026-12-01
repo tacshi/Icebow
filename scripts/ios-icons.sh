@@ -26,9 +26,9 @@ codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,
 ipa="$(cd "$(dirname "$app")" && pwd)/$(basename "$app" .app).ipa"
 if [ -f "$ipa" ]; then
   payload="$(mktemp -d)"
+  trap 'rm -rf "$payload"' EXIT
   mkdir "$payload/Payload"
   cp -R "$app" "$payload/Payload/"
-  rm "$ipa"
-  (cd "$payload" && zip -qry "$ipa" Payload)
-  rm -r "$payload"
+  (cd "$payload" && zip -qry "$payload/repacked.ipa" Payload)
+  mv "$payload/repacked.ipa" "$ipa"
 fi

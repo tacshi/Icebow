@@ -31,7 +31,6 @@ struct Ghostty {
     term: Terminal,
     events: Vec<TerminalEmulatorEvent>,
     kept: RefCell<Kept>,
-    most: usize,
 }
 
 impl Ghostty {
@@ -39,20 +38,16 @@ impl Ghostty {
         let options = Options { cols: size.cols, rows: size.rows, max_scrollback: scrollback * BYTES_A_LINE };
         let mut term = Terminal::new(options).ok()?;
         term.set_scrollback_max_lines(Some(scrollback)).ok()?;
-        Some(Self { term, events: Vec::new(), kept: RefCell::default(), most: scrollback })
+        Some(Self { term, events: Vec::new(), kept: RefCell::default() })
     }
 
     fn scrolled_off(&self) -> usize {
         self.term.scrollback_rows().unwrap_or(0)
     }
 
-    fn forget_screen(&self, history_before: usize) {
+    fn forget_screen(&self, _history_before: usize) {
         let mut kept = self.kept.borrow_mut();
-        let now = self.scrolled_off();
-        if now < history_before || history_before >= self.most {
-            kept.history.clear();
-        }
-        kept.history.truncate(now);
+        kept.history.clear();
         kept.screen.clear();
     }
 
@@ -80,9 +75,17 @@ impl Ghostty {
         if matches!(cell.wide().ok()?, CellWide::SpacerTail | CellWide::SpacerHead) {
             return None;
         }
-        let text = match at.graphemes(glyphs).ok()? {
-            0 => " ".to_owned(),
-            n => glyphs[..n].iter().collect(),
+        let text = match at.graphemes(glyphs) {
+            Ok(0) => " ".to_owned(),
+            Ok(n) => glyphs[..n].iter().collect(),
+            Err(_) => {
+                let mut wide = ['\0'; 64];
+                match at.graphemes(&mut wide) {
+                    Ok(0) => " ".to_owned(),
+                    Ok(n) => wide[..n].iter().collect(),
+                    Err(_) => "\u{FFFD}".to_owned(),
+                }
+            }
         };
         Some((text, style_of(at.style().unwrap_or_default())))
     }
