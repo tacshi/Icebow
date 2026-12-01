@@ -12,8 +12,11 @@ Dock's other icons: nsh.json's is square, for a phone's system to round).
 
 Both are the same program, which `nsh package` always builds optimized; they differ in how
 they are signed and handed over. Each carries its host, gannetd, beside its own program: the app
-starts it from there whenever it finds none. A debug app that is running is closed before it
-is replaced, and so is a host that runs from it.
+starts it from there whenever it finds none. A debug app that is running is closed while it is
+replaced, and so is a host that runs from it; each starts again from the new build. A terminal
+or session of that host ends with it, so a build run there (from a phone, say) hands this last
+step to `scripts/build-macos.sh replace`, started in a session of its own, and Gannet comes back
+a few seconds later. What that step did is kept in build/logs/macos-replace.log.
 
 Signing: GANNET_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
 Application: …" identity, or "-" for ad hoc. Unset, a debug build takes the keychain's
@@ -25,10 +28,82 @@ HELP
 
 MODE="${1:-}"
 if [[ "$MODE" == -h || "$MODE" == --help ]]; then show_help; exit 0; fi
-[[ "$MODE" == debug || "$MODE" == release ]] || die "usage: scripts/build-macos.sh debug|release (see --help)"
+[[ "$MODE" == debug || "$MODE" == release || "$MODE" == replace ]] ||
+  die "usage: scripts/build-macos.sh debug|release (see --help)"
 [[ "$(uname -s)" == Darwin ]] || die "a Mac build runs on a Mac."
 ARCH="$(uname -m)"
 NOTARY="${GANNET_NOTARY_PROFILE:-Gannet}"
+PACKAGE="$OUT/nsh/macos"
+APP="$PACKAGE/$APP_NAME.app"
+DEBUG_APP="$OUT/$APP_NAME-$ARCH-debug.app"
+REPLACE_LOG="$OUT/logs/macos-replace.log"
+
+pids_of() {
+  ps -axww -o pid= -o command= | awk -v program="$1" '{
+    pid = $1; $1 = ""; sub(/^ +/, "")
+    if ($0 == program || index($0, program " ") == 1) print pid
+  }'
+}
+
+stop_running() {
+  local pids
+  pids="$(pids_of "$1")"
+  [[ -n "$pids" ]] || return 1
+  echo "$2"
+  kill -TERM $pids 2>/dev/null || true
+  for _ in {1..50}; do
+    [[ -n "$(pids_of "$1")" ]] || return 0
+    sleep 0.1
+  done
+  pids="$(pids_of "$1")"
+  [[ -z "$pids" ]] || kill -KILL $pids 2>/dev/null || true
+}
+
+runs_under() {
+  local pid=$$ parent
+  while ((pid > 1)); do
+    grep -qx "$pid" <<<"$1" && return 0
+    parent="$(ps -o ppid= -p "$pid" | tr -d ' ')" || return 1
+    [[ -n "$parent" && "$parent" != "$pid" ]] || return 1
+    pid="$parent"
+  done
+  return 1
+}
+
+replace_debug_app() {
+  [[ -d "$APP" ]] || die "there is no build in $APP to put in place"
+  local daemon="$DEBUG_APP/Contents/MacOS/gannetd" was_open="" host_ran="" failed=""
+  if stop_running "$DEBUG_APP/Contents/MacOS/$APP_NAME" "Closing the debug app that is running"; then was_open=1; fi
+  if stop_running "$daemon" "Stopping the host that runs from the debug app"; then host_ran=1; fi
+  if rm -rf "$DEBUG_APP" && ditto "$APP" "$DEBUG_APP"; then
+    echo "Built $DEBUG_APP"
+  else
+    failed="the new build could not be put in place"
+  fi
+  if [[ -n "$host_ran" && -x "$daemon" ]] && ! "$daemon" start; then
+    failed="${failed:-its host did not start again}"
+  fi
+  if [[ -n "$was_open" && -d "$DEBUG_APP" ]]; then
+    echo "Opening the debug app again"
+    open "$DEBUG_APP" || failed="${failed:-the debug app did not open again}"
+  fi
+  [[ -z "$failed" ]] || die "$failed"
+}
+
+# A host's terminals and sessions end with it, so the step that stops it runs in a session of its own.
+start_replace() {
+  python3 -c 'import os, sys; os.fork() and os._exit(0); os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    bash "$ROOT/scripts/build-macos.sh" replace </dev/null >"$REPLACE_LOG" 2>&1
+  echo "Next the old host is stopped, and this terminal or session with it: a process of its own puts the new build"
+  echo "in place and starts Gannet again, in a few seconds. Its log: $REPLACE_LOG"
+}
+
+if [[ "$MODE" == replace ]]; then
+  echo "Putting the new build in place"
+  sleep 2 # so what the build said last reaches the device showing its terminal, before that ends
+  replace_debug_app
+  exit 0
+fi
 start_log "macos-$MODE"
 
 sign_identity() {
@@ -42,13 +117,6 @@ sign_identity() {
   if [[ -n "$found" && "$(wc -l <<<"$found" | tr -d ' ')" == 1 ]]; then echo "$found"; else echo -; fi
 }
 
-pids_of() {
-  ps -axww -o pid= -o command= | awk -v program="$1" '{
-    pid = $1; $1 = ""; sub(/^ +/, "")
-    if ($0 == program || index($0, program " ") == 1) print pid
-  }'
-}
-
 IDENTITY="$(sign_identity)"
 if [[ "$MODE" == release && "$IDENTITY" != - ]]; then
   xcrun notarytool history --keychain-profile "$NOTARY" >/dev/null 2>&1 ||
@@ -57,9 +125,7 @@ if [[ "$MODE" == release && "$IDENTITY" != - ]]; then
 fi
 
 echo "Building $APP_NAME $VERSION for macOS ($ARCH, $MODE)"
-PACKAGE="$OUT/nsh/macos"
 nsh_package macos "$PACKAGE" --icon "$ROOT/src/app_icon/ink.png"
-APP="$PACKAGE/$APP_NAME.app"
 [[ -d "$APP" ]] || die "nsh package made no $APP"
 echo "Building its host, gannetd"
 quiet cargo build --release -p gannetd --manifest-path "$ROOT/Cargo.toml"
@@ -81,32 +147,7 @@ quiet codesign "${SIGNING[@]}" "$APP"
 quiet codesign --verify --deep --strict "$APP"
 
 if [[ "$MODE" == debug ]]; then
-  DEBUG_APP="$OUT/$APP_NAME-$ARCH-debug.app"
-  RUNNING="$(pids_of "$DEBUG_APP/Contents/MacOS/$APP_NAME")"
-  if [[ -n "$RUNNING" ]]; then
-    echo "Closing the debug app that is running"
-    kill -TERM $RUNNING 2>/dev/null || true
-    for _ in {1..50}; do
-      [[ -n "$(pids_of "$DEBUG_APP/Contents/MacOS/$APP_NAME")" ]] || break
-      sleep 0.1
-    done
-    RUNNING="$(pids_of "$DEBUG_APP/Contents/MacOS/$APP_NAME")"
-    [[ -z "$RUNNING" ]] || kill -KILL $RUNNING 2>/dev/null || true
-  fi
-  HOSTS="$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")"
-  if [[ -n "$HOSTS" ]]; then
-    echo "Stopping the host that runs from the debug app"
-    kill -TERM $HOSTS 2>/dev/null || true
-    for _ in {1..50}; do
-      [[ -n "$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")" ]] || break
-      sleep 0.1
-    done
-    HOSTS="$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")"
-    [[ -z "$HOSTS" ]] || kill -KILL $HOSTS 2>/dev/null || true
-  fi
-  rm -rf "$DEBUG_APP"
-  ditto "$APP" "$DEBUG_APP"
-  echo "Built $DEBUG_APP"
+  if runs_under "$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")"; then start_replace; else replace_debug_app; fi
   exit 0
 fi
 

@@ -19,9 +19,13 @@ edges: nsh.json's is square, for a phone's system to round).
 
 Both are the same programs, which `nsh package` and Cargo build optimized; they differ in how
 they are signed and handed over. Each carries its host, gannetd.exe, beside its own program: the
-app starts it from there whenever it finds none. A debug app that is running is closed before
-it is replaced, and so is a host that runs from it. The installer takes Inno Setup 6
-(https://jrsoftware.org/isinfo.php); without it a release is only the .zip.
+app starts it from there whenever it finds none. A debug app that is running is closed while it
+is replaced, and so is a host that runs from it; each starts again from the new build. A
+terminal or session of that host ends with it, so a build run there (from a phone, say) hands
+this last step to `scripts\build-windows.ps1 replace`, started apart from the host, and Gannet
+comes back a few seconds later. What that step did is kept in build\logs\windows-replace.log.
+The installer takes Inno Setup 6 (https://jrsoftware.org/isinfo.php); without it a release is
+only the .zip.
 
 Signing: GANNET_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
 certificate store or as a .pfx file (its password in GANNET_WIN_SIGN_PASSWORD), and signtool
@@ -37,7 +41,7 @@ if ($Mode -in '-h', '--help', '/?') {
     $Help
     exit 0
 }
-if ($Mode -notin 'debug', 'release' -or $args.Count -gt 1) {
+if ($Mode -notin 'debug', 'release', 'replace' -or $args.Count -gt 1) {
     Stop-Build 'usage: scripts\build-windows.ps1 debug|release (see --help)'
 }
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Stop-Build 'a Windows build runs on Windows.' }
@@ -55,6 +59,91 @@ $Arch = switch -Wildcard ($Triple) {
     'x86_64-*' { 'x64' }
     'aarch64-*' { 'arm64' }
     default { $Triple }
+}
+$Package = Join-Path $Out 'nsh\windows'
+$Built = Join-Path $Package $Name
+$DebugApp = Join-Path $Out "$Name-$Arch-debug"
+$ReplaceLog = Join-Path $Out 'logs\windows-replace.log'
+$Replacing = 'Putting the new build in place'
+
+function Stop-Running([string]$Program, [string]$What) {
+    $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Program })
+    if ($running.Count -eq 0) { return $false }
+    Write-Host "Closing $What"
+    foreach ($process in $running) {
+        if ($process.CloseMainWindow() -and $process.WaitForExit(5000)) { continue }
+        try { $process.Kill(); $process.WaitForExit() } catch { if (-not $process.HasExited) { throw } }
+    }
+    $true
+}
+
+function Test-RunsUnder([string]$Program) {
+    $all = @{}
+    foreach ($process in Get-CimInstance Win32_Process) { $all[[int]$process.ProcessId] = $process }
+    $at = $all[$PID]
+    while ($at) {
+        if ($at.ExecutablePath -eq $Program) { return $true }
+        $up = $all[[int]$at.ParentProcessId]
+        if (-not $up -or $up.ProcessId -eq $at.ProcessId -or $up.CreationDate -gt $at.CreationDate) { return $false }
+        $at = $up
+    }
+    $false
+}
+
+function Set-DebugApp {
+    if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "there is no build in $Built to put in place" }
+    $app = Join-Path $DebugApp "$Name.exe"
+    $daemon = Join-Path $DebugApp 'gannetd.exe'
+    $wasOpen = Stop-Running $app 'the debug app, which is running'
+    $hostRan = Stop-Running $daemon 'the host that runs from the debug app'
+    try {
+        if (Test-Path -LiteralPath $DebugApp) { Remove-Item -LiteralPath $DebugApp -Recurse -Force }
+        Copy-Item -LiteralPath $Built -Destination $DebugApp -Recurse
+        Write-Host "Built $app"
+    } finally {
+        $hostFailed = $false
+        if ($hostRan -and (Test-Path -LiteralPath $daemon -PathType Leaf)) {
+            & $daemon start
+            $hostFailed = $LASTEXITCODE -ne 0
+        }
+        if ($wasOpen -and (Test-Path -LiteralPath $app -PathType Leaf)) {
+            Write-Host 'Opening the debug app again'
+            Start-Process -FilePath $app -WorkingDirectory $DebugApp
+        }
+        if ($hostFailed) { Stop-Build 'its host did not start again' }
+    }
+}
+
+# A host's terminals are in a job that ends with the host, so the step that closes it is started by
+# WMI, outside that job. Through cmd, as a PowerShell that WMI starts itself runs nothing; and in pwsh
+# when there is one, as Windows PowerShell started under WMI can be refused ("Access is denied").
+function Start-Replace {
+    $shell = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+    if (-not $shell) { $shell = (Get-Process -Id $PID).Path }
+    $line = "cmd.exe /d /s /c `"`"$shell`" -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" replace > `"$ReplaceLog`" 2>&1`""
+    $hidden = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+    Write-Host 'Next a process of its own closes the old host, and this terminal or session with it, puts the new build'
+    Write-Host "in place and starts Gannet again, in a few seconds. Its log: $ReplaceLog"
+    if (Test-Path -LiteralPath $ReplaceLog) { Remove-Item -LiteralPath $ReplaceLog -Force }
+    $started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine = $line; CurrentDirectory = $Root; ProcessStartupInformation = $hidden
+    }
+    if ($started.ReturnValue -ne 0) { Stop-Build "Windows would not start that step (error $($started.ReturnValue)). The build is in $Built" }
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-Content -LiteralPath $ReplaceLog -ErrorAction SilentlyContinue) -contains $Replacing) { return }
+        if (-not (Get-Process -Id $started.ProcessId -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $said = @(Get-Content -LiteralPath $ReplaceLog -ErrorAction SilentlyContinue) -join ' '
+    Stop-Build "that step did not start ($said). The build is in $Built"
+}
+
+if ($Mode -eq 'replace') {
+    Write-Host $Replacing
+    Start-Sleep -Seconds 2 # so what the build said last reaches the device showing its terminal, before that ends
+    Set-DebugApp
+    exit 0
 }
 
 $Locked = Select-String -LiteralPath (Join-Path $Root 'Cargo.lock') -Pattern '^name = "nsh-core"$' -Context 0, 1
@@ -138,16 +227,6 @@ function Find-InnoSetup {
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
 
-function Stop-Running([string]$Program, [string]$What) {
-    $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Program })
-    if ($running.Count -eq 0) { return }
-    Write-Host "Closing $What"
-    foreach ($process in $running) {
-        if ($process.CloseMainWindow() -and $process.WaitForExit(5000)) { continue }
-        try { $process.Kill(); $process.WaitForExit() } catch { if (-not $process.HasExited) { throw } }
-    }
-}
-
 $Certificate = $env:GANNET_WIN_SIGN_CERT
 if ($Certificate) {
     $SignTool = Find-SignTool
@@ -171,7 +250,6 @@ function Add-Signatures([string[]]$Files) {
 }
 
 Write-Host "Building $Name $Version for Windows ($Arch, $Mode)"
-$Package = Join-Path $Out 'nsh\windows'
 if (Test-Path -LiteralPath $Package) { Remove-Item -LiteralPath $Package -Recurse -Force }
 Remove-StaleBuilds
 Push-Location $Root
@@ -182,7 +260,6 @@ try {
 } finally {
     Pop-Location
 }
-$Built = Join-Path $Package $Name
 if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
 Copy-Item -LiteralPath (Join-Path $Target 'release\gannetd.exe') -Destination $Built
 
@@ -194,12 +271,7 @@ if ($Certificate) {
 }
 
 if ($Mode -eq 'debug') {
-    $DebugApp = Join-Path $Out "$Name-$Arch-debug"
-    Stop-Running (Join-Path $DebugApp "$Name.exe") 'the debug app, which is running'
-    Stop-Running (Join-Path $DebugApp 'gannetd.exe') 'the host that runs from the debug app'
-    if (Test-Path -LiteralPath $DebugApp) { Remove-Item -LiteralPath $DebugApp -Recurse -Force }
-    Copy-Item -LiteralPath $Built -Destination $DebugApp -Recurse
-    Write-Host "Built $DebugApp\$Name.exe"
+    if (Test-RunsUnder (Join-Path $DebugApp 'gannetd.exe')) { Start-Replace } else { Set-DebugApp }
     exit 0
 }
 
