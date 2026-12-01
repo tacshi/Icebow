@@ -12,7 +12,7 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
     say(&mut app, "Build it in the background and keep it")?;
     app.wait_for("id:in-background >> text:/^Build the app · /")?;
     app.wait_for("id:inbox >> text:/^In the background$/")?;
-    assert_eq!(app.screen().count("Nothing is running")?, 0);
+    app.wait_for(WORKING)?;
     app.press("id:in-background")?;
     app.wait_for("id:dialog >> text:/^Background Tasks$/")?;
     app.wait_for("id:dialog >> text:Build the app")?;
@@ -26,7 +26,7 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
     app.press("label:Background, Stopped · Build the app")?;
     app.wait_for("id:dialog >> text:/^Background Tasks$/")?;
     app.wait_for_gone("id:results", GONE)?;
-    app.wait_for("id:inbox >> Nothing is running")?;
+    app.wait_for_gone(WORKING, GONE)?;
     Ok(())
 }
 

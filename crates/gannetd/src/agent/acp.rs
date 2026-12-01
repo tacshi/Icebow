@@ -15,7 +15,9 @@ use tokio::{
 };
 
 use super::{
-    Ask, Did, Start, form,
+    Ask, Did, Start,
+    always::{self, Allowed},
+    form,
     ran::Ran,
     shape,
     tasks::{Noticed, Tasks},
@@ -487,8 +489,12 @@ fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)
         .collect()
 }
 
-fn own_tool(params: &Value) -> Option<&Value> {
-    tool::auto_allow(&params["toolCall"])?;
+/// The agent's own "this once" to answer what it asks with, when the person need not be asked: a
+/// call of Gannet's own tool, or a command the person let it run without asking.
+fn unasked<'a>(params: &'a Value, allowed: &Allowed) -> Option<&'a Value> {
+    if tool::auto_allow(&params["toolCall"]).is_none() && !allowed.lets(params) {
+        return None;
+    }
     let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
     Some(&yes["optionId"])
 }
@@ -501,13 +507,17 @@ struct Pending {
     asked: Value,
     /// For questions asked as a form, how their answers go back into it.
     form: Option<form::Form>,
+    /// Gannet's own "always" among its choices, for an agent that offers none.
+    always: Option<always::Offered>,
 }
 
 impl Pending {
-    /// What the agent hears of the person's choice: the option itself, or the form skipped.
+    /// What the agent hears of the person's choice: the option itself, its own "this once" for
+    /// Gannet's "always", or the form skipped.
     fn chose(&self, choice: &str) -> Value {
+        let option = self.always.as_ref().map_or(choice, |always| always.option(choice));
         match self.form {
-            None => json!({ "outcome": { "outcome": "selected", "optionId": choice } }),
+            None => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
             Some(_) => json!({ "action": "decline" }),
         }
     }
@@ -704,6 +714,8 @@ struct Runner<F> {
     /// What the agent asked the person and waits to hear, in or after a turn.
     pending: Vec<Pending>,
     asked_for: u32,
+    /// What the person let the agent run without asking, for the rest of the session.
+    allowed: Allowed,
     /// Whether Gannet asked the agent to stop the turn it is in: a turn the agent ends as stopped
     /// on its own, as Claude does when the person keeps it planning, has simply ended.
     stopping: bool,
@@ -996,14 +1008,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
     /// Puts what the agent asks to the person, in a turn or after it: something it still works on
     /// on its own, such as an agent of its own in the background, may ask after the turn ends.
     async fn permission(&mut self, id: Value, params: &Value) -> Result<()> {
-        if let Some(yes) = own_tool(params) {
+        if let Some(yes) = unasked(params, &self.allowed) {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
             let allowed = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(allowed).await;
         }
         self.asked_for += 1;
-        let request = shape::request(params, self.asked_for);
-        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None });
+        let mut request = shape::request(params, self.asked_for);
+        let always = always::offer(params, &mut request);
+        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None, always });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
     }
@@ -1016,7 +1029,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
             return wire(&mut self.session)?.send(declined).await;
         };
-        self.pending.push(Pending { request: request.id.clone(), asked: id, form: Some(form) });
+        self.pending.push(Pending { request: request.id.clone(), asked: id, form: Some(form), always: None });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
     }
@@ -1139,7 +1152,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 Ok(())
             }
-            Ask::Answer { request, choice } => self.reply(&request, |pending| Some(pending.chose(&choice))).await,
+            Ask::Answer { request, choice } => {
+                let offered = self.pending.iter().find(|pending| pending.request == request);
+                let offered = offered.and_then(|pending| pending.always.as_ref());
+                if let Some(allowed) = offered.and_then(|offered| self.allowed.chose(offered, &choice)) {
+                    (self.did)(self.last, Did::Allowed(allowed));
+                }
+                self.reply(&request, |pending| Some(pending.chose(&choice))).await
+            }
             Ask::Reply { request, answers } => {
                 self.reply(&request, |pending| pending.form.as_ref().map(|form| form.filled(&answers))).await
             }
@@ -1200,7 +1220,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 }
 
-pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
+pub(super) async fn run(
+    command: Vec<String>,
+    mut start: Start,
+    mut asks: UnboundedReceiver<Ask>,
+    did: impl Fn(u64, Did),
+) {
+    let allowed = Allowed::new(std::mem::take(&mut start.allowed));
     let mut runner = Runner {
         command,
         start,
@@ -1220,6 +1246,7 @@ pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedR
         open: true,
         pending: Vec::new(),
         asked_for: 0,
+        allowed,
         stopping: false,
     };
     if let Err(why) = runner.go(&mut asks).await {

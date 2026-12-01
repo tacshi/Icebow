@@ -819,13 +819,18 @@ impl Sessions {
             let program = program.to_string_lossy().into_owned();
             [program, "tool".into(), "--home".into(), home, "--session".into(), session.0.clone()].into()
         });
+        let (agent_session, allowed) = {
+            let store = self.store();
+            (store.agent_session(session)?, store.allowed(session)?)
+        };
         let start = Start {
             folders: self.folders(session)?,
-            agent_session: self.store().agent_session(session)?,
+            agent_session,
             outbox: self.results.outbox(session)?,
             inbox: self.results.inbox(session)?,
             attached: attached::folder(self.shared.home()),
             tool,
+            allowed,
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
@@ -886,7 +891,7 @@ impl Sessions {
                 },
                 report = reported.recv() => match report {
                     Some((turn, did)) => {
-                        let asked_any = matches!(did, Did::Asked(_) | Did::Rewound { .. });
+                        let asked_any = matches!(did, Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. });
                         let current =
                             self.live().get(session).is_some_and(|live| live.id == id && (live.turn == turn || asked_any));
                         if !current {
@@ -968,7 +973,7 @@ impl Sessions {
     }
 
     fn did(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, did: Did) {
-        let asked = matches!(did, Did::Asked(_) | Did::Rewound { .. });
+        let asked = matches!(did, Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. });
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
             return;
         }
@@ -991,6 +996,7 @@ impl Sessions {
             Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
             Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
+            Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
             Did::Named(name) => self.store().name(session, &name).map(|named| {
                 if let Some(event) = named {
                     self.tell(Change::Shell(event));

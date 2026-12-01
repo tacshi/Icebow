@@ -143,6 +143,9 @@ pub(crate) struct RootViewIvars {
     on_hot_failed: SharedHandler,
     /// Keyboard height over the view and its animation duration.
     keyboard: Cell<(f32, f32)>,
+    /// The height over the view UIKit last reported of the keyboard, which
+    /// it may not cover ([`RootView::keyboard_cover`]).
+    keyboard_reported: Cell<f32>,
     /// Whether the app is in use where the surface shows, as the
     /// notifications of its window's scene said last (the application's
     /// while it has none: [`RootView::observe_lifecycle`]).
@@ -380,6 +383,7 @@ impl RootView {
             on_error: Arc::new(MainThreadBound::new(RefCell::new(None), mtm)),
             on_hot_failed: Arc::new(MainThreadBound::new(RefCell::new(None), mtm)),
             keyboard: Cell::new((0.0, 250.0)),
+            keyboard_reported: Cell::new(0.0),
             lifecycle: Cell::new(lifecycle(mtm)),
             environment: Cell::new(None),
             host: Cell::default(),
@@ -775,6 +779,35 @@ impl RootView {
                 )
             });
         }
+        // The view's keyboard layout guide follows the keyboard from when it
+        // is first asked for ([`RootView::docked_keyboard`]).
+        let _ = this.docked_keyboard();
+        // A hardware keyboard attached or detached changes what the
+        // keyboard covers ([`RootView::keyboard_cover`]).
+        let weak = Weak::from_retained(this);
+        let attached = RcBlock::new(move |_: NonNull<NSNotification>| {
+            if let Some(view) = weak.load() {
+                view.hardware_keyboard_changed();
+            }
+        });
+        // SAFETY: immutable GameController constants.
+        let attached_names = unsafe {
+            [
+                GCKeyboardDidConnectNotification,
+                GCKeyboardDidDisconnectNotification,
+            ]
+        };
+        for name in attached_names {
+            // SAFETY: as above.
+            observers.push(unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(name),
+                    None,
+                    Some(&NSOperationQueue::mainQueue()),
+                    &attached,
+                )
+            });
+        }
     }
 
     fn keyboard_changed(&self, note: &NSNotification) {
@@ -803,7 +836,7 @@ impl RootView {
             // SAFETY: an immutable UIKit constant.
             unsafe { UIKeyboardWillHideNotification },
         );
-        let height = match (frame, self.window().and_then(|w| w.windowScene())) {
+        let reported = match (frame, self.window().and_then(|w| w.windowScene())) {
             (Some(frame), Some(scene)) if !hiding => {
                 let space = scene.screen().coordinateSpace();
                 // SAFETY: `convertRect:fromCoordinateSpace:` of UICoordinateSpace.
@@ -819,11 +852,86 @@ impl RootView {
                 }
             }
             _ => 0.0,
+        } as f32;
+        self.ivars().keyboard_reported.set(reported);
+        let motion = crate::mount::KeyboardMotion {
+            curve,
+            duration,
+            start,
         };
+        self.cover(self.keyboard_cover(reported), motion);
+    }
+
+    /// A hardware keyboard was attached or detached: what the keyboard
+    /// UIKit reported last covers may change with it.
+    fn hardware_keyboard_changed(&self) {
+        let height = self.keyboard_cover(self.ivars().keyboard_reported.get());
+        if height != self.ivars().keyboard.get().0 {
+            self.cover(height, crate::mount::KeyboardMotion::now(0.25));
+        }
+    }
+
+    /// What a keyboard UIKit reports over `reported` points of the view's
+    /// bottom covers. On an iPad with a hardware keyboard attached (iPadOS
+    /// 26 on) the system docks nothing there: its suggestions and
+    /// candidates float by the caret, and focusing an input reports no
+    /// keyboard. Yet attaching one while an input has the focus reports a
+    /// frame along the bottom that nothing is drawn in, which UIKit never
+    /// takes back while the input keeps the focus, and which its own
+    /// keyboard layout guide does not reach: that covers nothing. A
+    /// software keyboard the guide reaches (brought up with a hardware
+    /// keyboard attached, or in a simulator, whose Mac keyboard
+    /// GameController always sees) and an input's accessory view, docked
+    /// at the bottom, keep what they report.
+    fn keyboard_cover(&self, reported: f32) -> f32 {
+        let mtm = self.mtm();
+        let floats = reported > 0.0
+            && UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad
+            && os_version(mtm).0 >= 26
+            && hardware_keyboard()
+            && self.docked_keyboard() < reported - 1.0;
+        if floats && !self.shows_input_accessory() {
+            0.0
+        } else {
+            reported
+        }
+    }
+
+    /// How high over the view's bottom UIKit's keyboard layout guide
+    /// reaches: the keyboard UIKit docks there, or the safe area's bottom
+    /// inset when none.
+    fn docked_keyboard(&self) -> f32 {
+        // SAFETY: `UIView.keyboardLayoutGuide` (iOS 15) and the guide's
+        // `layoutFrame`, a CGRect in the view's coordinates.
+        let frame: CGRect = unsafe {
+            let guide: Retained<NSObject> = msg_send![self, keyboardLayoutGuide];
+            msg_send![&guide, layoutFrame]
+        };
+        let bounds = self.bounds();
+        (bounds.origin.y + bounds.size.height - frame.origin.y).max(0.0) as f32
+    }
+
+    /// Whether the keyboard shows an input's accessory view; assumed so
+    /// while the mounter applies a batch and cannot say.
+    fn shows_input_accessory(&self) -> bool {
+        let running = self.ivars().running.borrow();
+        let Some(running) = running.as_ref() else {
+            return false;
+        };
+        match running.mounter.get(self.mtm()).try_borrow() {
+            Ok(m) => m.as_ref().is_some_and(|m| m.shows_input_accessory()),
+            Err(_) => true,
+        }
+    }
+
+    /// The keyboard now covers `height` points of the view's bottom,
+    /// getting there along `motion`: JS sees it, and the mounter keeps the
+    /// focused input clear of it.
+    fn cover(&self, height: f32, motion: crate::mount::KeyboardMotion) {
         // UIKit gives seconds; the environment holds milliseconds.
         self.ivars()
             .keyboard
-            .set((height as f32, (duration * 1000.0) as f32));
+            .set((height, (motion.duration * 1000.0) as f32));
         self.publish_environment();
         let Some(mounter) = self
             .ivars()
@@ -833,12 +941,6 @@ impl RootView {
             .map(|r| r.mounter.clone())
         else {
             return;
-        };
-        let height = height as f32;
-        let motion = crate::mount::KeyboardMotion {
-            curve,
-            duration,
-            start,
         };
         // Focusing an input while a batch is applied can post this
         // synchronously: then run it on the next main-queue turn.
@@ -1413,6 +1515,26 @@ fn lifecycle(mtm: MainThreadMarker) -> Lifecycle {
         UIApplicationState::Background => Lifecycle::Background,
         _ => Lifecycle::Inactive,
     }
+}
+
+// GameController's notifications of a hardware keyboard attached or
+// detached. Linking it also registers `GCKeyboard`.
+#[link(name = "GameController", kind = "framework")]
+unsafe extern "C" {
+    static GCKeyboardDidConnectNotification: &'static objc2_foundation::NSString;
+    static GCKeyboardDidDisconnectNotification: &'static objc2_foundation::NSString;
+}
+
+/// Whether GameController sees a hardware keyboard attached
+/// (`GCKeyboard.coalescedKeyboard`); a simulator always, its Mac's.
+fn hardware_keyboard() -> bool {
+    let Some(class) = objc2::runtime::AnyClass::get(c"GCKeyboard") else {
+        return false;
+    };
+    // SAFETY: `+[GCKeyboard coalescedKeyboard]` takes nothing and returns
+    // the keyboard, or nil.
+    let keyboard: Option<Retained<NSObject>> = unsafe { msg_send![class, coalescedKeyboard] };
+    keyboard.is_some()
 }
 
 /// The iOS version (`UIDevice.systemVersion`, the iOS version Catalyst

@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     ci_told INTEGER NOT NULL DEFAULT 0,
     asked TEXT,
     forks INTEGER NOT NULL DEFAULT 0,
-    pr_watch TEXT
+    pr_watch TEXT,
+    allowed TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -116,26 +117,14 @@ CREATE INDEX IF NOT EXISTS claims_by_session ON claims (session_id);
 CREATE INDEX IF NOT EXISTS turns_by_path ON turns (path);
 CREATE INDEX IF NOT EXISTS session_projects_by_path ON session_projects (path);
 CREATE TABLE IF NOT EXISTS session_github_links (
-    session_id INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    repo TEXT NOT NULL,
-    number INTEGER NOT NULL,
-    title TEXT NOT NULL,
-    url TEXT NOT NULL,
-    state TEXT NOT NULL,
-    head_sha TEXT,
-    draft INTEGER NOT NULL DEFAULT 0,
-    linked_ms INTEGER NOT NULL,
-    PRIMARY KEY (session_id, kind, repo, number)
+    session_id INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
+    title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL, head_sha TEXT,
+    draft INTEGER NOT NULL DEFAULT 0, linked_ms INTEGER NOT NULL, PRIMARY KEY (session_id, kind, repo, number)
 );
 CREATE INDEX IF NOT EXISTS session_github_links_by_item ON session_github_links (repo, kind, number);
 CREATE TABLE IF NOT EXISTS pr_reviews (
-    repo TEXT NOT NULL,
-    number INTEGER NOT NULL,
-    head_sha TEXT NOT NULL,
-    session_id INTEGER NOT NULL,
-    reviewed_ms INTEGER NOT NULL,
-    PRIMARY KEY (repo, number)
+    repo TEXT NOT NULL, number INTEGER NOT NULL, head_sha TEXT NOT NULL, session_id INTEGER NOT NULL,
+    reviewed_ms INTEGER NOT NULL, PRIMARY KEY (repo, number)
 );";
 
 const AFRESH: &str = "
@@ -543,6 +532,7 @@ impl Store {
                 ("asked", "TEXT"),
                 ("forks", "INTEGER NOT NULL DEFAULT 0"),
                 ("pr_watch", "TEXT"),
+                ("allowed", "TEXT"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
@@ -1147,6 +1137,23 @@ impl Store {
 
     pub(crate) fn keep_agent_session(&mut self, session: &SessionId, id: &str) -> Result<()> {
         self.db.execute("UPDATE sessions SET agent_session = ?2 WHERE id = ?1", params![row(session)?, id])?;
+        Ok(())
+    }
+
+    /// What the person let the session's agent run without asking: the words each such command
+    /// starts with.
+    pub(crate) fn allowed(&self, session: &SessionId) -> Result<Vec<Vec<String>>> {
+        let kept: Option<String> = self
+            .db
+            .query_row("SELECT allowed FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0))
+            .optional()?
+            .flatten();
+        Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
+    }
+
+    pub(crate) fn keep_allowed(&mut self, session: &SessionId, allowed: &[Vec<String>]) -> Result<()> {
+        let kept = serde_json::to_string(allowed)?;
+        self.db.execute("UPDATE sessions SET allowed = ?2 WHERE id = ?1", params![row(session)?, kept])?;
         Ok(())
     }
 

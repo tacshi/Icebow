@@ -20,6 +20,8 @@ struct Agent {
     waiting: Option<Value>,
     asked: usize,
     told: Vec<(String, String)>,
+    /// The command lines it still asks to run, one at a time, as Antigravity asks.
+    running: std::collections::VecDeque<String>,
     later: Option<String>,
     finishing: bool,
     switching: bool,
@@ -390,6 +392,12 @@ impl Agent {
             });
             return;
         }
+        if let Some((_, lines)) = said.split_once("Run these as Antigravity asks:") {
+            self.running = lines.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+            self.told.clear();
+            self.waiting = Some(id.clone());
+            return self.ask_to_run();
+        }
         if asked.contains("allow") {
             let options = json!([
                 { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
@@ -614,6 +622,26 @@ test tides ... ok
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
         self.waiting = Some(prompt.clone());
+    }
+
+    /// Asks to run the next of its command lines as Antigravity asks, for this once only; with
+    /// none left, says what it was told to each and ends its turn.
+    fn ask_to_run(&mut self) {
+        let Some(line) = self.running.front() else {
+            let Some(prompt) = self.waiting.take() else { return };
+            let told: Vec<&str> = self.told.iter().map(|(_, chose)| chose.as_str()).collect();
+            self.says(&format!("I was told {}.", told.join(", then ")));
+            return answer(&prompt, json!({ "stopReason": "end_turn" }));
+        };
+        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_{}", self.told.len() + 1),
+            "name": "run_command", "status": "pending", "kind": "execute", "title": line,
+            "rawInput": { "CommandLine": line, "WaitMsBeforeAsync": 5000, "toolSummary": "Look at the repository" } });
+        let options = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+        let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+        send(&json!({ "jsonrpc": "2.0", "id": "ask-run", "method": "session/request_permission", "params": params }));
     }
 
     /// Says what the form came back with, and ends its turn; called off, its turn stops.
@@ -844,6 +872,13 @@ test tides ... ok
                 answer(&prompt, json!({ "stopReason": "end_turn" }));
             }
             None if *id == "ask-plan" => self.planned(message["result"]["outcome"]["optionId"].as_str()),
+            None if *id == "ask-run" => {
+                let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing").to_owned();
+                if let Some(line) = self.running.pop_front() {
+                    self.told.push((line, chose));
+                }
+                self.ask_to_run();
+            }
             None if *id == "ask-form" => self.answered(&message["result"]),
             None if *id == "ask-later" => {
                 let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing");
@@ -890,6 +925,7 @@ fn main() {
         waiting: None,
         asked: 0,
         told: Vec::new(),
+        running: std::collections::VecDeque::new(),
         later: None,
         finishing: false,
         switching: false,

@@ -450,6 +450,39 @@ fn saying_no_is_an_answer_the_agent_hears() {
     assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told no.");
 }
 
+#[test]
+fn an_agent_that_asks_only_this_once_gets_gannets_always_and_alike_commands_run_unasked_from_then_on() {
+    let (home, first, device, updates, storefront) = bench("always");
+    let run = "Run these as Antigravity asks:\ngh api repos/a --jq '.name' | head -n 5\ngh api repos/b | head -n 9\n\
+               gh pr merge 3";
+    device.send(run, std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let request = asked(&updates, &session);
+    let offered: Vec<_> = request.choices.iter().map(|choice| (choice.name.as_str(), choice.kind)).collect();
+    let always = "Allow, and let it run gh api and head commands without asking, for the rest of this session";
+    assert_eq!(
+        offered,
+        [("Allow", ChoiceKind::AllowOnce), (always, ChoiceKind::AllowAlways), ("Deny", ChoiceKind::RejectOnce)]
+    );
+    assert!(device.choose(&session, &request.id, &request.choices[1].id));
+    let merge = until(&updates, |update| match update {
+        Update::Sessions(all) => all
+            .iter()
+            .find(|known| known.id == session)
+            .and_then(|known| known.request.clone())
+            .filter(|asked| asked.what.as_deref() == Some("gh pr merge 3")),
+        _ => None,
+    });
+    assert_eq!(merge.choices.len(), 3, "another subcommand is asked about, with its own always");
+    assert!(device.choose(&session, &merge.id, "deny"));
+    assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told allow, then allow, then deny.");
+    drop(first);
+    let _second = host_with_agent(&home);
+    connected(&updates);
+    device.send("Run these as Antigravity asks:\ngh api repos/c | head -n 1", &[], Some(&session), None);
+    assert_eq!(answer_of(&updates, &session, "I was told allow."), "I was told allow.", "it outlasts the host");
+}
+
 /// A session set to plan mode, whose agent then asks to carry out its plan in its second turn.
 fn propose(device: &Client, updates: &Receiver<Update>, project: &Project) -> (SessionId, Request) {
     device.send("Look around", std::slice::from_ref(&project.id), None, None);

@@ -25,8 +25,8 @@ pub(crate) use github::{
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
     BAR, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, fold, following, for_form, frame, group,
-    home, leave_room_underneath, listing, notice, panes, pictures, result_frame, room_below, row, search_field,
-    side_list, stack, stacked, toast, waiting,
+    home, leave_room_underneath, list_head, listing, notice, panes, pictures, result_frame, room_below, row,
+    search_field, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
