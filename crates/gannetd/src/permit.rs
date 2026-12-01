@@ -72,8 +72,8 @@ pub(crate) async fn need(
         }
         if tokio::time::Instant::now() >= until {
             return Ok(format!(
-                "macOS's own question about {} is open on this computer, and it is not allowed yet. {} Call this \
-                 again to go on waiting.",
+                "System Settings is open on this computer at {}, and it is not allowed yet. {} Call this again to \
+                 go on waiting.",
                 needed.name, needed.how
             ));
         }

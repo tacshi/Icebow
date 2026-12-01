@@ -8,10 +8,10 @@ use std::{
 use anyhow::{Result, bail};
 use gannet_proto::{Area, Bytes, Display, Key, Picture, Prompt};
 
-const NOT_SEEN: &str = "Gannet\u{2019}s host on that computer may not see its screen yet. Allow Screen Recording \
+const NOT_SEEN: &str = "Gannet\u{2019}s host on that computer may not see its screen yet. Allow that in \
+    Gannet\u{2019}s Settings, under Permissions, at the computer.";
+const NOT_MOVED: &str = "Gannet\u{2019}s host on that computer may not use its mouse and keyboard yet. Allow that \
     in Gannet\u{2019}s Settings, under Permissions, at the computer.";
-const NOT_MOVED: &str = "Gannet\u{2019}s host on that computer may not use its mouse and keyboard yet. Allow \
-    Accessibility in Gannet\u{2019}s Settings, under Permissions, at the computer.";
 
 const ASKERS: [&str; 4] = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", "CoreServicesUIAgent"];
 

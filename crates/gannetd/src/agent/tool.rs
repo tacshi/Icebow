@@ -199,9 +199,9 @@ fn tools() -> Value {
                             about first: see the screen (\"screen\"), use the mouse and keyboard and read other \
                             apps (\"accessibility\"), or open protected folders (\"files\"). Call it as soon as \
                             the system refuses you one of those. The person is asked in Gannet, on whichever device \
-                            they hold; if they allow it, the system's own question opens on this computer. Returns \
-                            once it is allowed, once the person says not now, or after `seconds` while the \
-                            system's question waits.",
+                            they hold; if they allow it, System Settings opens on this computer where it is turned \
+                            on. Returns once it is allowed, once the person says not now, or after `seconds` while \
+                            System Settings waits.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

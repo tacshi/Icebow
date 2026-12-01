@@ -13,42 +13,20 @@ const ACCESSIBILITY: &str = "accessibility";
 const SCREEN: &str = "screen";
 const FILES: &str = "files";
 
+const FULL_DISK_ACCESS: &str = "Full Disk Access";
+
 const LONGEST_PATH: usize = 4 * 1024;
 
 const EVERY_IMAGE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX - 1);
 
-#[repr(C)]
-struct Opaque {
-    _private: [u8; 0],
-}
-
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
-    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
-    static kAXTrustedCheckOptionPrompt: *const c_void;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> u8;
-    fn CGRequestScreenCaptureAccess() -> u8;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    static kCFBooleanTrue: *const c_void;
-    static kCFTypeDictionaryKeyCallBacks: Opaque;
-    static kCFTypeDictionaryValueCallBacks: Opaque;
-    fn CFDictionaryCreate(
-        allocator: *const c_void,
-        keys: *const *const c_void,
-        values: *const *const c_void,
-        count: isize,
-        key_callbacks: *const Opaque,
-        value_callbacks: *const Opaque,
-    ) -> *const c_void;
-    fn CFRelease(object: *const c_void);
 }
 
 unsafe extern "C" {
@@ -64,17 +42,24 @@ unsafe extern "C" {
 }
 
 pub(super) fn stand() -> Permissions {
-    let program = responsible();
-    let called = called(&program);
-    let screen = screen_recording();
+    let called = called(&responsible());
+    let major = major_version();
+    let control = accessibility(major);
+    let screen = screen_recording(major);
+    let turn_on = |list: &str| {
+        format!(
+            "In System Settings, Privacy & Security, {list}, turn on {called}. If it is not in the list, drag it \
+             there from the Finder window that asking opens."
+        )
+    };
     let mut needed = vec![
         Permission {
             id: ACCESSIBILITY.to_owned(),
-            name: "Accessibility".to_owned(),
+            name: control.to_owned(),
             about: "Use the mouse and keyboard, and read what other apps show, as a person at this Mac does."
                 .to_owned(),
             allowed: Some(unsafe { AXIsProcessTrusted() } != 0),
-            how: format!("In System Settings, Privacy & Security, Accessibility, turn on {called}."),
+            how: turn_on(control),
             askable: true,
         },
         Permission {
@@ -83,22 +68,20 @@ pub(super) fn stand() -> Permissions {
             about: "See the screen: take screenshots and recordings of it.".to_owned(),
             allowed: Some(unsafe { CGPreflightScreenCaptureAccess() } != 0),
             how: format!(
-                "In System Settings, Privacy & Security, {screen}, turn on {called}. If macOS offers to quit and \
-                 reopen it, choose Later: what an agent starts from then on sees the screen."
+                "{} If macOS offers to quit and reopen it, choose Later: what an agent starts from then on sees the \
+                 screen.",
+                turn_on(screen)
             ),
             askable: true,
         },
         Permission {
             id: FILES.to_owned(),
-            name: "Full Disk Access".to_owned(),
+            name: FULL_DISK_ACCESS.to_owned(),
             about: "Open every folder, Documents, Desktop and Downloads among them, without a command stopped until \
                     you say yes at this Mac."
                 .to_owned(),
             allowed: opens_everything(),
-            how: format!(
-                "In System Settings, Privacy & Security, Full Disk Access, drag {called} into the list from the \
-                 Finder window that asking opens, and turn it on."
-            ),
+            how: turn_on(FULL_DISK_ACCESS),
             askable: true,
         },
     ];
@@ -111,41 +94,14 @@ pub(super) fn stand() -> Permissions {
 }
 
 pub(super) fn ask(id: &str) -> Result<()> {
-    match id {
-        ACCESSIBILITY => {
-            ask_for_accessibility();
-            open("Privacy_Accessibility")
-        }
-        SCREEN => {
-            let _ = unsafe { CGRequestScreenCaptureAccess() };
-            open("Privacy_ScreenCapture")
-        }
-        FILES => {
-            open("Privacy_AllFiles")?;
-            show_in_finder(&responsible())
-        }
+    let list = match id {
+        ACCESSIBILITY => "Privacy_Accessibility",
+        SCREEN => "Privacy_ScreenCapture",
+        FILES => "Privacy_AllFiles",
         _ => bail!("macOS has nothing called {id} for Gannet to ask for."),
-    }
-}
-
-fn ask_for_accessibility() {
-    unsafe {
-        let keys = [kAXTrustedCheckOptionPrompt];
-        let values = [kCFBooleanTrue];
-        let options = CFDictionaryCreate(
-            std::ptr::null(),
-            keys.as_ptr(),
-            values.as_ptr(),
-            1,
-            &raw const kCFTypeDictionaryKeyCallBacks,
-            &raw const kCFTypeDictionaryValueCallBacks,
-        );
-        if options.is_null() {
-            return;
-        }
-        AXIsProcessTrustedWithOptions(options);
-        CFRelease(options);
-    }
+    };
+    open(list)?;
+    show_in_finder(&responsible())
 }
 
 fn open(anchor: &str) -> Result<()> {
@@ -193,14 +149,11 @@ fn path_of(pid: c_int) -> Option<PathBuf> {
 }
 
 fn called(program: &Path) -> String {
-    let own = std::env::current_exe().ok().is_some_and(|own| same(&own, program));
-    let shown = if own { program } else { app_of(program).unwrap_or(program) };
-    let name = if shown == program { shown.file_name() } else { shown.file_stem() };
+    let name = match app_of(program) {
+        Some(app) => app.file_stem(),
+        None => program.file_name(),
+    };
     name.map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Gannet\u{2019}s host".to_owned())
-}
-
-fn same(one: &Path, other: &Path) -> bool {
-    one == other || matches!((one.canonicalize(), other.canonicalize()), (Ok(one), Ok(other)) if one == other)
 }
 
 fn app_of(program: &Path) -> Option<&Path> {
@@ -220,12 +173,12 @@ fn opens_everything() -> Option<bool> {
     None
 }
 
-fn screen_recording() -> &'static str {
-    if major_version().is_some_and(|major| major >= 15) {
-        "Screen & System Audio Recording"
-    } else {
-        "Screen Recording"
-    }
+fn accessibility(major: Option<u32>) -> &'static str {
+    if major.is_some_and(|major| major >= 27) { "Device Control and Data Access" } else { "Accessibility" }
+}
+
+fn screen_recording(major: Option<u32>) -> &'static str {
+    if major.is_some_and(|major| major >= 15) { "Screen & System Audio Recording" } else { "Screen Recording" }
 }
 
 fn major_version() -> Option<u32> {
@@ -246,14 +199,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_program_is_called_by_its_app_unless_it_is_this_hosts_own() {
+    fn a_program_is_called_by_the_app_it_is_in_as_macos_asks_about_it() {
         let terminal = Path::new("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
         assert_eq!(called(terminal), "Terminal");
         let code = Path::new("/Applications/Visual Studio Code.app/Contents/MacOS/Electron");
         assert_eq!(called(code), "Visual Studio Code");
+        assert_eq!(called(Path::new("/Applications/Gannet.app/Contents/MacOS/gannetd")), "Gannet");
         assert_eq!(called(Path::new("/opt/homebrew/bin/tmux")), "tmux");
-        let own = std::env::current_exe().unwrap();
-        assert_eq!(called(&own), own.file_name().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn each_list_has_the_name_system_settings_gives_it_on_that_macos() {
+        assert_eq!(accessibility(None), "Accessibility");
+        assert_eq!(accessibility(Some(26)), "Accessibility");
+        assert_eq!(accessibility(Some(27)), "Device Control and Data Access");
+        assert_eq!(screen_recording(Some(14)), "Screen Recording");
+        assert_eq!(screen_recording(Some(15)), "Screen & System Audio Recording");
     }
 
     #[test]
@@ -263,6 +224,9 @@ mod tests {
         assert_eq!(ids, [ACCESSIBILITY, SCREEN, FILES]);
         for permission in &stand.needed {
             assert_eq!(permission.how.is_empty(), permission.allowed == Some(true), "{permission:?}");
+            if !permission.how.is_empty() {
+                assert!(permission.how.contains(&format!("{}, turn on {}.", permission.name, stand.program)));
+            }
         }
         assert!(ask("camera").is_err());
     }

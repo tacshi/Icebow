@@ -325,9 +325,8 @@ fn standing(stand: Option<&Permissions>, called: &str) -> String {
         Some(stand) if stand.needed.is_empty() => format!("Gannet knows of nothing {called} has to allow first."),
         Some(stand) if stand.program.is_empty() => format!("Every agent Gannet starts on {called} can do these."),
         Some(Permissions { program, .. }) => format!(
-            "The system asks about every agent Gannet starts on {called} as Gannet\u{2019}s host, \u{201c}{program}\u{201d}: \
-             what it allows {program}, they all have, in every session. Nobody needs to be at the computer to say yes \
-             while one works."
+            "The system asks about every agent Gannet starts on {called} as \u{201c}{program}\u{201d}: what it allows \
+             {program}, they all have, in every session. Nobody needs to be at the computer to say yes while one works."
         ),
     }
 }
@@ -807,8 +806,8 @@ mod tests {
             standing(Some(&windows), "this computer"),
             "Every agent Gannet starts on this computer can do these."
         );
-        let mac = Permissions { program: "gannetd".to_owned(), ..windows };
-        assert!(standing(Some(&mac), "this computer").contains("as Gannet\u{2019}s host, \u{201c}gannetd\u{201d}"));
+        let mac = Permissions { program: "Gannet".to_owned(), ..windows };
+        assert!(standing(Some(&mac), "this computer").contains("as \u{201c}Gannet\u{201d}: what it allows Gannet,"));
     }
 
     #[test]
