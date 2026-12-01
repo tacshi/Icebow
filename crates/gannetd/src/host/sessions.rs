@@ -81,7 +81,8 @@ fn first_repository(mut folders: Vec<PathBuf>, is_repository: impl Fn(&Path) -> 
 /// Where a new session's work goes: as it is said, or, from an app that only ticks a worktree, on a
 /// new branch from the one checked out.
 fn branching(said: &Saying) -> Branching {
-    said.branching.unwrap_or(if said.worktree { Branching::New { from: Base::Current } } else { Branching::Here })
+    let ticked = if said.worktree { Branching::New { from: Base::Current } } else { Branching::Here };
+    said.branching.clone().unwrap_or(ticked)
 }
 
 const LOOKING: Duration = Duration::from_secs(3);
@@ -395,8 +396,9 @@ impl Sessions {
                 }
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
                 let session = self.begin(text, &projects, choice, hops)?;
-                if let Branching::New { from } = branching(said) {
-                    self.work_apart(&session, from)?;
+                let branching = branching(said);
+                if branching != Branching::Here {
+                    self.work_apart(&session, &branching)?;
                 }
                 if let Some(asker) = &asker {
                     self.moment(&session, &format!("Asked by the agent of {asker}"));
@@ -580,14 +582,22 @@ impl Sessions {
         Ok(())
     }
 
-    /// Puts a new session in a folder of its own in each repository it works in, on a new branch
-    /// that starts `from` the trunk or from what the folder has checked out.
-    fn work_apart(&self, session: &SessionId, from: Base) -> Result<()> {
+    /// Puts a new session in a folder of its own: in each repository it works in, on a new branch
+    /// that starts from the trunk or from what the folder has checked out; or, in the first one, on
+    /// a branch the person chose, the others staying as they are.
+    fn work_apart(&self, session: &SessionId, branching: &Branching) -> Result<()> {
         let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let places = self.store().places(session)?;
-        let mut made = None;
-        for place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
-            let worktree = Worktree::of(self.shared.home(), &session.0, &place.name, place.path);
+        let mut moment = None;
+        for (at, place) in places.into_iter().filter(|place| files::is_repository(&place.path)).enumerate() {
+            let home = self.shared.home();
+            let (worktree, from) = match branching {
+                Branching::New { from } => (Worktree::of(home, &session.0, &place.name, place.path), *from),
+                Branching::Existing { branch } if at == 0 => {
+                    (Worktree::on(home, &session.0, &place.name, place.path, branch.clone()), Base::Current)
+                }
+                Branching::Existing { .. } | Branching::Here => continue,
+            };
             let named = match worktree.make_from(from) {
                 Ok(named) => named,
                 Err(why) => {
@@ -597,11 +607,16 @@ impl Sessions {
             };
             let apart = self.store().work_apart(session, place.position, &worktree)?;
             self.tell(Change::Shell(apart));
-            made = Some((worktree.branch, named));
+            let branch = &worktree.branch;
+            moment = Some(if worktree.made {
+                let from = named.map(|named| format!(" from {named}")).unwrap_or_default();
+                format!("Works on a new branch{from}, {branch}, in a folder of its own")
+            } else {
+                format!("Works on {branch} in a folder of its own")
+            });
         }
-        if let Some((branch, named)) = made {
-            let from = named.map(|named| format!(" from {named}")).unwrap_or_default();
-            self.moment(session, &format!("Works on a new branch{from}, {branch}, in a folder of its own"));
+        if let Some(moment) = moment {
+            self.moment(session, &moment);
         }
         Ok(())
     }

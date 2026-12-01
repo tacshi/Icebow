@@ -14,7 +14,7 @@ mod simulator;
 mod terminal;
 
 pub use base64::Bytes;
-pub use branch::{Base, Branches, Branching};
+pub use branch::{Base, Branches, Branching, KnownBranch, OpenPull};
 pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
