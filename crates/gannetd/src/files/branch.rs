@@ -8,8 +8,23 @@ use super::{git, github::BranchPr, out, word};
 const SHORT_COMMIT: usize = 7;
 
 /// The branch a repository has checked out, read from its HEAD without running git, or the start
-/// of its commit when it is on no branch. A worktree's `.git` is a file naming where its HEAD is.
+/// of its commit when it is on no branch.
 pub(crate) fn checked_out(folder: &Path) -> Option<String> {
+    let head = head(folder)?;
+    if let Some(branch) = named(&head) {
+        return Some(branch);
+    }
+    let commit = head.get(..SHORT_COMMIT)?;
+    commit.chars().all(|c| c.is_ascii_hexdigit()).then(|| commit.to_owned())
+}
+
+/// The branch a repository has checked out, and none when it is on no branch.
+pub(crate) fn on_branch(folder: &Path) -> Option<String> {
+    named(&head(folder)?)
+}
+
+/// What a repository's HEAD says. A worktree's `.git` is a file naming where its HEAD is.
+fn head(folder: &Path) -> Option<String> {
     let dot_git = folder.join(".git");
     let kept = if dot_git.is_dir() {
         dot_git
@@ -17,14 +32,12 @@ pub(crate) fn checked_out(folder: &Path) -> Option<String> {
         let pointer = std::fs::read_to_string(&dot_git).ok()?;
         folder.join(pointer.strip_prefix("gitdir:")?.trim())
     };
-    let head = std::fs::read_to_string(kept.join("HEAD")).ok()?;
-    let head = head.trim();
-    if let Some(named) = head.strip_prefix("ref:") {
-        let named = named.trim();
-        return Some(named.strip_prefix("refs/heads/").unwrap_or(named).to_owned());
-    }
-    let commit = head.get(..SHORT_COMMIT)?;
-    commit.chars().all(|c| c.is_ascii_hexdigit()).then(|| commit.to_owned())
+    Some(std::fs::read_to_string(kept.join("HEAD")).ok()?.trim().to_owned())
+}
+
+fn named(head: &str) -> Option<String> {
+    let named = head.strip_prefix("ref:")?.trim();
+    Some(named.strip_prefix("refs/heads/").unwrap_or(named).to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,13 +169,17 @@ mod tests {
         assert_eq!(checked_out(&repo).as_deref(), Some("main"));
         run(&["switch", "--quiet", "-c", "feature/tide-fix"]);
         assert_eq!(checked_out(&repo).as_deref(), Some("feature/tide-fix"));
+        assert_eq!(on_branch(&repo).as_deref(), Some("feature/tide-fix"));
         run(&["switch", "--quiet", "--detach"]);
         let commit = word(git(&repo).args(["rev-parse", "--short=7", "HEAD"])).unwrap();
         assert_eq!(checked_out(&repo), Some(commit), "on no branch it is the commit");
+        assert_eq!(on_branch(&repo), None, "and it is on no branch");
         let apart = home.join("apart");
         run(&["worktree", "add", "--quiet", "-b", "gannet/w7", &apart.to_string_lossy(), "main"]);
         assert_eq!(checked_out(&apart).as_deref(), Some("gannet/w7"));
+        assert_eq!(on_branch(&apart).as_deref(), Some("gannet/w7"));
         assert_eq!(checked_out(&home), None, "a folder that is no repository has no branch");
+        assert_eq!(on_branch(&home), None);
         let _ = std::fs::remove_dir_all(home);
     }
 }

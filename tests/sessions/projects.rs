@@ -40,6 +40,28 @@ fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched()
 }
 
 #[test]
+fn a_session_in_a_worktree_shows_the_branch_it_is_on_once_it_is_renamed_there() -> Result<(), String> {
+    let bench = Bench::new("renamed");
+    let _host = bench.host(5);
+    let mut app = bench.app(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables, branch main")?;
+    done_choosing(&mut app)?;
+    app.press("text:Worktree")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("label:/^Runs in tide-tables, branch gannet.w[0-9]+$/")?;
+    let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
+    let session = worktrees.flatten().next().expect("the session's worktree").path();
+    git(&session.join("tide-tables"), &["branch", "--move", "tide-fix"]);
+    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    Ok(())
+}
+
+#[test]
 fn a_project_is_removed_in_settings_and_not_from_the_picker() -> Result<(), String> {
     let bench = Bench::new("forget");
     let _host = bench.host(5);
