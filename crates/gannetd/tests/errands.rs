@@ -68,13 +68,17 @@ fn asked(updates: &Receiver<Update>) -> (SessionId, Request) {
     (waiting.id, waiting.request.expect("a session that waits says what for"))
 }
 
+/// The steps of a session's turns as a new reader is shown them, at least `at_least`, without the
+/// agent's answer that ends each turn: the replay comes whole, answers and all.
 fn steps(home: &Path, session: &SessionId, at_least: usize) -> Vec<String> {
     let (reader, updates) = device(home);
     connected(&updates);
     assert!(reader.watch(session));
     until(&updates, |update| match update {
-        Update::Steps { session: of, steps } if of == session && steps.len() >= at_least => {
-            Some(steps.iter().map(|step| step.text.clone()).collect())
+        Update::Steps { session: of, steps } if of == session => {
+            let worked: Vec<String> =
+                steps.iter().filter(|step| step.by != By::Answer).map(|step| step.text.clone()).collect();
+            (worked.len() >= at_least).then_some(worked)
         }
         _ => None,
     })

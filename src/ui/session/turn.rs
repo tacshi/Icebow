@@ -153,7 +153,7 @@ fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString
     let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], sessions.clone());
     runnable(shown, on_run).render_custom(move |node: &CustomNode| match node.name.as_str() {
         mention::SESSION => mention::chip(node, sessions.as_ref()),
-        _ => flowchart(node, &written),
+        _ => flowchart(node, written),
     })
 }
 
