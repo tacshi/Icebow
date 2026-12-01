@@ -1412,6 +1412,11 @@ impl Host {
         self.branching.set(Some(branching));
     }
 
+    /// Whether a branch there already can be carried on: it goes in the one repository chosen.
+    pub(crate) fn can_carry_on(&self) -> bool {
+        self.chosen_repositories().len() == 1
+    }
+
     /// What the first repository chosen says of its branches, once it has said it.
     pub(crate) fn branches(&self) -> Option<Branches> {
         let (first, _) = self.first_repository()?;
@@ -1436,7 +1441,8 @@ impl Host {
     }
 
     /// Asks the first repository chosen about its branches whenever another is chosen or it
-    /// switches, so the next session's default knows whether its branch has work of its own.
+    /// switches, so the next session's default knows whether its branch has work of its own. A
+    /// branch chosen to carry on was one of the repository before, and is let go.
     fn ask_branches_when_chosen(self) {
         let host = self;
         let asked = computed(move || host.branches_asked());
@@ -1444,7 +1450,12 @@ impl Host {
             if let Some((project, _)) = asked.get()
                 && !host.ended.get_untracked()
             {
-                untracked(|| host.ask(Call::Branches { project }));
+                untracked(|| {
+                    if matches!(host.branching.get(), Some(Branching::Existing { .. })) {
+                        host.branching.set(None);
+                    }
+                    host.ask(Call::Branches { project })
+                });
             }
         });
     }
@@ -1702,7 +1713,7 @@ impl Host {
                 brought,
                 chosen: preferred,
                 agent,
-                worktree: matches!(branching, Some(Branching::New { .. })),
+                worktree: branching.as_ref().is_some_and(|branching| *branching != Branching::Here),
                 branching,
                 ..Saying::default()
             };

@@ -1354,13 +1354,20 @@ fn branching(desk: Desk) -> impl IntoElement {
 const HERE: &str = "here";
 const FROM_TRUNK: &str = "trunk";
 const FROM_CURRENT: &str = "current";
+const BRANCH: &str = "branch:";
+const PULL: &str = "pull:";
 
+/// The choice a key of the branch menu names: a pull request's says its number, then its branch.
 fn branching_of(key: &str) -> Option<Branching> {
+    let existing = |branch: &str| Some(Branching::Existing { branch: branch.to_owned() });
     match key {
         HERE => Some(Branching::Here),
         FROM_TRUNK => Some(Branching::New { from: Base::Trunk }),
         FROM_CURRENT => Some(Branching::New { from: Base::Current }),
-        _ => None,
+        _ => match (key.strip_prefix(BRANCH), key.strip_prefix(PULL).and_then(|pull| pull.split_once(':'))) {
+            (Some(branch), _) | (None, Some((_, branch))) => existing(branch),
+            (None, None) => None,
+        },
     }
 }
 
@@ -1372,22 +1379,50 @@ fn branch_menu(desk: Desk) -> AnyElement {
         checked_out.or_else(|| host().chosen_branch().map(|branch| branch.to_string())).unwrap_or_default()
     };
     let trunk = move || known().and_then(|known| known.trunk).unwrap_or_else(|| "the trunk".to_owned());
+    let choice = move |key: String, title: String, about: String, enabled: bool| {
+        let chosen = branching_of(&key).as_ref() == Some(&host().branching());
+        BranchChoice { key: key.into(), title: title.into(), about: about.into(), chosen, enabled }
+    };
     let ways = move || {
-        let chosen = host().branching();
-        let way = |key: &str, title: String, about: &str| BranchChoice {
-            key: key.to_owned().into(),
-            title: title.into(),
-            about: about.to_owned().into(),
-            chosen: branching_of(key) == Some(chosen),
-        };
+        let apart = || "In a folder of its own".to_owned();
         let mut ways = vec![
-            way(HERE, format!("Here, on {}", current()), "In the folder itself"),
-            way(FROM_TRUNK, format!("A new branch from {}", trunk()), "In a folder of its own"),
+            choice(HERE.to_owned(), format!("Here, on {}", current()), "In the folder itself".to_owned(), true),
+            choice(FROM_TRUNK.to_owned(), format!("A new branch from {}", trunk()), apart(), true),
         ];
         if known().is_some_and(|known| known.own_work) {
-            ways.push(way(FROM_CURRENT, format!("A new branch from {}", current()), "In a folder of its own"));
+            ways.push(choice(FROM_CURRENT.to_owned(), format!("A new branch from {}", current()), apart(), true));
         }
         ways
+    };
+    let others = move || {
+        let Some(known) = known().filter(|_| host().can_carry_on()) else { return Vec::new() };
+        let taken = |branch: &str| {
+            let here = known.local.iter().find(|local| local.name == branch);
+            here.and_then(|local| local.checked_out.as_deref()).map(|folder| host().written(folder))
+        };
+        let in_folder = |folder: SharedString| format!("Checked out in {folder}");
+        let mut shown: Vec<String> = known.current.iter().cloned().collect();
+        let mut others = Vec::new();
+        for pull in &known.pulls {
+            if shown.contains(&pull.branch) {
+                continue;
+            }
+            let (key, title) =
+                (format!("{PULL}{}:{}", pull.number, pull.branch), format!("#{} {}", pull.number, pull.title));
+            let about = taken(&pull.branch).map_or_else(|| pull.branch.clone(), in_folder);
+            others.push(choice(key, title, about, taken(&pull.branch).is_none()));
+            shown.push(pull.branch.clone());
+        }
+        for branch in known.local.iter().filter(|branch| !shown.contains(&branch.name)) {
+            let taken = taken(&branch.name);
+            let about = taken.clone().map(in_folder).unwrap_or_default();
+            others.push(choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), about, taken.is_none()));
+        }
+        let remote = known.remote.iter().filter(|branch| !shown.contains(&branch.name));
+        others.extend(remote.map(|branch| {
+            choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), "On the remote".to_owned(), true)
+        }));
+        others
     };
     let take = move |key: &SharedString| {
         if let Some(branching) = branching_of(key) {
@@ -1402,15 +1437,17 @@ fn branch_menu(desk: Desk) -> AnyElement {
         SharedString::from(match host().branching() {
             Branching::Here => current(),
             Branching::New { from: base } => format!("New from {}", from(base)),
+            Branching::Existing { branch } => format!("Carry on {branch}"),
         })
     };
     let spoken = move || {
         SharedString::from(match host().branching() {
             Branching::Here => format!("Branch: {}, in the folder itself", current()),
             Branching::New { from: base } => format!("Branch: a new one from {}, in a folder of its own", from(base)),
+            Branching::Existing { branch } => format!("Branch: carry on {branch}, in a folder of its own"),
         })
     };
-    BranchMenu { ways, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
+    BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
 }
 
 fn scope(desk: Desk) -> impl IntoElement {

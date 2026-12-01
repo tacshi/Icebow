@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS session_projects (
     path TEXT NOT NULL,
     origin TEXT,
     branch TEXT,
+    made INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (session_id, position)
 );
 CREATE TABLE IF NOT EXISTS items (
@@ -512,6 +513,7 @@ impl Store {
             for column in ["origin", "branch"] {
                 add_column(&tx, "session_projects", column, "TEXT")?;
             }
+            add_column(&tx, "session_projects", "made", "INTEGER NOT NULL DEFAULT 1")?;
             tx.execute_batch(
                 "UPDATE sessions SET created_ms = coalesce(
                      (SELECT min(at_ms) FROM items WHERE items.session_id = sessions.id), since_ms, updated_ms)
@@ -769,9 +771,16 @@ impl Store {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         tx.execute(
-            "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5
+            "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5, made = ?6
              WHERE session_id = ?1 AND position = ?2 AND origin IS NULL",
-            params![id, position, worktree.at.to_string_lossy(), worktree.origin.to_string_lossy(), worktree.branch],
+            params![
+                id,
+                position,
+                worktree.at.to_string_lossy(),
+                worktree.origin.to_string_lossy(),
+                worktree.branch,
+                worktree.made
+            ],
         )?;
         let event = changed(&tx, id)?;
         tx.commit()?;
@@ -794,7 +803,7 @@ impl Store {
 
     fn worktrees_where(&self, session: &SessionId, unless: &str) -> Result<Vec<Worktree>> {
         let mut of = self.db.prepare(&format!(
-            "SELECT path, origin, branch FROM session_projects AS mine
+            "SELECT path, origin, branch, made FROM session_projects AS mine
              WHERE session_id = ?1 AND origin IS NOT NULL AND branch IS NOT NULL {unless} ORDER BY position"
         ))?;
         let found = of.query_map([row(session)?], |row| {
@@ -802,6 +811,7 @@ impl Store {
                 at: PathBuf::from(row.get::<_, String>(0)?),
                 origin: PathBuf::from(row.get::<_, String>(1)?),
                 branch: row.get(2)?,
+                made: row.get(3)?,
             })
         })?;
         Ok(found.collect::<rusqlite::Result<_>>()?)
@@ -1247,8 +1257,8 @@ impl Store {
         }
         let id = tx.last_insert_rowid();
         tx.execute(
-            "INSERT INTO session_projects (session_id, position, name, path, origin, branch)
-             SELECT ?2, position, name, path, origin, branch FROM session_projects WHERE session_id = ?1",
+            "INSERT INTO session_projects (session_id, position, name, path, origin, branch, made)
+             SELECT ?2, position, name, path, origin, branch, made FROM session_projects WHERE session_id = ?1",
             params![source, id],
         )?;
         for (owner, name) in pictures {

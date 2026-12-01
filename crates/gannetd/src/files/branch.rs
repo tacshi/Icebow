@@ -5,9 +5,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use gannet_proto::{Branches, ProjectId};
+use gannet_proto::{Branches, KnownBranch, ProjectId};
 
-use super::{git, github::BranchPr, out, word};
+use super::{
+    git,
+    github::{BranchPr, open_pulls},
+    out, word,
+};
 
 const SHORT_COMMIT: usize = 7;
 
@@ -114,28 +118,49 @@ pub(super) fn trunk_base(folder: &Path) -> Option<String> {
 const FETCHES_FOR: Duration = Duration::from_secs(10);
 const LOOKS_FOR: Duration = Duration::from_secs(3);
 
-/// What a project's repository says about its branches, to choose where a new session's work goes.
-/// Its trunk is fetched first, so a new branch from it starts from what the remote has now; one
-/// with no remote, or one that does not answer in time, is left as it was.
+/// What a project's repository says about its branches, to choose where a new session's work goes:
+/// the branch checked out, the trunk, the branches to carry on and the open pull requests. The
+/// remote is fetched first, so a new branch from the trunk starts from what the remote has now; one
+/// that does not answer in time is left as it was.
 pub(crate) async fn branches(project: ProjectId, folder: &Path) -> Result<Branches> {
-    fetch_trunk(folder).await;
+    let ((), pulls) = tokio::join!(fetch(folder), open_pulls(folder));
     let folder = folder.to_path_buf();
-    let looked = tokio::task::spawn_blocking(move || Branches {
-        project,
-        current: checked_out(&folder),
-        trunk: trunk(&folder),
-        own_work: Branch::of_its_own(&folder).is_some(),
+    let looked = tokio::task::spawn_blocking(move || {
+        let local = listed(&folder, "refs/heads");
+        let elsewhere = |known: &KnownBranch| known.name != "HEAD" && !local.iter().any(|here| here.name == known.name);
+        let remote = listed(&folder, "refs/remotes/origin").into_iter().filter(elsewhere).collect();
+        Branches {
+            project,
+            current: checked_out(&folder),
+            trunk: trunk(&folder),
+            own_work: Branch::of_its_own(&folder).is_some(),
+            local,
+            remote,
+            pulls,
+        }
     });
     let looked = tokio::time::timeout(LOOKS_FOR, looked).await;
     Ok(looked.context("The repository did not say its branches in time.")??)
 }
 
-async fn fetch_trunk(folder: &Path) {
-    let here = folder.to_path_buf();
-    let Ok(Some(trunk)) = tokio::task::spawn_blocking(move || trunk(&here)).await else { return };
+async fn fetch(folder: &Path) {
     let mut fetch = tokio::process::Command::from(git(folder));
-    fetch.args(["fetch", "--quiet", "origin", &trunk]).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    fetch.args(["fetch", "--quiet", "origin"]).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     let _ = tokio::time::timeout(FETCHES_FOR, fetch.status()).await;
+}
+
+const LISTED: usize = 30;
+
+/// The newest branches under `refs`, named without it, each with the folder it is checked out in.
+fn listed(folder: &Path, refs: &str) -> Vec<KnownBranch> {
+    let newest = ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(worktreepath)", refs];
+    let told = out(git(folder).args(newest)).unwrap_or_default();
+    let known = |line: &str| {
+        let (name, at) = line.split_once('\0')?;
+        let name = name.strip_prefix(refs)?.strip_prefix('/')?.to_owned();
+        Some(KnownBranch { name, checked_out: Some(at.to_owned()).filter(|at| !at.is_empty()) })
+    };
+    String::from_utf8_lossy(&told).lines().filter_map(known).take(LISTED).collect()
 }
 
 fn in_trunk(folder: &Path, head: &str, trunk: &str) -> bool {

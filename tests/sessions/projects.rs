@@ -77,6 +77,39 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
 }
 
 #[test]
+fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_own() -> Result<(), String> {
+    let bench = Bench::new("carried");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let folder = bench.home.join("code/tide-tables");
+    git(&folder, &["branch", "tide-fix"]);
+    git(&folder, &["branch", "harbour-lights"]);
+    std::fs::write(folder.join(".git/fake-open-pr"), "tide-fix").unwrap();
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for(ON_MAIN)?;
+    app.press_key("Escape")?;
+    app.press("label:/^Branch: /")?;
+    app.wait_for("label:Carry on a branch")?;
+    app.press("label:Carry on a branch")?;
+    app.wait_for("label:#12 Fix the Tuesday times")?;
+    app.wait_for("label:harbour-lights")?;
+    let twice = app.screen().count("label:tide-fix")?;
+    assert_eq!(twice, 0, "a pull request's branch shows once, as the pull request");
+    app.press("label:#12 Fix the Tuesday times")?;
+    app.wait_for("label:Branch: carry on tide-fix, in a folder of its own")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "main", "the folder itself stays on main");
+    Ok(())
+}
+
+#[test]
 fn a_session_in_a_worktree_shows_the_branch_it_is_on_once_it_is_renamed_there() -> Result<(), String> {
     let bench = Bench::new("renamed");
     let _host = bench.host(5);
