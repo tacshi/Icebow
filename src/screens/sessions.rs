@@ -2,8 +2,7 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, PatchedTurn, PrOffer, ProjectId, SessionId, SessionState,
-    SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
@@ -247,7 +246,18 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
         },
     );
     let gear = (!panes()).then(|| {
-        small_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
+        view()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .child(
+                small_icon_button(Icon::Settings, || "Settings".into())
+                    .on_press(move || open.set(Some(settings::first(desk)))),
+            )
+            .child(
+                small_icon_button(Icon::PullRequest, || "GitHub".into())
+                    .on_press(move || github::open_default(desk.current(), ways.gh)),
+            )
     });
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || away_mark(away));
@@ -311,6 +321,7 @@ struct Bars {
     desk: Desk,
     field: LineField,
     open: Open,
+    gh: github::Open,
     finder: ElementRef,
 }
 
@@ -346,6 +357,20 @@ impl Bars {
         BarButton::new("open-settings", Icon::Settings, "gearshape", || "Settings".into(), first)
     }
 
+    fn github(self) -> BarButton {
+        let Self { desk, gh, .. } = self;
+        BarButton::new(
+            "open-github",
+            Icon::PullRequest,
+            "arrow.triangle.pull",
+            || "GitHub".into(),
+            move || {
+                github::open_default(desk.current(), gh);
+            },
+        )
+        .shown_when(move || desk.current().has_host())
+    }
+
     fn search(self) -> BarButton {
         let Self { desk, finder, .. } = self;
         let named = || "Search sessions".into();
@@ -364,12 +389,12 @@ impl Bars {
     }
 
     fn list(self) -> PageBar {
-        self.sessions([self.screen(), self.search(), self.new_session()])
+        self.sessions([self.github(), self.screen(), self.search(), self.new_session()])
     }
 
     /// The sessions beside the open one (tablets), whose bar holds the screen.
     fn side(self) -> PageBar {
-        self.sessions([self.search(), self.new_session()])
+        self.sessions([self.github(), self.search(), self.new_session()])
     }
 
     /// The open session beside the sessions (tablets): its title, the button
@@ -393,7 +418,13 @@ impl Bars {
             host.open_session().map(|session| (host, session.id))
         };
         let results = tray::bar_button(open);
-        PageBar::new(title).lead(toggle).trail([self.screen(), results, self.settings().shown_when(hidden), new])
+        PageBar::new(title).lead(toggle).trail([
+            self.screen(),
+            results,
+            self.settings().shown_when(hidden),
+            self.github().shown_when(hidden),
+            new,
+        ])
     }
 
     fn session(self, host: Host, id: SessionId) -> PageBar {
@@ -423,6 +454,10 @@ fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
     foot_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
 }
 
+fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
+    foot_icon_button(Icon::PullRequest, || "GitHub".into()).on_press(move || github::open_default(desk.current(), gh))
+}
+
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {
     desk.own().map(|own| {
         let stands = move || {
@@ -441,17 +476,13 @@ fn agents_update(desk: Desk) -> Option<impl IntoElement> {
     })
 }
 
-fn side_foot(desk: Desk, open: Open) -> impl IntoElement {
-    view()
-        .flex_1()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(settings_button(desk, open))
-        .child(agents_update(desk))
+fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
+    let lead =
+        view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
+    view().flex_1().flex_row().items_center().justify_between().child(lead).child(agents_update(desk))
 }
 
-fn corner_foot(desk: Desk, open: Open) -> impl IntoElement {
+fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
     view()
         .absolute()
         .left(px(8.0))
@@ -460,6 +491,7 @@ fn corner_foot(desk: Desk, open: Open) -> impl IntoElement {
         .items_center()
         .gap_1()
         .child(settings_button(desk, open))
+        .child(github_button(desk, gh))
         .child(agents_update(desk))
 }
 
@@ -889,59 +921,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
             offer_card("Open a pull request for this branch?", pushed, what, open, move || host.open_pr(&id(), false))
         },
     );
-    let watch_offer = computed(move || of().pr_watch.and_then(|w| w.pending_offer.map(|offer| (w.number, offer))));
-    let pr_watch_offer = when(
-        move || watch_offer.with(Option::is_some),
-        move || {
-            let Some((pr_num, offer)) = watch_offer.get_untracked() else { return view().into_element() };
-            let (title, detail, what, primary_label) = match &offer {
-                PrOffer::FixCi { failed, .. } => (
-                    format!("CI failed on PR #{pr_num}"),
-                    if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
-                    "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
-                    "Fix CI",
-                ),
-                PrOffer::ResolveConflicts { base } => (
-                    format!("PR #{pr_num} has merge conflicts"),
-                    format!("Conflicting with {base}"),
-                    "Ask the agent to merge the base branch, resolve conflicts, test, and push.".to_owned(),
-                    "Resolve conflicts",
-                ),
-                PrOffer::AddressComments { count, preview } => (
-                    if *count == 1 {
-                        format!("New review comment on PR #{pr_num}")
-                    } else {
-                        format!("{count} new review comments on PR #{pr_num}")
-                    },
-                    if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
-                    "Ask the agent to review and address the new feedback.".to_owned(),
-                    "Address comments",
-                ),
-                PrOffer::ChecksAwaitingApproval { checks, .. } => (
-                    format!("Checks on PR #{pr_num} await approval"),
-                    if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
-                    "A maintainer needs to approve workflow runs on GitHub.".to_owned(),
-                    "Open on GitHub",
-                ),
-                PrOffer::ReadyToMerge { pr, head_sha } => (
-                    format!("PR #{pr} is ready to merge"),
-                    format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
-                    "Review and confirm merge with head-commit safety check.".to_owned(),
-                    "Review & Merge",
-                ),
-                PrOffer::Unknown => return view().into_element(),
-            };
-            let act_offer = offer.clone();
-            let act = button(Variant::Primary, Size::Sm, primary_label).on_press(move || {
-                let session = untracked(of);
-                github::act_on_offer(host, gh, &session, &act_offer);
-            });
-            offer_card(title, detail, what, act, move || {
-                github::dismiss_offer(host, &id());
-            })
-            .into_element()
-        },
-    );
+    let pr_watch_offer = github::offer_banner(host, gh, of);
     let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
     let stopped = when(
         move || why().is_some_and(|why| !why.is_empty()),
@@ -1839,7 +1819,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
-        .child(when(move || is_desktop() && panes() && desk.side() && !beside(desk), move || corner_foot(desk, open)))
+        .child(when(
+            move || is_desktop() && panes() && desk.side() && !beside(desk),
+            move || corner_foot(desk, open, ways.gh),
+        ))
         .child(dynamic(move || {
             let host = speaks_to.get();
             untracked(|| tray::sheet(host, ways.gh).into_element())
@@ -1880,7 +1863,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     if panes() && !is_desktop() {
-        let bars = Bars { desk, field, open, finder };
+        let bars = Bars { desk, field, open, gh: ways.gh, finder };
         let (groups, folds) = inbox(desk);
         let list = side_list(search_head(desk, finder), groups, folds, agents_update(desk));
         let side = stacked("side", Some(bars.side()), || {}, list);
@@ -1891,13 +1874,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     } else if panes() {
         let (bar, pane) = (top(desk, field, open, ways, finder), pane(desk, field, ways.gh));
         let (groups, folds) = inbox(desk);
-        let side = side_list(side_head(desk, field, finder), groups, folds, side_foot(desk, open));
+        let side = side_list(side_head(desk, field, finder), groups, folds, side_foot(desk, open, ways.gh));
         frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
     } else if is_desktop() {
         let bar = top(desk, field, open, ways, finder);
         frame(Top::Own(bar), column(desk, field, finder, None, ways.gh), None::<View>, || true, trouble, line, cover)
     } else {
-        let bars = Bars { desk, field, open, finder };
+        let bars = Bars { desk, field, open, gh: ways.gh, finder };
         let top = Top::<View>::System;
         frame(top, column(desk, field, finder, Some(bars), ways.gh), None::<View>, || true, trouble, line, cover)
     }

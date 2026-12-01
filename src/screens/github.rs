@@ -15,7 +15,8 @@ use crate::{
     timeline,
     ui::{
         Corner, GitHubTone, Icon, STRONG, Size, Type, Variant, button, corner, gh_badge, gh_check_row, gh_item_row,
-        gh_meta_pill, gh_search_input, gh_thread_row, label, note, reading, result_frame, segmented, small_icon_button,
+        gh_meta_pill, gh_search_input, gh_thread_row, label, note, offer_card, reading, result_frame, segmented,
+        small_icon_button,
     },
 };
 
@@ -23,11 +24,32 @@ const READING: f32 = 720.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GitHubPage {
+    Empty,
     List { project: ProjectId, kind: GitHubKind, state: String, query: String },
     Detail { project: ProjectId, kind: GitHubKind, number: u64 },
 }
 
 pub(super) type Open = Signal<Option<GitHubPage>>;
+
+pub(super) fn open_default(host: Host, open: Open) {
+    let projects = untracked(|| host.projects());
+    let picked = untracked(|| host.open_session())
+        .and_then(|s| s.projects.iter().find_map(|name| projects.iter().find(|(p, _)| p.name == *name && p.github)))
+        .or_else(|| projects.iter().find(|(p, chosen)| *chosen && p.github))
+        .or_else(|| projects.iter().find(|(p, _)| p.github))
+        .map(|(p, _)| p.id.clone());
+    match picked {
+        Some(project) => open_list(host, open, project),
+        None => {
+            host.github().update(|g| {
+                g.list = None;
+                g.detail = None;
+                g.loading = false;
+            });
+            open.set(Some(GitHubPage::Empty));
+        }
+    }
+}
 
 pub(super) fn open_list(host: Host, open: Open, project: ProjectId) {
     host.github().update(|g| {
@@ -372,8 +394,28 @@ fn list_body(
             refresh_list(host, open, proj_search.get(), kind_sig.get(), state_sig.get(), query.get_untracked());
         },
     );
+    let current_proj = project.clone();
+    let repos = dynamic(move || {
+        let gh_repos: Vec<gannet_proto::Project> =
+            host.projects().into_iter().filter_map(|(p, _)| p.github.then_some(p)).collect();
+        if gh_repos.len() < 2 {
+            return view().into_element();
+        }
+        let buttons: Vec<AnyElement> = gh_repos
+            .into_iter()
+            .map(|repo| {
+                let active = repo.id == current_proj;
+                let id = repo.id;
+                let variant = if active { Variant::Primary } else { Variant::Default };
+                button(variant, Size::Sm, repo.name).on_press(move || open_list(host, open, id.clone())).into_element()
+            })
+            .collect();
+        view().flex_row().flex_wrap().items_center().gap_1p5().children(buttons).into_element()
+    });
+
     let controls = view()
         .gap_2()
+        .child(repos)
         .child(view().flex_row().flex_wrap().items_center().justify_between().gap_2().child(tabs).child(state_toggle))
         .child(view().flex_row().items_center().gap_2().child(search));
 
@@ -892,6 +934,63 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
     view().flex_1().min_h(px(0.0)).child(page).child(foot)
 }
 
+pub(super) fn offer_banner(host: Host, gh: Open, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl IntoElement {
+    let watch_offer = computed(move || of().pr_watch.and_then(|w| w.pending_offer.map(|offer| (w.number, offer))));
+    when(
+        move || watch_offer.with(Option::is_some),
+        move || {
+            let Some((pr_num, offer)) = watch_offer.get_untracked() else { return view().into_element() };
+            let (title, detail, what, primary_label) = match &offer {
+                PrOffer::FixCi { failed, .. } => (
+                    format!("CI failed on PR #{pr_num}"),
+                    if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
+                    "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
+                    "Fix CI",
+                ),
+                PrOffer::ResolveConflicts { base } => (
+                    format!("PR #{pr_num} has merge conflicts"),
+                    format!("Conflicting with {base}"),
+                    "Ask the agent to merge the base branch, resolve conflicts, test, and push.".to_owned(),
+                    "Resolve conflicts",
+                ),
+                PrOffer::AddressComments { count, preview } => (
+                    if *count == 1 {
+                        format!("New review comment on PR #{pr_num}")
+                    } else {
+                        format!("{count} new review comments on PR #{pr_num}")
+                    },
+                    if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
+                    "Ask the agent to review and address the new feedback.".to_owned(),
+                    "Address comments",
+                ),
+                PrOffer::ChecksAwaitingApproval { checks, .. } => (
+                    format!("Checks on PR #{pr_num} await approval"),
+                    if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
+                    "A maintainer needs to approve workflow runs on GitHub.".to_owned(),
+                    "Open on GitHub",
+                ),
+                PrOffer::ReadyToMerge { pr, head_sha } => (
+                    format!("PR #{pr} is ready to merge"),
+                    format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
+                    "Review and confirm merge with head-commit safety check.".to_owned(),
+                    "Review & Merge",
+                ),
+                PrOffer::Unknown => return view().into_element(),
+            };
+            let act_offer = offer.clone();
+            let act = button(Variant::Primary, Size::Sm, primary_label).on_press(move || {
+                let session = untracked(of);
+                act_on_offer(host, gh, &session, &act_offer);
+            });
+            offer_card(title, detail, what, act, move || {
+                let session = untracked(of);
+                dismiss_offer(host, &session.id);
+            })
+            .into_element()
+        },
+    )
+}
+
 /// The project GitHub overlay: lists PRs & Issues or displays one in-app with Action Intents.
 pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
     when(
@@ -900,6 +999,18 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
             dynamic(move || {
                 let Some(page) = open.get() else { return view().into_element() };
                 match page {
+                    GitHubPage::Empty => {
+                        let body = view().flex_1().items_center().justify_center().px_6().child(
+                            label(
+                                "No GitHub repositories in this host\u{2019}s projects yet. Add a folder with a GitHub \
+                                 remote in Settings.",
+                                Type::Meta,
+                            )
+                            .text_pretty()
+                            .text_color(|| theme().muted_foreground),
+                        );
+                        result_frame(Icon::PullRequest, "GitHub", "", move || close(host, open), None::<View>, body)
+                    }
                     GitHubPage::List { project, kind, state, query } => {
                         let of = project_name(host, &project);
                         let (proj_r, state_r, query_r) =
