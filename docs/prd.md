@@ -330,7 +330,7 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | P7 | Two sessions in the same repository do not overwrite each other: the second works in its own checkout | P1 | M3 |
 | P8 | Gannet leaves your branches, index, history and remotes alone unless asked. A session changes the working tree, and Gannet keeps its own hidden snapshots for undo | P0 | M1 |
 | P9 | Remove a project from Gannet without touching its files | P0 | M1 |
-| P10 | Per project: the default agent, how much it asks, where its commands run (T10), and any more folders its commands may write (T7) | P1 | M2 |
+| P10 | Per project: the default agent, how much it asks, and where its commands run (T9) | P1 | M2 |
 | P11 | Each session shows the projects it ran in | P0 | M1 |
 
 ### Sessions
@@ -354,13 +354,12 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
-| R1 | Approvals show what will happen, where, and the agent's own choices, unchanged but for R6. Every choice is offered and none is cut short: one too long for a button (an "always", which says how much it covers) is named short on its button and given in the agent's words under the choices | P0 | M1 |
+| R1 | Approvals show what will happen, where, and the agent's own choices, unchanged. Every choice is offered and none is cut short: one too long for a button (an "always", which says how much it covers) is named short on its button and given in the agent's words under the choices | P0 | M1 |
 | R2 | Questions from the agent show as choices or a short answer field | P0 | M1 |
 | R3 | A request can be answered from any device; the others update at once | P0 | M1 |
 | R4 | A request reaches a phone that is asleep, through a notification service you configure | P0 | M3 |
 | R5 | A request that can no longer be answered says so and offers to continue the session | P0 | M1 |
-| R6 | For a command in Gannet's terminal, an agent's choice to stop asking about every command is never offered | P0 | M2 |
-| R7 | "Always allow" for commands that start the same way, in one project, is a rule Gannet keeps. It only answers the agent's question for you, and is listed where it can be removed | P1 | M2 |
+| R6 | "Always allow" for commands that start the same way, in one project, is a rule Gannet keeps. It only answers the agent's question for you, and is listed where it can be removed | P1 | M2 |
 
 ### Terminal
 
@@ -372,11 +371,10 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | T4 | Usable with a touch keyboard: control keys, arrows, paste | P0 | M2 |
 | T5 | A shell of your own, in a session's folders or in any project, shared by your devices | P0 | M2 |
 | T6 | Full-screen programs (editors, pagers, agent TUIs) display correctly | P1 | M5 |
-| T7 | Commands in Gannet's terminal can write only in the session's folders, temporary folders and the caches their tools keep, on hosts that can enforce it. A command the limit stops says what it could not write, and a person can let that one command run without. The limit covers writing, not reading or the network | P0 | M2 |
-| T8 | A session says when its running command has been quiet for a while: a command that waits for an answer looks like one that hangs | P1 | M2 |
-| T9 | A program that must keep running while the agent works, such as a dev server, can be started, read and stopped by the agent. It shows in the terminal and stops with the session | P1 | M2 |
-| T10 | Per project, commands can run in the agent's own shell instead. The terminal then shows what the agent ran, read-only and as live as the agent allows, and the agent's own sandbox and rules apply. An agent whose shell cannot be turned off gets the same | P0 | M2 |
-| T11 | A code block in the agent's words can be copied, and a shell command in one run with a press: it runs in the session's folder, in a terminal tab every device sees and types into, and when it ends the agent hears how it ended and what it printed, and goes on from there | P1 | M2 |
+| T7 | A session says when its running command has been quiet for a while: a command that waits for an answer looks like one that hangs | P1 | M2 |
+| T8 | A program that must keep running while the agent works, such as a dev server, can be started, read and stopped by the agent. It shows in the terminal and stops with the session | P1 | M2 |
+| T9 | Per project, commands can run in the agent's own shell instead. The terminal then shows what the agent ran, read-only and as live as the agent allows, and the agent's own sandbox and rules apply. An agent whose shell cannot be turned off gets the same | P0 | M2 |
+| T10 | A code block in the agent's words can be copied, and a shell command in one run with a press: it runs in the session's folder, in a terminal tab every device sees and types into, and when it ends the agent hears how it ended and what it printed, and goes on from there | P1 | M2 |
 
 ### Results and review
 
@@ -421,10 +419,9 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
-| S1 | Only a person can share a page; an agent cannot | P1 | M5 |
-| S2 | A share is a public link to a frozen copy, with an expiry chosen at creation | P1 | M5 |
-| S3 | Revoke a link at any time; see whether it has been opened | P1 | M5 |
-| S4 | A running program can be shared only inside a sandbox | P2 | M5 |
+| S1 | A share is a public link to a frozen copy, with an expiry chosen at creation | P1 | M5 |
+| S2 | Revoke a link at any time; see whether it has been opened | P1 | M5 |
+| S3 | A running program can be shared only inside a sandbox | P2 | M5 |
 
 ### Devices
 
@@ -483,12 +480,10 @@ with its own files.
   sign-in.
 - **Projects stay yours.** Gannet never copies a project off the host, and
   never commits or pushes unless a person asked in words.
-- **A session sees only its projects.** Where the agent supports it, a session is
-  confined to the folders it was given.
 - **Commands run where you can see them.** By default an agent's commands
-  run in a terminal the host owns, not in the agent's own shell. The agent's
-  sandbox does not cover them there, so Gannet limits what they can write
-  (T7). A project can keep the agent's own shell and its sandbox (T10).
+  run in a terminal the host owns, not in the agent's own shell, so the
+  agent's sandbox does not cover them. A project can keep the agent's own
+  shell and its sandbox (T9).
 - **Devices are trusted one at a time.** Pairing needs physical sight of the
   host's screen. A removed device can no longer connect.
 - **The link between devices is end-to-end encrypted**, including when it
@@ -496,7 +491,7 @@ with its own files.
 - **Results are private by default.** A result page answers only its own
   devices. One page cannot read another's data, and a web page in a browser
   on the host cannot reach one.
-- **Sharing is always a human act**, with an expiry, and can be revoked.
+- **Shares expire.** Every link has an expiry and can be revoked.
 - **Gannet changes itself only with consent.** A surface is added by a
   person's approval, signed by the host, limited to what was granted, and
   listed where it can be removed. An agent cannot sign one or widen its grant.
@@ -505,8 +500,8 @@ with its own files.
   line.
 - **Requests never bypass the agent's own rules.** Gannet shows the agent's
   choices as they are and never widens one. For commands in its own terminal
-  it leaves out a choice that would cover every command, and can remember a
-  narrower one for you (R6, R7).
+  it can remember an "always" for you, for commands that start the same way
+  in one project (R6).
 
 ## 11. Non-goals
 
@@ -554,12 +549,10 @@ users report.
    or is that Noop's job?
 10. **What is left of the terminal.** Spike S6 settled that commands run in
     Gannet's terminal by default, with the agent's own shell as a setting.
-    Spike S7 settled the write limit on macOS. Still open: a fresh shell for
-    each command (the first version) or one that lasts for the session; the
-    limit on Linux; whether tool caches are shared or kept per session; and
-    whether Codex, which loses its file editing and reviews every call,
-    should default to its own shell. A long session on a real repository,
-    with the limit on, will tell.
+    Still open: a fresh shell for each command (the first version) or one
+    that lasts for the session; and whether Codex, which loses its file
+    editing and reviews every call, should default to its own shell. A long
+    session on a real repository will tell.
 11. **The name.** It was chosen for throwaway apps, which are now one feature.
 12. **Across hosts.** Whether it should come before M5, since it is part of
     why Gannet is worth building; how a branch reaches the other host
@@ -592,7 +585,7 @@ users report.
 | --- | --- | --- |
 | **M0** | Scaffold and design system | none |
 | **M1** | Two devices, one agent, existing projects, requests, Changes | J1, J2, J4 while the app is open, J6 for one project, J10 |
-| **M2** | Several projects in one session, several sessions at once, the terminal on Gannet's shell tool with its write limit, undo | J3, J5, J6 |
+| **M2** | Several projects in one session, several sessions at once, the terminal on Gannet's shell tool, undo | J3, J5, J6 |
 | **M3** | Growing: surfaces on every device; notifications; a second checkout | J4, J9 |
 | **M4** | Not only code: plain folders, files, pages, recipes | J7, J8 without sharing |
 | **M5** | Share, the sandbox for running pages, more hosts, full terminal fidelity | J8 |

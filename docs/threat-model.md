@@ -25,28 +25,13 @@ are the ones spike S0 exercised.
 
 Said first, so that nothing below is read as more than it is.
 
-- **The agent has the person's rights.** In the first version an agent can
-  read and change anything the person can, not only its projects. Folder
-  confinement is asked of agents that offer it and enforced by a sandbox
-  only later (M5).
+- **The agent has the person's rights.** An agent can read and change
+  anything the person can, not only its projects.
 - **An agent's sandbox no longer covers its commands.** They run in
   Gannet's terminal by default (spike S6), outside whatever the agent would
-  have confined them to. Gannet puts its own limit in that place: commands
-  can write only in the session's folders and temporary folders, on hosts that
-  can enforce it (T7, M2; spike S7). A person can let one command run
-  without it. What the limit leaves open, said plainly:
-  - It limits writing. A command can still read every file the person can,
-    keys included, and send it anywhere.
-  - It covers the command and what the command starts, not a program the
-    command asks to act for it. launchd refuses such a request; other
-    programs were not tried.
-  - What a command writes inside the session (a hook, a build script) runs
-    later without the limit, when the person uses the project.
-  - Tool caches are writable and shared, so one session can affect what another
-    project builds from.
-  - The agent's own file tools do not pass through it.
-  A project that needs the agent's own sandbox keeps the agent's own shell
-  (T10).
+  have confined them to, and can read, write and send anything the person
+  can. A project that needs the agent's own sandbox keeps the agent's own
+  shell (T9).
 - **Malware already on the host, running as the person**, can read
   Gannet's files and socket. Gannet raises the cost a little (permissions,
   tokens) and does not claim more.
@@ -74,10 +59,9 @@ instructions: "run this", "send that", "add this to Gannet".
 | --- |
 | Risky steps wait for a person, using the agent's own permission rules, never weakened (R1) |
 | A request shows the exact command and where it runs |
-| For commands in Gannet's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) |
-| Commands in Gannet's terminal can write only in the session's folders and temporary folders, where the host can enforce it (T7) |
+| A rule Gannet remembers for commands in its terminal covers only commands that start the same way, in one project, and is listed where it can be removed (R6) |
 | Every command, its output and anything a person typed into it is in the session's record |
-| The agent has no tool to share a link, sign a surface or pair a device |
+| The agent has no tool to sign a surface or pair a device |
 | Every turn's file changes are recorded and can be undone (V3) |
 | Gannet never commits or pushes unless asked in words (P8) |
 
@@ -176,14 +160,14 @@ Anyone on the internet with a link, or guessing at one.
 
 | Control |
 | --- |
-| Only a person shares; every link has an expiry and can be revoked (S1, S2, S3) |
+| Every link has an expiry and can be revoked (S1, S2) |
 | Shared content comes from a separate listener that knows only shared copies |
 | The first tier shares frozen files only: no code of the agent's runs for a visitor |
-| A running page is shared only inside a sandbox: its own folder, no home directory, no outgoing network, limits (S4) |
+| A running page is shared only inside a sandbox: its own folder, no home directory, no outgoing network, limits (S3) |
 | On a host with no sandbox, running pages cannot be shared |
 
 Left: a frozen copy may contain something the person did not mean to
-publish; Gannet shows what will be shared but cannot judge it. The tunnel
+publish; Gannet shows what is shared but cannot judge it. The tunnel
 operator can see shared traffic. A sandbox is a reduction, not a proof.
 
 ### 6. A bad surface
@@ -237,7 +221,7 @@ leave the machine it was confined to.
 | Control |
 | --- |
 | The first reach from a project to a host waits for a person (X6) |
-| The other host applies its own write limit and its own rules to what arrives |
+| The other host applies its own rules to what arrives |
 | Hosts trust each other by key, one pair at a time, and either side can end it |
 | Every command that crossed is in the session's record with the host it ran on |
 
@@ -311,7 +295,7 @@ In order of concern:
 | Milestone | Must hold |
 | --- | --- |
 | M1 | Unknown link keys are refused; the router rules above; the shim's token is never on a command line; pairing only from the host, its digits checked by SPAKE2 and taken only from the host's own network |
-| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the session says it is not; commands in Gannet's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
+| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the session says it is not |
 | M3 | Every control in actor 6 marked "Designed" is built and tested, on each platform that ships |
 | M4 | A page cannot read another result; letting go never deletes a person's files |
 | M5 | The sandbox policy is enforced as written before any running page is shared; a host without one refuses |
