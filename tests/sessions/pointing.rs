@@ -17,8 +17,11 @@ fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said
     app.wait_for("label:Point at moon.rs")?;
     app.press("label:Point at moon.rs")?;
     app.wait_for_gone("label:Point at moon.rs", GONE)?;
+    app.wait_for("label:File src/moon.rs")?;
     app.press("label:Send")?;
-    app.wait_for("text:/^Read @src\\/moon\\.rs$/")?;
+    app.wait_for(FOLDED)?;
+    app.wait_for("text:/^Read moon\\.rs$/")?;
+    app.wait_for("label:File src/moon.rs")?;
     Ok(())
 }
 
@@ -35,19 +38,21 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     app.type_text(LINE, "Do the same for Staithes @Ch")?;
     app.wait_for("label:Point at Chart the tides for Whitby")?;
     app.press("label:Point at Chart the tides for Whitby")?;
-    app.wait_for("label:Pointed at: Chart the tides for Whitby")?;
+    let chip = "label:Session w1: Chart the tides for Whitby";
+    app.wait_for(chip)?;
     assert_eq!(app.screen().count("label:Point at Chart the tides for Whitby")?, 0);
     app.press("label:Send")?;
     app.wait_for(FOLDED)?;
-    app.wait_for("label:Pointed at: Chart the tides for Whitby")?;
-    app.wait_for("text:/^Session$/")?;
+    app.wait_for(chip)?;
     app.press(FOLDED)?;
     app.wait_for("text:/^Read README.md$/")?;
-    assert_eq!(app.screen().count("text:/^Pointed at/")?, 0);
     assert_eq!(app.screen().count("text:/@Ch/")?, 0);
     app.type_text(LINE, "@")?;
     app.wait_for("label:Point at Chart the tides for Whitby")?;
     assert_eq!(app.screen().count("label:Point at Do the same for Staithes")?, 0);
+    app.press(&format!("{chip} >> nth=0"))?;
+    app.wait_for("text:/^You said: Chart the tides for Whitby/")?;
+    app.wait_for_gone(chip, GONE)?;
     Ok(())
 }
 

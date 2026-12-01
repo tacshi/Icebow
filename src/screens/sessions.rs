@@ -21,7 +21,7 @@ use crate::{
     timeline::{self, Block, Going, brief, is_picture},
     ui::{
         Act, Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Face,
-        FolderBrowser, Given, Icon, Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, SessionRow, Sessions,
+        FolderBrowser, Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, SessionRow,
         Shot, Shown, Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row,
         away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame,
         github_chip, group, history, home, leave_room_underneath, list_head, listed as named_row, listing, note,
@@ -812,25 +812,29 @@ fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn
     }
 }
 
-/// The sessions the words of a session on `host` name: those on its own computer by their id, those
-/// on another by their id and that computer's name.
+/// What words name, as the desk knows it: the sessions on their own computer by their id, those on
+/// another by their id and that computer's name, and the files of the session they are said in.
 struct Known {
     desk: Desk,
-    host: Host,
+    /// The computer and the session the words are said in; `None` for the Line's, written on the
+    /// computer it speaks to.
+    said_in: Option<(Host, SessionId)>,
 }
 
 impl Known {
     /// The computer called `on`, or the words' own.
     fn on(&self, on: Option<&str>) -> Option<Host> {
-        let Some(on) = on else { return Some(self.host) };
-        let on = on.to_lowercase();
-        self.desk.hosts().into_iter().find(|host| host.computer_name().to_lowercase() == on)
+        match (on, &self.said_in) {
+            (Some(on), _) => self.desk.host_called(on),
+            (None, Some((host, _))) => Some(*host),
+            (None, None) => Some(self.desk.current()),
+        }
     }
 }
 
-impl Sessions for Known {
+impl Mentions for Known {
     fn computers(&self) -> Vec<SharedString> {
-        self.desk.hosts().iter().map(Host::computer_name).collect()
+        self.desk.computers()
     }
 
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
@@ -845,6 +849,16 @@ impl Sessions for Known {
     fn open(&self, id: &str, on: Option<&str>) {
         if let Some(host) = self.on(on) {
             self.desk.open(host.place().home(), &SessionId(id.to_owned()));
+        }
+    }
+
+    fn opens_files(&self) -> bool {
+        self.said_in.as_ref().is_some_and(|(host, _)| !host.elsewhere())
+    }
+
+    fn open_file(&self, path: &str) {
+        if let Some((host, session)) = &self.said_in {
+            host.open_file(session, path);
         }
     }
 }
@@ -946,7 +960,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
         .gap_4()
         .child(history(
             move || blocks.get(),
-            Some(Rc::new(Known { desk, host })),
+            Some(Rc::new(Known { desk, said_in: Some((host, id())) })),
             move |quote| {
                 host.ask_about(&id(), quote);
                 field.focus();
@@ -1518,13 +1532,11 @@ fn add(desk: Desk, way: Adding) {
     }
 }
 
-fn along(thing: desk::Along, several: bool) -> Along {
+fn along(thing: desk::Along) -> Along {
     let (key, name) = (thing.key().into(), thing.name());
-    let (under, shown) = match thing {
-        desk::Along::Session(at) if several => (format!("Session \u{00b7} {}", at.on).into(), Shown::Session),
-        desk::Along::Session(_) => ("Session".into(), Shown::Session),
-        desk::Along::File(file) if file.is_dir() => ("Folder".into(), Shown::Folder),
-        desk::Along::File(file) => {
+    let (under, shown) = match thing.0 {
+        file if file.is_dir() => ("Folder".into(), Shown::Folder),
+        file => {
             let kind =
                 file.extension().map_or_else(|| "File".to_owned(), |ending| ending.to_string_lossy().to_uppercase());
             let under = match std::fs::metadata(&file) {
@@ -1568,10 +1580,7 @@ fn editing(desk: Desk) -> impl IntoElement {
 }
 
 fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
-    let all = move || {
-        let several = desk.several();
-        desk.along().into_iter().map(|thing| along(thing, several)).collect::<Vec<_>>()
-    };
+    let all = move || desk.along().into_iter().map(along).collect::<Vec<_>>();
     let look = move |key: &SharedString| {
         let pictures: Vec<(SharedString, SharedString, SharedString)> = all()
             .into_iter()
@@ -1790,7 +1799,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 },
                 field,
                 ready: move || host().can_send(),
-                on_send: move |text: String| host().send(text),
+                on_send: move |text: String| desk.send(text),
                 on_talk: None,
                 stop: Some(Stop {
                     going: Box::new(going),
@@ -1808,6 +1817,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 })),
                 on_choose_files: Some(Box::new(move || desk.choose_files())),
                 takes_return: Some(Box::new(move || desk.take_offered())),
+                naming: Some(Rc::new(Known { desk, said_in: None })),
             }
             .build(
                 Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),

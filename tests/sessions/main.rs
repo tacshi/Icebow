@@ -1485,11 +1485,11 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.type_text(LINE, "And the notes for @Build")?;
     app.wait_for("label:Point at Build the Windows version and deliver it")?;
     app.press("label:Point at Build the Windows version and deliver it")?;
-    app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
+    let chip = "label:Session w1: Build the Windows version and deliver it";
+    app.wait_for(chip)?;
     app.press("label:Send")?;
     app.wait_for("text:/Gannet heard: “And the notes for/")?;
-    app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
-    app.wait_for("text:/^Session \u{00b7} The studio PC$/")?;
+    app.wait_for(chip)?;
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> Build the Windows version and deliver it")?;

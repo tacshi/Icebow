@@ -8,19 +8,28 @@ use std::{
 use nsh_base::rich_editor::{
     commands::{BoxCommand, chain_commands},
     extensions::{
-        ExtensionManager,
+        Extension, ExtensionManager,
         keymap::keymap,
         kit,
         markdown::{MarkdownOptions, markdown},
     },
     formats::{DocFormat, MarkdownFormat, MarkdownNames},
-    model::{Fragment, Mark, Node, Schema},
+    model::{AttrSpec, Attrs, Fragment, Mark, Node, NodeSpec, Schema, TextRender},
     state::{EditorState, EditorStateConfig, Selection},
-    view::{EditorSession, RichEditor, RichEditorApi, RichEditorClasses, RichEditorPastedFiles, rich_editor},
+    view::{
+        EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi, RichEditorClasses,
+        RichEditorPastedFiles, rich_editor,
+    },
 };
 use nsh_core::prelude::*;
+use serde_json::Value;
 
-use super::{Given, PASTED_MOST, pasted};
+use super::{
+    Given, PASTED_MOST,
+    mention::{Fill, Naming, file_chip, session_chip},
+    pasted,
+};
+use crate::timeline::naming::{self as names, FILE, ID, NAME, ON, PATH, SESSION};
 
 pub(super) struct Composer {
     pub draft: Signal<String>,
@@ -30,6 +39,8 @@ pub(super) struct Composer {
     pub handle: LineField,
     pub label: &'static str,
     pub on_files: Option<Rc<dyn Fn(Given)>>,
+    /// What the words can name, to show the sessions they name as chips.
+    pub naming: Option<Naming>,
 }
 
 #[derive(Clone, Copy)]
@@ -92,9 +103,137 @@ fn as_typed() -> &'static ExtensionManager {
     static KIT: OnceLock<ExtensionManager> = OnceLock::new();
     KIT.get_or_init(|| {
         let kit = kit::starter_kit_extensions().into_iter().filter(|(name, _)| *name != "typography");
-        ExtensionManager::with_core(kit.map(|(_, extension)| extension).collect())
+        let named = [named_node(SESSION, &[ID, ON]), named_node(FILE, &[PATH, NAME])];
+        ExtensionManager::with_core(kit.map(|(_, extension)| extension).chain(named).collect())
             .expect("the starter kit makes an editor")
     })
+}
+
+/// A node of what is written that names a session or a file, with attributes `keys`: one inline
+/// atom, drawn as its chip ([`Chip`]) and written as words name it.
+fn named_node(name: &'static str, keys: &'static [&'static str]) -> Extension {
+    Extension::node(name, move |_| {
+        let given = |key: &&str| {
+            let mut given = AttrSpec::default();
+            given.default = Some(Value::Null);
+            ((*key).to_owned(), given)
+        };
+        let mut spec = NodeSpec::default();
+        spec.group = Some("inline".into());
+        spec.inline = true;
+        spec.atom = true;
+        spec.attrs = keys.iter().map(given).collect();
+        spec.render_text = Some(TextRender::new(|node| written(node).unwrap_or_default()));
+        spec
+    })
+}
+
+/// How words name what `node` holds, a session or a file; `None` for any other node.
+fn written(node: &Node) -> Option<String> {
+    let given = |key: &str| node.attrs().get(key).and_then(Value::as_str);
+    match node.ty().name() {
+        SESSION => Some(names::session_written(given(ID)?, given(ON))),
+        FILE => Some(names::file_written(given(NAME)?, given(PATH)?)),
+        _ => None,
+    }
+}
+
+/// A session or a file named in the Line, drawn as its chip: still, a part of the words.
+struct Chip;
+
+impl NodeView for Chip {
+    fn create(&self, _: &NodeViewCx, node: &Node) -> AnyElement {
+        let given = |key: &str| node.attrs().get(key).and_then(Value::as_str).map(str::to_owned);
+        match (node.ty().name(), use_context::<Naming>()) {
+            (SESSION, Some(naming)) => {
+                let id = given(ID).unwrap_or_default();
+                session_chip(&id, given(ON).as_deref(), true, Fill::Page, &naming, false).into_element()
+            }
+            (FILE, _) => {
+                let (name, path) = (given(NAME).unwrap_or_default(), given(PATH).unwrap_or_default());
+                file_chip(&name, &path, Fill::Page, None).into_element()
+            }
+            _ => text(written(node).unwrap_or_default()).into_element(),
+        }
+    }
+}
+
+/// `blocks` with what their words name as chips: a link whose words name a file
+/// (`[@moon.rs](src/moon.rs)`), and a session `naming` knows by its id (`w4`, `w7 on The studio PC`).
+fn chipped(schema: &Schema, blocks: &Fragment, naming: Option<&Naming>) -> Fragment {
+    let computers = naming.map(|naming| naming.computers()).unwrap_or_default();
+    let known = |id: &str, on: Option<&str>| naming.is_some_and(|naming| naming.named(id, on).is_some());
+    let reading = Chipping { schema, computers: &computers, known: &known, names: MarkdownNames::default() };
+    Fragment::from((0..blocks.child_count()).map(|at| reading.node(blocks.child(at))).collect::<Vec<_>>())
+}
+
+struct Chipping<'a> {
+    schema: &'a Schema,
+    computers: &'a [SharedString],
+    known: &'a dyn Fn(&str, Option<&str>) -> bool,
+    names: MarkdownNames,
+}
+
+impl Chipping<'_> {
+    fn node(&self, node: &Node) -> Node {
+        if node.is_leaf() {
+            return node.clone();
+        }
+        let children = (0..node.child_count()).map(|at| node.child(at));
+        let content: Vec<Node> = match node.is_textblock() {
+            true => children.flat_map(|child| self.inline(child)).collect(),
+            false => children.map(|child| self.node(child)).collect(),
+        };
+        node.copy(Fragment::from(content))
+    }
+
+    /// Inline `child` as chips and words: a file's link whole, each session its words name apart.
+    fn inline(&self, child: &Node) -> Vec<Node> {
+        let Some(words) = child.text() else { return vec![child.clone()] };
+        let marked = |name: &str| child.marks().iter().find(|mark| mark.ty.name() == name);
+        if let Some(link) = marked(&self.names.link) {
+            let goes = link.attrs.get("href").and_then(Value::as_str).unwrap_or_default();
+            let kept = || child.marks().iter().filter(|mark| mark.ty.name() != self.names.link).cloned().collect();
+            let file = names::file_linked(words, goes)
+                .and_then(|(name, path)| self.atom(FILE, &[(PATH, &path), (NAME, &name)], kept()));
+            return vec![file.unwrap_or_else(|| child.clone())];
+        }
+        if marked(&self.names.code).is_some() {
+            return vec![child.clone()];
+        }
+        let marks = child.marks().to_vec();
+        let mut read = Vec::new();
+        let mut from = 0;
+        for name in names::names_in(words, self.computers) {
+            let Some(chip) = (self.known)(&name.id, name.on.as_deref())
+                .then(|| {
+                    let on = name.on.as_deref().map(|on| (ON, on));
+                    let given: Vec<(&str, &str)> = std::iter::once((ID, name.id.as_str())).chain(on).collect();
+                    self.atom(SESSION, &given, marks.clone())
+                })
+                .flatten()
+            else {
+                continue;
+            };
+            if name.at.start > from {
+                read.push(self.schema.text(&words[from..name.at.start], marks.clone()));
+            }
+            read.push(chip);
+            from = name.at.end;
+        }
+        if from == 0 {
+            return vec![child.clone()];
+        }
+        if from < words.len() {
+            read.push(self.schema.text(&words[from..], marks));
+        }
+        read
+    }
+
+    fn atom(&self, name: &str, given: &[(&str, &str)], marks: Vec<Mark>) -> Option<Node> {
+        let attrs: Attrs = given.iter().map(|(key, value)| ((*key).to_owned(), Value::from(*value))).collect();
+        self.schema.node(name, Some(attrs), Fragment::empty(), marks).ok()
+    }
 }
 
 fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
@@ -111,7 +250,8 @@ fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
     plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
         .expect("the starter schema makes an editor");
-    EditorSession::new(state, Default::default())
+    let chips = NodeViews::new().with(SESSION, Arc::new(Chip)).with(FILE, Arc::new(Chip));
+    EditorSession::new(state, chips)
 }
 
 fn untouched(doc: &Node) -> bool {
@@ -128,7 +268,7 @@ fn blocks_of(schema: &Schema, text: &str) -> Option<Fragment> {
         !formatted
     });
     if formatted {
-        return Some(parsed.content().clone());
+        return Some(spaced(schema, parsed.content(), text));
     }
     let paragraph = |line: &str| {
         let words =
@@ -138,9 +278,33 @@ fn blocks_of(schema: &Schema, text: &str) -> Option<Fragment> {
     text.split('\n').map(paragraph).collect::<Result<Vec<_>, _>>().ok().map(Fragment::from)
 }
 
-fn put(session: &EditorSession, field: LineField, text: &str) {
+/// `blocks` read as Markdown from `text`, with the spaces `text` ends with, which Markdown drops,
+/// at the end of its last line: a chip the Line has just written leaves a space to go on from.
+fn spaced(schema: &Schema, blocks: &Fragment, text: &str) -> Fragment {
+    let spaces = text.len() - text.trim_end_matches(' ').len();
+    let mut all: Vec<Node> = (0..blocks.child_count()).map(|at| blocks.child(at).clone()).collect();
+    let Some(last) = all.pop() else { return blocks.clone() };
+    if spaces == 0 || !last.is_textblock() {
+        all.push(last);
+        return Fragment::from(all);
+    }
+    let mut words: Vec<Node> = (0..last.child_count()).map(|at| last.child(at).clone()).collect();
+    match words.last().and_then(|plain| plain.text().filter(|_| plain.marks().is_empty())) {
+        Some(plain) => {
+            let joined = format!("{plain}{}", " ".repeat(spaces));
+            words.pop();
+            words.push(schema.text(&joined, Vec::new()));
+        }
+        None => words.push(schema.text(&" ".repeat(spaces), Vec::new())),
+    }
+    all.push(last.copy(Fragment::from(words)));
+    Fragment::from(all)
+}
+
+fn put(session: &EditorSession, field: LineField, text: &str, naming: Option<&Naming>) {
     let state = session.state();
     let Some(blocks) = blocks_of(state.schema(), text) else { return };
+    let blocks = chipped(state.schema(), &blocks, naming);
     let Ok(doc) = state.schema().node("doc", None, blocks, Vec::new()) else { return };
     let end = Selection::at_end(&doc).head() as u32;
     match field.editor.api::<RichEditorApi>() {
@@ -179,7 +343,7 @@ impl Composer {
         line: f32,
         least: f32,
     ) -> impl IntoElement {
-        let Self { draft, returned, chose_files, blank, handle, label, on_files } = self;
+        let Self { draft, returned, chose_files, blank, handle, label, on_files, naming } = self;
         let session = session(returned, chose_files);
         let session_of = session.clone();
         let looked = session.clone();
@@ -193,7 +357,7 @@ impl Composer {
             if *wanted.borrow() != text {
                 *wanted.borrow_mut() = text.clone();
                 untracked(|| {
-                    put(&into, handle, &text);
+                    put(&into, handle, &text, naming.as_ref());
                     after_put();
                 });
             }
@@ -378,7 +542,7 @@ impl Writer<'_> {
                 Some(text) if code => code_span(text),
                 Some(text) => text.to_owned(),
                 None if child.ty().name() == n.hard_break => "\n".to_owned(),
-                None => String::new(),
+                None => written(child).unwrap_or_default(),
             };
             if keep < marks.len() {
                 let trimmed = content.trim_start_matches([' ', '\t']);
@@ -476,6 +640,78 @@ mod tests {
         assert_eq!(back("Read @src/moon.rs "), "Read @src/moon.rs ");
         assert_eq!(back("Two lines\nhere"), "Two lines\nhere");
         assert_eq!(back("**Bold** then\n- a list"), "**Bold** then\n\n- a list");
+    }
+
+    struct Knows(&'static [(&'static str, Option<&'static str>)]);
+
+    impl crate::ui::Mentions for Knows {
+        fn computers(&self) -> Vec<SharedString> {
+            vec!["The studio PC".into()]
+        }
+
+        fn named(&self, id: &str, on: Option<&str>) -> Option<crate::ui::Named> {
+            let known = self.0.iter().any(|(known, there)| *known == id && *there == on);
+            known.then(|| crate::ui::Named {
+                title: "Stable project sort order".into(),
+                folders: Vec::new(),
+                state: gannet_proto::SessionState::Done,
+            })
+        }
+
+        fn open(&self, _: &str, _: Option<&str>) {}
+
+        fn opens_files(&self) -> bool {
+            false
+        }
+
+        fn open_file(&self, _: &str) {}
+    }
+
+    /// `text` put in the Line, as its chips (`session w12`, `file src/moon.rs`) and words, and as it
+    /// is written back.
+    fn put_in(text: &str) -> (Vec<String>, String) {
+        let schema = as_typed().schema().clone();
+        let naming: Naming = Rc::new(Knows(&[("w12", None), ("w7", Some("The studio PC"))]));
+        let blocks = chipped(&schema, &blocks_of(&schema, text).unwrap(), Some(&naming));
+        let doc = schema.node("doc", None, blocks, Vec::new()).unwrap();
+        let mut chips = Vec::new();
+        doc.descendants(&mut |node, _, _, _| {
+            let given = |key: &str| node.attrs().get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            match node.ty().name() {
+                SESSION => chips.push(format!("session {}{}", given(ID), given(ON))),
+                FILE => chips.push(format!("file {}", given(PATH))),
+                _ => {}
+            }
+            true
+        });
+        (chips, markdown_of(&doc))
+    }
+
+    #[test]
+    fn what_names_a_session_or_a_file_is_a_chip_written_back_as_it_was() {
+        let text = "Check w12 and [@moon.rs](src/moon.rs), then w7 on The studio PC";
+        let (chips, written) = put_in(text);
+        assert_eq!(chips, ["session w12", "file src/moon.rs", "session w7The studio PC"]);
+        assert_eq!(written, text);
+        let (chips, written) = put_in("Read [@my notes.md](<notes/my notes.md>) **like w12**");
+        assert_eq!(chips, ["file notes/my notes.md", "session w12"]);
+        assert_eq!(written, "Read [@my notes.md](<notes/my notes.md>) **like w12**");
+    }
+
+    #[test]
+    fn a_chip_just_picked_leaves_its_space_to_go_on_from() {
+        assert_eq!(put_in("Check [@tides.csv](tides.csv) ").1, "Check [@tides.csv](tides.csv) ");
+        assert_eq!(put_in("**Check** w12 ").1, "**Check** w12 ");
+        assert_eq!(put_in("Check w12 ").1, "Check w12 ");
+    }
+
+    #[test]
+    fn an_unknown_id_code_and_a_link_to_a_page_stay_words() {
+        for text in ["w9 is gone", "Merged `gannet/w12` and `w12`", "See [@docs](https://example.com)", "gannet/w12"] {
+            let (chips, written) = put_in(text);
+            assert!(chips.is_empty(), "{text}: {chips:?}");
+            assert_eq!(written, text);
+        }
     }
 
     #[test]

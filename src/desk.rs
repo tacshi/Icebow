@@ -9,9 +9,10 @@ use gannet_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, Se
 use nsh_core::{file_dialog::OpenDialog, picker::PickRequest, prelude::*};
 
 use crate::{
-    drafts::{Drafts, Pointed},
-    host::{Host, Place, Shared, device_name, off_thread},
+    drafts::Drafts,
+    host::{Host, Place, Pointed, Shared, device_name, off_thread},
     prefs::Prefs,
+    timeline::naming,
 };
 
 const OFFERED: usize = 6;
@@ -111,6 +112,17 @@ fn about(session: &SessionSummary) -> String {
     format!("{}\n{}", session.projects.join("\n"), session.says)
 }
 
+/// `draft` with `named` in place of the `@` that asks for something at its end, or after it, and
+/// a space to go on from.
+fn written_in(draft: &str, named: &str) -> String {
+    let kept = match asked_for(draft) {
+        Some(asked) => &draft[..draft.len() - asked.len() - 1],
+        None => draft,
+    };
+    let space = if kept.is_empty() || kept.ends_with(char::is_whitespace) { "" } else { " " };
+    format!("{kept}{space}{named} ")
+}
+
 fn asked_for(draft: &str) -> Option<&str> {
     let at = draft.rfind('@')?;
     let (before, after) = (&draft[..at], &draft[at + 1..]);
@@ -132,29 +144,18 @@ pub(crate) enum Offered {
     File(FoundFile),
 }
 
+/// A file attached to go along with what is sent next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Along {
-    File(PathBuf),
-    Session(Pointed),
-}
+pub(crate) struct Along(pub PathBuf);
 
 impl Along {
     pub(crate) fn key(&self) -> String {
-        match self {
-            Along::File(file) => format!("file {}", file.display()),
-            Along::Session(at) => format!("session {} {}", at.home.display(), at.session.0),
-        }
+        format!("file {}", self.0.display())
     }
 
     pub(crate) fn name(&self) -> SharedString {
-        match self {
-            Along::File(file) => file
-                .file_name()
-                .map_or_else(|| file.to_string_lossy(), |name| name.to_string_lossy())
-                .into_owned()
-                .into(),
-            Along::Session(at) => at.title.clone(),
-        }
+        let file = &self.0;
+        file.file_name().map_or_else(|| file.to_string_lossy(), |name| name.to_string_lossy()).into_owned().into()
     }
 }
 
@@ -364,6 +365,44 @@ impl Desk {
         self.hosts.get()
     }
 
+    /// Every name words call the computers here by.
+    pub(crate) fn computers(&self) -> Vec<SharedString> {
+        self.hosts.get().iter().flat_map(|host| [host.computer_name(), host.called()]).collect()
+    }
+
+    /// The computer words call `name`.
+    pub(crate) fn host_called(&self, name: &str) -> Option<Host> {
+        self.hosts.get().into_iter().find(|host| host.answers_to(name))
+    }
+
+    /// The sessions `words` written on `own` name by their ids (`w4`, `w7 on The studio PC`), each
+    /// once, but the session open there: those its agent is told about with them.
+    pub(crate) fn pointed_in(&self, words: &str, own: Host) -> Vec<Pointed> {
+        let mut pointed: Vec<Pointed> = Vec::new();
+        for name in naming::names_in(words, &self.computers()) {
+            let Some(host) = name.on.as_deref().map_or(Some(own), |on| self.host_called(on)) else { continue };
+            let session = SessionId(name.id);
+            let itself = host.place().home() == own.place().home() && own.is_open(&session);
+            if itself || host.session(&session).is_none() {
+                continue;
+            }
+            let place = host.place();
+            let at = Pointed { home: place.home().clone(), session, host: place.host(), on: host.called() };
+            if !pointed.contains(&at) {
+                pointed.push(at);
+            }
+        }
+        pointed
+    }
+
+    /// Sends what the Line says to the computer it speaks to, with what the sessions it names are
+    /// about.
+    pub(crate) fn send(&self, text: String) {
+        let host = self.current();
+        let pointed = untracked(|| self.pointed_in(&text, host));
+        host.send(text, pointed);
+    }
+
     pub(crate) fn several(&self) -> bool {
         self.hosts.with(|all| all.len() > 1)
     }
@@ -397,19 +436,13 @@ impl Desk {
     }
 
     pub(crate) fn along(&self) -> Vec<Along> {
-        let files = self.drafts.attached().into_iter().map(Along::File);
-        files.chain(self.drafts.pointed().into_iter().map(Along::Session)).collect()
+        self.drafts.attached().into_iter().map(Along).collect()
     }
 
     pub(crate) fn take_off(&self, key: &str) {
-        for thing in self.along().into_iter().filter(|thing| thing.key() == key) {
-            match thing {
-                Along::File(file) => {
-                    self.drafts.detach(&file);
-                    self.forget_pasted(&file);
-                }
-                Along::Session(gone) => self.drafts.keep_pointed(|at| *at != gone),
-            }
+        for Along(file) in self.along().into_iter().filter(|thing| thing.key() == key) {
+            self.drafts.detach(&file);
+            self.forget_pasted(&file);
         }
     }
 
@@ -497,7 +530,7 @@ impl Desk {
         let draft = self.draft().get();
         let Some(typed) = asked_for(&draft) else { return Vec::new() };
         let asked = typed.to_lowercase();
-        let pointed = self.drafts.pointed();
+        let pointed = self.pointed_in(&draft, self.current());
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
@@ -527,39 +560,22 @@ impl Desk {
     pub(crate) fn take(&self, offered: &Offered) {
         match offered {
             Offered::Session(listed) => self.point_at(listed),
-            Offered::File(file) => self.mention(&file.path),
+            Offered::File(file) => self.write_in(&naming::file_written(&file.name, &file.path)),
         }
     }
 
-    fn mention(&self, path: &str) {
-        let draft = self.draft().get_untracked();
-        let kept = draft.rfind('@').map_or(draft.as_str(), |at| &draft[..at]);
-        let named = if path.contains(char::is_whitespace) { format!("\"{path}\"") } else { path.to_owned() };
-        self.draft().set(format!("{kept}@{named} "));
-    }
-
-    fn called(&self, host: &Host) -> SharedString {
-        let own = || host.settings().map(|settings| settings.name).filter(|name| !name.is_empty());
-        match host.elsewhere() {
-            true => host.host_name().unwrap_or_else(|| "another computer".into()),
-            false => own().unwrap_or_else(device_name).into(),
-        }
-    }
-
+    /// Names session `offered` in the draft by its id, and its computer's name when that is not the
+    /// computer the Line speaks to.
     pub(crate) fn point_at(&self, offered: &Listed) {
+        let elsewhere = offered.host.place().home() != self.current().place().home();
+        let on = elsewhere.then(|| untracked(|| offered.host.called()));
+        self.write_in(&naming::session_written(&offered.session.id.0, on.as_deref()));
+    }
+
+    /// The draft with `named` written where its `@` asks for something, or at its end.
+    fn write_in(&self, named: &str) {
         let draft = self.draft().get_untracked();
-        if asked_for(&draft).is_some() {
-            let kept = draft.rfind('@').map_or(draft.as_str(), |at| &draft[..at]);
-            self.draft().set(kept.to_owned());
-        }
-        let place = offered.host.place();
-        self.drafts.point(Pointed {
-            home: place.home().clone(),
-            session: offered.session.id.clone(),
-            title: offered.session.title.clone().into(),
-            on: untracked(|| self.called(&offered.host)),
-            host: place.host(),
-        });
+        self.draft().set(written_in(&draft, named));
     }
 
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
@@ -837,7 +853,7 @@ mod tests {
 
     use gannet_proto::{AgentCommand, Project, ProjectId};
 
-    use super::{asked_for, found_by, found_in, in_order_added, pasted_name, search_words};
+    use super::{asked_for, found_by, found_in, in_order_added, pasted_name, search_words, written_in};
 
     #[test]
     fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
@@ -907,5 +923,13 @@ mod tests {
         assert_eq!(asked_for("write to ada@example.com"), None);
         assert_eq!(asked_for("@Build the"), None);
         assert_eq!(asked_for("no at here"), None);
+    }
+
+    #[test]
+    fn what_is_picked_is_written_in_place_of_the_at_that_asked_for_it() {
+        assert_eq!(written_in("Check @sta", "w12"), "Check w12 ");
+        assert_eq!(written_in("@", "[@moon.rs](src/moon.rs)"), "[@moon.rs](src/moon.rs) ");
+        assert_eq!(written_in("Check", "w7 on The studio PC"), "Check w7 on The studio PC ");
+        assert_eq!(written_in("mail ada@example.com ", "w4"), "mail ada@example.com w4 ");
     }
 }

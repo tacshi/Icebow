@@ -2,6 +2,7 @@ mod agent;
 mod along;
 mod branch;
 mod composer;
+mod mention;
 mod menu;
 mod picker;
 
@@ -9,6 +10,7 @@ pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, offer_list, went_along};
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
+pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip};
 pub use picker::{Computer, Place, WherePicker};
 
 use std::{path::PathBuf, rc::Rc};
@@ -43,6 +45,8 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub on_files: Option<Box<dyn Fn(Given)>>,
     pub on_choose_files: Option<Box<dyn Fn()>>,
     pub takes_return: Option<Box<dyn Fn() -> bool>>,
+    /// What its words can name: the sessions and files they name show as chips.
+    pub naming: Option<Naming>,
 }
 
 pub struct Stop {
@@ -194,7 +198,11 @@ where
             on_files,
             on_choose_files,
             takes_return,
+            naming,
         } = self;
+        if let Some(naming) = &naming {
+            provide_context(naming.clone());
+        }
         let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
         let fingers = tokens::fingers();
         let least = tokens::control();
@@ -243,6 +251,7 @@ where
             handle,
             label: "Say what you want",
             on_files: on_files.clone(),
+            naming,
         }
         .build(placeholder, size, LINE, least);
         let behind = when(

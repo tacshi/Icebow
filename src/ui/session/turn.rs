@@ -10,7 +10,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platfo
 use super::{
     asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
-    mention::{self, Naming},
+    mention,
 };
 use crate::{
     timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted},
@@ -18,7 +18,7 @@ use crate::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
         icons::{Icon, icon, icon_of},
         layout::kept_in_view,
-        line::{Along, Shown, went_along},
+        line::{Along, Fill, Naming, Shown, went_along},
         motion,
         status::breathing_dot,
         text::{STRONG, Type, label, mono, quoted},
@@ -146,11 +146,11 @@ fn note(
     quotable(told(words, on_run).gap_1p5(), on_ask)
 }
 
-/// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions it
-/// names chips that open them.
+/// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions and
+/// files it names chips that open them.
 fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
     let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
-    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], use_context::<Naming>());
+    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], use_context::<Naming>(), Fill::Page);
     runnable(shown, on_run).render_custom(move |node: &CustomNode| flowchart(node, written))
 }
 
@@ -616,12 +616,17 @@ fn said(
         .bg(|| theme().muted)
         .child(each(about, |quote: &Quote| quote.words.clone(), sent_quote))
         .child(quotable(
-            text_view()
-                .markdown(move || Some(kept_lines(&words()).into()))
-                .gap_1p5()
-                .text_size(px(tokens::prose()))
-                .line_height(px(tokens::prose_line()))
-                .text_color(|| theme().foreground),
+            mention::reading(
+                text_view(),
+                move || kept_lines(&words()).into(),
+                Vec::new(),
+                use_context::<Naming>(),
+                Fill::Bubble,
+            )
+            .gap_1p5()
+            .text_size(px(tokens::prose()))
+            .line_height(px(tokens::prose_line()))
+            .text_color(|| theme().foreground),
             on_ask,
         ));
     view()

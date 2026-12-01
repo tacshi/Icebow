@@ -32,10 +32,11 @@ pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
     Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, offer_list, quotes_going,
 };
+pub(crate) use line::{Mentions, Named};
 pub(crate) use open::open_in;
 pub(crate) use session::{
-    Act, Answers, Face, Named, SessionRow, Sessions, Waiting, asking_card, offer_card, offering, picture, plan_name,
-    plan_tile, questions_form, request_card, unfolded, waiting_list,
+    Act, Answers, Face, SessionRow, Waiting, asking_card, offer_card, offering, picture, plan_name, plan_tile,
+    questions_form, request_card, unfolded, waiting_list,
 };
 pub(crate) use session::{
     todos::todos_card,
