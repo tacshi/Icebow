@@ -1275,11 +1275,14 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.press("label:Settings")?;
     app.press("text:/^Agent$/")?;
     app.wait_for("On this computer now: Quill.")?;
-    app.wait_for("label:Choose for me, Quill, chosen")?;
-    assert!(!app.screen().enabled("label:Absent, Not installed")?);
-    app.press("label:Quill, Installed")?;
     app.wait_for("label:Quill, Installed, chosen")?;
+    assert_eq!(app.screen().count("text:Choose for me")?, 0);
+    assert!(!app.screen().enabled("label:Absent, Not installed")?);
     assert_eq!(app.screen().count("label:Agent command")?, 0);
+    app.press("label:Another agent")?;
+    app.wait_for("text:/^No agent would start on this computer now/")?;
+    app.press("label:Quill, Installed")?;
+    app.wait_for("On this computer now: Quill.")?;
     app.press("label:Another agent")?;
     app.wait_for("text:/^No agent would start on this computer now/")?;
     app.type_text("label:Agent command", &scripted)?;
