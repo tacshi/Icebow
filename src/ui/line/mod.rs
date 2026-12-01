@@ -168,9 +168,12 @@ where
     Ready: Fn() -> bool + Copy + 'static,
     Send: Fn(String) + Copy + 'static,
 {
-    pub fn build<A: IntoElement, S: IntoElement, T: IntoElement>(
+    /// The Line, its controls led by `adds` and then `agent`, `tools` standing before its commit
+    /// button, and `scope` under it.
+    pub fn build<A: IntoElement, G: IntoElement, S: IntoElement, T: IntoElement>(
         self,
         adds: Option<A>,
+        agent: Option<G>,
         scope: Option<S>,
         tools: Option<T>,
     ) -> View {
@@ -342,8 +345,15 @@ where
             None => line,
         };
         let about = quotes_going(quotes);
-        let controls =
-            view().flex_row().items_center().gap_1().child(adds).child(view().flex_1()).child(tools).child(commit);
+        let controls = view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(adds)
+            .child(agent)
+            .child(view().flex_1())
+            .child(tools)
+            .child(commit);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {

@@ -5,7 +5,7 @@ use std::{
 };
 
 use gannetd::{Config, Program, Running};
-use nsh_engine::{EngineConfig, Points, Root, Size};
+use nsh_engine::{Bounds, EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
 mod asking;
@@ -156,6 +156,7 @@ fn git(folder: &std::path::Path, args: &[&str]) {
     assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
 }
 
+const PHONE: f32 = 390.0;
 const COLUMN: f32 = 700.0;
 const PANES: f32 = 1100.0;
 
@@ -1336,6 +1337,34 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
 }
 
 #[test]
+fn the_agent_is_chosen_in_the_line_beside_its_plus_and_where_the_work_goes_is_under_it() -> Result<(), String> {
+    let bench = Bench::new("line-places");
+    let _host = bench.host_with_agent();
+    agent_beside_the_plus(&mut bench.mac(COLUMN))?;
+    agent_beside_the_plus(&mut bench.touch(PHONE))
+}
+
+/// The agent's chip on the row of the Line's `+`, after it and before Send, and the chip saying
+/// where the work goes under the Line.
+fn agent_beside_the_plus(app: &mut Headless) -> Result<(), String> {
+    app.wait_for("Nothing here yet")?;
+    app.wait_for(AGENT)?;
+    let screen = app.screen();
+    let at = |selector: &str| -> Result<Bounds<Points>, String> {
+        Ok(screen.layout(selector)?.ok_or_else(|| format!("{selector} is laid out nowhere"))?.bounds)
+    };
+    let (plus, agent, send, place) = (at(PLUS)?, at(AGENT)?, at("label:Send")?, at("label:/^Where: /")?);
+    let (left, right) = (|of: &Bounds<Points>| of.origin.x.0, |of: &Bounds<Points>| of.origin.x.0 + of.size.width.0);
+    let (top, bottom) = (|of: &Bounds<Points>| of.origin.y.0, |of: &Bounds<Points>| of.origin.y.0 + of.size.height.0);
+    let middle = |of: &Bounds<Points>| (top(of) + bottom(of)) / 2.0;
+    assert!((middle(&agent) - middle(&plus)).abs() < 1.0, "the agent {agent:?} is on the row of the + {plus:?}");
+    assert!(left(&agent) >= right(&plus), "the agent {agent:?} comes after the + {plus:?}");
+    assert!(right(&agent) <= left(&send), "the agent {agent:?} comes before Send {send:?}");
+    assert!(top(&place) >= bottom(&send), "where the work goes {place:?} is under the Line, Send {send:?}");
+    Ok(())
+}
+
+#[test]
 fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     let bench = Bench::new("handed");
     let downloads = Downloads::in_bench(&bench);
@@ -1398,9 +1427,9 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Pairing code")?;
     app.type_text("label:Pairing code", &digits)?;
     app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s sessions\\.$/")?;
-    app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
+    app.wait_for("label:Where: No folder")?;
     assert_eq!(gannet_link::others(&pc_home).len(), 1);
-    app.press(&format!("label:Where: No folder, on {HERE}"))?;
+    app.press("label:Where: No folder")?;
     app.wait_for(&format!("label:{HERE}, chosen"))?;
     app.wait_for("label:The studio PC")?;
     app.press("label:windows-build")?;
@@ -1410,7 +1439,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     done_choosing(&mut app)?;
     say(&mut app, "Build the Windows version and deliver it")?;
     app.wait_for("label:Files, 1 file to save")?;
-    app.wait_for("label:Runs in windows-build, on The studio PC")?;
+    app.wait_for("label:Runs in windows-build")?;
     assert_eq!(app.screen().count("label:/^Where: /")?, 0);
     app.press("label:Files, 1 file to save")?;
     app.wait_for("label:Save tide tables 1.txt")?;
@@ -1422,7 +1451,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Where: windows-build, on The studio PC")?;
     app.press("label:Where: windows-build, on The studio PC")?;
     app.press(&format!("label:{HERE}"))?;
-    app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
+    app.wait_for("label:Where: No folder")?;
     done_choosing(&mut app)?;
     say(&mut app, "Tidy the notes")?;
     app.wait_for("text:/^Nothing was done/")?;
@@ -1442,7 +1471,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> Build the Windows version and deliver it")?;
-    app.wait_for("label:Runs in windows-build, on The studio PC")?;
+    app.wait_for("label:Runs in windows-build")?;
     app.wait_for("label:Files, 1 file to save")?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
@@ -1489,7 +1518,7 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let (_, long) = invited(&pc_own, &pc_heard)?;
     gannet_client::join(&bench.home, &long, "This Mac", true)?;
     let mut app = bench.app(PANES);
-    app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
+    app.wait_for("label:Where: No folder")?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
     app.wait_for("Ask The studio PC to do this?")?;
     app.wait_for("text:/^On this computer, in no folder$/")?;

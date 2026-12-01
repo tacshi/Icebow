@@ -21,14 +21,14 @@ use crate::{
     timeline::{self, Block, Going, brief, is_picture},
     ui::{
         Act, Adding, AgentMenu, Along, BarButton, Choosable, Choosing, Computer, Face, FolderBrowser, Given, Icon,
-        LEAST_AGENT, Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, ResultKind, SessionRow, Sessions,
-        Shot, Shown, Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row,
-        away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group,
-        history, home, in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_card,
-        offer_list, offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark,
-        project_mark, quoted, result_chip, result_frame, row, row_button, search_field, segmented, side_list,
-        small_icon_button, stack, stacked, suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting,
-        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, ResultKind, SessionRow, Sessions, Shot, Shown,
+        Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark,
+        bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group, history,
+        home, in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_card, offer_list,
+        offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark,
+        quoted, result_chip, result_frame, row, row_button, search_field, segmented, side_list, small_icon_button,
+        stack, stacked, suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
+        waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -125,6 +125,12 @@ fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
 
 fn on_computer(desk: Desk, host: Host) -> Option<SharedString> {
     desk.several().then(|| host.computer_name())
+}
+
+/// The computer a new session would start on, named only when it is not the one the person is
+/// at: that one goes without saying.
+fn other_computer(desk: Desk, host: Host) -> Option<SharedString> {
+    (desk.several() && host.elsewhere()).then(|| host.computer_name())
 }
 
 #[derive(Clone, Copy)]
@@ -1256,7 +1262,7 @@ fn runs(desk: Desk) -> impl IntoElement {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    place_mark(move || on_computer(desk, desk.current()), names, move || desk.current().open_branch())
+    place_mark(names, move || desk.current().open_branch())
 }
 
 fn where_to_work(desk: Desk) -> impl IntoElement {
@@ -1307,7 +1313,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         },
     };
     let chip = where_chip(
-        move || on_computer(desk, desk.current()),
+        move || other_computer(desk, desk.current()),
         move || desk.current().chosen_names(),
         move || desk.current().chosen_branch(),
     );
@@ -1315,7 +1321,6 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
 }
 
 const CHIP_GAP: f32 = 4.0;
-const ROOMY: f32 = 10_000.0;
 
 fn worktree(desk: Desk) -> impl IntoElement {
     when(
@@ -1335,13 +1340,7 @@ fn scope(desk: Desk) -> impl IntoElement {
         Some((host, id)) => untracked(|| results(host, id)).into_element(),
         None => view().into_element(),
     });
-    let room = signal(ROOMY);
-    let place = view()
-        .flex_row()
-        .flex_shrink(0.0)
-        .min_w(px(0.0))
-        .max_w(move || px((room.get() - LEAST_AGENT - CHIP_GAP).max(0.0)))
-        .child(shown);
+    let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
     let chosen = view()
         .flex_row()
         .flex_shrink(1.0)
@@ -1349,7 +1348,6 @@ fn scope(desk: Desk) -> impl IntoElement {
         .items_center()
         .gap(px(CHIP_GAP))
         .child(place)
-        .child(agent(desk))
         .child(worktree(desk));
     view()
         .flex_1()
@@ -1358,7 +1356,6 @@ fn scope(desk: Desk) -> impl IntoElement {
         .min_w(px(0.0))
         .items_center()
         .gap(px(CHIP_GAP))
-        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0))
         .child(chosen)
         .child(view().flex_1())
         .child(made)
@@ -1682,6 +1679,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
             .build(
                 Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
+                Some(agent(desk)),
                 Some(scope(desk)),
                 (!panels_hang()).then(|| tools(desk, field)),
             )
