@@ -758,6 +758,13 @@ impl Host {
         self.sessions.with(|sessions| !sessions.is_empty())
     }
 
+    /// The names of its projects, and of those its sessions work in.
+    pub(crate) fn project_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.projects.with(|all| all.iter().map(|project| project.name.clone()).collect());
+        self.sessions.with(|all| names.extend(all.iter().flat_map(|session| session.projects.iter().cloned())));
+        names
+    }
+
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let fleeting = self.fleeting.with(|all| all.get(&session.id).cloned()).unwrap_or_default();
         let now = Now {

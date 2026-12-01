@@ -38,6 +38,29 @@ fn on_a_computer_the_bar_names_the_open_session_by_its_folder_and_its_title() ->
 }
 
 #[test]
+fn projects_whose_names_give_the_same_hue_wear_colours_of_their_own_on_a_computer_and_a_phone() -> Result<(), String> {
+    let bench = Bench::new("hues");
+    let _host = bench.host(5);
+    bench.project("Gannet");
+    bench.project("Leaflet");
+    let (gannet, leaflet) = marks(&mut bench.mac(COLUMN))?;
+    assert_ne!(gannet, leaflet, "Gannet's mark and Leaflet's wear different colours");
+    assert_eq!(marks(&mut bench.touch(PHONE))?, (gannet, leaflet), "a phone shows them in the same colours");
+    Ok(())
+}
+
+/// The colours of the letters of Gannet's mark and of Leaflet's, in the Line's list of where to work.
+fn marks(app: &mut nsh_testing::Headless) -> Result<(u32, u32), String> {
+    app.wait_for("label:Where: No folder")?;
+    app.press("label:Where: No folder")?;
+    app.wait_for("label:Gannet")?;
+    app.wait_for("label:Leaflet")?;
+    let screen = app.screen();
+    let letters = |of: &str| screen.span_style(&format!("text:/^{of}$/")).map(|style| style.color.0);
+    Ok((letters("Ga")?, letters("Le")?))
+}
+
+#[test]
 fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched() -> Result<(), String> {
     let bench = Bench::new("branch");
     let _host = bench.host(5);
