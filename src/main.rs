@@ -10,13 +10,13 @@ use nsh_platform_windows as platform;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
-    platform::set_ui_sets(vec![nsh_base::registry(), tern::registry()]);
+    platform::set_ui_sets(vec![nsh_base::registry(), gannet::registry()]);
     let theme = nsh_base::Theme::from_json(include_str!("../theme.json")).expect("theme.json is a valid theme");
-    let app_id = "app.capyvibe.tern";
+    let app_id = "app.capyvibe.gannet";
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<tern::App>().tokens(theme.into_tokens()).app_id(app_id)),
+        platform::AppSource::Rust(platform::Root::of::<gannet::App>().tokens(theme.into_tokens()).app_id(app_id)),
         platform::AppOptions {
-            title: "Tern".to_owned(),
+            title: "Gannet".to_owned(),
             app_id: app_id.to_owned(),
             size: (960, 760),
             ..Default::default()

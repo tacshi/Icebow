@@ -1,8 +1,8 @@
 use std::time::Duration;
 
+use gannet_client::{Client, Update};
+use gannet_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
 use nsh_core::prelude::*;
-use tern_client::{Client, Update};
-use tern_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
 
 const AGAIN: Duration = Duration::from_millis(400);
 const AFTER: Duration = Duration::from_millis(150);
@@ -235,7 +235,7 @@ impl Simulators {
 
 #[cfg(test)]
 mod tests {
-    use tern_proto::{Bytes, System};
+    use gannet_proto::{Bytes, System};
 
     use super::*;
 

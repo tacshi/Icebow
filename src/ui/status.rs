@@ -1,6 +1,6 @@
+use gannet_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use tern_proto::SessionState;
 
 use super::{
     icons::{Icon, icon},
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_project_is_marked_by_two_letters_of_its_name() {
-        assert_eq!(initials("Tern"), "Te");
+        assert_eq!(initials("Gannet"), "Ga");
         assert_eq!(initials("storefront-web"), "SW");
         assert_eq!(initials("tide tables"), "TT");
         assert_eq!(initials("x"), "X");
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_project_keeps_its_color_however_its_name_is_written() {
-        assert_eq!(hue("Tern"), hue("tern"));
+        assert_eq!(hue("Gannet"), hue("gannet"));
         assert!(HUES.iter().any(|known| (known / 360.0 - hue("storefront")).abs() < f32::EPSILON));
     }
 }

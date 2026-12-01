@@ -798,7 +798,7 @@ impl PageBar {
     fn over(self, page: Screen) -> Screen {
         let Self { title, lead, trail } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
-        // The bar is Tern's own background: under it, the system's would
+        // The bar is Gannet's own background: under it, the system's would
         // show its own white, not the page's.
         let page = page
             .header_visible(move || !squeezed())

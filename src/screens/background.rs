@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use gannet_proto::{Task, TaskState};
 use nsh_core::{prelude::*, time::unix_ms};
-use tern_proto::{Task, TaskState};
 
 use crate::{
     host::Host,

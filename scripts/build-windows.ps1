@@ -10,24 +10,24 @@ function Stop-Build([string]$Why) {
 trap { Stop-Build "$_" }
 
 $Help = @'
-Builds Tern for this PC, with a PC's icon (src/app_icon/ink-windows.png, rounded out to its
+Builds Gannet for this PC, with a PC's icon (src/app_icon/ink-windows.png, rounded out to its
 edges: nsh.json's is square, for a phone's system to round).
 
-  scripts\build-windows.ps1 debug     build\Tern-<arch>-debug\Tern.exe, to run on this PC
-  scripts\build-windows.ps1 release   build\Tern-<version>-windows-<arch>-setup.exe, and the
+  scripts\build-windows.ps1 debug     build\Gannet-<arch>-debug\Gannet.exe, to run on this PC
+  scripts\build-windows.ps1 release   build\Gannet-<version>-windows-<arch>-setup.exe, and the
                                       same programs as a .zip, for nsh's updater
 
 Both are the same programs, which `nsh package` and Cargo build optimized; they differ in how
-they are signed and handed over. Each carries its host, ternd.exe, beside its own program: the
+they are signed and handed over. Each carries its host, gannetd.exe, beside its own program: the
 app starts it from there whenever it finds none. A debug app that is running is closed before
 it is replaced, and so is a host that runs from it. The installer takes Inno Setup 6
 (https://jrsoftware.org/isinfo.php); without it a release is only the .zip.
 
-Signing: TERN_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
-certificate store or as a .pfx file (its password in TERN_WIN_SIGN_PASSWORD), and signtool
+Signing: GANNET_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
+certificate store or as a .pfx file (its password in GANNET_WIN_SIGN_PASSWORD), and signtool
 from the Windows SDK signs the programs and the installer with it. Unset, nothing is signed,
 and SmartScreen warns about a release on other PCs. A release's signatures are timestamped by
-TERN_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
+GANNET_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
 
 Runs in Windows PowerShell 5.1 and PowerShell 7.
 '@
@@ -61,7 +61,7 @@ $Locked = Select-String -LiteralPath (Join-Path $Root 'Cargo.lock') -Pattern '^n
 $Wanted = if ($Locked) { $Locked.Context.PostContext[0] -replace '^version = "(.+)"$', '$1' }
 $Have = ("$(& nsh --version)" -split ' ')[1]
 if ($Wanted -and $Have -ne $Wanted) {
-    Stop-Build ("nsh $Have is installed, and Tern is built on nsh $Wanted. Install that one, then build again:`n" +
+    Stop-Build ("nsh $Have is installed, and Gannet is built on nsh $Wanted. Install that one, then build again:`n" +
         "  `$env:NSH_VERSION = 'v$Wanted'; irm https://nsh.dev/install.ps1 | iex")
 }
 
@@ -148,19 +148,19 @@ function Stop-Running([string]$Program, [string]$What) {
     }
 }
 
-$Certificate = $env:TERN_WIN_SIGN_CERT
+$Certificate = $env:GANNET_WIN_SIGN_CERT
 if ($Certificate) {
     $SignTool = Find-SignTool
     if (-not $SignTool) { Stop-Build 'signing takes signtool, from the Windows SDK: https://developer.microsoft.com/windows/downloads/windows-sdk' }
     $Signing = @('sign', '/fd', 'SHA256')
     if (Test-Path -LiteralPath $Certificate -PathType Leaf) {
         $Signing += '/f', (Resolve-Path -LiteralPath $Certificate).Path
-        if ($env:TERN_WIN_SIGN_PASSWORD) { $Signing += '/p', $env:TERN_WIN_SIGN_PASSWORD }
+        if ($env:GANNET_WIN_SIGN_PASSWORD) { $Signing += '/p', $env:GANNET_WIN_SIGN_PASSWORD }
     } else {
         $Signing += '/sha1', ($Certificate -replace '\s', '')
     }
     if ($Mode -eq 'release') {
-        $Timestamp = if ($env:TERN_WIN_TIMESTAMP) { $env:TERN_WIN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
+        $Timestamp = if ($env:GANNET_WIN_TIMESTAMP) { $env:GANNET_WIN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
         $Signing += '/tr', $Timestamp, '/td', 'SHA256'
     }
 }
@@ -177,26 +177,26 @@ Remove-StaleBuilds
 Push-Location $Root
 try {
     Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\app_icon\ink-windows.png'))
-    Write-Host 'Building its host, ternd'
-    Invoke-Logged 'cargo' @('build', '--release', '-p', 'ternd')
+    Write-Host 'Building its host, gannetd'
+    Invoke-Logged 'cargo' @('build', '--release', '-p', 'gannetd')
 } finally {
     Pop-Location
 }
 $Built = Join-Path $Package $Name
 if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
-Copy-Item -LiteralPath (Join-Path $Target 'release\ternd.exe') -Destination $Built
+Copy-Item -LiteralPath (Join-Path $Target 'release\gannetd.exe') -Destination $Built
 
 if ($Certificate) {
     Write-Host "Signing with $(Split-Path -Leaf $Certificate)"
-    Add-Signatures @("$Name.exe", 'ternd.exe' | ForEach-Object { Join-Path $Built $_ })
+    Add-Signatures @("$Name.exe", 'gannetd.exe' | ForEach-Object { Join-Path $Built $_ })
 } elseif ($Mode -eq 'release') {
-    Write-Host 'Not signed: SmartScreen warns about it on other PCs. Name a certificate in TERN_WIN_SIGN_CERT (see --help).'
+    Write-Host 'Not signed: SmartScreen warns about it on other PCs. Name a certificate in GANNET_WIN_SIGN_CERT (see --help).'
 }
 
 if ($Mode -eq 'debug') {
     $DebugApp = Join-Path $Out "$Name-$Arch-debug"
     Stop-Running (Join-Path $DebugApp "$Name.exe") 'the debug app, which is running'
-    Stop-Running (Join-Path $DebugApp 'ternd.exe') 'the host that runs from the debug app'
+    Stop-Running (Join-Path $DebugApp 'gannetd.exe') 'the host that runs from the debug app'
     if (Test-Path -LiteralPath $DebugApp) { Remove-Item -LiteralPath $DebugApp -Recurse -Force }
     Copy-Item -LiteralPath $Built -Destination $DebugApp -Recurse
     Write-Host "Built $DebugApp\$Name.exe"

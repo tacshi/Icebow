@@ -421,7 +421,7 @@ const TOOL_WIDER: f32 = 10.0;
 
 /// A button of the bar the system draws over a page on a phone. iOS draws
 /// it as its own, with an SF Symbol; where it does not (Android, headless
-/// runs), it is Tern's, pressing the same.
+/// runs), it is Gannet's, pressing the same.
 #[derive(Clone)]
 pub struct BarButton {
     key: &'static str,
@@ -450,7 +450,7 @@ impl BarButton {
         Self { shown: Some(Rc::new(shown)), ..self }
     }
 
-    /// While `waits`, Tern's button wears a dot and iOS's shows `symbol`.
+    /// While `waits`, Gannet's button wears a dot and iOS's shows `symbol`.
     pub fn waiting(self, waits: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
         Self { waits: Some((Rc::new(waits), symbol)), ..self }
     }
@@ -472,7 +472,7 @@ impl BarButton {
         Some(HeaderItem::symbol(self.symbol()).key(self.key).label((self.name)().as_str()).on_press(move || press()))
     }
 
-    /// Tern's, while it is shown.
+    /// Gannet's, while it is shown.
     pub(super) fn drawn(self) -> impl IntoElement {
         let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
         when(shown, move || {

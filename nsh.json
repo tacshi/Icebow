@@ -1,6 +1,6 @@
 {
-  "name": "Tern",
-  "id": "app.capyvibe.tern",
+  "name": "Gannet",
+  "id": "app.capyvibe.gannet",
   "version": "0.1.0",
   "build": 1,
   "icon": "src/app_icon/ink-square.png",
@@ -9,19 +9,19 @@
   "rust": ".",
   "root": "App",
   "schemes": [
-    "tern1"
+    "gannet1"
   ],
   "ios": {
     "infoPlist": {
       "NSAppTransportSecurity": {
         "NSAllowsLocalNetworking": true
       },
-      "NSLocalNetworkUsageDescription": "Tern finds the computer you pair with on your network, and reaches it there.",
+      "NSLocalNetworkUsageDescription": "Gannet finds the computer you pair with on your network, and reaches it there.",
       "NSBonjourServices": [
-        "_tern._udp"
+        "_gannet._udp"
       ],
-      "NSCameraUsageDescription": "Tern reads the pairing code your host shows.",
-      "NSFaceIDUsageDescription": "Tern unlocks your computer with the password you kept here, once Face ID knows it is you."
+      "NSCameraUsageDescription": "Gannet reads the pairing code your host shows.",
+      "NSFaceIDUsageDescription": "Gannet unlocks your computer with the password you kept here, once Face ID knows it is you."
     }
   }
 }

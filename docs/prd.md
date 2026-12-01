@@ -1,26 +1,26 @@
-# Tern product requirements
+# Gannet product requirements
 
-Draft 2, 2026-11-28. Named Tern on 2026-11-29; until then the working name
-was Mayfly.
+Draft 2, 2026-11-28. Named Tern on 2026-11-29 and Gannet on 2026-12-01; before
+that the working name was Mayfly.
 
-Changes from draft 1: Tern works in the projects you already have, in
+Changes from draft 1: Gannet works in the projects you already have, in
 several at once, and on tasks that are not code. Throwaway apps are one kind of
-result, not the centre of the product. Tern can change itself. Section 3
+result, not the centre of the product. Gannet can change itself. Section 3
 says why it is worth building beside T3 Code and Noop, and when to stop.
 
 ## 1. Summary
 
-Tern is a workspace for getting work done with agents by saying what you
+Gannet is a workspace for getting work done with agents by saying what you
 want. An agent you already use (Claude Code, Codex, Gemini CLI or any ACP
 agent) does the work on your own machine, in the projects that are already
 there: one repository, several at once, a plain folder, or no folder at all.
 
-Tern has no editor, no file tree, no transcript and no diff panel. You get a
+Gannet has no editor, no file tree, no transcript and no diff panel. You get a
 sentence that says what happened, and results you can open: the changes, a
 file, or sometimes a small page. A terminal is always one gesture away, and
 every device you own is a window onto the same work.
 
-Tern ships small and grows. When it lacks something you need, you ask, and
+Gannet ships small and grows. When it lacks something you need, you ask, and
 it adds that part to itself: reviewed by you, on every device, removable.
 
 It is open source, self-hosted and has no accounts.
@@ -39,7 +39,7 @@ Three needs remain:
   anything risky, and check the result yourself when you care to.
 - **Intervene.** Drop into a terminal when words are not enough.
 
-Tern is built around those three needs and nothing else.
+Gannet is built around those three needs and nothing else.
 
 ## 3. Why build this
 
@@ -62,14 +62,14 @@ If these were all, the right move would be to contribute to T3 Code or Noop.
 
 1. **The tool itself grows.** T3 Code has the shape its makers chose, the same
    for everyone. Noop evolves how its agents behave: rules, prompts, memory.
-   Neither changes the instrument in your hands. Tern's bet is that the
+   Neither changes the instrument in your hands. Gannet's bet is that the
    interface should be grown per person by its own agent: a list you wanted, a
    kind of result, a command, a view. NSH can load signed, sandboxed screens
    at run time on every platform, so a part the agent wrote on your Mac is
    native on your phone a moment later. This is the one thing a designed
-   product cannot bolt on, and the one that makes Tern not a copy.
+   product cannot bolt on, and the one that makes Gannet not a copy.
 2. **Hands on, not hands off.** Noop is built to be left alone and to stay
-   quiet. T3 Code is built for reading what the agent wrote. Tern is for the
+   quiet. T3 Code is built for reading what the agent wrote. Gannet is for the
    person who wants to say it, glance, and reach in. The terminal the agent
    works in is yours too: watch a command as it runs, answer it or stop it,
    from any device.
@@ -87,7 +87,7 @@ it necessary.
 
 Read from each project's repository and documentation on 2026-11-28.
 
-| | T3 Code | Noop | Tern |
+| | T3 Code | Noop | Gannet |
 | --- | --- | --- | --- |
 | What it is | An agent IDE | An autonomous team of agents | A workspace you talk to and reach into |
 | Unit of work | A thread in one project | A task given to an agent | A session, in zero, one or several projects |
@@ -106,7 +106,7 @@ Features that recreate the IDE (file trees, inline editing, a diff panel,
 thread sidebars, model pickers in the main view) are out.
 
 For the product: growing is proven first. If the spike cannot put an
-agent-written part on a phone safely, or if after M3 we use Tern as a
+agent-written part on a phone safely, or if after M3 we use Gannet as a
 thinner T3 Code and never ask it to change, we stop and take what we learned
 to one of the neighbours.
 
@@ -114,7 +114,7 @@ to one of the neighbours.
 
 1. **Say it.** There is one input, the Line. You never navigate to a place
    before you can ask for something.
-2. **Work where the work already is.** Tern uses the folders and
+2. **Work where the work already is.** Gannet uses the folders and
    repositories you have. It does not import, copy or own them.
 3. **More than one thing at a time.** A session can span several repositories,
    and several sessions run at once.
@@ -130,7 +130,7 @@ to one of the neighbours.
    file. Now and then a small page, when showing beats telling.
 9. **Local first.** Session and state live on your machine. Nothing leaves it
    unless you share a link.
-10. **It grows with you.** Tern starts with little. What it lacks, it can
+10. **It grows with you.** Gannet starts with little. What it lacks, it can
     add to itself when asked, and every such change is reviewed, signed,
     limited in what it may touch, and removable.
 
@@ -151,9 +151,9 @@ check. They have a phone in their pocket and often more than one computer.
 
 | Term | Meaning |
 | --- | --- |
-| **Host** | A machine that runs the Tern daemon. Agents, terminals and results live here. |
-| **Device** | A phone, tablet or computer running the Tern app and paired with a host. A host's own screen is also a device. |
-| **Project** | A folder on a host that Tern has been told about. Usually a Git repository; it can be any folder. |
+| **Host** | A machine that runs the Gannet daemon. Agents, terminals and results live here. |
+| **Device** | A phone, tablet or computer running the Gannet app and paired with a host. A host's own screen is also a device. |
+| **Project** | A folder on a host that Gannet has been told about. Usually a Git repository; it can be any folder. |
 | **Line** | The single input. Text, voice or a dropped file. It shows which projects it will work in. |
 | **Session** | One request and everything that came of it: its steps, requests, terminal and results. It runs in zero, one or several projects. |
 | **Step** | One thing the agent did, in a sentence. |
@@ -163,8 +163,8 @@ check. They have a phone in their pocket and often more than one computer.
 | **Changes** | The files a session changed, reviewed on a page the host serves, grouped by project. |
 | **Page** | A small web page or app a session makes when showing is better than telling. It expires unless kept. |
 | **Share** | A public link to a page, with an expiry. |
-| **Surface** | A part of Tern's own interface that Tern made for you: a list above the sessions, a way to show a kind of result, a command. |
-| **Tern's own project** | The folder on the host where surfaces live. Asking Tern to change itself is a session in this project. |
+| **Surface** | A part of Gannet's own interface that Gannet made for you: a list above the sessions, a way to show a kind of result, a command. |
+| **Gannet's own project** | The folder on the host where surfaces live. Asking Gannet to change itself is a session in this project. |
 
 ## 7. The shape
 
@@ -193,7 +193,7 @@ each session at once; it does not add panels.
 ## 8. Journeys
 
 ### J1. First run
-1. Install Tern on a Mac. The app starts the daemon and finds the agents
+1. Install Gannet on a Mac. The app starts the daemon and finds the agents
    already installed.
 2. It lists repositories it found in the folders you point it at, and the
    ones your agents have worked in before. Tick the ones you want.
@@ -247,7 +247,7 @@ the computer, and the session carried on from it.
 3. Accept by closing it, or undo.
 
 Done when a change across three repositories was reviewed in one place,
-without Tern itself containing a diff view.
+without Gannet itself containing a diff view.
 
 ### J7. Not code
 1. Pick a plain folder in the Line. Type "Put October's receipts into a
@@ -268,7 +268,7 @@ nothing behind a day later unless kept.
 
 ### J9. Make it yours
 1. Type "Show my open pull requests across all projects at the top."
-2. Tern has no such thing. The session runs in Tern's own project and writes
+2. Gannet has no such thing. The session runs in Gannet's own project and writes
    a surface.
 3. A request says what the new part is, and what it may read and write.
    Approve it.
@@ -287,7 +287,7 @@ Done when pairing took one scan and no typing.
 
 ### J11. Work on another machine
 1. In a session on the Mac, say "test the app on the Windows".
-2. The agent finds the host that fits. The first time, Tern asks whether
+2. The agent finds the host that fits. The first time, Gannet asks whether
    this project's sessions may reach that host.
 3. The tests run in that host's terminal. Their output and result show in the
    same session, on whichever device you hold.
@@ -328,8 +328,8 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | P5 | A session can run with no folder; it gets a scratch folder on the host | P1 | M4 |
 | P6 | Several sessions run at the same time, in the same or different projects | P0 | M2 |
 | P7 | Two sessions in the same repository do not overwrite each other: the second works in its own checkout | P1 | M3 |
-| P8 | Tern leaves your branches, index, history and remotes alone unless asked. A session changes the working tree, and Tern keeps its own hidden snapshots for undo | P0 | M1 |
-| P9 | Remove a project from Tern without touching its files | P0 | M1 |
+| P8 | Gannet leaves your branches, index, history and remotes alone unless asked. A session changes the working tree, and Gannet keeps its own hidden snapshots for undo | P0 | M1 |
+| P9 | Remove a project from Gannet without touching its files | P0 | M1 |
 | P10 | Per project: the default agent, how much it asks, where its commands run (T10), and any more folders its commands may write (T7) | P1 | M2 |
 | P11 | Each session shows the projects it ran in | P0 | M1 |
 
@@ -359,8 +359,8 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | R3 | A request can be answered from any device; the others update at once | P0 | M1 |
 | R4 | A request reaches a phone that is asleep, through a notification service you configure | P0 | M3 |
 | R5 | A request that can no longer be answered says so and offers to continue the session | P0 | M1 |
-| R6 | For a command in Tern's terminal, an agent's choice to stop asking about every command is never offered | P0 | M2 |
-| R7 | "Always allow" for commands that start the same way, in one project, is a rule Tern keeps. It only answers the agent's question for you, and is listed where it can be removed | P1 | M2 |
+| R6 | For a command in Gannet's terminal, an agent's choice to stop asking about every command is never offered | P0 | M2 |
+| R7 | "Always allow" for commands that start the same way, in one project, is a rule Gannet keeps. It only answers the agent's question for you, and is listed where it can be removed | P1 | M2 |
 
 ### Terminal
 
@@ -372,7 +372,7 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | T4 | Usable with a touch keyboard: control keys, arrows, paste | P0 | M2 |
 | T5 | A shell of your own, in a session's folders or in any project, shared by your devices | P0 | M2 |
 | T6 | Full-screen programs (editors, pagers, agent TUIs) display correctly | P1 | M5 |
-| T7 | Commands in Tern's terminal can write only in the session's folders, temporary folders and the caches their tools keep, on hosts that can enforce it. A command the limit stops says what it could not write, and a person can let that one command run without. The limit covers writing, not reading or the network | P0 | M2 |
+| T7 | Commands in Gannet's terminal can write only in the session's folders, temporary folders and the caches their tools keep, on hosts that can enforce it. A command the limit stops says what it could not write, and a person can let that one command run without. The limit covers writing, not reading or the network | P0 | M2 |
 | T8 | A session says when its running command has been quiet for a while: a command that waits for an answer looks like one that hangs | P1 | M2 |
 | T9 | A program that must keep running while the agent works, such as a dev server, can be started, read and stopped by the agent. It shows in the terminal and stops with the session | P1 | M2 |
 | T10 | Per project, commands can run in the agent's own shell instead. The terminal then shows what the agent ran, read-only and as live as the agent allows, and the agent's own sandbox and rules apply. An agent whose shell cannot be turned off gets the same | P0 | M2 |
@@ -383,12 +383,12 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
 | V1 | A session that changed files has a Changes result: files, diffs, grouped by project | P0 | M1 |
-| V2 | Changes is a page served by the host, opened on any device; Tern has no diff view of its own | P0 | M1 |
+| V2 | Changes is a page served by the host, opened on any device; Gannet has no diff view of its own | P0 | M1 |
 | V3 | Undo a session's changes in every project it touched | P0 | M2 |
 | V4 | Changes works in a folder that is not a repository | P1 | M4 |
 | V5 | A file a session made is a result you can open and preview | P1 | M4 |
-| V6 | Ask for a commit, a branch or a pull request in words; Tern adds no buttons for them | P1 | M3 |
-| V7 | Open a result elsewhere on the host's own screen: its page in the browser, or what it changed in an editor found on the host, each file where it first differs. The choice is remembered for the host. Tern hands off to an editor and does not become one | P1 | M1 |
+| V6 | Ask for a commit, a branch or a pull request in words; Gannet adds no buttons for them | P1 | M3 |
+| V7 | Open a result elsewhere on the host's own screen: its page in the browser, or what it changed in an editor found on the host, each file where it first differs. The choice is remembered for the host. Gannet hands off to an editor and does not become one | P1 | M1 |
 
 ### Pages
 
@@ -405,17 +405,17 @@ after, **P2** later. Milestones M0–M6 are defined in section 14.
 
 | ID | Requirement | P | M |
 | --- | --- | --- | --- |
-| G1 | Tern's own surfaces live in a project of their own; changing Tern is a session in it | P0 | M3 |
+| G1 | Gannet's own surfaces live in a project of their own; changing Gannet is a session in it | P0 | M3 |
 | G2 | An agent can write a surface: a native part of the interface, placed in a named slot | P0 | M3 |
 | G3 | Nothing is added without a request that says what the part is and what it may read and write | P0 | M3 |
 | G4 | A surface reaches every paired device and runs there natively, signed by the host | P0 | M3 |
 | G5 | A surface can use only what it was granted; it cannot grant itself more | P0 | M3 |
 | G6 | Every surface is listed, marked as added, and removable in one step; its source is a Changes result | P0 | M3 |
-| G7 | Tern starts without any surfaces when asked to, and after one fails | P0 | M3 |
+| G7 | Gannet starts without any surfaces when asked to, and after one fails | P0 | M3 |
 | G8 | Slots at first: above the sessions, a result kind's page, a command in the Line | P1 | M3 |
 | G9 | Save a way of working as a recipe: a request, its projects and how much to ask | P1 | M4 |
-| G10 | Tern may suggest a change to itself from what you keep asking for; it never makes one unasked | P2 | M5 |
-| G11 | A change to Tern's own source goes upstream as a pull request, never into the running app | P2 | M6 |
+| G10 | Gannet may suggest a change to itself from what you keep asking for; it never makes one unasked | P2 | M5 |
+| G11 | A change to Gannet's own source goes upstream as a pull request, never into the running app | P2 | M6 |
 
 ### Share
 
@@ -481,13 +481,13 @@ with its own files.
 
 - **Nothing leaves the host by default.** No telemetry, no cloud state, no
   sign-in.
-- **Projects stay yours.** Tern never copies a project off the host, and
+- **Projects stay yours.** Gannet never copies a project off the host, and
   never commits or pushes unless a person asked in words.
 - **A session sees only its projects.** Where the agent supports it, a session is
   confined to the folders it was given.
 - **Commands run where you can see them.** By default an agent's commands
   run in a terminal the host owns, not in the agent's own shell. The agent's
-  sandbox does not cover them there, so Tern limits what they can write
+  sandbox does not cover them there, so Gannet limits what they can write
   (T7). A project can keep the agent's own shell and its sandbox (T10).
 - **Devices are trusted one at a time.** Pairing needs physical sight of the
   host's screen. A removed device can no longer connect.
@@ -497,28 +497,28 @@ with its own files.
   devices. One page cannot read another's data, and a web page in a browser
   on the host cannot reach one.
 - **Sharing is always a human act**, with an expiry, and can be revoked.
-- **Tern changes itself only with consent.** A surface is added by a
+- **Gannet changes itself only with consent.** A surface is added by a
   person's approval, signed by the host, limited to what was granted, and
   listed where it can be removed. An agent cannot sign one or widen its grant.
-  Tern can always start without them.
+  Gannet can always start without them.
 - **Secrets stay in the system keychain** and are never passed on a command
   line.
-- **Requests never bypass the agent's own rules.** Tern shows the agent's
+- **Requests never bypass the agent's own rules.** Gannet shows the agent's
   choices as they are and never widens one. For commands in its own terminal
   it leaves out a choice that would cover every command, and can remember a
   narrower one for you (R6, R7).
 
 ## 11. Non-goals
 
-- Replacing the agent. Tern drives agents; it is not one.
-- Replacing your editor or your Git client. Tern has neither.
+- Replacing the agent. Gannet drives agents; it is not one.
+- Replacing your editor or your Git client. Gannet has neither.
 - Recreating T3 Code, Conductor or any other agent IDE in a different skin.
 - Hosting pages for the long term. A kept page stays on your host.
 - Teams and shared hosts. A host has one owner.
 
 ## 12. Success measures
 
-Tern collects nothing, so these are checked in our own daily use and in what
+Gannet collects nothing, so these are checked in our own daily use and in what
 users report.
 
 - First session running in an existing repository within two minutes of first
@@ -543,17 +543,17 @@ users report.
 5. **Many projects.** How the picker and the list behave with fifty.
 6. **Pages.** Lifespan length, where a kept page's data lives, and whether a
    page may start work with nobody watching.
-7. **What a surface may call.** The interface Tern offers its own surfaces
+7. **What a surface may call.** The interface Gannet offers its own surfaces
    is a public contract: too small and nothing useful can be grown, too large
    and the limits mean little.
 8. **App stores.** Phones run surfaces as interpreted code delivered after
    install. Sideloaded and self-built apps are free to; store rules need
    checking before a store release.
 9. **Borrowing from Noop.** Its tiers of risk, dated changelog with evidence,
-   and revert by id fit Tern's growth. Is learning how you decide in scope,
+   and revert by id fit Gannet's growth. Is learning how you decide in scope,
    or is that Noop's job?
 10. **What is left of the terminal.** Spike S6 settled that commands run in
-    Tern's terminal by default, with the agent's own shell as a setting.
+    Gannet's terminal by default, with the agent's own shell as a setting.
     Spike S7 settled the write limit on macOS. Still open: a fresh shell for
     each command (the first version) or one that lasts for the session; the
     limit on Linux; whether tool caches are shared or kept per session; and
@@ -562,8 +562,8 @@ users report.
     with the limit on, will tell.
 11. **The name.** It was chosen for throwaway apps, which are now one feature.
 12. **Across hosts.** Whether it should come before M5, since it is part of
-    why Tern is worth building; how a branch reaches the other host
-    without Tern pushing to a remote unasked (P8); and how deep a tree of
+    why Gannet is worth building; how a branch reaches the other host
+    without Gannet pushing to a remote unasked (P8); and how deep a tree of
     child sessions may go.
 13. **What an agent can show.** Raised on 2026-11-28, on seeing a real agent's
     answer in a session as Markdown with a table. A session's answer should be
@@ -577,13 +577,13 @@ users report.
     page card) and draws them in the prototype; spike S8 in the plan decides
     how each agent hands them over.
 14. **Opening a result elsewhere.** Raised on 2026-11-28, on seeing Changes
-    open in Tern's own frame: should how a result opens be a setting,
+    open in Gannet's own frame: should how a result opens be a setting,
     "like via Web browser, VSCode, Zed"? Settled the same day as V7 and
     built: the frame stays what a result opens in first, and from it the
     result opens in the browser or an editor found on the host, the last
     choice remembered. Still open: whether a result should be able to skip
     the frame and open straight in the chosen place; naming an editor
-    Tern does not know; and what the control is on a device that is not
+    Gannet does not know; and what the control is on a device that is not
     the host's own screen.
 
 ## 14. Release slices
@@ -592,7 +592,7 @@ users report.
 | --- | --- | --- |
 | **M0** | Scaffold and design system | none |
 | **M1** | Two devices, one agent, existing projects, requests, Changes | J1, J2, J4 while the app is open, J6 for one project, J10 |
-| **M2** | Several projects in one session, several sessions at once, the terminal on Tern's shell tool with its write limit, undo | J3, J5, J6 |
+| **M2** | Several projects in one session, several sessions at once, the terminal on Gannet's shell tool with its write limit, undo | J3, J5, J6 |
 | **M3** | Growing: surfaces on every device; notifications; a second checkout | J4, J9 |
 | **M4** | Not only code: plain folders, files, pages, recipes | J7, J8 without sharing |
 | **M5** | Share, the sandbox for running pages, more hosts, full terminal fidelity | J8 |

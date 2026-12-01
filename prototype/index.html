@@ -6,7 +6,7 @@
 <style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
 </head>
 <body>
-<title>Tern Prototype</title>
+<title>Gannet Prototype</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500..800&family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -598,7 +598,7 @@ fieldset { border: 0; min-width: 0; }
 
 </style>
 
-<div id="root"><p style="padding:24px 16px">Loading the Tern prototype…</p></div>
+<div id="root"><p style="padding:24px 16px">Loading the Gannet prototype…</p></div>
 
 <script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/preact/standalone.umd.js"></script>
 <script>
@@ -642,7 +642,7 @@ fieldset { border: 0; min-width: 0; }
         { id: 'storefront-ios', path: '~/code/storefront-ios', git: true },
         { id: 'pricing-rules', path: '~/code/pricing-rules', git: true },
         { id: 'receipts', path: '~/Documents/receipts', git: false },
-        { id: 'tern', path: '~/.tern/self', git: true, self: true },
+        { id: 'gannet', path: '~/.gannet/self', git: true, self: true },
       ],
       found: [
         { id: 'storefront-admin', path: '~/code/storefront-admin', git: true },
@@ -723,7 +723,7 @@ fieldset { border: 0; min-width: 0; }
     return answer;
   }
   function complete(w, says) { w.state = 'done'; w.says = says; w.ago = 'Just now'; }
-  const changes = (w, set, sub) => give(w, { type: 'changes', kind: 'changes', name: 'Changes', set, sub, addr: 'changes.tern.localhost' });
+  const changes = (w, set, sub) => give(w, { type: 'changes', kind: 'changes', name: 'Changes', set, sub, addr: 'changes.gannet.localhost' });
 
   const SAYS_ROUND = 'Half cents were rounding down. Fixed in src/tax/round.ts and covered by a new test. The tax tests pass.';
   async function flowRound(c, w) {
@@ -850,13 +850,13 @@ fieldset { border: 0; min-width: 0; }
     await agent(c, w, 'out', ' src/tax/lookup.ts | 14 ++++++++++----');
     await say(c, w, 'Drawing a chart so you can see it', 1400);
     c.do(() => {
-      give(w, { type: 'page', kind: 'latency', name: 'Checkout latency', addr: 'latency.tern.localhost' }); complete(w, SAYS_LAT);
+      give(w, { type: 'page', kind: 'latency', name: 'Checkout latency', addr: 'latency.gannet.localhost' }); complete(w, SAYS_LAT);
       w.answer = [{ t: 'p', text: SAYS_LAT }, { t: 'page', result: w.results[w.results.length - 1] }];
     });
   }
   async function flowGrow(c, w) {
     await say(c, w, 'Reading how the sessions list is put together', 900);
-    await agent(c, w, 'cmd', 'ls ~/.tern/self/surfaces | wc -l', 500);
+    await agent(c, w, 'cmd', 'ls ~/.gannet/self/surfaces | wc -l', 500);
     await agent(c, w, 'out', '0');
     await say(c, w, 'Finding open pull requests in your projects', 1200);
     await agent(c, w, 'cmd', 'for p in ~/code/storefront* ~/code/pricing-rules; do (cd $p && gh pr list); done | wc -l', 700);
@@ -864,10 +864,10 @@ fieldset { border: 0; min-width: 0; }
     await say(c, w, 'Writing a small surface for the top of your sessions', 1300);
     c.do(() => {
       w.state = 'waiting'; w.says = 'Waiting for you. It wants to add a part to this app.';
-      w.request = { title: 'Add this to Tern?', cmd: 'surface   open-pull-requests\nreads     your projects, github.com\nwrites    nothing', where: 'It becomes part of this app on every device. You can remove it at any time.', answer: null, by: null,
+      w.request = { title: 'Add this to Gannet?', cmd: 'surface   open-pull-requests\nreads     your projects, github.com\nwrites    nothing', where: 'It becomes part of this app on every device. You can remove it at any time.', answer: null, by: null,
         options: [{ id: 'add', label: 'Add it', primary: true }, { id: 'no', label: 'Not now' }] };
       const bk = ++toastSeq;
-      S.ui.phone.banner = { k: bk, work: w.id, title: 'Tern wants to change itself', body: 'Add a surface: open pull requests' };
+      S.ui.phone.banner = { k: bk, work: w.id, title: 'Gannet wants to change itself', body: 'Add a surface: open pull requests' };
       setTimeout(() => { const v = S.ui.phone; if (v && v.banner && v.banner.k === bk) { v.banner = null; bump(); } }, 4500);
     });
     await c.until(() => w.state === 'stopped' || w.request.answer);
@@ -878,7 +878,7 @@ fieldset { border: 0; min-width: 0; }
     await say(c, w, 'Added, from the ' + DEV[r.by], 700);
     c.do(() => {
       S.host.surfaces.push({ id: 'prs', title: 'Open pull requests', rows: [['storefront', 'Cache tax rates for five minutes', 'Checks pass'], ['storefront-web', 'Address form uses postalCode', 'Review requested'], ['storefront-ios', 'Fix the cart badge on iPad', '2 comments'], ['pricing-rules', 'Run on Node 24', 'Checks running']] });
-      changes(w, 'grow', '1 file · tern');
+      changes(w, 'grow', '1 file · gannet');
       complete(w, 'Open pull requests now sit above your sessions on every device. Say “remove the pull requests list” to take it away.');
     });
   }
@@ -936,7 +936,7 @@ fieldset { border: 0; min-width: 0; }
         await c.until(() => fresh((w) => w.state === 'done'));
         c.coach('Done, in your own repository. The result is the change itself. Open Changes.');
         await c.until(anyOpen);
-        c.coach('Review is a page the host serves. Tern has no diff panel of its own.');
+        c.coach('Review is a page the host serves. Gannet has no diff panel of its own.');
         await c.until(() => !anyOpen());
         finish(c, 'That is the loop: say it, and it is done where your code already lives. Next, several repositories at once.');
       } },
@@ -973,7 +973,7 @@ fieldset { border: 0; min-width: 0; }
         launch((cc) => flowTests(cc, w, { asks: true }));
         c.coach(narrow() ? 'Open the terminal with the button on the session.' : 'Open the terminal: the button on the session, or Ctrl+' + TICK + ' on the computer.');
         await c.until(() => S.ui.desk.term || S.ui.phone.term);
-        c.coach('The agent' + APOS + 's commands run here, in a terminal Tern owns, so you see each one as it runs. Watch for the last test run.');
+        c.coach('The agent' + APOS + 's commands run here, in a terminal Gannet owns, so you see each one as it runs. Watch for the last test run.');
         await c.until(() => holding(w) || w.state === 'done' || w.state === 'stopped');
         if (holding(w)) {
           c.coach('npm test has stopped to ask a question, and the agent cannot answer it. You can. On the Agent tab, type y. (^C would stop just this command.)');
@@ -1022,10 +1022,10 @@ fieldset { border: 0; min-width: 0; }
         await c.until(() => !anyOpen());
         finish(c, 'A page is one kind of result, beside changes and files. Next, the app changes itself.');
       } },
-    { key: 'grow', tab: 'Grow', name: 'Tern changes itself', flow: flowGrow,
-      setup() { base(); S.suggest = 'Show my open pull requests across all projects at the top.'; S.suggestScope = ['tern']; },
+    { key: 'grow', tab: 'Grow', name: 'Gannet changes itself', flow: flowGrow,
+      setup() { base(); S.suggest = 'Show my open pull requests across all projects at the top.'; S.suggestScope = ['gannet']; },
       async run(c) {
-        c.coach('Tern is one of its own projects. Ask it for something it does not have. Send the suggested request.');
+        c.coach('Gannet is one of its own projects. Ask it for something it does not have. Send the suggested request.');
         await c.until(() => fresh());
         c.coach('It is writing a new part for itself. Nothing is added until you say so.');
         await c.until(() => fresh((w) => w.request || w.state === 'stopped'));
@@ -1190,7 +1190,7 @@ fieldset { border: 0; min-width: 0; }
   }
   function createShare(dev, id) {
     const r = S.host.results[id]; if (!r) return;
-    r.share = { url: 'https://share.tern.example/k3v9p2', life: S.ui[dev].shareLife, opened: 0 }; bump();
+    r.share = { url: 'https://share.gannet.example/k3v9p2', life: S.ui[dev].shareLife, opened: 0 }; bump();
     const run = runId;
     setTimeout(() => { if (run === runId && r.share) { r.share.opened = 1; bump(); } }, 4200);
   }
@@ -1322,7 +1322,7 @@ fieldset { border: 0; min-width: 0; }
       <button class="iconbtn iconbtn--sm sidebtn" aria-label=${S.ui.desk.side ? 'Hide the list of sessions' : 'Show the list of sessions'} aria-pressed=${S.ui.desk.side ? 'true' : 'false'} onClick=${() => { S.ui.desk.side = !S.ui.desk.side; bump(); }}>${icon('side', 16)}</button>
       ${open && html`<${Back} id="desk" small=${true} />`}
       <div class="top__host"><span class="dot"></span><b>${S.host.name}</b></div>
-      <span class=${'dev__now' + (open ? '' : ' is-quiet')}>${open ? open.title : 'Tern'}</span>
+      <span class=${'dev__now' + (open ? '' : ' is-quiet')}>${open ? open.title : 'Gannet'}</span>
       ${S.host.devices.desk.paired && html`<${BarButtons} id="desk" />`}
     </div>`;
   }
@@ -1524,8 +1524,8 @@ fieldset { border: 0; min-width: 0; }
       F('.nvmrc', 1, 1, [['hunk', '@@ -1 +1 @@'], ['del', '-20'], ['add', '+24']]),
       F('src/feed.ts', 1, 1, [['hunk', '@@ -14,3 +14,3 @@'], ['', ' export function feedHost(raw: string) {'], ['del', '-  return url.parse(raw).hostname;'], ['add', '+  return new URL(raw).hostname;'], ['', ' }']]),
     ] }],
-    grow: [{ project: 'tern', files: [
-      F('surfaces/open-pull-requests.tsx', 14, 0, [['hunk', '@@ -0,0 +1,14 @@'], ['add', '+import { projects, surface } from "tern";'], ['add', '+import { List, Row } from "tern/ui";'], ['add', '+'], ['add', '+// Open pull requests in every project, above the sessions.'], ['add', '+export default surface({ slot: "above-works", title: "Open pull requests" }, () => {'], ['add', '+  const pulls = projects().flatMap((p) => p.pullRequests({ state: "open" }));'], ['add', '+  return ('], ['add', '+    <List>'], ['add', '+      {pulls.map((pr) => ('], ['add', '+        <Row key={pr.url} lead={pr.project} title={pr.title} trail={pr.status} />'], ['add', '+      ))}'], ['add', '+    </List>'], ['add', '+  );'], ['add', '+});']]),
+    grow: [{ project: 'gannet', files: [
+      F('surfaces/open-pull-requests.tsx', 14, 0, [['hunk', '@@ -0,0 +1,14 @@'], ['add', '+import { projects, surface } from "gannet";'], ['add', '+import { List, Row } from "gannet/ui";'], ['add', '+'], ['add', '+// Open pull requests in every project, above the sessions.'], ['add', '+export default surface({ slot: "above-works", title: "Open pull requests" }, () => {'], ['add', '+  const pulls = projects().flatMap((p) => p.pullRequests({ state: "open" }));'], ['add', '+  return ('], ['add', '+    <List>'], ['add', '+      {pulls.map((pr) => ('], ['add', '+        <Row key={pr.url} lead={pr.project} title={pr.title} trail={pr.status} />'], ['add', '+      ))}'], ['add', '+    </List>'], ['add', '+  );'], ['add', '+});']]),
     ] }],
   };
   function ChangesPage({ a, id }) {
@@ -1643,7 +1643,7 @@ fieldset { border: 0; min-width: 0; }
           <button type="button" class="btn btn--sm term__key" aria-label=${'Stop ' + w.hold.name + ' (Ctrl-C)'} onClick=${() => termInto(id, w, null)}>^C</button>
         </form>` : html`
         <div class="term__note">
-          <span>${live ? 'The agent' + APOS + 's commands run here, in a terminal Tern owns. When one waits or runs away, you can answer it or stop it here.' : 'The agent' + APOS + 's commands run here, in a terminal Tern owns.'}</span>
+          <span>${live ? 'The agent' + APOS + 's commands run here, in a terminal Gannet owns. When one waits or runs away, you can answer it or stop it here.' : 'The agent' + APOS + 's commands run here, in a terminal Gannet owns.'}</span>
           ${live && html`<button class="btn btn--sm" onClick=${() => stopWork(w)}>${icon('stop', 14)}<span>Stop</span></button>`}
         </div>`}` : html`
         <div class="term__body" ref=${body} tabindex="0" aria-label="Your shell's output">
@@ -1687,7 +1687,7 @@ fieldset { border: 0; min-width: 0; }
     const h = S.host; const v = S.ui[id];
     const busy = (p) => h.works.filter((w) => (w.state === 'running' || w.state === 'waiting') && w.where.includes(p.id)).length;
     return html`
-      <p class="sheet__p">Folders already on ${h.name}. Tern works in them where they are. Nothing is copied or moved.</p>
+      <p class="sheet__p">Folders already on ${h.name}. Gannet works in them where they are. Nothing is copied or moved.</p>
       <ul class="devlist">${h.projects.map((p) => html`<li key=${p.id}>
         <span class="devlist__ic">${icon(p.git ? 'branch' : 'folder', 18)}</span>
         <div><b>${p.id}</b><small class="mono">${p.path}${p.self ? ' · this app' : p.git ? '' : ' · a folder, not a repository'}</small></div>
@@ -1781,7 +1781,7 @@ fieldset { border: 0; min-width: 0; }
     const themeIcon = S.theme === 'system' ? 'auto' : S.theme === 'light' ? 'sun' : 'moon';
     return html`<div class="stage" data-view=${S.view} data-paused=${S.paused ? 'true' : 'false'}>
       <header class="bar">
-        <div class="brand"><${Mark} /><span class="brand__name">Tern</span><span class="brand__tag">Prototype</span></div>
+        <div class="brand"><${Mark} /><span class="brand__name">Gannet</span><span class="brand__tag">Prototype</span></div>
         <div class="bar__right">
           <div class="switch" role="group" aria-label="Show">${[['both', 'Both'], ['desk', 'Computer'], ['phone', 'Phone']].map(([k, l]) => html`<button key=${k} aria-pressed=${S.view === k ? 'true' : 'false'} onClick=${() => { S.view = k; bump(); }}>${l}</button>`)}</div>
           <button class="iconbtn" aria-label=${'Theme: ' + S.theme} onClick=${setTheme}>${icon(themeIcon, 18)}</button>

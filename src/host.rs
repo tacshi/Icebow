@@ -1,17 +1,17 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
+use gannet_client::{By, Client, Link, Printed, Step, Update};
+use gannet_link::{Given, Invitation};
+use gannet_proto::{
+    AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing, Found,
+    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, Quote, Saying,
+    SessionId, SessionState, SessionSummary,
+};
 use nsh_core::{
     file_dialog::OpenDialog,
     platform::{Idiom, Lifecycle},
     prelude::*,
     time::unix_ms,
-};
-use tern_client::{By, Client, Link, Printed, Step, Update};
-use tern_link::{Given, Invitation};
-use tern_proto::{
-    AgentCommand, AgentOffer, AgentOption, Brought, Call, Chosen, Computer, Device, DeviceId, FolderListing, Found,
-    FoundFile, HandedFile, HostId, HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, Quote, Saying,
-    SessionId, SessionState, SessionSummary,
 };
 
 use crate::{
@@ -28,7 +28,7 @@ pub(crate) enum Place {
 }
 
 pub(crate) fn device_name() -> String {
-    tern_link::machine_name().unwrap_or_else(|| {
+    gannet_link::machine_name().unwrap_or_else(|| {
         let tablet = || idiom() == Idiom::Pad;
         let kind = if cfg!(target_os = "ios") {
             if tablet() { "iPad" } else { "iPhone" }
@@ -66,11 +66,11 @@ impl Place {
         }
     }
 
-    pub(crate) fn host(&self) -> tern_client::Host {
+    pub(crate) fn host(&self) -> gannet_client::Host {
         match self {
-            Place::Here(home) => tern_client::Host::Here(home.clone()),
+            Place::Here(home) => gannet_client::Host::Here(home.clone()),
             Place::Elsewhere { home, code } => {
-                tern_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
+                gannet_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
             }
         }
     }
@@ -134,7 +134,7 @@ pub(crate) enum Saved {
 }
 
 pub(crate) fn downloads() -> PathBuf {
-    if let Some(named) = std::env::var_os("TERN_DOWNLOADS") {
+    if let Some(named) = std::env::var_os("GANNET_DOWNLOADS") {
         return PathBuf::from(named);
     }
     let phone = cfg!(any(target_os = "ios", target_os = "android"));
@@ -173,9 +173,9 @@ fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
         .collect();
     match brought.as_slice() {
         [] if now.iter().all(|agent| agent.version.is_empty()) => {
-            "Tern has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
+            "Gannet has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
         }
-        [] => "The agents Tern installed are up to date.".to_owned(),
+        [] => "The agents Gannet installed are up to date.".to_owned(),
         brought => format!("Updated {}.", brought.join(" and ")),
     }
 }
@@ -515,7 +515,7 @@ impl Host {
     }
 
     pub(crate) fn screen(&self) -> Option<DeviceId> {
-        tern_link::screen_of(self.place().home())
+        gannet_link::screen_of(self.place().home())
     }
 
     pub(crate) fn unpair(&self) {
@@ -565,7 +565,7 @@ impl Host {
                 self.link.set(link);
                 if let_go {
                     self.forget();
-                    tern_link::ask_leave_to_look();
+                    gannet_link::ask_leave_to_look();
                 }
                 self.trying.set(false);
                 if known && let Some(code) = self.arrived.get_untracked() {
@@ -669,7 +669,7 @@ impl Host {
                 if devices.len() > self.devices.with_untracked(Vec::len) {
                     self.invited.set(None);
                 }
-                let ids = |devices: &Vec<tern_proto::Device>| {
+                let ids = |devices: &Vec<gannet_proto::Device>| {
                     devices.iter().map(|device| device.id.clone()).collect::<Vec<_>>()
                 };
                 if self.devices.with_untracked(ids) != ids(&devices) {
@@ -811,7 +811,7 @@ impl Host {
             .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
     }
 
-    pub(crate) fn plan_of(&self, session: &SessionId) -> Vec<tern_proto::PlanItem> {
+    pub(crate) fn plan_of(&self, session: &SessionId) -> Vec<gannet_proto::PlanItem> {
         self.steps.with(|all| {
             let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
             let turn = steps.iter().rev().take_while(|step| step.by != By::Answer);
@@ -983,7 +983,7 @@ impl Host {
         self.saved.update(|saved| drop(saved.insert(name.clone(), Saved::Saving)));
         self.task(async move {
             let (asked, called) = (from, name.clone());
-            let fetched = off_thread(move || tern_client::save(&asked, &called, &downloads())).await;
+            let fetched = off_thread(move || gannet_client::save(&asked, &called, &downloads())).await;
             let called = name.rsplit('/').next().unwrap_or(&name).to_owned();
             let (now, says) = match fetched {
                 Some(Ok(place)) => {
@@ -1082,7 +1082,7 @@ impl Host {
     }
 
     pub(crate) fn host_id(&self) -> Option<HostId> {
-        tern_link::host_of(self.place().home())
+        gannet_link::host_of(self.place().home())
     }
 
     pub(crate) fn look_computers(&self) {
@@ -1124,9 +1124,9 @@ impl Host {
         self.invited.get()
     }
 
-    pub(crate) fn copy_long(&self, long: &tern_link::Ticket) {
+    pub(crate) fn copy_long(&self, long: &gannet_link::Ticket) {
         drop(set_clipboard(long.to_text()));
-        self.say("Copied. Paste it into Tern on the other computer. It works once, for five minutes.");
+        self.say("Copied. Paste it into Gannet on the other computer. It works once, for five minutes.");
     }
 
     pub(crate) fn name_device(&self, device: &DeviceId, name: String) {
@@ -1193,7 +1193,7 @@ impl Host {
     }
 
     pub(crate) fn computer(&self) -> Option<String> {
-        tern_link::host_of(self.place().home()).map(|host| host.0)
+        gannet_link::host_of(self.place().home()).map(|host| host.0)
     }
 
     pub(crate) fn stop_looking(&self) {
@@ -1350,7 +1350,7 @@ impl Host {
     pub(crate) fn add_project(&self) {
         let host = *self;
         self.task(async move {
-            let dialog = OpenDialog::folders().title("Add a folder to Tern").button_label("Add");
+            let dialog = OpenDialog::folders().title("Add a folder to Gannet").button_label("Add");
             match pick_paths(dialog).await {
                 Ok(Some(folders)) => {
                     for folder in folders {
@@ -1478,7 +1478,7 @@ impl Host {
         let home = self.place().home().clone();
         let (here, there): (Vec<&Pointed>, Vec<&Pointed>) = pointed.iter().partition(|at| at.home == home);
         let mentions: Vec<SessionId> = here.into_iter().map(|at| at.session.clone()).collect();
-        let there: Vec<(tern_client::Host, SessionId, String)> =
+        let there: Vec<(gannet_client::Host, SessionId, String)> =
             there.into_iter().map(|at| (at.place.host(), at.session.clone(), at.on.to_string())).collect();
         let preferred = if open.is_none() { self.preferred.get_untracked() } else { Vec::new() };
         self.quotes.set(Vec::new());
@@ -1534,9 +1534,9 @@ impl Host {
         }
         self.task(async move {
             let fetched = off_thread(move || {
-                let files = if crosses { tern_client::attach(&address, &files)? } else { where_they_are(&files) };
-                let told = |(other, session, on): &(tern_client::Host, SessionId, String)| {
-                    let (title, text) = tern_client::describe(other, session)?;
+                let files = if crosses { gannet_client::attach(&address, &files)? } else { where_they_are(&files) };
+                let told = |(other, session, on): &(gannet_client::Host, SessionId, String)| {
+                    let (title, text) = gannet_client::describe(other, session)?;
                     Ok(Brought { title, on: on.clone(), text })
                 };
                 let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;
@@ -1682,25 +1682,25 @@ mod tests {
 
     #[test]
     fn a_path_under_the_hosts_home_is_written_from_a_tilde_and_any_other_as_it_is() {
-        assert_eq!(from_home("/Users/ada/Code/tern", "/Users/ada"), "~/Code/tern");
+        assert_eq!(from_home("/Users/ada/Code/gannet", "/Users/ada"), "~/Code/gannet");
         assert_eq!(from_home("/Users/ada", "/Users/ada/"), "~");
         assert_eq!(from_home("/Users/adam/Code", "/Users/ada"), "/Users/adam/Code");
         assert_eq!(from_home("/opt/work", "/Users/ada"), "/opt/work");
-        assert_eq!(from_home(r"C:\Users\Ada\code\tern", r"C:\Users\Ada"), r"~\code\tern");
-        assert_eq!(from_home(r"E:\projects\tern", r"C:\Users\Ada"), r"E:\projects\tern");
+        assert_eq!(from_home(r"C:\Users\Ada\code\gannet", r"C:\Users\Ada"), r"~\code\gannet");
+        assert_eq!(from_home(r"E:\projects\gannet", r"C:\Users\Ada"), r"E:\projects\gannet");
         assert_eq!(from_home("/srv/x", "/"), "/srv/x");
     }
 
     #[test]
     fn once_the_host_has_updated_its_agents_the_screen_says_what_it_brought_or_what_went_wrong() {
         let before = [agent("Claude", "0.113.0"), agent("Codex", "2.12.1")];
-        assert_eq!(updated(&before, &before), "The agents Tern installed are up to date.");
+        assert_eq!(updated(&before, &before), "The agents Gannet installed are up to date.");
         let now = [agent("Claude", "0.114.0"), agent("Codex", "2.13.0")];
         assert_eq!(updated(&before, &now), "Updated Claude to 0.114.0 and Codex to 2.13.0.");
-        let failed = [AgentOffer { trouble: "Tern could not download Claude.".into(), ..agent("Claude", "0.113.0") }];
-        assert_eq!(updated(&before, &failed), "Tern could not download Claude.");
-        assert_eq!(updated(&failed, &failed), "The agents Tern installed are up to date.");
+        let failed = [AgentOffer { trouble: "Gannet could not download Claude.".into(), ..agent("Claude", "0.113.0") }];
+        assert_eq!(updated(&before, &failed), "Gannet could not download Claude.");
+        assert_eq!(updated(&failed, &failed), "The agents Gannet installed are up to date.");
         let none = [agent("Claude", ""), agent("Codex", "")];
-        assert!(updated(&none, &none).starts_with("Tern has installed no agents here"));
+        assert!(updated(&none, &none).starts_with("Gannet has installed no agents here"));
     }
 }

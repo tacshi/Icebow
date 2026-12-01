@@ -1,10 +1,10 @@
-use nsh_base::{DiffLayout, diff_view};
-use nsh_core::{keymap::When, prelude::*};
-use tern_client::Link;
-use tern_proto::{
+use gannet_client::Link;
+use gannet_proto::{
     AgentCommand, Changes, Choice, ChoiceKind, CiState, Handed, HandedFile, PatchedTurn, ProjectId, Request, SessionId,
     SessionState, SessionSummary,
 };
+use nsh_base::{DiffLayout, diff_view};
+use nsh_core::{keymap::When, prelude::*};
 
 use super::{
     background,
@@ -88,14 +88,14 @@ fn shown_state(session: &SessionSummary) -> SessionState {
 }
 
 fn background_says(session: &SessionSummary) -> Option<(SharedString, u64)> {
-    let live: Vec<&tern_proto::Task> = session.tasks.iter().filter(|task| timeline::live(task)).collect();
+    let live: Vec<&gannet_proto::Task> = session.tasks.iter().filter(|task| timeline::live(task)).collect();
     match live.as_slice() {
         [one] => Some((format!("Running in the background \u{00b7} {}", one.name).into(), one.since_ms.max(1))),
         [] => {
             let last = session.tasks.first()?;
             let how = match last.state {
-                tern_proto::TaskState::Failed => "Failed",
-                tern_proto::TaskState::Stopped => "Stopped",
+                gannet_proto::TaskState::Failed => "Failed",
+                gannet_proto::TaskState::Stopped => "Stopped",
                 _ => "Finished",
             };
             Some((format!("{how} in the background \u{00b7} {}", last.name).into(), 0))
@@ -226,7 +226,7 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let title = move || match host().open_session() {
         _ if !host().connected() => SharedString::default(),
         Some(session) => session.title.into(),
-        None => "Tern".into(),
+        None => "Gannet".into(),
     };
     let toggle = panes().then(|| {
         let name = move || {
@@ -559,7 +559,7 @@ fn named(choices: &[Choice]) -> Vec<(SharedString, Option<SharedString>)> {
         .collect()
 }
 
-fn pushed_line(ci: &tern_proto::Ci) -> SharedString {
+fn pushed_line(ci: &gannet_proto::Ci) -> SharedString {
     let short: String = ci.commit.chars().take(7).collect();
     if ci.branch.is_empty() {
         format!("Pushed {short}").into()
@@ -634,7 +634,7 @@ fn handed(host: Host) -> impl IntoElement {
                     return named_row(Icon::Folder, named, SharedString::from(place), || false, None::<View>)
                         .into_element();
                 }
-                let key = stored(file.with_untracked(tern_client::asked_by));
+                let key = stored(file.with_untracked(gannet_client::asked_by));
                 let state = computed(move || host.saved(&key.get()));
                 let end = dynamic(move || {
                     let state = state.get();
@@ -674,14 +674,14 @@ fn handed(host: Host) -> impl IntoElement {
                     move || {
                         let address = move || {
                             let from = open().and_then(|open| open.from).unwrap_or_default();
-                            SharedString::from(file.with(|file| tern_client::address(&from, file)))
+                            SharedString::from(file.with(|file| gannet_client::address(&from, file)))
                         };
                         let look = move || {
                             let from = open().and_then(|open| open.from).unwrap_or_default();
                             let pictures: Vec<(SharedString, SharedString)> = files()
                                 .iter()
                                 .filter(|file| file.place.is_empty() && is_picture(&file.name))
-                                .map(|file| (file.name.clone().into(), tern_client::address(&from, file).into()))
+                                .map(|file| (file.name.clone().into(), gannet_client::address(&from, file).into()))
                                 .collect();
                             let first =
                                 pictures.iter().position(|(known, _)| known.as_ref() == name.get()).unwrap_or(0);
@@ -698,7 +698,7 @@ fn handed(host: Host) -> impl IntoElement {
                 view().child(named).child(shown).into_element()
             };
             let known = |file: &HandedFile| {
-                if file.place.is_empty() { tern_client::asked_by(file) } else { file.place.clone() }
+                if file.place.is_empty() { gannet_client::asked_by(file) } else { file.place.clone() }
             };
             let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
@@ -709,7 +709,7 @@ fn handed(host: Host) -> impl IntoElement {
                 move || {
                     button(Variant::Default, Size::Sm, "Save all").on_press(move || {
                         for file in to_save() {
-                            let key = tern_client::asked_by(&file);
+                            let key = gannet_client::asked_by(&file);
                             if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
                                 host.save(&key);
                             }
@@ -925,7 +925,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         move || {
             let pushed = offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
             let watch = button(Variant::Primary, Size::Md, "Watch CI").on_press(move || host.watch_ci(&id(), true));
-            let what = "Tern asks GitHub how its checks went, says if they fail, and offers to fix them.";
+            let what = "Gannet asks GitHub how its checks went, says if they fail, and offers to fix them.";
             offer_card("Watch the CI of this push?", pushed, what, watch, move || host.watch_ci(&id(), false))
         },
     );
@@ -1158,9 +1158,11 @@ fn nothing(desk: Desk, host: Host, field: LineField, showing: Showing) -> AnyEle
         Showing::NoHost => dynamic(move || match desk.start_failed() {
             Some(why) => untracked(|| {
                 let again = button(Variant::Primary, Size::Md, "Try again").on_press(move || desk.start_host());
-                notice("Tern\u{2019}s host did not start", why, again).into_element()
+                notice("Gannet\u{2019}s host did not start", why, again).into_element()
             }),
-            None => untracked(|| view().flex_1().child(waiting("Starting Tern\u{2019}s host\u{2026}")).into_element()),
+            None => {
+                untracked(|| view().flex_1().child(waiting("Starting Gannet\u{2019}s host\u{2026}")).into_element())
+            }
         })
         .into_element(),
         Showing::Lost => notice(
@@ -1176,19 +1178,19 @@ fn nothing(desk: Desk, host: Host, field: LineField, showing: Showing) -> AnyEle
             "Pair with your computer",
             SharedString::from(if scans() {
                 format!(
-                    "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+                    "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the \
                      code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
                     this_device()
                 )
             } else if cfg!(target_os = "android") {
                 format!(
-                    "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+                    "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the \
                      code it shows, or point this {0}\u{2019}s camera at it. This {0} needs to be on the same \
                      Wi\u{2011}Fi.",
                     this_device()
                 )
             } else {
-                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows. On another network, paste its long code instead."
                     .to_owned()
             }),
@@ -1203,7 +1205,7 @@ fn nothing(desk: Desk, host: Host, field: LineField, showing: Showing) -> AnyEle
         Showing::Unreachable => notice(
             "Your computer is out of reach",
             "This device is paired with a computer that does not answer. It may be asleep, or on another network. \
-             Tern keeps trying.",
+             Gannet keeps trying.",
             None::<View>,
         )
         .into_element(),
@@ -1246,7 +1248,7 @@ const RECENT_PROJECTS: usize = 3;
 
 fn start(desk: Desk, field: LineField) -> impl IntoElement {
     let projects = move || desk.recent_projects(RECENT_PROJECTS);
-    let project = move |known: ReadSignal<(Host, tern_proto::Project)>, _| {
+    let project = move |known: ReadSignal<(Host, gannet_proto::Project)>, _| {
         let (there, known) = known.get_untracked();
         let name = SharedString::from(known.name.clone());
         let path = path_line(there.written(&known.path));
@@ -1262,7 +1264,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             });
         view().px_1().child(row)
     };
-    let key = |(host, project): &(Host, tern_proto::Project)| (host.key(), project.id.clone());
+    let key = |(host, project): &(Host, gannet_proto::Project)| (host.key(), project.id.clone());
     let recent = view()
         .gap_5()
         .child(when(move || !projects().is_empty(), move || listing("Projects", each(projects, key, project))));
@@ -1297,7 +1299,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         let current = desk.current();
         let computer = |host: Host| {
             let chosen = host == current;
-            let place = |(project, ticked): (tern_proto::Project, bool)| Place {
+            let place = |(project, ticked): (gannet_proto::Project, bool)| Place {
                 key: project.id.0.into(),
                 name: project.name.into(),
                 path: host.written(&project.path),
@@ -1544,7 +1546,7 @@ fn agent(desk: Desk) -> impl IntoElement {
         }
         let usual = host.settings().and_then(|settings| settings.taking);
         let next = host.next_agent();
-        let taker = |agent: tern_proto::AgentOffer| {
+        let taker = |agent: gannet_proto::AgentOffer| {
             let is_usual = usual.as_deref() == Some(agent.name.as_str());
             let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
             Taker { key: agent.id.into(), name: agent.name.into(), chosen }
@@ -1560,7 +1562,7 @@ fn agent(desk: Desk) -> impl IntoElement {
     let all = move || {
         let host = host();
         let preferred = host.preferred();
-        let option = |option: tern_proto::AgentOption| {
+        let option = |option: gannet_proto::AgentOption| {
             let named =
                 |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
             let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());

@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn a_pairing_code_fits_a_code_and_carries_its_corner_marks() {
-        let text = format!("tern1:{}", "eyJob3N0IjoiNjYwNTFm".repeat(14));
+        let text = format!("gannet1:{}", "eyJob3N0IjoiNjYwNTFm".repeat(14));
         let drawn = markup(&text).unwrap();
         assert!(drawn.contains(r#"viewBox="0 0 69 69""#), "{}", &drawn[..120]);
         assert!(drawn.contains("M4 4h7v1h-7z") && drawn.contains("M58 4h7v1h-7z"));
@@ -60,6 +60,6 @@ mod tests {
     #[test]
     fn what_no_code_holds_is_not_drawn() {
         assert!(markup(&"x".repeat(4000)).is_none());
-        assert!(markup("tern1:e30").is_some());
+        assert!(markup("gannet1:e30").is_some());
     }
 }

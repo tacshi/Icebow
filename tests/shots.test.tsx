@@ -9,7 +9,7 @@ for (const size of sizes) {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`the gallery, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      expect(app.texts()).toContain("Tern");
+      expect(app.texts()).toContain("Gannet");
       expect(app.texts()).toContain("Add a cache to the tax lookup");
       for (const part of [1, 2, 3, 4, 5]) {
         await app.screenshot(`out/gallery-${size.name}-${colorScheme}-${part}.png`);

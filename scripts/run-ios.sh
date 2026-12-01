@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Tern signed for development, with its alternate icons (scripts/ios-icons.sh),
+Builds Gannet signed for development, with its alternate icons (scripts/ios-icons.sh),
 installs it on iPhones and iPads and opens it.
 
   scripts/run-ios.sh                    lists the paired devices and asks which
@@ -17,7 +17,7 @@ Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or En
 those connected. Devices that cannot be reached now are listed too, marked [not reachable]:
 they can still be picked.
 
-Signing: TERN_IOS_SIGN_IDENTITY (an "Apple Development: …" identity) and TERN_IOS_PROFILE (a
+Signing: GANNET_IOS_SIGN_IDENTITY (an "Apple Development: …" identity) and GANNET_IOS_PROFILE (a
 development .mobileprovision). Without them, the newest development profile on this Mac that
 covers the app, and the identity of its team, are used.
 HELP
@@ -189,13 +189,13 @@ development_identities() {
 }
 
 resolve_signing() {
-  PROFILE="${TERN_IOS_PROFILE:-}"
-  IDENTITY="${TERN_IOS_SIGN_IDENTITY:-}"
+  PROFILE="${GANNET_IOS_PROFILE:-}"
+  IDENTITY="${GANNET_IOS_SIGN_IDENTITY:-}"
   local team="" found
   if [[ -z "$PROFILE" ]]; then
     found="$(find_profile)"
     [[ -n "$found" ]] || die "no development provisioning profile for $APP_ID is on this Mac.
-Name one in TERN_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
+Name one in GANNET_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
 and a device chosen)."
     PROFILE="${found%%$'\t'*}"
     team="${found##*$'\t'}"
@@ -205,7 +205,7 @@ and a device chosen)."
     IDENTITY="$(development_identities | { if [[ -n "$team" ]]; then grep -F "($team)" || true; else cat; fi; } | head -n 1)"
     [[ -n "$IDENTITY" ]] || IDENTITY="$(development_identities | head -n 1)"
     [[ -n "$IDENTITY" ]] || die "no \"Apple Development\" signing identity is in the keychain.
-Name one in TERN_IOS_SIGN_IDENTITY."
+Name one in GANNET_IOS_SIGN_IDENTITY."
   fi
   echo "Signing as: $IDENTITY"
   echo "Profile: $(basename "$PROFILE")"

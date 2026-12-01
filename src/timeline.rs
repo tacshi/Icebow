@@ -1,6 +1,6 @@
+use gannet_client::{By, Step};
+use gannet_proto::{HandedFile, Mention, PlanItem, Quote, SessionSummary, Task, TaskState};
 use nsh_core::prelude::SharedString;
-use tern_client::{By, Step};
-use tern_proto::{HandedFile, Mention, PlanItem, Quote, SessionSummary, Task, TaskState};
 
 pub(crate) fn live(task: &Task) -> bool {
     matches!(task.state, TaskState::Running | TaskState::Paused)
@@ -90,7 +90,7 @@ impl Attached {
             .filter(|file| file.place.is_empty() && is_picture(&file.name))
             .map(|file| Picture {
                 name: file.name.clone().into(),
-                address: tern_client::address(&self.from, file).into(),
+                address: gannet_client::address(&self.from, file).into(),
             })
             .collect()
     }
@@ -423,7 +423,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
 
 #[cfg(test)]
 mod tests {
-    use tern_proto::PlanState;
+    use gannet_proto::PlanState;
 
     use super::*;
 
@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_reply_forks_from_before_the_next_message_or_from_the_end_and_a_message_goes_back_only_once_still() {
-        let point = Some(tern_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
+        let point = Some(gannet_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
         let second = Step { seq: 4, point, ..step(By::Person, "Second", 20) };
         let steps = [step(By::Answer, "One", 10), second, step(By::Answer, "Two", 30)];
         let looks = |now: Now| {

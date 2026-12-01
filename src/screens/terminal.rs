@@ -1,6 +1,6 @@
+use gannet_proto::{Cells, SessionId, Shell, TerminalId};
 use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, popover, theme};
 use nsh_core::{keymap::When, platform::Os, prelude::*};
-use tern_proto::{Cells, SessionId, Shell, TerminalId};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;

@@ -2,10 +2,10 @@ mod layout;
 
 use std::collections::HashMap;
 
+use gannet_client::{Client, Update};
+use gannet_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
-use tern_client::{Client, Update};
-use tern_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 
 pub(crate) use self::layout::{Across, Divider, Rect, Slot, TabHead, Way};
 use self::layout::{PaneId, Tabs, in_scope};

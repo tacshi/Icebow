@@ -736,9 +736,9 @@ pub struct FolderBrowser<Said, Open, Take> {
     pub on_take: Take,
 }
 
-impl From<tern_proto::FolderListing> for Listing {
-    fn from(said: tern_proto::FolderListing) -> Self {
-        let folder = |entry: tern_proto::FolderEntry| Folder {
+impl From<gannet_proto::FolderListing> for Listing {
+    fn from(said: gannet_proto::FolderListing) -> Self {
+        let folder = |entry: gannet_proto::FolderEntry| Folder {
             name: entry.name.into(),
             path: entry.path.into(),
             repository: entry.repository,

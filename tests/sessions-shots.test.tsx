@@ -32,7 +32,7 @@ for (const size of sizes) {
 
     test(`no host, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
-      await app.waitFor("Tern’s host did not start");
+      await app.waitFor("Gannet’s host did not start");
       await app.screenshot(`out/sessions-${name}-no-host.png`);
     });
 
@@ -81,14 +81,14 @@ for (const size of sizes) {
     test(`a host, what is pasted, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
       await app.waitFor("label:New session");
-      await app.paste(line, { files: ["/tmp/tern-shots/tide chart.png"] });
+      await app.paste(line, { files: ["/tmp/gannet-shots/tide chart.png"] });
       await app.waitFor("label:Attached: Pasted image.png");
-      await app.paste(line, { text: "tide notes.txt", uris: ["file:///tmp/tern-shots/tide%20notes.txt"] });
+      await app.paste(line, { text: "tide notes.txt", uris: ["file:///tmp/gannet-shots/tide%20notes.txt"] });
       await app.waitFor("label:Attached: tide notes.txt");
       await app.type(line, "Mark Thursday’s high water on this chart");
       await app.wait(600);
       await app.screenshot(`out/sessions-${name}-pasted.png`);
-      await app.paste(line, { files: ["/tmp/tern-shots/tide chart.png"] });
+      await app.paste(line, { files: ["/tmp/gannet-shots/tide chart.png"] });
       await app.waitFor("label:Attached: Pasted image 2.png");
       await app.press("label:Look at Pasted image.png");
       await app.waitFor("text:/^1 of 2$/");

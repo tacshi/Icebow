@@ -1,6 +1,6 @@
+use gannet_proto::CiState;
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::IntoChild, prelude::*};
-use tern_proto::CiState;
 
 use super::{
     button::focus_ring,

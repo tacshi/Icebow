@@ -24,14 +24,14 @@ fn the_hosts_own_screen_adds_a_device_and_removes_it() -> Result<(), String> {
     app.wait_for("label:/^Pairing code: [0-9]( [0-9]){7}$/")?;
     let digits = |app: &Headless| app.screen().texts().into_iter().find(|text| digits_shown(text)).map(str::to_owned);
     let first = digits(&app).ok_or("no digits were shown")?;
-    assert_eq!(app.screen().count("text:/^tern1:/")?, 0);
+    assert_eq!(app.screen().count("text:/^gannet1:/")?, 0);
     app.press("text:/^New code$/")?;
     app.wait_until("another code", GONE, |screen| {
         screen.texts().into_iter().find(|text| digits_shown(text)).is_some_and(|shown| shown != first)
     })?;
     app.press("text:/^Copy a long code$/")?;
     let code = app.screen().clipboard().unwrap_or_default().to_owned();
-    assert!(code.starts_with("tern1:"), "{code}");
+    assert!(code.starts_with("gannet1:"), "{code}");
     app.open_with_url(&code)?;
     app.wait_for("text:/^That pairing code is for another device/")?;
     let (phone, _heard) = device(&bench.home.join("phone"), Some(code));
@@ -73,7 +73,7 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_sessions() -> Resu
     app.wait_for("Nothing here yet")?;
     let screens = app.screen().count("label:/^Screen/")?;
     assert_eq!(screens, usize::from(cfg!(target_os = "macos")), "only a Mac shows its screen");
-    let named = tern_link::machine_name().expect("this machine has a name");
+    let named = gannet_link::machine_name().expect("this machine has a name");
     app.press("label:Settings")?;
     app.press("text:/^Computers$/")?;
     app.wait_for(&format!("text:{named}"))?;
@@ -84,13 +84,13 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_sessions() -> Resu
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/ >> nth=0")?;
     assert_eq!(app.screen().count("label:Devices")?, 0);
-    assert!(own.ask(tern_proto::Call::Devices {}));
+    assert!(own.ask(gannet_proto::Call::Devices {}));
     let listed = (0..300).find_map(|_| match heard.recv_timeout(Duration::from_millis(50)) {
-        Ok(tern_client::Update::Devices(devices)) if !devices.is_empty() => Some(devices),
+        Ok(gannet_client::Update::Devices(devices)) if !devices.is_empty() => Some(devices),
         _ => None,
     });
     let device = listed.ok_or("the host listed no device")?.remove(0).id;
-    assert!(own.ask(tern_proto::Call::RemoveDevice { device }));
+    assert!(own.ask(gannet_proto::Call::RemoveDevice { device }));
     app.wait_for("Pair with your computer")?;
     app.wait_for("label:Pairing code")?;
     assert_eq!(app.screen().count("Look around")?, 0);
@@ -107,7 +107,7 @@ fn a_pairing_code_that_opens_the_app_pairs_a_device_with_no_host() -> Result<(),
     let (own, heard) = device(&host_home, None);
     let mut app = bench.app(COLUMN);
     app.wait_for("Pair with your computer")?;
-    app.open_with_url(&format!("tern1:{}", invited(&own, &heard)?.0))?;
+    app.open_with_url(&format!("gannet1:{}", invited(&own, &heard)?.0))?;
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/ >> nth=0")?;

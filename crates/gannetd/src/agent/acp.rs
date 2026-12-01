@@ -1,0 +1,946 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use gannet_proto::{AgentCommand, AgentOption, Point};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::mpsc::UnboundedReceiver,
+};
+
+use super::{
+    Ask, Did, Start,
+    ran::Ran,
+    shape,
+    tasks::{Noticed, Tasks},
+    tool,
+};
+
+const SAYING: Duration = Duration::from_millis(100);
+const WROTE: Duration = Duration::from_secs(2);
+const THOUGHT: Duration = Duration::from_secs(5);
+
+const HELLO: Duration = Duration::from_secs(60);
+const OPEN: Duration = Duration::from_secs(120);
+const IDLE: Duration = Duration::from_secs(15 * 60);
+
+const TOLD: &str = "You are working inside Gannet: a person hands you work from any of their devices, often a \
+phone, and follows it there. Gannet shows them your steps, your last message of a turn in full as Markdown, and every \
+file you change, by itself; the first sentence of that message is how the work is summed up in their list. Files \
+they attach reach you as paths on this computer, and work of theirs they point at as a few lines after what they \
+said. Your own tools, commands, skills and settings work here as anywhere.";
+
+const WAITS: &str = "The person is often away from this computer and waits on what you run, so keep the wait for \
+the whole request short, not only each step. Before anything that may take minutes (a build from scratch, a fresh \
+checkout or copy, a full test run, a long download), look at what it costs here first (the size of what you would \
+copy, a build that already exists, how long the last one took), take the shortest way to the same answer (what is \
+already built, only the tests that cover the change), and say how long it will take and why. Once what you have \
+waited on in this request and what you are about to wait on come to more than ten minutes, stop and ask before going \
+on: say what the wait buys and what you would do instead. A step the person asked for by name needs no asking, and \
+their yes covers that step only. A check that only adds confidence to work already tested, such as screenshots that \
+need a fresh build, counts towards the ten minutes like any other. When work handed over by another session plans \
+something slow, question it before you start. When a step runs well past what you said, tell the person why and what \
+is left, and ask before starting the next slow one.";
+
+const HANDS: &str = "To hand them a file (a build, an export, a report), copy it into the folder named next: Gannet \
+offers it on whichever device they hold. The folder:";
+
+const OTHERS: &str = "Gannet's tools also reach this person's other sessions and paired computers: list them, start a \
+session on any of those computers with the folders and agent you name, to build, run or check something there, and \
+message a session and hear its answer. Files those sessions hand back arrive in the folder named next. The folder:";
+
+const CLAIMS: &str = "Other sessions may be working on this computer at the same time. Before something only one \
+session here should do at a time (driving the simulator or the screen, a build that shares a target folder, pushing \
+a branch), claim it with gannet's claim tool, and release it with release_claim once done: claim waits while another \
+session holds it.";
+
+const DRAWS: &str = "Gannet shows pictures in the conversation: when one explains something better than words, draw \
+it with gannet's draw tool.";
+
+const ALLOWED: &str = "When macOS refuses you the screen, the mouse and keyboard, or a protected folder, gannet's \
+ask_to_allow asks the person for it on the device they hold.";
+
+const PLAN_TOOLS: [(&str, &str); 2] =
+    [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#)];
+
+struct Wire {
+    _child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    next_id: u64,
+    log: Option<std::fs::File>,
+    images: bool,
+    steers: bool,
+}
+
+enum Heard {
+    Answer { id: u64, result: Result<Value, String> },
+    Told { method: String, params: Value },
+    Asked { id: Value, method: String, params: Value },
+}
+
+impl Wire {
+    fn start(command: &[String], folder: Option<&Path>) -> Result<Self> {
+        let (program, arguments) = command.split_first().context("no agent command was given")?;
+        let mut child = Command::new(program);
+        child
+            .args(arguments)
+            .envs(PLAN_TOOLS)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(folder) = folder {
+            child.current_dir(folder);
+        }
+        let mut child = child.spawn().with_context(|| format!("`{program}` could not be started"))?;
+        let stdin = child.stdin.take().context("the agent has no input")?;
+        let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
+        let log = std::env::var_os("GANNET_WIRE_LOG")
+            .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
+        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steers: false })
+    }
+
+    fn note(&mut self, way: &str, line: &str) {
+        if let Some(log) = &mut self.log {
+            let _ = std::io::Write::write_all(log, format!("{way} {line}\n").as_bytes());
+        }
+    }
+
+    async fn send(&mut self, message: Value) -> Result<()> {
+        let line = message.to_string();
+        self.note("->", &line);
+        self.stdin.write_all(format!("{line}\n").as_bytes()).await.context("the agent stopped listening")
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<u64> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
+        Ok(id)
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params })).await
+    }
+
+    async fn hear(&mut self) -> Result<Heard> {
+        loop {
+            let Some(line) = self.lines.next_line().await? else { bail!("The agent stopped unexpectedly.") };
+            self.note("<-", &line);
+            let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+            let Some(method) = message["method"].as_str() else {
+                let Some(id) = message["id"].as_u64() else { continue };
+                let result = match message.get("error") {
+                    Some(error) => Err(error["message"].as_str().unwrap_or("it gave no reason").to_owned()),
+                    None => Ok(message["result"].clone()),
+                };
+                return Ok(Heard::Answer { id, result });
+            };
+            let (method, params) = (method.to_owned(), message["params"].clone());
+            return Ok(match message.get("id") {
+                Some(id) if !id.is_null() => Heard::Asked { id: id.clone(), method, params },
+                _ => Heard::Told { method, params },
+            });
+        }
+    }
+
+    async fn refuse(&mut self, id: Value, method: &str) -> Result<()> {
+        let error = json!({ "code": -32601, "message": format!("Gannet does not offer {method}") });
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error })).await
+    }
+
+    async fn greet(&mut self, hello: Value) -> Result<Value> {
+        let agent = self.call("initialize", hello, HELLO).await?;
+        self.images = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
+        self.steers = agent["_meta"]["steering"]["supported"] == true;
+        Ok(agent)
+    }
+
+    async fn say(&mut self, session: &str, said: &Said) -> Result<u64> {
+        let prompt = json!({ "sessionId": session, "prompt": said.prompt(self.images) });
+        self.request("session/prompt", prompt).await
+    }
+
+    async fn call(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value> {
+        self.call_hearing(method, params, limit, |_| {}).await
+    }
+
+    async fn call_hearing(
+        &mut self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+        mut told: impl FnMut(&Value),
+    ) -> Result<Value> {
+        let asked = self.request(method, params).await?;
+        let answer = async {
+            loop {
+                match self.hear().await? {
+                    Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::msg),
+                    Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
+                    Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
+                    Heard::Answer { .. } | Heard::Told { .. } => {}
+                }
+            }
+        };
+        tokio::time::timeout(limit, answer)
+            .await
+            .with_context(|| format!("The agent took too long to answer {method}."))?
+    }
+}
+
+struct Opened {
+    wire: Wire,
+    id: String,
+    options: Vec<AgentOption>,
+    over: Option<String>,
+    forks: bool,
+    replayed: Vec<(String, Point)>,
+}
+
+fn hello() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {} },
+            "_meta": {
+                "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
+                "terminal_output": true,
+                "terminal_output_delta": true
+            }
+        },
+        "clientInfo": { "name": "gannet", "title": "Gannet", "version": env!("CARGO_PKG_VERSION") }
+    })
+}
+
+const LISTEN: Duration = Duration::from_secs(3);
+
+pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<(Vec<AgentOption>, Vec<AgentCommand>)> {
+    let mut wire = Wire::start(command, Some(folder))?;
+    wire.greet(hello()).await?;
+    let place = json!({ "cwd": folder, "mcpServers": [] });
+    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
+    let options = shape::options(&session);
+    let mut commands = Vec::new();
+    let heard = async {
+        loop {
+            match wire.hear().await? {
+                Heard::Told { method, params }
+                    if method == "session/update"
+                        && params["update"]["sessionUpdate"] == "available_commands_update" =>
+                {
+                    return anyhow::Ok(shape::commands(&params["update"]));
+                }
+                Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
+                Heard::Answer { .. } | Heard::Told { .. } => {}
+            }
+        }
+    };
+    if let Ok(Ok(said)) = tokio::time::timeout(LISTEN, heard).await {
+        commands = said;
+    }
+    Ok((options, commands))
+}
+
+async fn open(command: &[String], start: &Start) -> Result<Opened> {
+    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path))?;
+    let agent = wire.greet(hello()).await?;
+    let can = &agent["agentCapabilities"]["sessionCapabilities"];
+    let (first, more) = start.folders.split_first().context("a session has a folder to work in")?;
+    let tools = start.tool.as_deref().and_then(<[String]>::split_first);
+    let tools: Vec<Value> = tools
+        .map(|(program, arguments)| json!({ "name": tool::SERVER, "command": program, "args": arguments, "env": [] }))
+        .into_iter()
+        .collect();
+    let mut place = json!({ "cwd": first, "mcpServers": tools });
+    let more: Vec<&std::path::PathBuf> = more.iter().chain([&start.outbox, &start.inbox, &start.attached]).collect();
+    if !can["additionalDirectories"].is_null() {
+        place["additionalDirectories"] = json!(more);
+    }
+    let forks = !can["fork"].is_null();
+    let mut over = None;
+    if let Some(session) = &start.agent_session {
+        let method = if forks || can["resume"].is_null() { "session/load" } else { "session/resume" };
+        let mut again = place.clone();
+        again["sessionId"] = json!(session);
+        let mut replay = shape::Replay::default();
+        if let Ok(resumed) = wire.call_hearing(method, again, OPEN, |update| replay.hear(update)).await {
+            let (options, replayed) = (shape::options(&resumed), replay.points(PREDICT));
+            return Ok(Opened { wire, id: session.clone(), options, over: None, forks, replayed });
+        }
+        over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
+    }
+    let mut told = format!("{TOLD} {WAITS} {HANDS} {}", start.outbox.display());
+    if start.tool.is_some() {
+        told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS}", start.inbox.display());
+        if cfg!(target_os = "macos") {
+            told = format!("{told} {ALLOWED}");
+        }
+    }
+    place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
+    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
+    let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
+    if let Ok(mode) = std::env::var("GANNET_MODE") {
+        let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
+    }
+    Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
+}
+
+pub(super) async fn fork(command: &[String], folder: &Path, session: &str, cursor: Option<&str>) -> Result<String> {
+    let mut wire = Wire::start(command, Some(folder))?;
+    wire.greet(hello()).await?;
+    let mut asked = json!({ "sessionId": session, "cwd": folder, "mcpServers": [] });
+    if let Some(cursor) = cursor {
+        asked["cursorId"] = json!(cursor);
+    }
+    let forked = wire.call("session/fork", asked, OPEN).await.context("The agent could not fork its session")?;
+    let id = forked["sessionId"].as_str().context("The agent forked its session and gave the fork no id.")?;
+    Ok(id.to_owned())
+}
+
+fn refused(reason: &str) -> String {
+    match reason {
+        "busy" => "It is still working. Wait for it to finish, then try again.".to_owned(),
+        "backgroundWork" => "Something it started still runs in the background. Stop that first.".to_owned(),
+        "clearedContext" => "It cleared what it remembers since then, so it cannot go back that far.".to_owned(),
+        "beforeCompaction" => "It summed up the conversation since then, so it cannot go back that far.".to_owned(),
+        "" => "It could not go back.".to_owned(),
+        other => format!("It could not go back: {other}."),
+    }
+}
+
+async fn settle(wire: &mut Wire, session: &str, options: &mut Vec<AgentOption>, chosen: &[(String, String)]) -> bool {
+    let mut changed = false;
+    for (id, value) in chosen {
+        let offered = options.iter().find(|option| option.id == *id);
+        let wanted = offered.is_some_and(|option| {
+            option.current != *value && option.choices.iter().any(|choice| choice.value == *value)
+        });
+        if !wanted {
+            continue;
+        }
+        let params = json!({ "sessionId": session, "configId": id, "value": value });
+        let Ok(now) = wire.call("session/set_config_option", params, HELLO).await else { continue };
+        match shape::options(&now) {
+            said if said.is_empty() => {
+                for option in options.iter_mut().filter(|option| option.id == *id) {
+                    option.current.clone_from(value);
+                }
+            }
+            said => *options = said,
+        }
+        changed = true;
+    }
+    changed
+}
+
+async fn decline(wire: &mut Wire, id: Value, params: &Value) -> Result<()> {
+    let no =
+        params["options"].as_array().and_then(|options| options.iter().find(|option| option["kind"] == "reject_once"));
+    let outcome = match no {
+        Some(option) => json!({ "outcome": "selected", "optionId": option["optionId"] }),
+        None => json!({ "outcome": "cancelled" }),
+    };
+    wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await
+}
+
+fn own_tool(params: &Value) -> Option<&Value> {
+    tool::own(&params["toolCall"])?;
+    let yes = params["options"].as_array()?.iter().find(|option| option["kind"] == "allow_once")?;
+    Some(&yes["optionId"])
+}
+
+struct Said {
+    turn: u64,
+    of: Option<u64>,
+    text: String,
+    files: Vec<std::path::PathBuf>,
+    chosen: Vec<(String, String)>,
+    wakes: bool,
+}
+
+const PICTURE: u64 = 4 * 1024 * 1024;
+
+fn picture(file: &std::path::Path) -> Option<Value> {
+    let ending = file.extension()?.to_string_lossy().to_lowercase();
+    let kind = match ending.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    std::fs::metadata(file).ok().filter(|about| about.is_file() && about.len() <= PICTURE)?;
+    let data = gannet_proto::Bytes(std::fs::read(file).ok()?);
+    Some(json!({ "type": "image", "mimeType": kind, "data": data }))
+}
+
+impl Said {
+    fn prompt(&self, pictures: bool) -> Vec<Value> {
+        let with = |file: &std::path::PathBuf| {
+            let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let link = json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name });
+            std::iter::once(link).chain(picture(file).filter(|_| pictures))
+        };
+        std::iter::once(json!({ "type": "text", "text": self.text })).chain(self.files.iter().flat_map(with)).collect()
+    }
+}
+
+const OWN: Duration = Duration::from_secs(2);
+const GUESS: usize = 160;
+
+const PREDICT: &str = "This question is from Gannet, not from the person. In one line of at most twelve words, \
+write the request this person is most likely to send you next, in their own words, as they would type it. Write \
+only that line. Use no tools.";
+
+const STEER: &str = "_session/steering";
+const REWIND: &str = "_session/rewind";
+const AGAIN: Duration = Duration::from_millis(500);
+const STOP_TASK: &str = "_session/async_task/stop";
+
+fn asks_for_predictions() -> bool {
+    std::env::var("GANNET_PREDICT").map_or(true, |say| say != "off")
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+fn did_of(shown: shape::Shown) -> Did {
+    match shown {
+        shape::Shown::Step(step) => Did::Step(step),
+        shape::Shown::Said(words) => Did::Said(words),
+        shape::Shown::Picture(picture) => Did::Picture(picture),
+        shape::Shown::Plan(items) => Did::Plan(items),
+        shape::Shown::Busy(busy) => Did::Busy(busy),
+    }
+}
+
+#[derive(Default)]
+struct Speaking {
+    seen: shape::Turn,
+    passed: Option<std::time::Instant>,
+    quiet: Option<tokio::time::Instant>,
+    pending: Option<(String, Value)>,
+    asked_for: u32,
+}
+
+impl Speaking {
+    fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
+        for shown in self.seen.shown(update) {
+            did(turn, did_of(shown));
+        }
+        let writing = update["sessionUpdate"] == "agent_message_chunk";
+        let quiet = match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => Some(WROTE),
+            Some("agent_thought_chunk") => Some(THOUGHT),
+            _ => None,
+        };
+        if let Some(quiet) = quiet {
+            self.quiet = Some(tokio::time::Instant::now() + quiet);
+        }
+        let due = self.passed.is_none_or(|passed| passed.elapsed() >= SAYING);
+        if writing
+            && due
+            && let Some(words) = self.seen.saying()
+        {
+            did(turn, Did::Saying(words.to_owned()));
+            self.passed = Some(std::time::Instant::now());
+        }
+    }
+
+    fn quieted(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        self.quiet = None;
+        if let Some(shown) = self.seen.quiet() {
+            did(turn, did_of(shown));
+        }
+    }
+}
+
+enum Doing {
+    Idle,
+    Prompted { turn: u64, asked: Option<u64>, speaking: Speaking },
+    OnItsOwn { turn: u64, speaking: Speaking },
+    Guessing { turn: u64, asked: Option<u64>, seen: shape::Turn, at: tokio::time::Instant },
+}
+
+struct Session {
+    wire: Wire,
+    id: String,
+}
+
+enum Next {
+    Ask(Ask),
+    Closed,
+    Quiet,
+}
+
+async fn next(asks: &mut UnboundedReceiver<Ask>, quiet: bool) -> Next {
+    let ask = if quiet {
+        match tokio::time::timeout(IDLE, asks.recv()).await {
+            Ok(ask) => ask,
+            Err(_) => return Next::Quiet,
+        }
+    } else {
+        asks.recv().await
+    };
+    ask.map_or(Next::Closed, Next::Ask)
+}
+
+async fn heard(session: &mut Option<Session>) -> Result<Heard> {
+    match session {
+        Some(session) => session.wire.hear().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn wire(session: &mut Option<Session>) -> Result<&mut Wire> {
+    session.as_mut().map(|session| &mut session.wire).context("the agent is not open")
+}
+
+struct Runner<F> {
+    command: Vec<String>,
+    start: Start,
+    did: F,
+    session: Option<Session>,
+    options: Vec<AgentOption>,
+    tasks: Tasks,
+    ran: Ran,
+    waiting: VecDeque<Said>,
+    steering: HashMap<u64, Said>,
+    follow: VecDeque<Said>,
+    doing: Doing,
+    last: u64,
+    answering: Option<u64>,
+    open: bool,
+}
+
+impl<F: Fn(u64, Did)> Runner<F> {
+    async fn go(&mut self, asks: &mut UnboundedReceiver<Ask>) -> Result<()> {
+        loop {
+            if matches!(self.doing, Doing::Idle)
+                && let Some(said) = self.waiting.pop_front()
+            {
+                self.begin(said).await?;
+                continue;
+            }
+            if !self.open && matches!(self.doing, Doing::Idle) && !self.tasks.busy() {
+                return Ok(());
+            }
+            let quiet = matches!(self.doing, Doing::Idle) && !self.tasks.busy();
+            let guess = match self.doing {
+                Doing::Guessing { asked: None, at, .. } => Some(at),
+                _ => None,
+            };
+            let stilled = match &self.doing {
+                Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet,
+                Doing::Idle | Doing::Guessing { .. } => None,
+            };
+            tokio::select! {
+                heard = heard(&mut self.session) => match heard {
+                    Ok(heard) => self.heard(heard).await?,
+                    Err(why) if self.working() => return Err(why),
+                    Err(_) => self.lost(),
+                },
+                came = next(asks, quiet), if self.open => match came {
+                    Next::Ask(ask) => self.asked(ask).await?,
+                    Next::Closed => self.open = false,
+                    Next::Quiet => return Ok(()),
+                },
+                () = tokio::time::sleep_until(guess.unwrap_or_else(tokio::time::Instant::now)), if guess.is_some() => {
+                    self.guess().await;
+                }
+                () = tokio::time::sleep_until(stilled.unwrap_or_else(tokio::time::Instant::now)), if stilled.is_some() => {
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                        speaking.quieted(*turn, &self.did);
+                    }
+                }
+            }
+        }
+    }
+
+    fn working(&self) -> bool {
+        matches!(self.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })
+    }
+
+    fn lost(&mut self) {
+        self.session = None;
+        self.doing = Doing::Idle;
+        self.steering.clear();
+        self.follow.clear();
+        if !self.tasks.listed().is_empty() {
+            self.tasks = Tasks::default();
+            (self.did)(self.last, Did::Tasks(Vec::new()));
+        }
+    }
+
+    fn after(&self, turn: u64) -> Doing {
+        match self.waiting.is_empty() {
+            true => Doing::Guessing {
+                turn,
+                asked: None,
+                seen: shape::Turn::default(),
+                at: tokio::time::Instant::now() + OWN,
+            },
+            false => Doing::Idle,
+        }
+    }
+
+    async fn opened(&mut self) -> Result<bool> {
+        if self.session.is_some() {
+            return Ok(true);
+        }
+        let opened = open(&self.command, &self.start).await?;
+        let turn = self.last;
+        (self.did)(turn, Did::AgentSession(opened.id.clone()));
+        let kept = opened.over.is_none();
+        if let Some(over) = opened.over {
+            (self.did)(turn, Did::Step(over));
+        }
+        (self.did)(turn, Did::Forks(opened.forks));
+        if !opened.replayed.is_empty() {
+            (self.did)(turn, Did::Replayed(opened.replayed));
+        }
+        self.options = opened.options;
+        (self.did)(turn, Did::Offers(self.options.clone()));
+        (self.did)(turn, Did::Steers(opened.wire.steers));
+        self.session = Some(Session { wire: opened.wire, id: opened.id });
+        Ok(kept)
+    }
+
+    async fn rewind(&mut self, cursor: &str) -> Result<(), String> {
+        if self.working() {
+            return Err(refused("busy"));
+        }
+        if let Doing::Guessing { asked: Some(_), .. } = self.doing
+            && let Some(session) = self.session.as_mut()
+        {
+            let _ = session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await;
+        }
+        self.doing = Doing::Idle;
+        if !self.opened().await.map_err(|why| format!("{why:#}"))? {
+            return Err("The agent could not pick up this session, so it cannot go back in it.".to_owned());
+        }
+        let session = self.session.as_mut().ok_or_else(|| refused(""))?;
+        let asked = json!({ "sessionId": session.id, "cursorId": cursor });
+        for tries in 1..=3 {
+            let said = session.wire.call(REWIND, asked.clone(), HELLO).await.map_err(|why| format!("{why:#}"))?;
+            if said["rewound"] == true {
+                return Ok(());
+            }
+            let reason = said["reason"].as_str().unwrap_or_default();
+            if reason != "busy" || tries == 3 {
+                return Err(refused(reason));
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+        Err(refused("busy"))
+    }
+
+    async fn begin(&mut self, said: Said) -> Result<()> {
+        self.last = said.turn;
+        self.opened().await?;
+        let session = self.session.as_mut().context("an agent session was just opened")?;
+        if settle(&mut session.wire, &session.id, &mut self.options, &said.chosen).await {
+            (self.did)(said.turn, Did::Offers(self.options.clone()));
+        }
+        if said.wakes {
+            (self.did)(said.turn, Did::Woke(String::new()));
+        }
+        let asked = session.wire.say(&session.id, &said).await?;
+        self.answering = said.of;
+        self.doing = Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::default() };
+        Ok(())
+    }
+
+    async fn go_on(&mut self) -> Result<()> {
+        let Doing::Prompted { turn, asked: asked @ None, speaking } = &mut self.doing else { return Ok(()) };
+        if let Some(said) = self.follow.pop_front() {
+            let session = self.session.as_mut().context("a turn goes on in an open agent")?;
+            *asked = Some(session.wire.say(&session.id, &said).await?);
+            self.answering = said.of;
+            return Ok(());
+        }
+        if self.steering.is_empty() {
+            let (turn, message) = (*turn, speaking.seen.message().to_owned());
+            (self.did)(turn, Did::Finished(message));
+            self.doing = self.after(turn);
+        }
+        Ok(())
+    }
+
+    async fn heard(&mut self, heard: Heard) -> Result<()> {
+        match heard {
+            Heard::Told { method, params } if method == "session/update" => {
+                self.updated(&params["update"]);
+                Ok(())
+            }
+            Heard::Asked { id, method, params } if method == "session/request_permission" => {
+                self.permission(id, &params).await
+            }
+            Heard::Asked { id, method, .. } => wire(&mut self.session)?.refuse(id, &method).await,
+            Heard::Answer { id, result } => self.answered(id, result).await,
+            Heard::Told { .. } => Ok(()),
+        }
+    }
+
+    fn updated(&mut self, update: &Value) {
+        let did = &self.did;
+        if let Some(shown) = self.ran.hear(update) {
+            did(self.last, Did::Ran(shown));
+        }
+        match self.tasks.hear(update, now_ms()) {
+            Noticed::Listed => did(self.last, Did::Tasks(self.tasks.listed())),
+            Noticed::Woke(why) if matches!(self.doing, Doing::Idle | Doing::Guessing { asked: None, .. }) => {
+                self.doing = Doing::OnItsOwn { turn: self.last, speaking: Speaking::default() };
+                did(self.last, Did::Woke(why));
+            }
+            Noticed::Rested => {
+                if let Doing::OnItsOwn { turn, speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
+                    did(turn, Did::Finished(speaking.seen.message().to_owned()));
+                    self.doing = self.after(turn);
+                }
+            }
+            Noticed::Woke(_) | Noticed::Nothing => {}
+        }
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let now = shape::options(update);
+        if kind == "config_option_update" && !now.is_empty() {
+            self.options.clone_from(&now);
+            did(self.last, Did::Offers(now));
+        }
+        if kind == "available_commands_update" {
+            did(self.last, Did::Commands(shape::commands(update)));
+        }
+        if let Some(name) = shape::session_name(update) {
+            did(self.last, Did::Named(name));
+        }
+        if let Some(point) = shape::point(update)
+            && matches!(self.doing, Doing::Prompted { .. })
+            && self.steering.is_empty()
+            && let Some(of) = self.answering.take()
+        {
+            did(self.last, Did::Point { of, point });
+        }
+        match &mut self.doing {
+            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
+                speaking.heard(*turn, update, did);
+            }
+            Doing::Guessing { asked: Some(_), seen, .. } => drop(seen.shown(update)),
+            Doing::Guessing { turn, asked: None, .. } => {
+                if let Some(own) = shape::predicted(update) {
+                    did(*turn, Did::Next(own));
+                    self.doing = Doing::Idle;
+                }
+            }
+            Doing::Idle => {
+                if let Some(own) = shape::predicted(update) {
+                    did(self.last, Did::Next(own));
+                }
+            }
+        }
+    }
+
+    async fn permission(&mut self, id: Value, params: &Value) -> Result<()> {
+        let wire = wire(&mut self.session)?;
+        if let Some(yes) = own_tool(params) {
+            let outcome = json!({ "outcome": "selected", "optionId": yes });
+            return wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })).await;
+        }
+        match &mut self.doing {
+            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking }
+                if speaking.pending.is_none() =>
+            {
+                speaking.asked_for += 1;
+                let request = shape::request(params, speaking.asked_for);
+                speaking.pending = Some((request.id.clone(), id));
+                (self.did)(*turn, Did::Asked(request));
+                Ok(())
+            }
+            _ => decline(wire, id, params).await,
+        }
+    }
+
+    async fn answered(&mut self, id: u64, result: Result<Value, String>) -> Result<()> {
+        if let Some(said) = self.steering.remove(&id) {
+            if result.as_ref().is_ok_and(|said| said["outcome"] == "injected") {
+                return self.go_on().await;
+            }
+            match self.doing {
+                Doing::Prompted { .. } => self.follow.push_back(said),
+                _ => self.queue(said).await?,
+            }
+            return self.go_on().await;
+        }
+        match &mut self.doing {
+            Doing::Prompted { turn, asked, .. } if *asked == Some(id) => {
+                let ended = result.map_err(|why| anyhow::anyhow!("The agent could not go on: {why}"))?;
+                if ended["stopReason"] == "cancelled" {
+                    (self.did)(*turn, Did::Stopped);
+                    self.follow.clear();
+                    self.steering.clear();
+                    self.doing = Doing::Idle;
+                    return Ok(());
+                }
+                *asked = None;
+                return self.go_on().await;
+            }
+            Doing::Guessing { turn, asked: Some(asked), seen, .. } if *asked == id => {
+                let Ok(ended) = result else {
+                    self.lost();
+                    return Ok(());
+                };
+                let guess = seen.message().lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+                let guess = guess.trim_matches(['"', '\'', '`', '*', '\u{201c}', '\u{201d}']).trim();
+                let usable = ended["stopReason"] != "cancelled" && !guess.is_empty() && guess.chars().count() <= GUESS;
+                if usable {
+                    (self.did)(*turn, Did::Next(Some(guess.to_owned())));
+                }
+                self.doing = Doing::Idle;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn guess(&mut self) {
+        let Some(session) = self.session.as_mut().filter(|_| asks_for_predictions()) else {
+            self.doing = Doing::Idle;
+            return;
+        };
+        let prompt = json!({ "sessionId": session.id, "prompt": [{ "type": "text", "text": PREDICT }] });
+        match session.wire.request("session/prompt", prompt).await {
+            Ok(id) => {
+                if let Doing::Guessing { asked, .. } = &mut self.doing {
+                    *asked = Some(id);
+                }
+            }
+            Err(_) => self.lost(),
+        }
+    }
+
+    async fn asked(&mut self, ask: Ask) -> Result<()> {
+        match ask {
+            Ask::Turn { turn, of, text, files, chosen } => {
+                self.queue(Said { turn, of, text, files, chosen, wakes: false }).await
+            }
+            Ask::Rewind { turn, cursor } => {
+                self.last = turn;
+                let outcome = self.rewind(&cursor).await;
+                (self.did)(turn, Did::Rewound(outcome));
+                Ok(())
+            }
+            Ask::Steer { turn, text, files } => {
+                let said = Said { turn, of: None, text, files, chosen: Vec::new(), wakes: true };
+                match (&self.doing, self.session.as_mut()) {
+                    (Doing::Prompted { .. }, Some(session)) if session.wire.steers => {
+                        let steering = json!({ "idleBehavior": "promptRequired" });
+                        let params = json!({
+                            "sessionId": session.id,
+                            "prompt": said.prompt(session.wire.images),
+                            "_meta": { "steering": steering }
+                        });
+                        let id = session.wire.request(STEER, params).await?;
+                        self.steering.insert(id, said);
+                        Ok(())
+                    }
+                    _ => self.queue(said).await,
+                }
+            }
+            Ask::Stop => self.stop().await,
+            Ask::Ours { call, busy } => {
+                if let Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } = &mut self.doing
+                    && let Some(named) = speaking.seen.ours(&call, &busy)
+                {
+                    eprintln!(
+                        "gannetd: the agent named a call of Gannet's own tool {named:?}, a form Gannet does not know"
+                    );
+                }
+                Ok(())
+            }
+            Ask::Answer { request, choice } => {
+                let (Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. }) = &mut self.doing else {
+                    return Ok(());
+                };
+                let Some((_, id)) = speaking.pending.take_if(|(waiting, _)| *waiting == request) else { return Ok(()) };
+                let outcome = json!({ "outcome": "selected", "optionId": choice });
+                wire(&mut self.session)?
+                    .send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }))
+                    .await
+            }
+            Ask::StopTask(task) => {
+                let Some(session) = self.session.as_mut() else { return Ok(()) };
+                let params = json!({ "sessionId": session.id, "asyncTaskId": task });
+                session.wire.request(STOP_TASK, params).await.map(drop)
+            }
+        }
+    }
+
+    async fn queue(&mut self, said: Said) -> Result<()> {
+        self.waiting.push_back(said);
+        match &self.doing {
+            Doing::Guessing { asked: Some(_), .. } => {
+                let session = self.session.as_mut().context("a guess is asked of an open agent")?;
+                session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await
+            }
+            Doing::Guessing { asked: None, .. } => {
+                self.doing = Doing::Idle;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        let Some(session) = self.session.as_mut() else { return Ok(()) };
+        for task in self.tasks.stoppable() {
+            session.wire.request(STOP_TASK, json!({ "sessionId": session.id, "asyncTaskId": task })).await?;
+        }
+        let (Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. }) = &mut self.doing else {
+            return Ok(());
+        };
+        if let Some((_, id)) = speaking.pending.take() {
+            let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
+            session.wire.send(json!({ "jsonrpc": "2.0", "id": id, "result": cancelled })).await?;
+        }
+        session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
+        if let Doing::OnItsOwn { turn, .. } | Doing::Prompted { turn, asked: None, .. } = self.doing {
+            (self.did)(turn, Did::Stopped);
+            self.follow.clear();
+            self.steering.clear();
+            self.doing = Doing::Idle;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn run(command: Vec<String>, start: Start, mut asks: UnboundedReceiver<Ask>, did: impl Fn(u64, Did)) {
+    let mut runner = Runner {
+        command,
+        start,
+        did,
+        session: None,
+        options: Vec::new(),
+        tasks: Tasks::default(),
+        ran: Ran::default(),
+        waiting: VecDeque::new(),
+        steering: HashMap::new(),
+        follow: VecDeque::new(),
+        doing: Doing::Idle,
+        last: 0,
+        answering: None,
+        open: true,
+    };
+    if let Err(why) = runner.go(&mut asks).await {
+        (runner.did)(runner.last, Did::Failed(format!("{why:#}")));
+    }
+}

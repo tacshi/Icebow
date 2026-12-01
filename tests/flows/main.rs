@@ -10,7 +10,7 @@ fn on(width: f32, environment: Environment) -> Headless {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(Points(width), Points(800.0)),
         environment,
-        ..EngineConfig::new(Root::of::<tern::Gallery>())
+        ..EngineConfig::new(Root::of::<gannet::Gallery>())
     })
     .unwrap();
     app.wait_for("Add a cache to the tax lookup").unwrap();
@@ -205,7 +205,7 @@ fn a_tablet_has_controls_for_a_finger_however_wide_it_is() -> Result<(), String>
 fn it_starts_in_the_dark_and_without_motion() -> Result<(), String> {
     let environment = Environment { color_scheme: ColorScheme::Dark, reduce_motion: true, ..Environment::default() };
     let mut app =
-        Headless::start(EngineConfig { environment, ..EngineConfig::new(Root::of::<tern::Gallery>()) }).unwrap();
+        Headless::start(EngineConfig { environment, ..EngineConfig::new(Root::of::<gannet::Gallery>()) }).unwrap();
     app.wait_for("Add a cache to the tax lookup")?;
     app.press("text:Allow once >> nth=1")?;
     app.wait_for("Allowed once. Installing lru-cache")?;

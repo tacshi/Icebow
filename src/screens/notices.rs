@@ -1,11 +1,11 @@
 use std::{collections::HashMap, path::PathBuf};
 
+use gannet_proto::{ChoiceKind, CiState, SessionId, SessionState, SessionSummary};
 use nsh_core::{
     notifications::{Notification, NotificationPermission},
     platform::Lifecycle,
     prelude::*,
 };
-use tern_proto::{ChoiceKind, CiState, SessionId, SessionState, SessionSummary};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::desk::{Desk, Listed};
@@ -189,7 +189,7 @@ fn asking_naming(id: &str) -> Option<PathBuf> {
 }
 
 fn asking_notice(name: &str, home: &std::path::Path) -> Notification {
-    let says = "Its system asks to allow something. Open Tern to see its screen and answer from here.";
+    let says = "Its system asks to allow something. Open Gannet to see its screen and answer from here.";
     Notification::new(asking_named(home), format!("{name} is asking"), says)
 }
 
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn an_answer_from_a_notification_names_the_choice_the_request_the_session_and_its_host() {
         let answers = Answers {
-            home: PathBuf::from("/Users/ada/.tern/hosts/the studio: PC"),
+            home: PathBuf::from("/Users/ada/.gannet/hosts/the studio: PC"),
             session: SessionId("w12".into()),
             request: "r1".into(),
             allow: "allow_once".into(),
@@ -285,7 +285,7 @@ mod tests {
         };
         assert_eq!(answer_naming(&answers.named(&answers.allow)), Some(answers.chosen("allow_once")));
         assert_eq!(answer_naming(&answers.named(&answers.deny)), Some(answers.chosen("reject")));
-        assert_eq!(answer_naming("session:w12:/Users/ada/.tern"), None);
+        assert_eq!(answer_naming("session:w12:/Users/ada/.gannet"), None);
     }
 
     #[test]
@@ -356,16 +356,16 @@ mod tests {
 
     #[test]
     fn a_computer_asking_is_named_by_its_hosts_folder_and_not_taken_for_a_session() {
-        let home = PathBuf::from("/Users/ada/.tern/hosts/the studio: Mac");
+        let home = PathBuf::from("/Users/ada/.gannet/hosts/the studio: Mac");
         let id = asking_named(&home);
         assert_eq!(asking_naming(&id), Some(home));
         assert_eq!(naming(&id), None);
-        assert_eq!(asking_naming("session:w12:/Users/ada/.tern"), None);
+        assert_eq!(asking_naming("session:w12:/Users/ada/.gannet"), None);
     }
 
     #[test]
     fn a_notification_names_its_session_and_its_hosts_folder() {
-        let home = "/Users/ada/.tern/hosts/the studio: PC";
+        let home = "/Users/ada/.gannet/hosts/the studio: PC";
         assert_eq!(naming(&format!("session:w12:{home}")), Some((PathBuf::from(home), SessionId("w12".into()))));
         assert_eq!(naming("something else"), None);
     }

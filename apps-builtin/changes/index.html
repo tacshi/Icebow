@@ -99,7 +99,7 @@
   const page = document.getElementById('page');
   const token = document.body.dataset.token;
   const ask = async (path, method = 'GET') => {
-    const told = await fetch(path, { method, headers: { 'X-Tern-Token': token } });
+    const told = await fetch(path, { method, headers: { 'X-Gannet-Token': token } });
     if (!told.ok) throw new Error(String(told.status));
     return told.json();
   };

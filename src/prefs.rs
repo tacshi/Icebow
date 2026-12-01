@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn what_was_chosen_reads_back_and_anything_else_is_as_it_was() {
-        let folder = std::env::temp_dir().join(format!("tern-prefs-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("gannet-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(Chosen::read(&folder), Chosen::default());
         for look in [Appearance::Dark, Appearance::Light, Appearance::System] {

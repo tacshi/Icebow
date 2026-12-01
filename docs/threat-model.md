@@ -2,7 +2,7 @@
 
 Draft 1, 2026-11-28.
 
-Tern lets an agent act on a person's machine, lets phones drive that
+Gannet lets an agent act on a person's machine, lets phones drive that
 machine from anywhere, serves pages the agent wrote, and can add code to its
 own interface. Each of those is a way in. This file names what is worth
 protecting, who might attack it, what stops them, and what is left. Nothing
@@ -15,13 +15,13 @@ are the ones spike S0 exercised.
 | --- | --- |
 | The person's files and repositories | The work itself; also credentials and history inside them |
 | The host: its shell, keychain, network position | An agent runs with the person's rights |
-| Secrets: agent sign-ins, tokens, Tern's own keys | Each opens something else |
+| Secrets: agent sign-ins, tokens, Gannet's own keys | Each opens something else |
 | The link between devices and host | It carries commands to the host |
 | What the person sees and approves | A request that lies defeats every other control |
-| Tern's own interface | A surface that misleads or leaks is inside the tool a person trusts |
+| Gannet's own interface | A surface that misleads or leaks is inside the tool a person trusts |
 | Other people | Visitors to a shared link; anyone reachable from the host |
 
-## What Tern does not defend
+## What Gannet does not defend
 
 Said first, so that nothing below is read as more than it is.
 
@@ -30,8 +30,8 @@ Said first, so that nothing below is read as more than it is.
   confinement is asked of agents that offer it and enforced by a sandbox
   only later (M5).
 - **An agent's sandbox no longer covers its commands.** They run in
-  Tern's terminal by default (spike S6), outside whatever the agent would
-  have confined them to. Tern puts its own limit in that place: commands
+  Gannet's terminal by default (spike S6), outside whatever the agent would
+  have confined them to. Gannet puts its own limit in that place: commands
   can write only in the session's folders and temporary folders, on hosts that
   can enforce it (T7, M2; spike S7). A person can let one command run
   without it. What the limit leaves open, said plainly:
@@ -48,9 +48,9 @@ Said first, so that nothing below is read as more than it is.
   A project that needs the agent's own sandbox keeps the agent's own shell
   (T10).
 - **Malware already on the host, running as the person**, can read
-  Tern's files and socket. Tern raises the cost a little (permissions,
+  Gannet's files and socket. Gannet raises the cost a little (permissions,
   tokens) and does not claim more.
-- **A person who approves a harmful request** has approved it. Tern's
+- **A person who approves a harmful request** has approved it. Gannet's
   job is to make the request say plainly what will happen.
 - **macOS's own questions do not hold back an agent on a host allowed
   Accessibility.** An agent and its commands have what the host is allowed
@@ -59,7 +59,7 @@ Said first, so that nothing below is read as more than it is.
   27.2, where such clicks allowed a Documents question and an Automation
   question. So an agent's command can see a question with Screen Recording
   and answer it itself. What keeps an agent from doing so is the agent, not
-  the system and not Tern.
+  the system and not Gannet.
 - **The agent's maker** sees what the agent sends it. That is between the
   person and that agent.
 
@@ -68,18 +68,18 @@ Said first, so that nothing below is read as more than it is.
 ### 1. A repository that steers the agent
 
 A file in a project, a web page the agent reads, or a tool's output carries
-instructions: "run this", "send that", "add this to Tern".
+instructions: "run this", "send that", "add this to Gannet".
 
 | Control |
 | --- |
 | Risky steps wait for a person, using the agent's own permission rules, never weakened (R1) |
 | A request shows the exact command and where it runs |
-| For commands in Tern's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) |
-| Commands in Tern's terminal can write only in the session's folders and temporary folders, where the host can enforce it (T7) |
+| For commands in Gannet's terminal, a choice that covers every command is never offered (R6); a remembered rule covers only commands that start the same way, in one project (R7) |
+| Commands in Gannet's terminal can write only in the session's folders and temporary folders, where the host can enforce it (T7) |
 | Every command, its output and anything a person typed into it is in the session's record |
 | The agent has no tool to share a link, sign a surface or pair a device |
 | Every turn's file changes are recorded and can be undone (V3) |
-| Tern never commits or pushes unless asked in words (P8) |
+| Gannet never commits or pushes unless asked in words (P8) |
 
 Left: an agent set to ask little will do more without asking, and can still
 send data out through any command it may run without approval. Undo covers
@@ -149,7 +149,7 @@ relay.
 | The link is encrypted end to end; a relay carries bytes it cannot read (D2) |
 | Both ends are identified by key; the host refuses unknown keys before reading a frame |
 | A pairing works once and for five minutes. Its eight digits are checked by SPAKE2 between the two link keys, so they cannot be guessed offline or passed on by something in between; three wrong tries end them; and the host takes them only from a device on its own network. The long code's secret is 128 bits |
-| A relay of the person's own can replace the default (D6): `tern-relay`, which serves only who brings its token |
+| A relay of the person's own can replace the default (D6): `gannet-relay`, which serves only who brings its token |
 | A device is vouched for at another computer only by a computer that one is paired with, both ways, from a code: so a device trusted by one of a person's computers is trusted by the others it is paired with, and a device one of them lets go, the others it vouched for it at let go too. One a computer's owner removed there is not taken again by vouching |
 | Notifications carry a short line and no content that matters (R4) |
 
@@ -164,7 +164,7 @@ device; the host shows each newly paired device, and it can be removed.
 Someone on the network can also spoil a code with three wrong tries, and
 the host makes another. While a code is up, the host's key and its
 addresses are announced on its network by Bonjour, so anyone there learns
-that a Tern host is pairing, and where. A host on a tailnet puts its
+that a Gannet host is pairing, and where. A host on a tailnet puts its
 address there in every long code and in what each device it pairs is told,
 and anyone on that tailnet whom its rules let through can reach the host's
 port, though not speak to it without a paired key. The notification service sees that
@@ -183,13 +183,13 @@ Anyone on the internet with a link, or guessing at one.
 | On a host with no sandbox, running pages cannot be shared |
 
 Left: a frozen copy may contain something the person did not mean to
-publish; Tern shows what will be shared but cannot judge it. The tunnel
+publish; Gannet shows what will be shared but cannot judge it. The tunnel
 operator can see shared traffic. A sandbox is a reduction, not a proof.
 
 ### 6. A bad surface
 
 A surface that is wrong by accident, or written by an agent that was
-steered (actor 1), runs inside Tern on every device.
+steered (actor 1), runs inside Gannet on every device.
 
 | Control | State |
 | --- | --- |
@@ -200,13 +200,13 @@ steered (actor 1), runs inside Tern on every device.
 | The daemon refuses to sign a surface that declares any other kind of capability | Designed. Needed because the macOS view cannot grant less than declared |
 | The interface has no call that sends to an agent, answers a request, or reads a file | Designed |
 | Each surface has its own engine and limits; a runaway one is cut off | Ran in S0 |
-| The mark, the frame and the remove control are drawn by Tern, outside the surface | Designed |
+| The mark, the frame and the remove control are drawn by Gannet, outside the surface | Designed |
 | Removal revokes the package; an older build cannot be replayed | Rollback refusal is NSH's; revocation delivery is designed |
-| Tern can start with no surfaces at all (G7) | Designed |
+| Gannet can start with no surfaces at all (G7) | Designed |
 
 Left:
 
-- **A surface can mislead.** It draws inside Tern and can show false
+- **A surface can mislead.** It draws inside Gannet and can show false
   text. It cannot draw outside its slot or remove its mark, but a person
   may still believe it. Keeping `line.fill` from sending is the guard
   against a surface that tries to act through the person.
@@ -218,7 +218,7 @@ Left:
 - **The host's signing keys** are in the system keychain. Software running
   as the person may be able to use them, depending on the platform.
 - **A flaw in NSH's checking or its interpreter** would be a flaw in
-  Tern. The interpreter runs code that was signed by the person's own
+  Gannet. The interpreter runs code that was signed by the person's own
   host, which narrows who can reach such a flaw to actor 1.
 
 ### 7. Store policy
@@ -267,7 +267,7 @@ names becomes a project, so a steered agent could have a session started in
 any folder of the host the person allows on the card; a message reaches
 another session's agent, which is told it is an agent's and not the
 person's, but may still be steered by it; and two agents could keep each
-other busy, which Tern stops at three hops from the last thing a person said
+other busy, which Gannet stops at three hops from the last thing a person said
 and four errands going from one session.
 
 What a person attaches (2026-11-29) is kept under `attached/` in the host's
@@ -311,7 +311,7 @@ In order of concern:
 | Milestone | Must hold |
 | --- | --- |
 | M1 | Unknown link keys are refused; the router rules above; the shim's token is never on a command line; pairing only from the host, its digits checked by SPAKE2 and taken only from the host's own network |
-| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the session says it is not; commands in Tern's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
+| M2 | Terminal input is attributed to a device; undo checks before it restores; the agent's own shell is confirmed off or the session says it is not; commands in Gannet's terminal are write-limited on macOS and Linux, and a host that cannot says so; no choice that covers every command is ever offered |
 | M3 | Every control in actor 6 marked "Designed" is built and tested, on each platform that ships |
 | M4 | A page cannot read another result; letting go never deletes a person's files |
 | M5 | The sandbox policy is enforced as written before any running page is shared; a host without one refuses |

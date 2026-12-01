@@ -1,8 +1,8 @@
 CARGO := cargo
 
-ifeq ($(TERN_AGENT),)
+ifeq ($(GANNET_AGENT),)
 ifneq ($(shell command -v claude-agent-acp),)
-export TERN_AGENT := claude-agent-acp
+export GANNET_AGENT := claude-agent-acp
 endif
 endif
 
@@ -47,14 +47,14 @@ test:
 pr: check test
 
 run:
-	$(CARGO) build -p ternd
+	$(CARGO) build -p gannetd
 	$(CARGO) run
 
 shots:
 	bash tests/shots.sh
 
 daemon:
-	$(CARGO) run -p ternd -- serve
+	$(CARGO) run -p gannetd -- serve
 
 agent-test:
-	$(CARGO) test -p ternd --test real_agent -- --ignored --nocapture
+	$(CARGO) test -p gannetd --test real_agent -- --ignored --nocapture

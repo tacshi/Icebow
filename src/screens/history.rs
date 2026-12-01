@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
+use gannet_proto::SessionId;
 use nsh_core::prelude::*;
-use tern_proto::SessionId;
 
 use crate::desk::Desk;
 

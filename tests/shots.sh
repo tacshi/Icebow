@@ -9,11 +9,11 @@ daemon=""
 home=""
 host() {
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  export TERN_HOME="$home"
-  TERN_RELAY=off target/debug/ternd serve &
+  export GANNET_HOME="$home"
+  GANNET_RELAY=off target/debug/gannetd serve &
   daemon=$!
   for _ in $(seq 100); do
-    [ -S "$home/ternd.sock" ] && return
+    [ -S "$home/gannetd.sock" ] && return
     perl -e 'select(undef, undef, undef, 0.05)'
   done
   echo "the host did not start" >&2
@@ -33,41 +33,41 @@ tides() {
   git -C "$repo" -c init.defaultBranch=main init --quiet
   git -C "$repo" add --all
   git -C "$repo" -c user.name=Ada -c user.email=ada@example.com commit --quiet -m first
-  target/debug/ternd add "$repo"
+  target/debug/gannetd add "$repo"
 }
 
 if [[ " $parts " == *" gallery "* ]]; then
-  TERN_SHOW=gallery nsh test --target macos tests/shots.test.tsx
+  GANNET_SHOW=gallery nsh test --target macos tests/shots.test.tsx
 fi
 
-cargo build -p ternd
+cargo build -p gannetd
 if [[ " $parts " == *" works "* ]]; then
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  TERN_HOME="$home" TERN_DAEMON="$home/no-such-program" nsh test --target macos tests/sessions-shots.test.tsx --filter "no host"
+  GANNET_HOME="$home" GANNET_DAEMON="$home/no-such-program" nsh test --target macos tests/sessions-shots.test.tsx --filter "no host"
   rm -r "$home"; home=""
-  TERN_AGENT="" host
-  mkdir -p /tmp/tern-shots && cp tests/fixtures/tide-chart.png "/tmp/tern-shots/tide chart.png"
-  printf 'High water at 04:12.\n' > "/tmp/tern-shots/tide notes.txt"
+  GANNET_AGENT="" host
+  mkdir -p /tmp/gannet-shots && cp tests/fixtures/tide-chart.png "/tmp/gannet-shots/tide chart.png"
+  printf 'High water at 04:12.\n' > "/tmp/gannet-shots/tide notes.txt"
   nsh test --target macos tests/sessions-shots.test.tsx --filter "a host" || status=$?
-  rm -r /tmp/tern-shots
+  rm -r /tmp/gannet-shots
   gone
   [ -z "${status:-}" ] || exit "$status"
 fi
 
 if [[ " $parts " == *" resize "* ]]; then
-  TERN_AGENT="" host
+  GANNET_AGENT="" host
   nsh test --target macos tests/resize-shots.test.tsx
   gone
 fi
 
 if [[ " $parts " == *" simulator "* ]]; then
-  cargo build -p ternd --examples
+  cargo build -p gannetd --examples
   ports="$(mktemp)"
   target/debug/examples/fake_adb > "$ports" &
   adb=$!
   until [ -s "$ports" ]; do perl -e 'select(undef, undef, undef, 0.05)'; done
   export ANDROID_ADB_SERVER_PORT="$(cat "$ports")"
-  TERN_AGENT="" host
+  GANNET_AGENT="" host
   nsh test --target macos tests/simulator-shots.test.tsx || status=$?
   gone
   kill "$adb" 2>/dev/null || true; wait "$adb" 2>/dev/null || true
@@ -77,51 +77,51 @@ if [[ " $parts " == *" simulator "* ]]; then
 fi
 
 if [[ " $parts " == *" devices "* ]]; then
-  TERN_AGENT="" host
+  GANNET_AGENT="" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the devices"
   gone
 fi
 
 if [[ " $parts " == *" history "* ]]; then
-  cargo build -p ternd --examples
-  TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p gannetd --examples
+  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the history"
   gone
 fi
 
 if [[ " $parts " == *" choices "* ]]; then
-  cargo build -p ternd --examples
-  TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p gannetd --examples
+  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the choices"
   gone
 fi
 
 if [[ " $parts " == *" changes "* ]]; then
-  cargo build -p ternd --examples
-  TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p gannetd --examples
+  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the changes"
   gone
 fi
 
 if [[ " $parts " == *" settings "* ]]; then
-  cargo build -p ternd --examples
+  cargo build -p gannetd --examples
   other="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  TERN_HOME="$other" TERN_RELAY=off TERN_AGENT="$PWD/target/debug/examples/scripted_agent" target/debug/ternd serve &
+  GANNET_HOME="$other" GANNET_RELAY=off GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" target/debug/gannetd serve &
   second=$!
   for _ in $(seq 100); do
-    [ -S "$other/ternd.sock" ] && break
+    [ -S "$other/gannetd.sock" ] && break
     perl -e 'select(undef, undef, undef, 0.05)'
   done
-  TERN_HOME="$other" target/debug/ternd name "The studio PC"
+  GANNET_HOME="$other" target/debug/gannetd name "The studio PC"
   mkdir -p "$other/code/windows-build"
-  TERN_HOME="$other" target/debug/ternd add "$other/code/windows-build"
-  TERN_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  GANNET_HOME="$other" target/debug/gannetd add "$other/code/windows-build"
+  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
-  target/debug/ternd pair "$(TERN_HOME="$other" target/debug/ternd invite | tail -n 1)"
-  mkdir -p /tmp/tern-shots && cp tests/fixtures/tide-chart.png "/tmp/tern-shots/tide chart.png"
-  TERN_DOWNLOADS="$home/downloads" nsh test --target macos tests/settings-shots.test.tsx || status=$?
-  rm -r /tmp/tern-shots
+  target/debug/gannetd pair "$(GANNET_HOME="$other" target/debug/gannetd invite | tail -n 1)"
+  mkdir -p /tmp/gannet-shots && cp tests/fixtures/tide-chart.png "/tmp/gannet-shots/tide chart.png"
+  GANNET_DOWNLOADS="$home/downloads" nsh test --target macos tests/settings-shots.test.tsx || status=$?
+  rm -r /tmp/gannet-shots
   kill "$second" 2>/dev/null || true; wait "$second" 2>/dev/null || true
   rm -r "$other"
   gone
@@ -129,14 +129,14 @@ if [[ " $parts " == *" settings "* ]]; then
 fi
 
 if [[ " $parts " == *" agent "* ]] && [ -n "$adapter" ]; then
-  TERN_AGENT="$adapter" host
+  GANNET_AGENT="$adapter" host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "an agent"
   gone
 fi
 
 if [[ " $parts " == *" ask "* ]] && [ -n "$adapter" ]; then
-  TERN_AGENT="$adapter" TERN_MODE=default host
+  GANNET_AGENT="$adapter" GANNET_MODE=default host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "a request"
   gone

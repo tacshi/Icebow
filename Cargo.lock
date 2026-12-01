@@ -1544,6 +1544,115 @@ dependencies = [
 ]
 
 [[package]]
+name = "gannet"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "env_logger",
+ "gannet-client",
+ "gannet-link",
+ "gannet-proto",
+ "gannetd",
+ "ghostty-vt",
+ "log",
+ "nsh-base",
+ "nsh-core",
+ "nsh-engine",
+ "nsh-platform-android",
+ "nsh-platform-apple",
+ "nsh-platform-ios",
+ "nsh-platform-linux",
+ "nsh-platform-macos",
+ "nsh-platform-windows",
+ "nsh-testing",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-ui-kit",
+ "qrcodegen",
+ "tokio",
+ "windows",
+]
+
+[[package]]
+name = "gannet-client"
+version = "0.1.0"
+dependencies = [
+ "gannet-link",
+ "gannet-proto",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "gannet-link"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "gannet-proto",
+ "gannet-relay",
+ "getrandom 0.3.4",
+ "hmac",
+ "httparse",
+ "iroh",
+ "libc",
+ "mdns-sd",
+ "ndk-context",
+ "nsh-platform-android",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "spake2",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "gannet-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gannet-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "iroh-relay",
+ "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "gannetd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gannet-client",
+ "gannet-link",
+ "gannet-proto",
+ "gannet-relay",
+ "getrandom 0.3.4",
+ "httparse",
+ "jpeg-encoder",
+ "portable-pty",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "vte",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "gdk-pixbuf"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5702,115 +5811,6 @@ dependencies = [
  "futf",
  "mac",
  "utf-8",
-]
-
-[[package]]
-name = "tern"
-version = "0.1.0"
-dependencies = [
- "block2",
- "dispatch2",
- "env_logger",
- "ghostty-vt",
- "log",
- "nsh-base",
- "nsh-core",
- "nsh-engine",
- "nsh-platform-android",
- "nsh-platform-apple",
- "nsh-platform-ios",
- "nsh-platform-linux",
- "nsh-platform-macos",
- "nsh-platform-windows",
- "nsh-testing",
- "objc2",
- "objc2-app-kit",
- "objc2-av-foundation",
- "objc2-core-foundation",
- "objc2-foundation",
- "objc2-quartz-core",
- "objc2-ui-kit",
- "qrcodegen",
- "tern-client",
- "tern-link",
- "tern-proto",
- "ternd",
- "tokio",
- "windows",
-]
-
-[[package]]
-name = "tern-client"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tempfile",
- "tern-link",
- "tern-proto",
-]
-
-[[package]]
-name = "tern-link"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "hmac",
- "httparse",
- "iroh",
- "libc",
- "mdns-sd",
- "ndk-context",
- "nsh-platform-android",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "spake2",
- "tern-proto",
- "tern-relay",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tern-proto"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "tern-relay"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "getrandom 0.3.4",
- "iroh-relay",
- "rustls",
- "tokio",
-]
-
-[[package]]
-name = "ternd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "getrandom 0.3.4",
- "httparse",
- "jpeg-encoder",
- "portable-pty",
- "rusqlite",
- "serde_json",
- "sha2 0.10.9",
- "tern-client",
- "tern-link",
- "tern-proto",
- "tern-relay",
- "tokio",
- "vte",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

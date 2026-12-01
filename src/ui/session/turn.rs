@@ -1,11 +1,11 @@
 use std::time::Duration;
 
+use gannet_proto::{Mention, Quote};
 use nsh_base::{
     ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
     TextViewParts, TextViewSelectionEvent, input, text_view, theme,
 };
 use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms};
-use tern_proto::{Mention, Quote};
 
 use super::drawing::{WIDE, drawn, flowcharts};
 use crate::{

@@ -1,6 +1,6 @@
+use gannet_proto::{SimulatorButton, System};
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use tern_proto::{SimulatorButton, System};
 
 use super::terminal::Stands;
 use crate::{

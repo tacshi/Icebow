@@ -1,22 +1,22 @@
 [package]
-name = "tern"
+name = "gannet"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Tern's app: the interface on every device."
+description = "Gannet's app: the interface on every device."
 
 [[bin]]
-name = "Tern"
+name = "Gannet"
 path = "src/main.rs"
 
 [workspace]
 exclude = ["patches/nsh-base", "patches/nsh-platform-ios"]
 members = [
-    "crates/tern-proto",
-    "crates/tern-link",
-    "crates/tern-client",
-    "crates/ternd",
-    "crates/tern-relay",
+    "crates/gannet-proto",
+    "crates/gannet-link",
+    "crates/gannet-client",
+    "crates/gannetd",
+    "crates/gannet-relay",
 ]
 
 [workspace.dependencies]
@@ -24,9 +24,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dependencies]
-tern-client = { path = "crates/tern-client" }
-tern-link = { path = "crates/tern-link" }
-tern-proto = { path = "crates/tern-proto" }
+gannet-client = { path = "crates/gannet-client" }
+gannet-link = { path = "crates/gannet-link" }
+gannet-proto = { path = "crates/gannet-proto" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 nsh-core = { version = "0.7.2" }
 nsh-base = { version = "0.7.2" }
@@ -111,6 +111,6 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
 nsh = { package = "nsh-platform-android", version = "0.7.2", default-features = false }
 
 [dev-dependencies]
-ternd = { path = "crates/ternd" }
+gannetd = { path = "crates/gannetd" }
 nsh-engine = { version = "0.7.2", default-features = false }
 nsh-testing = { version = "0.7.2", default-features = false }

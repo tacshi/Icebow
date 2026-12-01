@@ -1,6 +1,6 @@
 # The mark
 
-A live dot held over the Line: a tern holding still over the water before it
+A live dot held over the Line: a gannet holding still over the water before it
 dives, and the app's own two parts, what is alive over where you say what you
 want. A pill, and over its right half a dot, on a tile.
 

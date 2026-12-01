@@ -73,10 +73,10 @@ fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists()
     std::fs::create_dir_all(code.join("tide-tables/.git")).unwrap();
     std::fs::create_dir_all(code.join("notes")).unwrap();
     let digits = invited(&own, &heard)?.0;
-    assert!(own.ask(tern_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
+    assert!(own.ask(gannet_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
     let mut app = bench.app(COLUMN);
     app.wait_for("Pair with your computer")?;
-    app.open_with_url(&format!("tern1:{digits}"))?;
+    app.open_with_url(&format!("gannet1:{digits}"))?;
     app.wait_for("Nothing here yet")?;
     app.press("label:Where: No folder")?;
     app.wait_for("label:notes")?;
@@ -109,10 +109,10 @@ fn a_phone_adds_and_removes_its_computers_projects_in_settings() -> Result<(), S
     std::fs::create_dir_all(code.join("tide-tables/.git")).unwrap();
     std::fs::create_dir_all(code.join("notes")).unwrap();
     let digits = invited(&own, &heard)?.0;
-    assert!(own.ask(tern_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
+    assert!(own.ask(gannet_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
     let mut app = bench.app(PANES);
     app.wait_for("Pair with your computer")?;
-    app.open_with_url(&format!("tern1:{digits}"))?;
+    app.open_with_url(&format!("gannet1:{digits}"))?;
     app.wait_for("Nothing is running")?;
     app.press("label:Settings")?;
     app.press("text:/^Projects$/")?;

@@ -1,0 +1,90 @@
+use gannet_proto::{
+    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Permissions, Point, Project, SessionId,
+    SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    Connected,
+    NoHost,
+    Unpaired,
+    Unreachable,
+    Lost(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub text: String,
+    pub by: By,
+    pub about: Vec<gannet_proto::Quote>,
+    pub from: Option<String>,
+    pub drawn: Option<String>,
+    pub files: Vec<HandedFile>,
+    pub mentions: Vec<gannet_proto::Mention>,
+    pub plan: Vec<gannet_proto::PlanItem>,
+    pub at: u64,
+    pub seq: u64,
+    pub point: Option<Point>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Agent,
+    AgentSaid,
+    Moment,
+    Mentions,
+    Picture,
+    Plan,
+    Person,
+    Answer,
+    Visual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    Link(Link),
+    Host(String),
+    Home(String),
+    ShowsScreen(bool),
+    Sessions(Vec<SessionSummary>),
+    Projects(Vec<Project>),
+    Steps { session: SessionId, steps: Vec<Step> },
+    Message { session: SessionId, text: String, turn: u64 },
+    Saying { session: SessionId, text: String },
+    Busy { session: SessionId, text: Option<String> },
+    Started(SessionId),
+    Sent { session: SessionId, turn: Option<u64>, held: Option<String> },
+    Opened { session: SessionId, url: String, openers: Vec<Opener>, opener: Option<String> },
+    Refused(String),
+    Devices(Vec<Device>),
+    Invited(gannet_link::Invitation),
+    Relays(String),
+    Settings(Box<HostSettings>),
+    Permissions(Permissions),
+    Reach { host: HostId, reach: Vec<String>, name: Option<String> },
+    Joined { screen: DeviceId, name: Option<String> },
+    Folders(gannet_proto::FolderListing),
+    Found(gannet_proto::Found),
+    Patched(Box<gannet_proto::Patched>),
+    Computers(Vec<Computer>),
+    Attached { session: SessionId, from: String, files: Vec<HandedFile> },
+    Files { session: SessionId, from: String, files: Vec<HandedFile> },
+    Picture(Box<gannet_proto::Picture>),
+    Asking(bool),
+    Printed(Printed),
+    Terminals(Vec<Shell>),
+    TerminalOpened { shell: Shell, tag: Option<String> },
+    Output { terminal: TerminalId, data: Vec<u8>, fresh: bool },
+    Simulators(Vec<Simulator>),
+    SimulatorPicture(Box<SimulatorPicture>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Printed {
+    pub session: SessionId,
+    pub task: String,
+    pub text: String,
+    pub cut: bool,
+    pub unseen: bool,
+}

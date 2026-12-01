@@ -1,0 +1,433 @@
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail};
+use gannet_proto::{Asker, HandedFile, Quote, SessionId};
+use serde_json::{Value, json};
+
+const MOST: u64 = 2 * 1024 * 1024 * 1024;
+const SHOWN: &str = "shown";
+const LAST_WORDS: usize = 6000;
+
+pub(crate) fn folder(home: &Path) -> PathBuf {
+    home.join("attached")
+}
+
+fn fresh(home: &Path) -> Result<(String, PathBuf)> {
+    let mut bytes = [0_u8; 8];
+    getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the host could not make a name: {why}"))?;
+    let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let made = folder(home).join(&id);
+    std::fs::create_dir_all(&made).with_context(|| format!("could not make {}", made.display()))?;
+    Ok((id, made))
+}
+
+fn plain(name: &str) -> bool {
+    !name.is_empty() && Path::new(name).file_name().is_some_and(|only| only == name)
+}
+
+pub(crate) fn taken(home: &Path, files: &[String], own: bool) -> Result<Vec<PathBuf>> {
+    let kept = folder(home);
+    let kept = resolved(&kept).unwrap_or(kept);
+    let take = |named: &String| {
+        let gone = || format!("{named} is not there to attach.");
+        let path = resolved(named).with_context(gone)?;
+        if path.starts_with(&kept) {
+            return Ok(path);
+        }
+        if !own {
+            bail!("A file is sent to the host before it is attached.")
+        }
+        if path.is_dir() {
+            return Ok(path);
+        }
+        let name = path.file_name().with_context(gone)?;
+        let copy = fresh(home)?.1.join(name);
+        std::fs::copy(&path, &copy).with_context(|| format!("{named} could not be read to attach it."))?;
+        Ok(copy)
+    };
+    files.iter().map(take).collect()
+}
+
+pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8]) -> Result<Value> {
+    if !plain(name) {
+        bail!("A file is attached by its own name, with no folder before it.")
+    }
+    let (id, into) = match id {
+        None => fresh(home)?,
+        Some(id) if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            (id.to_owned(), folder(home).join(id))
+        }
+        Some(_) => bail!("That is not a file this host began to take."),
+    };
+    if !into.is_dir() {
+        bail!("That is not a file this host began to take.")
+    }
+    let path = into.join(name);
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let here = file.metadata()?.len();
+    if here != at {
+        bail!("A part of {name} arrived out of its place. Attach it again.")
+    }
+    let now = here + data.len() as u64;
+    if now > MOST {
+        bail!("{name} is too large to attach: a file is 2 GB at most.")
+    }
+    file.write_all(data)?;
+    Ok(json!({ "id": id, "path": path, "bytes": now }))
+}
+
+pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {
+    if file.is_dir() {
+        let name = file.file_name()?.to_string_lossy().into_owned();
+        return Some(HandedFile { name, bytes: 0, at: String::new(), place: file.to_string_lossy().into_owned() });
+    }
+    let kept = folder(home);
+    let within = file.strip_prefix(&kept).ok().or_else(|| file.strip_prefix(resolved(&kept).ok()?).ok())?;
+    let mut parts = within.components();
+    let (at, name) = (parts.next()?, parts.next()?);
+    let bytes = std::fs::metadata(file).ok().filter(std::fs::Metadata::is_file)?.len();
+    parts.next().is_none().then(|| HandedFile {
+        name: name.as_os_str().to_string_lossy().into_owned(),
+        bytes,
+        at: at.as_os_str().to_string_lossy().into_owned(),
+        place: String::new(),
+    })
+}
+
+fn shown_folder(home: &Path, session: &SessionId) -> PathBuf {
+    home.join(SHOWN).join(&session.0)
+}
+
+fn own(home: &Path, read: &str) -> bool {
+    let kept = folder(home);
+    let kept = resolved(&kept).unwrap_or(kept);
+    resolved(read).is_ok_and(|read| read.starts_with(&kept))
+}
+
+pub(crate) fn keep_shown(
+    home: &Path,
+    session: &SessionId,
+    kind: &str,
+    bytes: &[u8],
+    read: Option<&str>,
+) -> Result<Option<HandedFile>> {
+    let ending = match kind {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => return Ok(None),
+    };
+    if read.is_some_and(|read| own(home, read)) {
+        return Ok(None);
+    }
+    let folder = shown_folder(home, session);
+    std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
+    let stem = read.and_then(|read| Path::new(read).file_stem());
+    let stem = stem.map(|stem| stem.to_string_lossy().into_owned()).filter(|stem| plain(stem));
+    let stem = stem.unwrap_or_else(|| "Picture".to_owned());
+    let named = |n: usize| if n == 1 { format!("{stem}.{ending}") } else { format!("{stem} {n}.{ending}") };
+    let name = (1..).map(named).find(|name| !folder.join(name).exists()).unwrap_or_default();
+    std::fs::write(folder.join(&name), bytes)?;
+    Ok(Some(HandedFile { name, bytes: bytes.len() as u64, at: SHOWN.to_owned(), place: String::new() }))
+}
+
+pub(crate) fn shown_file(home: &Path, session: &SessionId, at: &str, name: &str) -> Option<PathBuf> {
+    (at == SHOWN && plain(name)).then(|| shown_folder(home, session).join(name)).filter(|path| path.is_file())
+}
+
+pub(crate) fn any_shown(home: &Path, session: &SessionId) -> bool {
+    std::fs::read_dir(shown_folder(home, session)).is_ok_and(|mut all| all.next().is_some())
+}
+
+pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {
+    let made = at.len() == 16 && at.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (made && plain(name)).then(|| folder(home).join(at).join(name))
+}
+
+pub(crate) fn address(path: &Path) -> String {
+    let (machine, path) = place(&path.to_string_lossy());
+    let mut address = format!("file://{machine}");
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'.' | b'_' | b'~' => {
+                address.push(byte as char)
+            }
+            other => address.push_str(&format!("%{other:02X}")),
+        }
+    }
+    address
+}
+
+pub(crate) fn path_at(written: &str) -> Option<PathBuf> {
+    let Some(address) = written.strip_prefix("file://") else {
+        let path = PathBuf::from(written);
+        return path.is_absolute().then_some(path);
+    };
+    let (machine, path) = address.split_at(address.find('/')?);
+    let (mut bytes, mut rest) = (Vec::with_capacity(path.len()), path.as_bytes());
+    while let [first, more @ ..] = rest {
+        let escaped = (*first == b'%').then(|| more.get(..2)).flatten();
+        match escaped.and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()) {
+            Some(byte) => (bytes.push(byte), rest = &more[2..]),
+            None => (bytes.push(*first), rest = more),
+        };
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    let local = machine.is_empty() || machine.eq_ignore_ascii_case("localhost");
+    let path = match (cfg!(windows), local) {
+        (false, true) => path,
+        (false, false) => return None,
+        (true, true) => path.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':'))?.replace('/', "\\"),
+        (true, false) => format!(r"\\{machine}{}", path.replace('/', "\\")),
+    };
+    Some(PathBuf::from(path))
+}
+
+fn place(written: &str) -> (String, String) {
+    if !cfg!(windows) {
+        return (String::new(), written.to_owned());
+    }
+    let written = match written.strip_prefix(r"\\?\UNC\") {
+        Some(shared) => format!(r"\\{shared}"),
+        None => written.strip_prefix(r"\\?\").unwrap_or(written).to_owned(),
+    };
+    let written = written.replace('\\', "/");
+    if let Some(shared) = written.strip_prefix("//") {
+        let (machine, there) = shared.split_once('/').unwrap_or((shared, ""));
+        return (machine.to_owned(), format!("/{there}"));
+    }
+    let path = if written.starts_with('/') { written } else { format!("/{written}") };
+    (String::new(), path)
+}
+
+fn resolved(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    if cfg!(windows)
+        && let Some(plain) = path.to_str().and_then(|written| written.strip_prefix(r"\\?\"))
+        && plain.as_bytes().get(1..3) == Some(b":\\")
+        && plain.len() < 260
+    {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(path)
+}
+
+pub(crate) fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+const BROUGHT: usize = 12_000;
+
+pub(crate) fn elsewhere(told: &str, on: &str) -> String {
+    let cut: String = told.chars().take(BROUGHT).collect();
+    format!(
+        "{}\nThat work is on another of their computers, {}: its folders are there, not on this one.",
+        cut.trim_end(),
+        on.trim()
+    )
+}
+
+/// What the agent is asked: the words the person quoted, each with what they
+/// said about it there, then what they said in the line.
+pub(crate) fn asked_about(about: &[Quote], text: &str) -> String {
+    let lead = match about {
+        [] => return text.to_owned(),
+        [_] => "About this, from what you showed me:",
+        _ => "About these, from what you showed me:",
+    };
+    let quoted = about.iter().map(|quote| {
+        let words = quote.words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+        match quote.reply.as_str() {
+            "" => words,
+            reply => format!("{words}\n\n{reply}"),
+        }
+    });
+    let parts: Vec<String> = std::iter::once(lead.to_owned()).chain(quoted).chain([text.to_owned()]).collect();
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+pub(crate) fn asked_by(asker: &Asker) -> String {
+    let Asker { session, title, on, .. } = asker;
+    let (title, on) = (title.trim(), on.trim());
+    format!(
+        "This comes from the agent of another piece of the person's work in Gannet, not from the person: \
+         \u{201c}{title}\u{201d}, session {} on {on}. Your last message of this turn is passed back to it. To tell it \
+         something later, call message_session with session \"{}\" and computer \"{on}\". If it reaches you in the \
+         middle of your own work, answer what it asks, then carry on with that work: it does not end it unless it \
+         says so.",
+        session.0, session.0
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pointed {
+    pub title: String,
+    pub folders: Vec<PathBuf>,
+    pub more: Vec<String>,
+    pub last: Option<String>,
+    pub unfinished: Option<String>,
+}
+
+impl Pointed {
+    pub(crate) fn told(&self) -> String {
+        let mut told = format!(
+            "The person points at another piece of their work in Gannet, which began with this request: \
+             \u{201c}{}\u{201d}",
+            self.title
+        );
+        if !self.more.is_empty() {
+            let more: Vec<String> = self.more.iter().map(|said| format!("\u{201c}{said}\u{201d}")).collect();
+            told.push_str(&format!("\nThey went on to say: {}", more.join("; ")));
+        }
+        let folders: Vec<String> = self.folders.iter().map(|folder| folder.display().to_string()).collect();
+        if !folders.is_empty() {
+            told.push_str(&format!("\nIt ran in: {}", folders.join(", ")));
+        }
+        if let Some(says) = &self.unfinished {
+            told.push_str(&format!("\nIt has not finished. It says: {says}"));
+        }
+        if let Some(last) = &self.last {
+            let cut: String = last.chars().take(LAST_WORDS).collect();
+            let more = if cut.len() < last.len() { "\n[\u{2026} the rest is left out]" } else { "" };
+            told.push_str(&format!("\nIts agent\u{2019}s last words were:\n\n{cut}{more}"));
+        }
+        told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_reply_follows_the_words_it_is_about_and_the_line_comes_last() {
+        let replied = Quote { words: "at 02:14\nthen 1.9 s".into(), reply: "Why so slow?".into() };
+        assert_eq!(asked_about(&[], "Go on"), "Go on");
+        assert_eq!(
+            asked_about(&[Quote::from("at 02:14")], "Why?"),
+            "About this, from what you showed me:\n\n> at 02:14\n\nWhy?"
+        );
+        assert_eq!(
+            asked_about(&[replied.clone(), Quote::from("v2")], ""),
+            "About these, from what you showed me:\n\n> at 02:14\n> then 1.9 s\n\nWhy so slow?\n\n> v2"
+        );
+        assert_eq!(
+            asked_about(&[replied], "And fix it"),
+            "About this, from what you showed me:\n\n> at 02:14\n> then 1.9 s\n\nWhy so slow?\n\nAnd fix it"
+        );
+    }
+
+    fn home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("mf-attached-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_file_arrives_in_parts_in_their_order() {
+        let home = home("parts");
+        let first = put(&home, None, "notes.txt", 0, b"Tides, ").unwrap();
+        let id = first["id"].as_str().unwrap();
+        let second = put(&home, Some(id), "notes.txt", 7, b"Whitby.").unwrap();
+        assert_eq!(second["bytes"], 14);
+        let path = PathBuf::from(second["path"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Tides, Whitby.");
+        assert!(path.starts_with(folder(&home)));
+        let again = put(&home, Some(id), "notes.txt", 7, b"Whitby.").unwrap_err();
+        assert!(again.to_string().contains("out of its place"), "{again}");
+        for elsewhere in ["../notes.txt", "a/b.txt", "/etc/hosts", "..", ""] {
+            assert!(put(&home, None, elsewhere, 0, b"").is_err(), "{elsewhere}");
+        }
+        assert!(put(&home, Some("../../somewhere"), "notes.txt", 0, b"").is_err());
+        assert!(put(&home, Some("0123456789abcdef"), "notes.txt", 0, b"").is_err());
+    }
+
+    #[test]
+    fn the_hosts_own_screen_attaches_a_copy_and_a_device_elsewhere_only_what_it_sent() {
+        let home = home("taken");
+        let desk = home.join("desk");
+        std::fs::create_dir_all(desk.join("photos")).unwrap();
+        std::fs::write(desk.join("shot one.png"), b"png").unwrap();
+        let named = |path: &Path| path.to_string_lossy().into_owned();
+        let own = taken(&home, &[named(&desk.join("shot one.png")), named(&desk.join("photos"))], true).unwrap();
+        assert!(own[0].starts_with(folder(&home)), "{:?}", own[0]);
+        assert_eq!(own[0].file_name().unwrap(), "shot one.png");
+        assert_eq!(std::fs::read(&own[0]).unwrap(), b"png");
+        assert_eq!(own[1], resolved(desk.join("photos")).unwrap());
+        let sent = put(&home, None, "from the phone.txt", 0, b"hello").unwrap();
+        let sent = sent["path"].as_str().unwrap().to_owned();
+        assert_eq!(taken(&home, std::slice::from_ref(&sent), false).unwrap().len(), 1);
+        let refused = taken(&home, &[named(&desk.join("shot one.png"))], false).unwrap_err();
+        assert_eq!(refused.to_string(), "A file is sent to the host before it is attached.");
+        let climbs = format!("{}/../desk/shot one.png", folder(&home).display());
+        assert!(taken(&home, &[climbs], false).is_err());
+        let missing = taken(&home, &[named(&desk.join("gone.png"))], true).unwrap_err();
+        assert!(missing.to_string().ends_with("gone.png is not there to attach."), "{missing}");
+    }
+
+    #[test]
+    fn a_path_is_an_address_an_agent_can_follow() {
+        assert_eq!(address(Path::new("/home/ada/shot one.png")), "file:///home/ada/shot%20one.png");
+        assert_eq!(address(Path::new("/tmp/caf\u{e9}.txt")), "file:///tmp/caf%C3%A9.txt");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_address_or_a_whole_path_an_agent_gives_is_a_path_here_and_nothing_else_is() {
+        for path in ["/home/ada/shot one.png", "/tmp/caf\u{e9}.txt"] {
+            assert_eq!(path_at(&address(Path::new(path))), Some(PathBuf::from(path)));
+            assert_eq!(path_at(path), Some(PathBuf::from(path)));
+        }
+        assert_eq!(path_at("file://localhost/tmp/shot.png"), Some(PathBuf::from("/tmp/shot.png")));
+        assert_eq!(path_at("file://nas/tides/week.csv"), None);
+        assert_eq!(path_at("shots/one.png"), None);
+        assert_eq!(path_at("https://example.com/shot.png"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_is_an_address_an_agent_can_follow() {
+        assert_eq!(address(Path::new(r"C:\Users\ada\shot one.png")), "file:///C:/Users/ada/shot%20one.png");
+        assert_eq!(address(Path::new(r"\\?\C:\Users\ada\notes.txt")), "file:///C:/Users/ada/notes.txt");
+        assert_eq!(address(Path::new(r"\\nas\tides\week 1.csv")), "file://nas/tides/week%201.csv");
+        assert_eq!(address(Path::new(r"\\?\UNC\nas\tides\week.csv")), "file://nas/tides/week.csv");
+        let here = resolved(std::env::temp_dir()).unwrap();
+        assert!(!here.to_string_lossy().starts_with(r"\\?\"), "{}", here.display());
+    }
+
+    #[test]
+    fn names_read_as_a_sentence_would_list_them() {
+        let names = |all: &[&str]| listed(&all.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>());
+        assert_eq!(names(&["a.png"]), "a.png");
+        assert_eq!(names(&["a.png", "b.pdf"]), "a.png and b.pdf");
+        assert_eq!(names(&["a.png", "b.pdf", "c.txt"]), "a.png, b.pdf and c.txt");
+    }
+
+    #[test]
+    fn a_session_pointed_at_is_told_in_a_few_lines() {
+        let pointed = Pointed {
+            title: "Build the Windows version".into(),
+            folders: vec![PathBuf::from("/code/tide-tables")],
+            more: vec!["And sign it".into()],
+            last: Some("**Built.** The installer is in dist/.".into()),
+            unfinished: None,
+        };
+        assert_eq!(
+            pointed.told(),
+            "The person points at another piece of their work in Gannet, which began with this request: \
+             \u{201c}Build the Windows version\u{201d}\nThey went on to say: \u{201c}And sign it\u{201d}\nIt ran in: \
+             /code/tide-tables\nIts agent\u{2019}s last words were:\n\n**Built.** The installer is in dist/."
+        );
+        let running = Pointed { more: Vec::new(), last: None, unfinished: Some("Compiling".into()), ..pointed };
+        assert!(running.told().ends_with("\nIt has not finished. It says: Compiling"));
+    }
+}

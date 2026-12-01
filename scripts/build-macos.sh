@@ -4,22 +4,22 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Tern for this Mac, with a Mac's icon (src/app_icon/ink.png, on Apple's grid like the
+Builds Gannet for this Mac, with a Mac's icon (src/app_icon/ink.png, on Apple's grid like the
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
-  scripts/build-macos.sh debug     build/Tern-<arch>-debug.app, to run on this Mac
-  scripts/build-macos.sh release   build/Tern-<version>-macos-<arch>.dmg, signed and notarized
+  scripts/build-macos.sh debug     build/Gannet-<arch>-debug.app, to run on this Mac
+  scripts/build-macos.sh release   build/Gannet-<version>-macos-<arch>.dmg, signed and notarized
 
 Both are the same program, which `nsh package` always builds optimized; they differ in how
-they are signed and handed over. Each carries its host, ternd, beside its own program: the app
+they are signed and handed over. Each carries its host, gannetd, beside its own program: the app
 starts it from there whenever it finds none. A debug app that is running is closed before it
 is replaced, and so is a host that runs from it.
 
-Signing: TERN_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
+Signing: GANNET_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
 Application: …" identity, or "-" for ad hoc. Unset, a debug build takes the keychain's
 Developer ID identity if it holds just one, and is signed ad hoc otherwise; a release build
 is signed ad hoc and will not pass Gatekeeper on other Macs. Notarizing uses the notarytool
-keychain profile TERN_NOTARY_PROFILE (default "Tern").
+keychain profile GANNET_NOTARY_PROFILE (default "Gannet").
 HELP
 }
 
@@ -28,11 +28,11 @@ if [[ "$MODE" == -h || "$MODE" == --help ]]; then show_help; exit 0; fi
 [[ "$MODE" == debug || "$MODE" == release ]] || die "usage: scripts/build-macos.sh debug|release (see --help)"
 [[ "$(uname -s)" == Darwin ]] || die "a Mac build runs on a Mac."
 ARCH="$(uname -m)"
-NOTARY="${TERN_NOTARY_PROFILE:-Tern}"
+NOTARY="${GANNET_NOTARY_PROFILE:-Gannet}"
 start_log "macos-$MODE"
 
 sign_identity() {
-  local chosen="${TERN_MAC_SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-}}" found
+  local chosen="${GANNET_MAC_SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-}}" found
   if [[ -n "$chosen" || "$MODE" == release ]]; then
     echo "${chosen:--}"
     return
@@ -53,7 +53,7 @@ IDENTITY="$(sign_identity)"
 if [[ "$MODE" == release && "$IDENTITY" != - ]]; then
   xcrun notarytool history --keychain-profile "$NOTARY" >/dev/null 2>&1 ||
     die "no working notarytool keychain profile named '$NOTARY'. Make one with
-'xcrun notarytool store-credentials $NOTARY ...', or name another in TERN_NOTARY_PROFILE."
+'xcrun notarytool store-credentials $NOTARY ...', or name another in GANNET_NOTARY_PROFILE."
 fi
 
 echo "Building $APP_NAME $VERSION for macOS ($ARCH, $MODE)"
@@ -61,10 +61,10 @@ PACKAGE="$OUT/nsh/macos"
 nsh_package macos "$PACKAGE" --icon "$ROOT/src/app_icon/ink.png"
 APP="$PACKAGE/$APP_NAME.app"
 [[ -d "$APP" ]] || die "nsh package made no $APP"
-echo "Building its host, ternd"
-quiet cargo build --release -p ternd --manifest-path "$ROOT/Cargo.toml"
-HOST="$APP/Contents/MacOS/ternd"
-cp "$ROOT/target/release/ternd" "$HOST"
+echo "Building its host, gannetd"
+quiet cargo build --release -p gannetd --manifest-path "$ROOT/Cargo.toml"
+HOST="$APP/Contents/MacOS/gannetd"
+cp "$ROOT/target/release/gannetd" "$HOST"
 
 if [[ "$IDENTITY" == - ]]; then
   echo "Signing ad hoc: the app will not pass Gatekeeper on other Macs." >&2
@@ -93,12 +93,12 @@ if [[ "$MODE" == debug ]]; then
     RUNNING="$(pids_of "$DEBUG_APP/Contents/MacOS/$APP_NAME")"
     [[ -z "$RUNNING" ]] || kill -KILL $RUNNING 2>/dev/null || true
   fi
-  HOSTS="$(pids_of "$DEBUG_APP/Contents/MacOS/ternd")"
+  HOSTS="$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")"
   if [[ -n "$HOSTS" ]]; then
     echo "Stopping the host that runs from the debug app"
     kill -TERM $HOSTS 2>/dev/null || true
     for _ in {1..50}; do
-      [[ -n "$(pids_of "$DEBUG_APP/Contents/MacOS/ternd")" ]] || break
+      [[ -n "$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")" ]] || break
       sleep 0.1
     done
   fi

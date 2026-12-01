@@ -1,6 +1,6 @@
+use gannet_proto::{PlanItem, PlanState};
 use nsh_base::theme;
 use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
-use tern_proto::{PlanItem, PlanState};
 
 use crate::ui::{
     button::focus_ring,

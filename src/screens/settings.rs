@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use nsh_base::{dialog, theme};
-use nsh_core::{ModalPresentation, prelude::*};
-use tern_proto::{
+use gannet_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, Permissions, Project,
     ProjectId, THIS_COMPUTER,
 };
+use nsh_base::{dialog, theme};
+use nsh_core::{ModalPresentation, prelude::*};
 
 use crate::{
     app_icon::{self, AppIcon},
@@ -33,7 +33,7 @@ const ABOUT: &str = "about";
 /// The sheet's first page, the parts of Settings listed.
 const LIST: &str = "list";
 
-/// Settings is the system's sheet on a phone or a tablet, and Tern's own
+/// Settings is the system's sheet on a phone or a tablet, and Gannet's own
 /// page over the screen on a computer.
 fn on_sheet() -> bool {
     !is_desktop()
@@ -168,8 +168,8 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
 fn agent_about(agent: &AgentOffer) -> String {
     match (agent.trouble.is_empty(), agent.version.is_empty(), agent.latest.is_empty()) {
         (false, ..) => agent.trouble.clone(),
-        (true, false, false) => format!("Tern\u{2019}s own copy, {}. {} is out.", agent.version, agent.latest),
-        (true, false, true) => format!("Tern\u{2019}s own copy, {}.", agent.version),
+        (true, false, false) => format!("Gannet\u{2019}s own copy, {}. {} is out.", agent.version, agent.latest),
+        (true, false, true) => format!("Gannet\u{2019}s own copy, {}.", agent.version),
         (true, true, _) if agent.found => "Your own install.".to_owned(),
         (true, true, _) => String::new(),
     }
@@ -213,7 +213,7 @@ fn agent_on(host: Host) -> impl IntoElement {
         SharedString::from(match settings().taking {
             Some(taking) => format!("On {} now: {taking}.", called(host)),
             None => format!(
-                "No agent would start on {} now. Until one is installed, Tern only says back what it heard.",
+                "No agent would start on {} now. Until one is installed, Gannet only says back what it heard.",
                 called(host)
             ),
         })
@@ -259,11 +259,11 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     }
     if !why.is_empty() {
         let why = why.trim_end_matches('.');
-        return format!("{agent} did not say what it lets you choose: {why}. Tern asks again when this page opens.");
+        return format!("{agent} did not say what it lets you choose: {why}. Gannet asks again when this page opens.");
     }
     format!(
-        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Tern \
-         has heard from it. Tern asks it when this page opens."
+        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Gannet \
+         has heard from it. Gannet asks it when this page opens."
     )
 }
 
@@ -304,7 +304,7 @@ fn agent_options(host: Host) -> impl IntoElement {
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
-    let row = |permission: &tern_proto::Permission| Allowance {
+    let row = |permission: &gannet_proto::Permission| Allowance {
         key: permission.id.clone().into(),
         name: permission.name.clone().into(),
         about: permission.about.clone().into(),
@@ -322,10 +322,10 @@ fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
 fn standing(stand: Option<&Permissions>, called: &str) -> String {
     match stand {
         None => format!("Asking {called} what its system allows\u{2026}"),
-        Some(stand) if stand.needed.is_empty() => format!("Tern knows of nothing {called} has to allow first."),
-        Some(stand) if stand.program.is_empty() => format!("Every agent Tern starts on {called} can do these."),
+        Some(stand) if stand.needed.is_empty() => format!("Gannet knows of nothing {called} has to allow first."),
+        Some(stand) if stand.program.is_empty() => format!("Every agent Gannet starts on {called} can do these."),
         Some(Permissions { program, .. }) => format!(
-            "The system asks about every agent Tern starts on {called} as Tern\u{2019}s host, \u{201c}{program}\u{201d}: \
+            "The system asks about every agent Gannet starts on {called} as Gannet\u{2019}s host, \u{201c}{program}\u{201d}: \
              what it allows {program}, they all have, in every session. Nobody needs to be at the computer to say yes \
              while one works."
         ),
@@ -388,7 +388,7 @@ fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
         act: SharedString::default(),
     };
     let own =
-        if owning { "Its address, as tern-relay prints it:" } else { "A relay you run yourself, with tern-relay." };
+        if owning { "Its address, as gannet-relay prints it:" } else { "A relay you run yourself, with gannet-relay." };
     let only_here = if tailnet {
         "Nothing leaves your network or your tailnet. Your phone sees this computer at home, and through Tailscale \
          from anywhere else."
@@ -410,7 +410,7 @@ fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
 fn tailnet_says(tailnet: &[String]) -> Option<String> {
     let at = tailnet.first()?;
     Some(format!(
-        "This computer is on a tailnet, at {at}. Tern gives that address to each phone and computer it is paired \
+        "This computer is on a tailnet, at {at}. Gannet gives that address to each phone and computer it is paired \
          with, so one on the same tailnet reaches it from any network, with no relay."
     ))
 }
@@ -434,7 +434,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             SharedString::from(match (host.connected(), host.elsewhere()) {
                 (true, true) if both => "Here now \u{00b7} sees this computer too",
                 (true, true) => "Here now",
-                (true, false) => "Tern\u{2019}s host is running",
+                (true, false) => "Gannet\u{2019}s host is running",
                 (false, true) if !host.has_host() => "Not paired",
                 (false, _) => "Away",
             })
@@ -487,7 +487,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
         if !adding.get() {
             let add = tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view());
             let start = move || {
-                tern_link::ask_leave_to_look();
+                gannet_link::ask_leave_to_look();
                 adding.set(true);
             };
             return view().mx(px(-6.0)).child(add.on_press(start)).into_element();
@@ -506,25 +506,25 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             }
         };
         let given = move |text: &str| {
-            let pairs = tern_link::Given::parse(text).is_ok();
+            let pairs = gannet_link::Given::parse(text).is_ok();
             if pairs {
                 add(text);
             }
             pairs
         };
         let says = SharedString::from(if own {
-            "On the other computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+            "On the other computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the \
              code it shows here, or paste its long code if it is on another network. Each computer then sees the \
              other\u{2019}s sessions."
                 .to_owned()
         } else if scans() {
             format!(
-                "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
                 crate::host::this_device()
             )
         } else {
-            "On the computer, open Tern\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
+            "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
              shows, or paste its long code if it is on another network."
                 .to_owned()
         });
@@ -548,7 +548,7 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
         on_invite: move || own.invite(),
         on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
         on_name: move |device: &SharedString, name: String| own.name_device(&DeviceId(device.to_string()), name),
-        on_copy: move |long: &tern_link::Ticket| own.copy_long(long),
+        on_copy: move |long: &gannet_link::Ticket| own.copy_long(long),
     };
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
     let tailnet = move || own.settings().map(|settings| settings.tailnet).unwrap_or_default();
@@ -599,7 +599,7 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
                     move || !tailnet().is_empty(),
                     move || note(move || SharedString::from(tailnet_says(&tailnet()).unwrap_or_default())),
                 ))
-                .child(note("A change here is used the next time Tern\u{2019}s host starts on this computer.")),
+                .child(note("A change here is used the next time Gannet\u{2019}s host starts on this computer.")),
         ))
 }
 
@@ -613,7 +613,7 @@ fn about(desk: Desk) -> impl IntoElement {
     let host_says = move || {
         SharedString::from(match host.settings() {
             Some(settings) => {
-                format!("{}: Tern\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
+                format!("{}: Gannet\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
             }
             None if host.has_host() => "Not heard from just now.".to_owned(),
             None => "This device has no host yet.".to_owned(),
@@ -632,7 +632,7 @@ fn about(desk: Desk) -> impl IntoElement {
     );
     view()
         .child(part_head("About"))
-        .child(group_of("This device", setting("Tern", SharedString::from(format!("Version {app}.")), None::<View>)))
+        .child(group_of("This device", setting("Gannet", SharedString::from(format!("Version {app}.")), None::<View>)))
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
 }
 
@@ -718,7 +718,7 @@ fn sheet(desk: Desk, open: Open) -> impl IntoElement {
 }
 
 /// Back from Settings: on the sheet, from a part to the list of them, and
-/// from the list, or from Tern's own page, out of Settings.
+/// from the list, or from Gannet's own page, out of Settings.
 pub(crate) fn back(open: Open) {
     let part = open.get_untracked().filter(|part| on_sheet() && !panes() && *part != LIST);
     open.set(part.map(|_| LIST));
@@ -774,15 +774,15 @@ mod tests {
 
     #[test]
     fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
-        let permission = |id: &str, allowed: Option<bool>, askable: bool| tern_proto::Permission {
+        let permission = |id: &str, allowed: Option<bool>, askable: bool| gannet_proto::Permission {
             id: id.to_owned(),
             name: id.to_owned(),
             allowed,
             askable,
-            ..tern_proto::Permission::default()
+            ..gannet_proto::Permission::default()
         };
         let stand = Permissions {
-            program: "ternd".to_owned(),
+            program: "gannetd".to_owned(),
             needed: vec![
                 permission("accessibility", Some(true), true),
                 permission("screen", Some(false), true),
@@ -801,11 +801,14 @@ mod tests {
     fn the_permissions_page_says_whom_the_system_asks_about() {
         assert_eq!(standing(None, "this computer"), "Asking this computer what its system allows\u{2026}");
         let none = Permissions::default();
-        assert_eq!(standing(Some(&none), "Studio"), "Tern knows of nothing Studio has to allow first.");
-        let windows = Permissions { needed: vec![tern_proto::Permission::default()], ..Permissions::default() };
-        assert_eq!(standing(Some(&windows), "this computer"), "Every agent Tern starts on this computer can do these.");
-        let mac = Permissions { program: "ternd".to_owned(), ..windows };
-        assert!(standing(Some(&mac), "this computer").contains("as Tern\u{2019}s host, \u{201c}ternd\u{201d}"));
+        assert_eq!(standing(Some(&none), "Studio"), "Gannet knows of nothing Studio has to allow first.");
+        let windows = Permissions { needed: vec![gannet_proto::Permission::default()], ..Permissions::default() };
+        assert_eq!(
+            standing(Some(&windows), "this computer"),
+            "Every agent Gannet starts on this computer can do these."
+        );
+        let mac = Permissions { program: "gannetd".to_owned(), ..windows };
+        assert!(standing(Some(&mac), "this computer").contains("as Gannet\u{2019}s host, \u{201c}gannetd\u{201d}"));
     }
 
     #[test]
@@ -814,7 +817,7 @@ mod tests {
         assert_eq!(
             unheard("Codex", false, "The agent could not open its own session: not signed in."),
             "Codex did not say what it lets you choose: The agent could not open its own session: not signed in. \
-             Tern asks again when this page opens."
+             Gannet asks again when this page opens."
         );
         assert!(unheard("Codex", false, "").starts_with("What Codex lets you choose"));
     }
@@ -835,12 +838,12 @@ mod tests {
         let installed = AgentOffer { found: true, version: "0.113.0".into(), latest: String::new(), ..claude.clone() };
         assert_eq!(
             ways(installed.clone(), true),
-            ("Installed".into(), String::new(), "Tern\u{2019}s own copy, 0.113.0.".into())
+            ("Installed".into(), String::new(), "Gannet\u{2019}s own copy, 0.113.0.".into())
         );
         let behind = AgentOffer { latest: "0.114.0".into(), ..installed.clone() };
         assert_eq!(
             ways(behind, true),
-            ("Installed".into(), "Update".into(), "Tern\u{2019}s own copy, 0.113.0. 0.114.0 is out.".into())
+            ("Installed".into(), "Update".into(), "Gannet\u{2019}s own copy, 0.113.0. 0.114.0 is out.".into())
         );
         let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
         assert_eq!(

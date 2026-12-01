@@ -18,7 +18,7 @@ use nsh_core::{
     prelude::*,
 };
 
-#[native_module("tern/native")]
+#[native_module("gannet/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
     registry.register::<Gallery>();
@@ -33,7 +33,7 @@ fn components(components: &nsh_platform_ios::Components) {
 #[component]
 pub fn App() -> impl IntoElement {
     ui::take_the_systems_colours();
-    let gallery = std::env::var_os("TERN_SHOW").is_some_and(|show| show == "gallery");
+    let gallery = std::env::var_os("GANNET_SHOW").is_some_and(|show| show == "gallery");
     let mut bar = TitleBarOptions::default();
     if !gallery {
         bar.style = TitleBarStyle::Hidden;

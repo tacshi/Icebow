@@ -1,5 +1,5 @@
+use gannet_proto::{Area, Call, Picture};
 use nsh_core::prelude::*;
-use tern_proto::{Area, Call, Picture};
 
 const WHOLE: u32 = 1600;
 const AROUND: f64 = 24.0;
@@ -104,7 +104,7 @@ fn around(area: Area) -> Area {
 
 #[cfg(test)]
 mod tests {
-    use tern_proto::{Bytes, Display, Prompt};
+    use gannet_proto::{Bytes, Display, Prompt};
 
     use super::*;
 

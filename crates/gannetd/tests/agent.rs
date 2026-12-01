@@ -1,0 +1,904 @@
+mod common;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+};
+
+use common::{Person, connected, device, home, host, host_with_agent, json, send, sessions_when, until};
+use gannet_client::{By, Client, Step, Update};
+use gannet_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
+
+fn real(path: &Path) -> PathBuf {
+    let path = path.canonicalize().unwrap();
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
+fn folder(home: &Path, name: &str, repository: bool) -> PathBuf {
+    let folder = home.join("code").join(name);
+    std::fs::create_dir_all(if repository { folder.join(".git") } else { folder.clone() }).unwrap();
+    real(&folder)
+}
+
+fn projects_when(updates: &Receiver<Update>, done: impl Fn(&[Project]) -> bool) -> Vec<Project> {
+    until(updates, |update| match update {
+        Update::Projects(projects) if done(projects) => Some(projects.clone()),
+        _ => None,
+    })
+}
+
+fn refused(updates: &Receiver<Update>) -> String {
+    until(updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    })
+}
+
+fn ended(updates: &Receiver<Update>, session: &SessionId, state: SessionState) -> SessionSummary {
+    sessions_when(updates, |sessions| sessions.iter().any(|known| known.id == *session && known.state == state))
+        .into_iter()
+        .find(|known| known.id == *session)
+        .unwrap()
+}
+
+fn offered(updates: &Receiver<Update>, session: &SessionId) -> String {
+    until(updates, |update| match update {
+        Update::Sessions(sessions) => {
+            sessions.iter().find(|known| known.id == *session).and_then(|known| known.next.clone())
+        }
+        _ => None,
+    })
+}
+
+fn started(updates: &Receiver<Update>) -> SessionId {
+    until(updates, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    })
+}
+
+fn message(updates: &Receiver<Update>) -> String {
+    until(updates, |update| match update {
+        Update::Message { text, .. } => Some(text.clone()),
+        _ => None,
+    })
+}
+
+fn steps_when(updates: &Receiver<Update>, done: impl Fn(&[Step]) -> bool) -> Vec<Step> {
+    until(updates, |update| match update {
+        Update::Steps { steps, .. } if done(steps) => Some(steps.clone()),
+        _ => None,
+    })
+}
+
+fn bench(name: &str) -> (PathBuf, gannetd::Running, Client, Receiver<Update>, Project) {
+    let home = home(name);
+    let host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    (home, host, device, updates, project)
+}
+
+fn steps_of(updates: &Receiver<Update>, session: &SessionId, done: impl Fn(&[Step]) -> bool) -> Vec<Step> {
+    until(updates, |update| match update {
+        Update::Steps { session: of, steps } if of == session && done(steps) => Some(steps.clone()),
+        _ => None,
+    })
+}
+
+fn answer_of(updates: &Receiver<Update>, session: &SessionId, says: &str) -> String {
+    until(updates, |update| match update {
+        Update::Message { session: of, text, .. } if of == session && text.contains(says) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forgets_what_was_taken_out() {
+    let (_home, _host, device, updates, storefront) = bench("back");
+    device.send("First", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    assert!(ended(&updates, &session, SessionState::Done).forks);
+    assert!(device.send("Second", &[], Some(&session), None));
+    let pointed = |steps: &[Step]| steps.iter().any(|step| step.by == By::Person && step.point.is_some());
+    let steps = steps_of(&updates, &session, pointed);
+    let second = steps.iter().find(|step| step.by == By::Person).unwrap();
+    let point = second.point.clone().unwrap();
+    assert_eq!(second.text, "Second");
+    assert!(point.fork && point.rewind, "{point:?}");
+    let said = second.seq;
+    ended(&updates, &session, SessionState::Done);
+
+    assert!(device.ask(Call::Fork { session: session.clone(), before: Some(said) }));
+    let fork = until(&updates, |update| match update {
+        Update::Started(fork) => Some(fork.clone()),
+        Update::Refused(why) => panic!("the fork was refused: {why}"),
+        _ => None,
+    });
+    let both = sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == fork));
+    let forked = both.iter().find(|known| known.id == fork).unwrap();
+    assert_eq!((forked.title.as_str(), forked.state, forked.forks), ("First", SessionState::Done, true));
+    let copied = steps_of(&updates, &fork, |steps| steps.iter().any(|step| step.by == By::Answer));
+    assert!(copied.iter().all(|step| step.by != By::Person), "only what came before Second: {copied:?}");
+    assert!(device.send("What do you remember?", &[], Some(&fork), None));
+    let full = answer_of(&updates, &fork, "You said: What do you remember?");
+    assert!(full.contains("Remembered: First\n"), "{full}");
+
+    let instead = gannet_proto::Saying { text: "What do you remember now?".into(), ..gannet_proto::Saying::default() };
+    assert!(device.ask(Call::Rewind { session: session.clone(), to: said, then: Some(instead) }));
+    let full = answer_of(&updates, &session, "You said: What do you remember now?");
+    assert!(full.contains("Remembered: First\n"), "Second was taken out: {full}");
+    let now = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.text == "What do you remember now?"));
+    assert!(now.iter().all(|step| step.text != "Second"), "{now:?}");
+}
+
+#[test]
+fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
+    let (_home, _host, device, updates, storefront) = bench("viewed");
+    device.send("Please view the image", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let pictured = |steps: &[Step]| steps.iter().any(|step| step.by == By::Picture);
+    let steps = steps_of(&updates, &session, pictured);
+    let picture = steps.iter().find(|step| step.by == By::Picture).unwrap();
+    assert_eq!(picture.text, "viewed.png");
+    assert_eq!(picture.files.first().map(|file| file.bytes), Some(68), "kept whole, as the agent saw it");
+}
+
+#[test]
+fn a_folder_becomes_a_project_and_can_be_forgotten() {
+    let home = home("projects");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let web = folder(&home, "web", true);
+    device.add_project(web.to_str().unwrap());
+    let one = projects_when(&updates, |projects| projects.len() == 1);
+    assert_eq!((one[0].name.as_str(), one[0].path.as_str(), one[0].repository), ("web", web.to_str().unwrap(), true));
+    device.add_project(web.to_str().unwrap());
+    assert_eq!(refused(&updates), "That folder is already a project.");
+    std::fs::write(home.join("note.txt"), "x").unwrap();
+    device.add_project(home.join("note.txt").to_str().unwrap());
+    assert!(refused(&updates).ends_with("is a file. A project is a folder."));
+    device.add_project(home.join("gone").to_str().unwrap());
+    assert!(refused(&updates).starts_with("There is no folder at"));
+    std::fs::create_dir_all(home.join("clients/web")).unwrap();
+    device.add_project(home.join("clients/web").to_str().unwrap());
+    let two = projects_when(&updates, |projects| projects.len() == 2);
+    assert_eq!((two[1].name.as_str(), two[1].repository), ("web (clients)", false));
+    let (_late, late_updates) = common::device(&home);
+    assert_eq!(projects_when(&late_updates, |projects| !projects.is_empty()), two);
+    device.remove_project(&two[0].id);
+    let left = projects_when(&updates, |projects| projects.len() == 1);
+    assert_eq!(left[0].name, "web (clients)");
+    assert!(web.join(".git").is_dir());
+    device.remove_project(&two[0].id);
+    assert_eq!(refused(&updates), "That project is not on this host.");
+}
+
+#[test]
+fn an_agent_works_in_the_sessions_project_and_its_steps_are_the_sessions() {
+    let (home, _host, device, updates, storefront) = bench("agent");
+    device.add_project(folder(&home, "storefront-web", true).to_str().unwrap());
+    let web = projects_when(&updates, |projects| projects.len() == 2).remove(1);
+    device.send("What is in here?", &[storefront.id.clone(), web.id.clone()], None, None);
+    let session = started(&updates);
+    let steps = steps_when(&updates, |steps| steps.len() == 5);
+    let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
+    assert_eq!(said, ["I'll look around first.", "", "Look at the folder", "Read README.md", "Run ls"]);
+    let whose: Vec<gannet_client::By> = steps.iter().map(|step| step.by).collect();
+    let (words, plan, did) = (gannet_client::By::AgentSaid, gannet_client::By::Plan, gannet_client::By::Agent);
+    assert_eq!(whose, [words, plan, did, did, did]);
+    let going = gannet_proto::PlanItem { text: "Look at the folder".into(), state: gannet_proto::PlanState::Going };
+    assert_eq!(steps[1].plan, [going]);
+    let full = message(&updates);
+    assert!(full.starts_with("**Looked.** This is turn 1 of a new session, in `storefront` with 1 more."), "{full}");
+    assert!(full.ends_with("You said: What is in here?"), "{full}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.says, "Looked. This is turn 1 of a new session, in storefront with 1 more.");
+    assert_eq!(done.projects, ["storefront", "storefront-web"]);
+    assert_eq!(offered(&updates, &session), "Show me the largest file");
+}
+
+#[test]
+fn a_session_takes_the_name_its_agent_gives_it() {
+    let (_home, _host, device, updates, storefront) = bench("named");
+    device.send(
+        "Look into why the totals are off, call it Tax totals",
+        std::slice::from_ref(&storefront.id),
+        None,
+        None,
+    );
+    let session = started(&updates);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.title, "Tax totals");
+    assert!(device.send("And the rounding?", &[], Some(&session), None));
+    until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("turn 2") => Some(()),
+        _ => None,
+    });
+    assert_eq!(ended(&updates, &session, SessionState::Done).title, "Tax totals");
+}
+
+#[test]
+fn saying_more_continues_the_session_in_the_same_agent_session() {
+    let (_home, _host, device, updates, storefront) = bench("more");
+    device.send("First", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    assert!(device.send("And then?", &[], Some(&session), None));
+    let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.by == By::Person));
+    assert_eq!(steps.last().map(|step| step.text.as_str()), Some("And then?"));
+    let full = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("turn 2") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(full.contains("turn 2 of a new session") && full.ends_with("You said: And then?"), "{full}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.title, "First");
+    assert_eq!(done.projects, ["storefront"]);
+    assert_eq!(offered(&updates, &session), "Show me the largest file");
+    device.send("slow", &[], Some(&session), None);
+    assert_eq!(ended(&updates, &session, SessionState::Running).next, None);
+    device.send("Too soon", &[], Some(&session), None);
+    let heard = until(&updates, |update| match update {
+        Update::Message { session: of, text, .. } if *of == session && text.contains("Heard while working") => {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    assert!(heard.ends_with("Heard while working: Too soon"), "{heard}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty(), "what is said while it works goes into the turn at once");
+    assert_eq!(done.turns, 3);
+}
+
+#[test]
+fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole() {
+    let (_home, _host, device, updates, storefront) = bench("saying");
+    device.send("ponder this", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let mut heard: Vec<String> = Vec::new();
+    let mut busy: Vec<Option<String>> = Vec::new();
+    let whole = until(&updates, |update| match update {
+        Update::Saying { session: of, text } if *of == session => {
+            heard.push(text.clone());
+            None
+        }
+        Update::Busy { session: of, text } if *of == session => {
+            busy.push(text.clone());
+            None
+        }
+        Update::Message { session: of, text, .. } if *of == session => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(whole, "Thinking it over, one word at a time. Done pondering.");
+    assert!(busy.contains(&Some("Writing\u{2026}".to_owned())), "{busy:?}");
+    assert_eq!(busy.last(), Some(&None), "{busy:?}");
+    assert!(heard.len() >= 2, "{heard:?}");
+    assert!(heard.windows(2).all(|two| two[1].starts_with(&two[0]) && two[1].len() > two[0].len()), "{heard:?}");
+    assert!(heard.iter().all(|so_far| whole.starts_with(so_far.as_str())), "{heard:?}");
+    ended(&updates, &session, SessionState::Done);
+}
+
+#[test]
+fn an_agent_summing_up_a_long_agent_session_says_so_in_the_session() {
+    let (_home, _host, device, updates, storefront) = bench("sumup");
+    device.send("A lengthy one", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let steps = steps_when(&updates, |steps| steps.len() == 6);
+    let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
+    let sums_up = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
+    assert_eq!(said, [sums_up, "I'll look around first.", "", "Look at the folder", "Read README.md", "Run ls"]);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.says.starts_with("Looked."), "{}", done.says);
+}
+
+fn busy_of(updates: &Receiver<Update>, session: &SessionId) -> Option<String> {
+    until(updates, |update| match update {
+        Update::Busy { session: of, text } if of == session => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn what_gannets_own_tool_is_busy_with_reaches_devices_watching_now_or_later_and_ends_with_the_turn() {
+    let (home, _host, device, updates, storefront) = bench("busy");
+    device.send("A slow one", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    steps_when(&updates, |steps| steps.iter().any(|step| step.text == "Run sleep 600"));
+    let working = "Working in another session\u{2026}".to_owned();
+    let tell = Call::Busy { session: session.clone(), text: Some(working.clone()), call: None };
+    gannet_client::ask_once(&home, tell).unwrap();
+    until(&updates, |update| match update {
+        Update::Busy { session: of, text: Some(text) } if *of == session && *text == working => Some(()),
+        _ => None,
+    });
+    let (later, later_updates) = common::device(&home);
+    connected(&later_updates);
+    later.ask(Call::Watch { session: session.clone(), cursor: None });
+    assert_eq!(busy_of(&later_updates, &session), Some(working));
+    device.stop(&session);
+    let (mut stopped, mut idle) = (false, false);
+    until(&updates, |update| {
+        match update {
+            Update::Busy { session: of, text: None } if *of == session => idle = true,
+            Update::Sessions(all) => {
+                stopped |= all.iter().any(|known| known.id == session && known.state == SessionState::Stopped);
+            }
+            _ => {}
+        }
+        (stopped && idle).then_some(())
+    });
+    let (back, back_updates) = common::device(&home);
+    connected(&back_updates);
+    back.ask(Call::Watch { session: session.clone(), cursor: None });
+    assert_eq!(busy_of(&back_updates, &session), None);
+}
+
+#[test]
+fn stopping_ends_the_turn_and_the_session_can_go_on() {
+    let (_home, _host, device, updates, storefront) = bench("halt");
+    device.send("A slow one", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    steps_when(&updates, |steps| steps.iter().any(|step| step.text == "Run sleep 600"));
+    device.stop(&session);
+    assert_eq!(ended(&updates, &session, SessionState::Stopped).says, "Stopped by you.");
+    device.send("Go on", &[], Some(&session), None);
+    let full = until(&updates, |update| match update {
+        Update::Message { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(full.contains("turn 2 of a new session"), "{full}");
+    ended(&updates, &session, SessionState::Done);
+}
+
+fn asked(updates: &Receiver<Update>, session: &SessionId) -> Request {
+    ended(updates, session, SessionState::Waiting).request.expect("a waiting session says what it waits for")
+}
+
+#[test]
+fn what_the_agent_asks_reaches_every_device_and_the_first_answer_is_the_answer() {
+    let (home, _host, device, updates, storefront) = bench("allow");
+    let (other, other_updates) = common::device(&home);
+    device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let request = asked(&updates, &session);
+    assert_eq!(request.what.as_deref(), Some("npm install lru-cache"));
+    let offered: Vec<_> = request.choices.iter().map(|choice| (choice.name.as_str(), choice.kind)).collect();
+    let always = "Yes, and allow npm install commands in this folder";
+    assert_eq!(
+        offered,
+        [("Yes", ChoiceKind::AllowOnce), (always, ChoiceKind::AllowAlways), ("No", ChoiceKind::RejectOnce)]
+    );
+    assert_eq!(asked(&other_updates, &session), request);
+    assert!(other.choose(&session, &request.id, "yes"));
+    let steps = steps_when(&updates, |steps| !steps.is_empty());
+    assert_eq!(steps[0].text, "You chose \u{201c}Yes\u{201d}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!((done.says.as_str(), done.request), ("I was told yes.", None));
+    device.choose(&session, &request.id, "no");
+    assert_eq!(refused(&updates), "That has already been answered.");
+}
+
+#[test]
+fn saying_no_is_an_answer_the_agent_hears() {
+    let (_home, _host, device, updates, storefront) = bench("deny");
+    device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let request = asked(&updates, &session);
+    device.choose(&session, &request.id, "maybe");
+    assert_eq!(refused(&updates), "That is not one of the choices.");
+    device.choose(&session, &request.id, "no");
+    assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told no.");
+}
+
+#[test]
+fn a_request_goes_with_a_stop_and_with_the_host() {
+    let (home, first, device, updates, storefront) = bench("gone");
+    device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let request = asked(&updates, &session);
+    device.stop(&session);
+    assert_eq!(ended(&updates, &session, SessionState::Stopped).request, None);
+    device.choose(&session, &request.id, "yes");
+    assert_eq!(refused(&updates), "That has already been answered.");
+    device.send("Please allow it again", &[], Some(&session), None);
+    asked(&updates, &session);
+    drop(first);
+    let _second = host_with_agent(&home);
+    connected(&updates);
+    let after = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Stopped)
+    });
+    assert!(after[0].says.starts_with("Interrupted"), "{}", after[0].says);
+    assert_eq!(after[0].request, None);
+}
+
+#[test]
+fn a_session_goes_on_after_the_host_restarts_by_picking_its_agent_session_up() {
+    let (home, first, device, updates, storefront) = bench("resume");
+    device.send("Before the restart", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    drop(first);
+    let _second = host_with_agent(&home);
+    connected(&updates);
+    device.send("After the restart", &[], Some(&session), None);
+    let full = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("After the restart") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(full.contains("turn 1 of a session picked up again, in `storefront`"), "{full}");
+}
+
+#[test]
+fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
+    let (home, host, device, updates, storefront) = bench("fail");
+    device.send("crash", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    assert_eq!(ended(&updates, &session, SessionState::Stopped).says, "The agent stopped unexpectedly.");
+    drop(host);
+    let missing = Some(vec!["no-such-agent-program".to_owned()]);
+    let _host = gannetd::start(gannetd::Config {
+        home,
+        pace: std::time::Duration::ZERO,
+        agent: missing,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    connected(&updates);
+    device.send("Anything", &[], None, None);
+    let session = started(&updates);
+    let says = ended(&updates, &session, SessionState::Stopped).says;
+    assert!(says.starts_with("`no-such-agent-program` could not be started"), "{says}");
+}
+
+#[test]
+fn a_session_with_no_project_gets_a_folder_of_its_own() {
+    let (home, _host, device, updates, _storefront) = bench("scratch");
+    device.send("Nowhere in particular", &[], None, None);
+    let session = started(&updates);
+    let full = message(&updates);
+    assert!(full.contains(&format!("in `{}` with 0 more", session.0)), "{full}");
+    assert!(home.join("scratch").join(&session.0).is_dir());
+    assert!(ended(&updates, &session, SessionState::Done).projects.is_empty());
+}
+
+#[test]
+fn a_session_looked_at_and_left_is_settled_until_it_goes_on() {
+    let (_home, _host, device, updates, storefront) = bench("settle");
+    device.send("slow", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    assert!(device.settle(&session));
+    device.stop(&session);
+    assert!(!ended(&updates, &session, SessionState::Stopped).settled);
+    device.settle(&session);
+    let settled = sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.settled));
+    assert_eq!(settled[0].state, SessionState::Stopped);
+    let (_late, late_updates) = common::device(&_home);
+    assert!(sessions_when(&late_updates, |sessions| !sessions.is_empty())[0].settled);
+    device.send("Go on", &[], Some(&session), None);
+    let again = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Running)
+    });
+    assert!(!again[0].settled);
+}
+
+fn in_background(known: &SessionSummary) -> usize {
+    known.tasks.iter().filter(|task| matches!(task.state, TaskState::Running | TaskState::Paused)).count()
+}
+
+#[test]
+fn a_build_left_running_in_the_background_keeps_its_session_busy_and_the_agent_goes_on_by_itself() {
+    let (home, _host, device, updates, storefront) = bench("background");
+    device.send("Build it in the background", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let of = |sessions: Vec<SessionSummary>| sessions.into_iter().find(|known| known.id == session).unwrap();
+    let left = of(sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.state == SessionState::Done && in_background(known) == 1)
+    }));
+    assert_eq!((left.tasks[0].name.as_str(), left.tasks[0].kind.as_str()), ("Build the app", "shell"));
+    assert!(left.says.starts_with("Started."), "{}", left.says);
+    assert!(device.does(Call::TaskOutput { session: session.clone(), task: "bg-1".into() }));
+    let printed = until(&updates, |update| match update {
+        Update::Printed(printed) => Some(printed.clone()),
+        _ => None,
+    });
+    assert!(printed.text.contains("Linking") && printed.task == "bg-1", "{printed:?}");
+    let woke = of(sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Running && known.turns == 1)
+    }));
+    assert_eq!(woke.says, "The build finished");
+    let done = of(sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.state == SessionState::Done && known.says.starts_with("Built."))
+    }));
+    assert_eq!((done.turns, in_background(&done), done.tasks[0].state), (1, 0, TaskState::Completed));
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    reader.watch(&session);
+    let answers = steps_when(&heard, |steps| steps.iter().filter(|step| step.by == By::Answer).count() == 2);
+    let kinds: Vec<By> = answers.iter().map(|step| step.by).collect();
+    let last_answer = kinds.iter().rposition(|by| *by == By::Answer).unwrap();
+    assert!(answers[..last_answer].iter().any(|step| step.text == "Read build.log"), "{answers:?}");
+}
+
+#[test]
+fn a_background_task_is_stopped_on_its_own_or_with_its_session() {
+    let (_home, _host, device, updates, storefront) = bench("background-stop");
+    device.send("Build it in the background and keep it", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && in_background(known) == 1));
+    assert!(device.does(Call::StopTask { session: session.clone(), task: "bg-1".into() }));
+    let stopped = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.id == session && known.tasks.first().is_some_and(|task| task.state == TaskState::Stopped)
+        })
+    });
+    assert_eq!(stopped.iter().find(|known| known.id == session).map(in_background).unwrap(), 0);
+}
+
+#[test]
+fn what_a_watch_left_running_notices_is_the_agents_alone() {
+    let (_home, _host, device, updates, storefront) = bench("watch");
+    device.send("Keep a watch on the deploy", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let watching = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && in_background(known) == 1)
+    });
+    let task = &watching.iter().find(|known| known.id == session).unwrap().tasks[0];
+    assert_eq!((task.kind.as_str(), task.can_stop), ("monitor", false));
+    assert!(device.does(Call::TaskOutput { session: session.clone(), task: "watch-1".into() }));
+    let printed = until(&updates, |update| match update {
+        Update::Printed(printed) => Some(printed.clone()),
+        _ => None,
+    });
+    assert!(printed.unseen && printed.text.is_empty() && printed.task == "watch-1", "{printed:?}");
+}
+
+#[test]
+fn a_question_about_selected_words_carries_them_to_the_agent() {
+    let (_home, _host, device, updates, storefront) = bench("about");
+    device.send("First", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    device.send("How was that measured?", &[], Some(&session), Some("turn 1 of a new session"));
+    let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.by == By::Person));
+    let said = steps.last().unwrap();
+    assert_eq!(
+        (said.text.as_str(), said.about.as_slice()),
+        ("How was that measured?", [Quote::from("turn 1 of a new session")].as_slice())
+    );
+    let full = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("turn 2") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(
+        full.ends_with(
+            "You said: About this, from what you showed me:\n\n> turn 1 of a new session\n\nHow was that measured?"
+        ),
+        "{full}"
+    );
+    let both = vec![Quote::from("turn 1"), Quote::from("a new session")];
+    let said = gannet_proto::Saying {
+        text: "And these?".into(),
+        session: Some(session.clone()),
+        about: both.clone(),
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(said)));
+    let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.text == "And these?"));
+    assert_eq!(steps.iter().find(|step| step.text == "And these?").unwrap().about, both);
+    let full = answer_of(&updates, &session, "And these?");
+    let asked = "You said: About these, from what you showed me:\n\n> turn 1\n\n> a new session\n\nAnd these?";
+    assert!(full.ends_with(asked), "{full}");
+    let replied = Quote { words: "turn 2".into(), reply: "Why a second turn?".into() };
+    let said = gannet_proto::Saying {
+        session: Some(session.clone()),
+        about: vec![replied.clone()],
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(said)), "a reply to a quote is enough to send");
+    steps_when(&updates, |steps| steps.iter().any(|step| step.by == By::Person && step.about == [replied.clone()]));
+    let full = answer_of(&updates, &session, "Why a second turn?");
+    let asked = "You said: About this, from what you showed me:\n\n> turn 2\n\nWhy a second turn?";
+    assert!(full.ends_with(asked), "{full}");
+}
+
+#[test]
+fn an_agent_that_predicts_nothing_is_asked_what_comes_next_and_none_of_it_shows() {
+    let (_home, _host, device, updates, storefront) = bench("fallback");
+    device.send("Be quiet about what comes next", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let steps = steps_when(&updates, |steps| steps.len() == 3);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.next, None);
+    assert_eq!(offered(&updates, &session), "Run the tests again");
+    while let Ok(update) = updates.recv_timeout(std::time::Duration::from_millis(400)) {
+        match update {
+            Update::Steps { steps: later, .. } => assert_eq!(later, steps),
+            Update::Message { text, .. } => panic!("the hidden answer showed: {text}"),
+            Update::Sessions(sessions) => assert_eq!(sessions[0].state, SessionState::Done),
+            _ => {}
+        }
+    }
+    device.send("And then?", &[], Some(&session), None);
+    let full = until(&updates, |update| match update {
+        Update::Message { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(full.contains("turn 2 of a new session"), "{full}");
+}
+
+fn git(folder: &std::path::Path, args: &[&str]) -> String {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    String::from_utf8_lossy(&done.stdout).trim().to_owned()
+}
+
+fn get(address: &str, path: &str, headers: &[(&str, &str)]) -> String {
+    send("GET", address, path, headers)
+}
+
+#[test]
+fn a_session_in_a_worktree_leaves_the_folder_alone_and_its_worktree_goes_once_settled() {
+    let home = home("worktree");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(
+        repo.join("tides.csv"),
+        "day,high
+mon,04:12
+tue,05:03
+",
+    )
+    .unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    assert_eq!(project.branch.as_deref(), Some("main"));
+
+    let apart = gannet_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.projects, ["tide-tables"]);
+    assert_eq!(done.worktree_branch, Some(format!("gannet/{}", session.0)));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
+    let branch = format!("gannet/{}", session.0);
+    git(&tree, &["add", "--all"]);
+    git(&tree, &["commit", "--quiet", "-m", "note it"]);
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &branch]), branch, "work not yet in main keeps its branch");
+    let patched = common::eventually(|| {
+        assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+        let patched = until(&updates, |update| match update {
+            Update::Patched(patched) if patched.session == session => Some(patched.clone()),
+            _ => None,
+        });
+        patched.projects.into_iter().next()
+    });
+    assert!(patched.text.contains("+++ b/notes.txt"), "the changes are still there to read: {}", patched.text);
+
+    assert!(device.send("What is in here?", &[], Some(&session), None));
+    ended(&updates, &session, SessionState::Running);
+    ended(&updates, &session, SessionState::Done);
+    assert!(tree.join("notes.txt").is_file(), "going on brings the worktree back on its branch");
+}
+
+#[test]
+fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itself() {
+    let home = home("in-place");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = gannet_proto::Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let branch = format!("gannet/{}", session.0);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some(branch.as_str()));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(tree.is_dir());
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", &branch]).is_empty().then_some(()));
+    assert!(device.send("What is in here?", &[], Some(&session), None));
+    ended(&updates, &session, SessionState::Running);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch, None);
+    assert!(!tree.exists(), "going on makes no worktree again");
+    assert_eq!(git(&repo, &["branch", "--list", &branch]), "", "nor its branch");
+}
+
+#[test]
+fn a_branch_switched_in_a_project_is_told_to_every_device() {
+    let home = home("switched");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let on = |branch: &'static str| {
+        move |projects: &[Project]| projects.first().is_some_and(|project| project.branch.as_deref() == Some(branch))
+    };
+    projects_when(&updates, on("main"));
+    git(&repo, &["switch", "--quiet", "-c", "tide-fix"]);
+    projects_when(&updates, on("tide-fix"));
+}
+
+#[test]
+fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
+    let home = home("changes");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    std::fs::write(repo.join("mine.txt"), "the person's own, from before\n").unwrap();
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("What is in here?", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    assert_eq!(ended(&updates, &session, SessionState::Done).changes, None);
+    device.open_changes(&session);
+    assert_eq!(refused(&updates), "That session has changed no files.");
+
+    assert!(device.send("Please note it", &[], Some(&session), None));
+    let changed =
+        sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.changes.is_some()));
+    let changes = changed.into_iter().find(|known| known.id == session).unwrap().changes.unwrap();
+    assert_eq!((changes.turn, changes.files, changes.projects), (2, 2, vec!["tide-tables".to_owned()]));
+    ended(&updates, &session, SessionState::Done);
+    assert_eq!(git(&repo, &["log", "--oneline"]).lines().count(), 1);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "M tides.csv\n?? mine.txt\n?? notes.txt");
+    assert_eq!(git(&repo, &["for-each-ref", "--format=%(refname)", "refs/gannet"]).lines().count(), 4);
+
+    assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+    let patched = until(&updates, |update| match update {
+        Update::Patched(patched) if patched.session == session => Some(patched.clone()),
+        _ => None,
+    });
+    assert_eq!((patched.turn, patched.turns.iter().map(|turn| turn.turn).collect::<Vec<_>>()), (2, vec![2]));
+    let place = &patched.projects[0];
+    assert_eq!((place.name.as_str(), place.cut), ("tide-tables", false));
+    assert!(place.text.contains("diff --git a/tides.csv b/tides.csv"), "{}", place.text);
+    assert!(place.text.contains("+++ b/notes.txt"), "{}", place.text);
+    assert!(!place.text.contains("mine.txt"), "what was there before the turn is not its change");
+
+    device.open_changes(&session);
+    let (address, openers, opener) = until(&updates, |update| match update {
+        Update::Opened { session: of, url, openers, opener } if *of == session => {
+            Some((url.clone(), openers.clone(), opener.clone()))
+        }
+        _ => None,
+    });
+    let offered: Vec<_> = openers.iter().map(|opener| (opener.id.as_str(), opener.name.as_str())).collect();
+    assert_eq!((offered, opener), (vec![("browser", "Browser"), ("quill", "Quill")], None));
+    let opened =
+        get(&address, address.split_once("/open/").map(|(_, key)| format!("/open/{key}")).unwrap().as_str(), &[]);
+    assert!(opened.starts_with("HTTP/1.1 303"), "{opened}");
+    let cookie = opened.lines().find_map(|line| line.strip_prefix("Set-Cookie: ")).unwrap().split(';').next().unwrap();
+    let page = get(&address, "/", &[("Cookie", cookie)]);
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("<title>Changes</title>"), "{page}");
+    let token = page.split("data-token=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    let asking = [("Cookie", cookie), ("X-Gannet-Token", token.as_str())];
+    let turns = json(&get(&address, "/api/turns", &asking));
+    assert_eq!(turns["title"], "What is in here?");
+    assert_eq!(turns["turns"].as_array().unwrap().len(), 1);
+    let turn = &turns["turns"][0];
+    assert_eq!((turn["turn"].as_u64(), turn["said"].as_str()), (Some(2), Some("Please note it")));
+    assert_eq!(turn["projects"][0]["name"], "tide-tables");
+    let files = serde_json::json!([
+        { "path": "notes.txt", "how": "added", "added": 1, "removed": 0 },
+        { "path": "tides.csv", "how": "changed", "added": 2, "removed": 1 },
+    ]);
+    assert_eq!(turn["projects"][0]["files"], files);
+    let diff = json(&get(&address, "/api/diff?turn=2&at=0&path=tides.csv", &asking));
+    let lines = serde_json::json!([
+        ["place", "@@ -1,3 +1,4 @@"],
+        ["", "day,high"],
+        ["", "mon,04:12"],
+        ["removed", "tue,05:03"],
+        ["added", "tue,05:10"],
+        ["added", "wed,05:51"],
+    ]);
+    assert_eq!(diff, serde_json::json!({ "lines": lines, "cut": false }));
+    assert!(get(&address, "/api/turns", &[("Cookie", cookie)]).starts_with("HTTP/1.1 403"));
+
+    assert_eq!(turns["editor"], serde_json::json!({ "id": "quill", "name": "Quill" }));
+    let opened = || std::fs::read_to_string(home.join("opened.txt")).unwrap_or_default();
+    let open = "/api/do/open?turn=2&at=0&path=tides.csv";
+    assert!(get(&address, open, &asking).starts_with("HTTP/1.1 405"));
+    assert_eq!(json(&send("POST", &address, open, &asking)), serde_json::json!({ "opened": "Quill" }));
+    let asked = common::eventually(|| Some(opened()).filter(|asked| asked.lines().count() >= 3));
+    let lines: Vec<&str> = asked.lines().collect();
+    assert_eq!(lines[..2], [repo.to_str().unwrap(), "--goto"]);
+    assert_eq!(lines[2], format!("{}:3", repo.join("tides.csv").display()));
+    assert!(send("POST", &address, "/api/do/open?turn=2&at=0&path=mine.txt", &asking).starts_with("HTTP/1.1 404"));
+    assert!(device.does(gannet_proto::Call::OpenIn { session: session.clone(), opener: "quill".into() }));
+    let asked = common::eventually(|| Some(opened()).filter(|asked| asked.lines().count() >= 7));
+    let lines: Vec<&str> = asked.lines().collect();
+    assert_eq!(lines[3..5], [repo.to_str().unwrap(), "--goto"]);
+    assert_eq!(lines[5], format!("{}:1", repo.join("notes.txt").display()));
+    assert_eq!(lines[6], format!("{}:3", repo.join("tides.csv").display()));
+    device.open_changes(&session);
+    let chosen = until(&updates, |update| match update {
+        Update::Opened { opener, .. } => Some(opener.clone()),
+        _ => None,
+    });
+    assert_eq!(chosen.as_deref(), Some("quill"));
+    device.does(gannet_proto::Call::OpenIn { session: session.clone(), opener: "typewriter".into() });
+    assert_eq!(refused(&updates), "This host cannot open things there.");
+
+    assert!(device.send("And note it again", &[], Some(&session), None));
+    let later = sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.changes.as_ref().is_some_and(|changes| changes.turn == 3))
+    });
+    assert_eq!(later.into_iter().find(|known| known.id == session).unwrap().changes.unwrap().files, 2);
+    ended(&updates, &session, SessionState::Done);
+    let turns = json(&get(&address, "/api/turns", &asking));
+    let said: Vec<_> = turns["turns"].as_array().unwrap().iter().map(|turn| turn["said"].as_str().unwrap()).collect();
+    assert_eq!(said, ["And note it again", "Please note it"]);
+}

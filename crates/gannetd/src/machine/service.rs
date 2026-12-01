@@ -1,0 +1,247 @@
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result};
+
+#[cfg(unix)]
+const SHELL_ANSWERS: std::time::Duration = std::time::Duration::from_secs(5);
+
+const LOG: &str = "host.log";
+
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn start() -> Result<String> {
+    let home = gannet_link::home();
+    let running = gannet_link::reach_locally(&home).is_ok();
+    let program = std::env::current_exe().context("gannetd could not find its own program")?;
+    let path = login_path();
+    #[cfg(target_os = "macos")]
+    if as_service() {
+        return launchd::keep(&program, &home, &path, running);
+    }
+    if running {
+        return Ok("Gannet's host is already running.".to_owned());
+    }
+    let process = detached(&program, &home, &path)?;
+    Ok(format!("Started Gannet's host (process {process})."))
+}
+
+#[cfg(target_os = "macos")]
+fn as_service() -> bool {
+    !cfg!(debug_assertions) && std::env::var_os("GANNET_HOME").is_none()
+}
+
+fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<u32> {
+    std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(home.join(LOG))?;
+    let mut host = Command::new(program);
+    host.arg("serve").env("PATH", path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut host, 0);
+    #[cfg(windows)]
+    {
+        std::os::windows::process::CommandExt::creation_flags(&mut host, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        keep_own_handles();
+    }
+    let started = host.spawn().with_context(|| format!("could not start {}", program.display()))?;
+    Ok(started.id())
+}
+
+#[cfg(windows)]
+fn keep_own_handles() {
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    let own = [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()];
+    for handle in own {
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+fn login_path() -> OsString {
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    merged(&shell_path().unwrap_or_default(), &own)
+}
+
+fn merged(first: &OsStr, then: &OsStr) -> OsString {
+    let mut folders = Vec::new();
+    for folder in std::env::split_paths(first).chain(std::env::split_paths(then)) {
+        if !folder.as_os_str().is_empty() && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    std::env::join_paths(folders).unwrap_or_else(|_| then.to_owned())
+}
+
+#[cfg(unix)]
+fn shell_path() -> Option<OsString> {
+    use std::io::Read;
+    const MARK: &str = "__GANNET_PATH__";
+    let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let mut shell = Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("echo {MARK}; printenv PATH; echo {MARK}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = shell.stdout.take()?;
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = out.read_to_string(&mut text);
+        let _ = said.send(text);
+    });
+    let text = heard.recv_timeout(SHELL_ANSWERS);
+    let _ = shell.kill();
+    let _ = shell.wait();
+    let path = text.ok()?.split(MARK).nth(1)?.trim().to_owned();
+    (!path.is_empty()).then(|| path.into())
+}
+
+#[cfg(not(unix))]
+fn shell_path() -> Option<OsString> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+mod launchd {
+    use std::{
+        ffi::OsStr,
+        path::{Path, PathBuf},
+        process::Command,
+        time::Duration,
+    };
+
+    use anyhow::{Context, Result, bail};
+
+    const LABEL: &str = "app.capyvibe.gannet.host";
+
+    const TRIES: u32 = 30;
+
+    pub(super) fn keep(program: &Path, home: &Path, path: &OsStr, running: bool) -> Result<String> {
+        let file = agent_file()?;
+        let wanted = definition(program, home, path);
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(wanted.as_str()) {
+            std::fs::create_dir_all(file.parent().context("an agent's file is in a folder")?)?;
+            std::fs::write(&file, &wanted).with_context(|| format!("could not write {}", file.display()))?;
+        }
+        if running {
+            return Ok("Gannet's host is already running. It starts again at each login.".to_owned());
+        }
+        std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
+        let domain = format!("gui/{}", user_id()?);
+        let _ = launchctl(&["bootout", &format!("{domain}/{LABEL}")]);
+        let file = file.to_string_lossy();
+        let mut tried = 1;
+        while let Err(why) = launchctl(&["bootstrap", &domain, &file]) {
+            if tried == TRIES {
+                bail!("macOS would not start Gannet's host: {why}")
+            }
+            tried += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok("Gannet's host is running, and starts again at each login.".to_owned())
+    }
+
+    fn agent_file() -> Result<PathBuf> {
+        let user = std::env::var_os("HOME").context("there is no home folder to keep a login item in")?;
+        Ok(PathBuf::from(user).join("Library").join("LaunchAgents").join(format!("{LABEL}.plist")))
+    }
+
+    pub(super) fn definition(program: &Path, home: &Path, path: &OsStr) -> String {
+        let text = |value: &OsStr| escaped(&value.to_string_lossy());
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{program}</string>
+		<string>serve</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>{path}</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>{log}</string>
+</dict>
+</plist>
+"#,
+            program = text(program.as_os_str()),
+            path = text(path),
+            log = text(home.join(super::LOG).as_os_str()),
+        )
+    }
+
+    fn escaped(text: &str) -> String {
+        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    }
+
+    fn user_id() -> Result<String> {
+        let told = Command::new("/usr/bin/id").arg("-u").output().context("could not ask who this user is")?;
+        let id = String::from_utf8_lossy(&told.stdout).trim().to_owned();
+        if !told.status.success() || id.is_empty() {
+            bail!("could not tell who this user is");
+        }
+        Ok(id)
+    }
+
+    fn launchctl(arguments: &[&str]) -> Result<(), String> {
+        let told = Command::new("/bin/launchctl").args(arguments).output().map_err(|why| why.to_string())?;
+        if told.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&told.stderr);
+        Err(said.lines().find(|line| !line.trim().is_empty()).unwrap_or("it gave no reason").trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shells_folders_come_first_and_each_once() {
+        let joined = |folders: &[&str]| std::env::join_paths(folders).unwrap();
+        let theirs = joined(&["/opt/homebrew/bin", "/usr/bin", "/opt/homebrew/bin"]);
+        let own = joined(&["/usr/bin", "/bin", ""]);
+        assert_eq!(merged(&theirs, &own), joined(&["/opt/homebrew/bin", "/usr/bin", "/bin"]));
+        assert_eq!(merged(OsStr::new(""), &own), joined(&["/usr/bin", "/bin"]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_login_item_serves_with_the_persons_path_and_comes_back_after_a_crash() {
+        let program = Path::new("/Applications/Gannet & Co.app/Contents/MacOS/gannetd");
+        let said =
+            launchd::definition(program, Path::new("/Users/ada/.gannet"), OsStr::new("/opt/homebrew/bin:/usr/bin"));
+        assert!(said.contains("<string>/Applications/Gannet &amp; Co.app/Contents/MacOS/gannetd</string>"));
+        assert!(said.contains("<string>serve</string>"));
+        assert!(said.contains("<key>PATH</key>\n\t\t<string>/opt/homebrew/bin:/usr/bin</string>"));
+        assert!(said.contains("<key>SuccessfulExit</key>\n\t\t<false/>"));
+        assert!(said.contains("<string>/Users/ada/.gannet/host.log</string>"));
+    }
+}

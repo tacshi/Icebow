@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Tern for the iOS simulator, with its alternate icons (scripts/ios-icons.sh), installs
+Builds Gannet for the iOS simulator, with its alternate icons (scripts/ios-icons.sh), installs
 it there and opens it.
 
   scripts/run-simulator.sh [<simulator>]    by name or UDID; the booted one if none is named

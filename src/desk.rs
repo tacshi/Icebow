@@ -4,9 +4,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use gannet_client::Link;
+use gannet_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, SessionId, SessionSummary};
 use nsh_core::{file_dialog::OpenDialog, picker::PickRequest, prelude::*};
-use tern_client::Link;
-use tern_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, SessionId, SessionSummary};
 
 use crate::{
     host::{Host, Place, Pointed, Shared, device_name, off_thread},
@@ -169,15 +169,15 @@ impl Listed {
 
 fn keeps(phone: bool) -> PathBuf {
     match data_dir() {
-        Some(own) if phone && std::env::var_os("TERN_HOME").is_none() => own,
-        _ => tern_link::home(),
+        Some(own) if phone && std::env::var_os("GANNET_HOME").is_none() => own,
+        _ => gannet_link::home(),
     }
 }
 
 fn daemon() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "ternd.exe" } else { "ternd" };
+    let name = if cfg!(windows) { "gannetd.exe" } else { "gannetd" };
     let there = |program: PathBuf| Some(program).filter(|program| program.is_file());
-    if let Some(named) = std::env::var_os("TERN_DAEMON") {
+    if let Some(named) = std::env::var_os("GANNET_DAEMON") {
         return there(PathBuf::from(named));
     }
     let beside = std::env::current_exe().ok().and_then(|app| there(app.parent()?.join(name)));
@@ -191,7 +191,7 @@ fn daemon() -> Option<PathBuf> {
 
 fn keep_host_running() -> Result<(), String> {
     let Some(program) = daemon() else {
-        return Err("Tern could not find its host. Installing Tern again puts it back.".to_owned());
+        return Err("Gannet could not find its host. Installing Gannet again puts it back.".to_owned());
     };
     let mut start = std::process::Command::new(&program);
     start.arg("start").stdin(std::process::Stdio::null());
@@ -202,7 +202,7 @@ fn keep_host_running() -> Result<(), String> {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&told.stderr);
-    let why = said.trim().trim_start_matches("ternd: ");
+    let why = said.trim().trim_start_matches("gannetd: ");
     Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
 }
 
@@ -243,7 +243,7 @@ impl Desk {
     pub(crate) fn start() -> Self {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let home = keeps(phone);
-        let own = !phone && std::env::var_os("TERN_REMOTE").is_none();
+        let own = !phone && std::env::var_os("GANNET_REMOTE").is_none();
         let first = if own { Place::Here(home.clone()) } else { Place::Elsewhere { home: home.clone(), code: None } };
         let shared = Shared::new();
         let desk = Self {
@@ -336,7 +336,7 @@ impl Desk {
         self.own.then(|| self.first())
     }
 
-    pub(crate) fn devices(&self) -> Vec<tern_proto::Device> {
+    pub(crate) fn devices(&self) -> Vec<gannet_proto::Device> {
         let Some(own) = self.own() else { return Vec::new() };
         let computers: Vec<_> = self.hosts.with(|all| all.iter().filter_map(Host::screen).collect());
         own.devices().into_iter().filter(|device| !computers.contains(&device.id)).collect()
@@ -690,8 +690,8 @@ impl Desk {
     }
 
     fn look(&self) {
-        for folder in self.home.with(|home| tern_link::others(home)) {
-            if tern_link::paired(&folder) && !self.has(&folder) {
+        for folder in self.home.with(|home| gannet_link::others(home)) {
+            if gannet_link::paired(&folder) && !self.has(&folder) {
                 let shared = self.shared;
                 let host = self.owner.run(|| Host::start(Place::Elsewhere { home: folder, code: None }, shared));
                 self.hosts.update(|all| all.push(host));
@@ -710,7 +710,7 @@ impl Desk {
     fn meet(&self) {
         let hosts = self.hosts.get_untracked();
         let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
-        seen.extend(self.home.with(|home| tern_link::own_host(home)));
+        seen.extend(self.home.with(|home| gannet_link::own_host(home)));
         for host in hosts {
             if !matches!(host.place(), Place::Elsewhere { .. }) {
                 continue;
@@ -732,7 +732,7 @@ impl Desk {
         let vouches = via.host_name_kept().unwrap_or_else(|| "The computer this device sees".into());
         let meets = async move {
             let name = computer.name.clone();
-            let met = off_thread(move || tern_client::introduce(&home, &by, &computer, &called, own)).await;
+            let met = off_thread(move || gannet_client::introduce(&home, &by, &computer, &called, own)).await;
             match met {
                 Some(Ok(_)) => {
                     desk.look();
@@ -783,7 +783,7 @@ impl Desk {
             (*self, code.trim().to_owned(), self.home.get(), self.own, device_name());
         self.pairing.set(true);
         let pairs = async move {
-            let answer = off_thread(move || tern_client::join(&home, &code, &called, hosts)).await;
+            let answer = off_thread(move || gannet_client::join(&home, &code, &called, hosts)).await;
             desk.pairing.set(false);
             match answer {
                 Some(Ok(paired)) => {
@@ -813,7 +813,7 @@ impl Desk {
 mod tests {
     use nsh_core::prelude::PastedFile;
 
-    use tern_proto::AgentCommand;
+    use gannet_proto::AgentCommand;
 
     use super::{asked_for, found_by, found_in, pasted_name, search_words};
 

@@ -4,9 +4,9 @@ use std::{
     time::Duration,
 };
 
+use gannetd::{Config, Running};
 use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
-use ternd::{Config, Running};
 
 mod pairing;
 mod pictures;
@@ -33,13 +33,13 @@ impl Bench {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let home = std::env::temp_dir().join(format!("mf-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        unsafe { std::env::set_var("TERN_HOME", &home) };
-        unsafe { std::env::set_var("TERN_DAEMON", home.join("no-such-program")) };
+        unsafe { std::env::set_var("GANNET_HOME", &home) };
+        unsafe { std::env::set_var("GANNET_DAEMON", home.join("no-such-program")) };
         Self { home, _turn: turn }
     }
 
     fn host(&self, pace_ms: u64) -> Running {
-        ternd::start(Config {
+        gannetd::start(Config {
             home: self.home.clone(),
             pace: Duration::from_millis(pace_ms),
             agent: None,
@@ -47,7 +47,7 @@ impl Bench {
             editors: Vec::new(),
             tool: None,
             link: false,
-            relays: Some(tern_link::Relays::Off),
+            relays: Some(gannet_link::Relays::Off),
         })
         .unwrap()
     }
@@ -55,10 +55,10 @@ impl Bench {
     fn project(&self, name: &str) {
         let folder = self.home.join("code").join(name);
         std::fs::create_dir_all(folder.join(".git")).unwrap();
-        let other = tern_client::Client::connect(tern_client::Host::Here(self.home.clone()), |_| {});
+        let other = gannet_client::Client::connect(gannet_client::Host::Here(self.home.clone()), |_| {});
         let added = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
-            other.ask(tern_proto::Call::AddProject { path: folder.to_string_lossy().into_owned() })
+            other.ask(gannet_proto::Call::AddProject { path: folder.to_string_lossy().into_owned() })
         });
         assert!(added, "the host never heard the other device");
     }
@@ -103,8 +103,9 @@ impl Bench {
             std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
             vec!["/bin/sh".into(), script.to_string_lossy().into_owned()]
         };
-        let quill = ternd::Editor { id: "quill".into(), name: "Quill".into(), command, at_line: Some("--goto".into()) };
-        ternd::start(Config {
+        let quill =
+            gannetd::Editor { id: "quill".into(), name: "Quill".into(), command, at_line: Some("--goto".into()) };
+        gannetd::start(Config {
             home: self.home.clone(),
             pace: Duration::ZERO,
             agent,
@@ -112,7 +113,7 @@ impl Bench {
             editors: vec![quill],
             tool: None,
             link: false,
-            relays: Some(tern_link::Relays::Off),
+            relays: Some(gannet_link::Relays::Off),
         })
         .unwrap()
     }
@@ -120,7 +121,7 @@ impl Bench {
     fn app(&self, width: f32) -> Headless {
         Headless::start(EngineConfig {
             viewport: Size::new(Points(width), Points(800.0)),
-            ..EngineConfig::new(Root::of::<tern::App>().links_json(include_str!("../../nsh.json")))
+            ..EngineConfig::new(Root::of::<gannet::App>().links_json(include_str!("../../nsh.json")))
         })
         .unwrap()
     }
@@ -134,7 +135,7 @@ impl Bench {
     }
 
     fn on(&self, os: nsh_core::platform::Os, width: f32) -> Headless {
-        let mut config = EngineConfig::new(Root::of::<tern::App>().links_json(include_str!("../../nsh.json")));
+        let mut config = EngineConfig::new(Root::of::<gannet::App>().links_json(include_str!("../../nsh.json")));
         config.viewport = Size::new(Points(width), Points(800.0));
         config.environment.os = os;
         Headless::start(config).unwrap()
@@ -224,14 +225,14 @@ impl Started {
     fn program(bench: &Bench) -> (Self, PathBuf, Told) {
         std::fs::create_dir_all(&bench.home).unwrap();
         let process = bench.home.join("host.pid");
-        let (ternd, written) = (built("ternd"), process.display());
+        let (gannetd, written) = (built("gannetd"), process.display());
         #[cfg(unix)]
         let script = {
             let script = bench.home.join("host.sh");
             let runs = format!(
                 "#!/bin/sh\ntold=$('{}' \"$@\") || exit $?\n\
                  echo \"$told\" | sed -n 's/.*(process \\([0-9]*\\)).*/\\1/p' > '{written}'\necho \"$told\"\n",
-                ternd.display(),
+                gannetd.display(),
             );
             std::fs::write(&script, runs).unwrap();
             std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -242,7 +243,7 @@ impl Started {
             let script = bench.home.join("host.cmd");
             let runs = [
                 "@echo off".to_owned(),
-                format!("\"{}\" %* > \"%~dp0host.told\"", ternd.display()),
+                format!("\"{}\" %* > \"%~dp0host.told\"", gannetd.display()),
                 "if errorlevel 1 exit /b 1".to_owned(),
                 "set /p told=<\"%~dp0host.told\"".to_owned(),
                 "set \"process=%told:*(process =%\"".to_owned(),
@@ -255,7 +256,7 @@ impl Started {
             script
         };
         let agent = built("examples/scripted_agent");
-        let told = Told::that(&[("TERN_RELAY", "off".as_ref()), ("TERN_AGENT", agent.as_os_str())]);
+        let told = Told::that(&[("GANNET_RELAY", "off".as_ref()), ("GANNET_AGENT", agent.as_os_str())]);
         (Self(process), script, told)
     }
 }
@@ -279,11 +280,11 @@ impl Drop for Started {
 fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), String> {
     let bench = Bench::new("start");
     let (_started, program, _told) = Started::program(&bench);
-    let _given = Told::that(&[("TERN_DAEMON", program.as_os_str())]);
+    let _given = Told::that(&[("GANNET_DAEMON", program.as_os_str())]);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     app.wait_for_gone("Starting…", GONE)?;
-    assert_eq!(app.screen().count("ternd serve")?, 0);
+    assert_eq!(app.screen().count("gannetd serve")?, 0);
     assert_eq!(app.screen().count("text:/^Try again$/")?, 0);
     Ok(())
 }
@@ -292,11 +293,11 @@ fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), S
 fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Result<(), String> {
     let bench = Bench::new("again");
     let mut app = bench.mac(COLUMN);
-    app.wait_for("Tern’s host did not start")?;
-    app.wait_for("text:/^Tern could not find its host/")?;
+    app.wait_for("Gannet’s host did not start")?;
+    app.wait_for("text:/^Gannet could not find its host/")?;
     app.wait_for("Not running")?;
     let (_started, program, _told) = Started::program(&bench);
-    let _given = Told::that(&[("TERN_DAEMON", program.as_os_str())]);
+    let _given = Told::that(&[("GANNET_DAEMON", program.as_os_str())]);
     app.press("text:/^Try again$/")?;
     app.wait_for("Nothing here yet")?;
     app.wait_for_gone("Not running", GONE)?;
@@ -307,7 +308,7 @@ fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Resul
 fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), String> {
     let bench = Bench::new("none");
     let mut app = bench.mac(COLUMN);
-    app.wait_for("Tern’s host did not start")?;
+    app.wait_for("Gannet’s host did not start")?;
     app.wait_for("Not running")?;
     app.type_text(LINE, "Tidy the changelog")?;
     assert!(!app.screen().enabled("label:Send")?);
@@ -430,7 +431,7 @@ fn a_sessions_bar_starts_a_new_one_and_back_goes_to_the_list() -> Result<(), Str
     app.wait_for("text:/^Done$/")?;
     assert_eq!(app.screen().count("The first thing")?, 1);
     say(&mut app, "The second thing")?;
-    app.wait_for("text:/Tern heard: “The second thing”/")?;
+    app.wait_for("text:/Gannet heard: “The second thing”/")?;
     app.back()?;
     app.wait_for("text:/^Done$/")?;
     assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
@@ -450,8 +451,8 @@ fn saying_more_continues_the_open_session() -> Result<(), String> {
     say(&mut app, "Shorter, please")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
     app.wait_for_gone("text:/^Next, once this turn ends$/", Duration::from_secs(10))?;
-    app.wait_for("text:/Tern heard: “Shorter, please”/")?;
-    app.wait_for("text:/Tern heard: “Draft the notes”/")?;
+    app.wait_for("text:/Gannet heard: “Shorter, please”/")?;
+    app.wait_for("text:/Gannet heard: “Draft the notes”/")?;
     assert_eq!(app.screen().count("Shorter, please")?, 1);
     assert_eq!(app.screen().count("Draft the notes")?, 1);
     assert_eq!(app.screen().count(FOLDED)?, 2, "each turn keeps its work, folded");
@@ -502,7 +503,7 @@ fn search_narrows_the_list_to_the_sessions_with_every_word_typed_until_it_is_sto
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
     say(&mut app, "Plan the harbour walk")?;
-    app.wait_for("text:/Tern heard: “Plan the harbour walk”/")?;
+    app.wait_for("text:/Gannet heard: “Plan the harbour walk”/")?;
     app.press(SEARCH)?;
     app.type_text(SEARCHED, "TIDE")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
@@ -592,7 +593,7 @@ fn on_a_computer_the_bar_goes_back_and_forward_through_what_was_open() -> Result
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     say(&mut app, "The second thing")?;
-    app.wait_for("text:/Tern heard: “The second thing”/")?;
+    app.wait_for("text:/Gannet heard: “The second thing”/")?;
     open_is(&mut app, "The second thing")?;
     assert!(!app.screen().enabled(FORWARD)?);
     app.press(BACK)?;
@@ -1072,7 +1073,7 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
 fn the_cross_on_the_offer_to_watch_a_pushs_ci_ignores_it_and_nothing_is_watched() -> Result<(), String> {
     let bench = Bench::new("ci-ignored");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("TERN_GH", gh.as_os_str()), ("TERN_FAKE_CI", "failure".as_ref())]);
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str()), ("GANNET_FAKE_CI", "failure".as_ref())]);
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
@@ -1093,7 +1094,7 @@ fn the_cross_on_the_offer_to_watch_a_pushs_ci_ignores_it_and_nothing_is_watched(
 fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_waits_in_the_line() -> Result<(), String> {
     let bench = Bench::new("ci");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("TERN_GH", gh.as_os_str()), ("TERN_FAKE_CI", "failure".as_ref())]);
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str()), ("GANNET_FAKE_CI", "failure".as_ref())]);
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
@@ -1117,7 +1118,7 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     app.press("text:Use")?;
     app.press("label:Send")?;
     app.wait_for("text:/^You said: Fix CI/")?;
-    app.wait_for("text:/Tern: CI failed for [0-9a-f]{7} on main, which you pushed: daemon \\(windows-latest\\)/")?;
+    app.wait_for("text:/Gannet: CI failed for [0-9a-f]{7} on main, which you pushed: daemon \\(windows-latest\\)/")?;
     Ok(())
 }
 
@@ -1177,23 +1178,25 @@ fn linked_host(home: &std::path::Path) -> Running {
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(tern_link::Relays::Off),
+        relays: Some(gannet_link::Relays::Off),
     };
-    ternd::start(config).unwrap()
+    gannetd::start(config).unwrap()
 }
 
 fn device(
     home: &std::path::Path,
     code: Option<String>,
-) -> (tern_client::Client, std::sync::mpsc::Receiver<tern_client::Update>) {
+) -> (gannet_client::Client, std::sync::mpsc::Receiver<gannet_client::Update>) {
     let (heard, updates) = std::sync::mpsc::channel();
     let host = match code {
-        None => tern_client::Host::Here(home.to_path_buf()),
-        Some(code) => {
-            tern_client::Host::Linked { home: home.to_path_buf(), code: Some(code), name: "Ada\u{2019}s phone".into() }
-        }
+        None => gannet_client::Host::Here(home.to_path_buf()),
+        Some(code) => gannet_client::Host::Linked {
+            home: home.to_path_buf(),
+            code: Some(code),
+            name: "Ada\u{2019}s phone".into(),
+        },
     };
-    let client = tern_client::Client::connect(host, move |update| drop(heard.send(update)));
+    let client = gannet_client::Client::connect(host, move |update| drop(heard.send(update)));
     (client, updates)
 }
 
@@ -1201,30 +1204,30 @@ struct Elsewhere;
 
 impl Elsewhere {
     fn new() -> Self {
-        unsafe { std::env::set_var("TERN_REMOTE", "1") };
+        unsafe { std::env::set_var("GANNET_REMOTE", "1") };
         Self
     }
 }
 
 impl Drop for Elsewhere {
     fn drop(&mut self) {
-        unsafe { std::env::remove_var("TERN_REMOTE") };
+        unsafe { std::env::remove_var("GANNET_REMOTE") };
     }
 }
 
 fn invited(
-    own: &tern_client::Client,
-    heard: &std::sync::mpsc::Receiver<tern_client::Update>,
+    own: &gannet_client::Client,
+    heard: &std::sync::mpsc::Receiver<gannet_client::Update>,
 ) -> Result<(String, String), String> {
     let asked = (0..300).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
-        own.ask(tern_proto::Call::Invite {})
+        own.ask(gannet_proto::Call::Invite {})
     });
     if !asked {
         return Err("the host never heard its own screen".into());
     }
     let code = (0..300).find_map(|_| match heard.recv_timeout(Duration::from_millis(50)) {
-        Ok(tern_client::Update::Invited(offered)) => Some((offered.code.digits().to_owned(), offered.long.to_text())),
+        Ok(gannet_client::Update::Invited(offered)) => Some((offered.code.digits().to_owned(), offered.long.to_text())),
         _ => None,
     });
     code.ok_or_else(|| "the host made no pairing code".into())
@@ -1235,18 +1238,18 @@ struct Downloads(PathBuf);
 impl Downloads {
     fn in_bench(bench: &Bench) -> Self {
         let folder = bench.home.join("downloads");
-        unsafe { std::env::set_var("TERN_DOWNLOADS", &folder) };
+        unsafe { std::env::set_var("GANNET_DOWNLOADS", &folder) };
         Self(folder)
     }
 }
 
 impl Drop for Downloads {
     fn drop(&mut self) {
-        unsafe { std::env::remove_var("TERN_DOWNLOADS") };
+        unsafe { std::env::remove_var("GANNET_DOWNLOADS") };
     }
 }
 
-fn asked(own: &tern_client::Client, call: tern_proto::Call) -> Result<(), String> {
+fn asked(own: &gannet_client::Client, call: gannet_proto::Call) -> Result<(), String> {
     let heard = (0..300).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
         own.ask(call.clone())
@@ -1284,7 +1287,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.press("text:/^System$/")?;
     assert_eq!(kept(), format!("appearance=system\nicon={icon}\n"));
     app.press("text:/^About$/")?;
-    app.wait_for("text:/^The studio Mac: Tern\u{2019}s host /")?;
+    app.wait_for("text:/^The studio Mac: Gannet\u{2019}s host /")?;
     app.press("label:Close Settings")?;
     app.wait_for_gone("text:/^Light or dark$/", GONE)?;
     app.wait_for("Nothing here yet")?;
@@ -1302,16 +1305,16 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
     app.wait_for("text:/^What agents may do$/")?;
     if cfg!(windows) {
         app.wait_for("text:/^Mouse and keyboard$/")?;
-        app.wait_for("Every agent Tern starts on this computer can do these.")?;
+        app.wait_for("Every agent Gannet starts on this computer can do these.")?;
         assert_eq!(app.screen().count("text:/^Allowed$/")?, 2);
         assert_eq!(app.screen().count("label:/^Allow /")?, 0);
     } else if cfg!(target_os = "macos") {
         app.wait_for("text:/^Full Disk Access$/")?;
-        app.wait_for("text:/^The system asks about every agent Tern starts on this computer/")?;
+        app.wait_for("text:/^The system asks about every agent Gannet starts on this computer/")?;
         let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
         assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else {
-        app.wait_for("Tern knows of nothing this computer has to allow first.")?;
+        app.wait_for("Gannet knows of nothing this computer has to allow first.")?;
     }
     close_settings(&mut app)?;
     app.wait_for_gone("text:/^What agents may do$/", GONE)?;
@@ -1322,14 +1325,14 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
 fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String> {
     let bench = Bench::new("agents");
     let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let known = |id: &str, name: &str, found: bool| ternd::KnownAgent {
+    let known = |id: &str, name: &str, found: bool| gannetd::KnownAgent {
         id: id.into(),
         name: name.into(),
         command: vec![scripted.clone()],
         found,
         listed: None,
     };
-    let _host = ternd::start(Config {
+    let _host = gannetd::start(Config {
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
@@ -1337,7 +1340,7 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
         editors: Vec::new(),
         tool: None,
         link: false,
-        relays: Some(tern_link::Relays::Off),
+        relays: Some(gannet_link::Relays::Off),
     })
     .unwrap();
     let mut app = bench.app(PANES);
@@ -1365,14 +1368,14 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
 fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String> {
     let bench = Bench::new("line-agent");
     let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let known = |id: &str, name: &str| ternd::KnownAgent {
+    let known = |id: &str, name: &str| gannetd::KnownAgent {
         id: id.into(),
         name: name.into(),
         command: vec![scripted.clone()],
         found: true,
         listed: None,
     };
-    let _host = ternd::start(Config {
+    let _host = gannetd::start(Config {
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
@@ -1380,7 +1383,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
         editors: Vec::new(),
         tool: None,
         link: false,
-        relays: Some(tern_link::Relays::Off),
+        relays: Some(gannet_link::Relays::Off),
     })
     .unwrap();
     let mut app = bench.mac(COLUMN);
@@ -1437,7 +1440,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     let pc_home = std::env::temp_dir().join(format!("mf-app-pc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&pc_home);
     let scripted = built("examples/scripted_agent");
-    let _pc = ternd::start(Config {
+    let _pc = gannetd::start(Config {
         home: pc_home.clone(),
         pace: Duration::ZERO,
         agent: Some(vec![scripted.to_string_lossy().into_owned()]),
@@ -1445,14 +1448,14 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(tern_link::Relays::Off),
+        relays: Some(gannet_link::Relays::Off),
     })
     .unwrap();
     let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, tern_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
     let build = pc_home.join("windows-build");
     std::fs::create_dir_all(&build).unwrap();
-    asked(&pc_own, tern_proto::Call::AddProject { path: build.to_string_lossy().into_owned() })?;
+    asked(&pc_own, gannet_proto::Call::AddProject { path: build.to_string_lossy().into_owned() })?;
     let (digits, _) = invited(&pc_own, &pc_heard)?;
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
@@ -1465,7 +1468,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.type_text("label:Pairing code", &digits)?;
     app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s sessions\\.$/")?;
     app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
-    assert_eq!(tern_link::others(&pc_home).len(), 1);
+    assert_eq!(gannet_link::others(&pc_home).len(), 1);
     app.press(&format!("label:Where: No folder, on {HERE}"))?;
     app.wait_for(&format!("label:{HERE}, chosen"))?;
     app.wait_for("label:The studio PC")?;
@@ -1501,7 +1504,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:Point at Build the Windows version and deliver it")?;
     app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
     app.press("label:Send")?;
-    app.wait_for("text:/Tern heard: “And the notes for/")?;
+    app.wait_for("text:/Gannet heard: “And the notes for/")?;
     app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
     app.wait_for("text:/^Session \u{00b7} The studio PC$/")?;
     app.press("label:New session")?;
@@ -1516,7 +1519,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Remove The studio PC")?;
     app.press("label:Remove The studio PC")?;
     app.wait_for_gone("label:Remove The studio PC", GONE)?;
-    assert!(tern_link::others(&bench.home).is_empty());
+    assert!(gannet_link::others(&bench.home).is_empty());
     app.wait_for("text:/^No other devices yet/")?;
     close_settings(&mut app)?;
     app.wait_for_gone("Build the Windows version and deliver it", GONE)?;
@@ -1528,8 +1531,8 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
 
 fn computer(home: &std::path::Path, tools: bool) -> Running {
     let agent = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let tool = tools.then(|| vec![built("ternd").to_string_lossy().into_owned(), "tool".to_owned()]);
-    ternd::start(Config {
+    let tool = tools.then(|| vec![built("gannetd").to_string_lossy().into_owned(), "tool".to_owned()]);
+    gannetd::start(Config {
         home: home.to_path_buf(),
         pace: Duration::ZERO,
         agent: Some(vec![agent]),
@@ -1537,7 +1540,7 @@ fn computer(home: &std::path::Path, tools: bool) -> Running {
         editors: Vec::new(),
         tool,
         link: true,
-        relays: Some(tern_link::Relays::Off),
+        relays: Some(gannet_link::Relays::Off),
     })
     .unwrap()
 }
@@ -1550,9 +1553,9 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let _ = std::fs::remove_dir_all(&pc_home);
     let _pc = computer(&pc_home, false);
     let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, tern_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
     let (_, long) = invited(&pc_own, &pc_heard)?;
-    tern_client::join(&bench.home, &long, "This Mac", true)?;
+    gannet_client::join(&bench.home, &long, "This Mac", true)?;
     let mut app = bench.app(PANES);
     app.wait_for(&format!("label:Where: No folder, on {HERE}"))?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
@@ -1584,7 +1587,7 @@ fn a_session_holding_a_claim_says_what_it_holds_in_the_list() -> Result<(), Stri
     let _host = computer(&bench.home, true);
     let mut app = bench.app(PANES);
     app.wait_for("text:/^No folder$/")?;
-    say(&mut app, r#"and hold on: use tern.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
+    say(&mut app, r#"and hold on: use gannet.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
     app.wait_for("id:inbox >> label:/ \u{00b7} scripted_agent \u{00b7} holds iOS simulator$/")?;
     app.wait_for("id:inbox >> text:/^\u{00b7} holds iOS simulator$/")?;
     Ok(())
@@ -1708,7 +1711,7 @@ fn the_agents_own_settings_are_listed_before_its_first_session_and_are_chosen_in
     app.press("id:settings >> text:/^Agent$/")?;
     app.wait_for("label:Model: Default")?;
     app.wait_for("label:Mode: Ask first")?;
-    assert_eq!(app.screen().count("text:/shows here once Tern has heard from it/")?, 0);
+    assert_eq!(app.screen().count("text:/shows here once Gannet has heard from it/")?, 0);
     app.press("label:Model: Default")?;
     app.wait_for("text:/^Slower, for hard work$/")?;
     assert_eq!(app.screen().count("text:/^As it is/")?, 0);
@@ -1854,7 +1857,7 @@ fn what_is_said_to_an_agent_that_cannot_hear_it_mid_turn_waits_its_turn() -> Res
     app.wait_for("text:/^Waiting to be sent$/")?;
     app.press("text:/^Send now$/")?;
     app.wait_for_gone("text:/^Waiting to be sent$/", GONE)?;
-    app.wait_for("text:/Tern heard: \u{201c}Afterwards\u{201d}/")?;
+    app.wait_for("text:/Gannet heard: \u{201c}Afterwards\u{201d}/")?;
     Ok(())
 }
 
@@ -1867,20 +1870,20 @@ fn a_queued_attachment_error_is_shown_beside_the_retry_action() -> Result<(), St
     say(&mut app, "Draft the notes")?;
     app.wait_for(STOP)?;
     let file = bench.home.join("notes.txt");
-    let followup = tern_proto::Saying {
-        session: Some(tern_proto::SessionId("w1".into())),
+    let followup = gannet_proto::Saying {
+        session: Some(gannet_proto::SessionId("w1".into())),
         text: "Read the notes".into(),
         files: vec![file.to_string_lossy().into_owned()],
         ..Default::default()
     };
-    let answer = tern_client::ask_once(&bench.home, tern_proto::Call::Send(followup))?;
+    let answer = gannet_client::ask_once(&bench.home, gannet_proto::Call::Send(followup))?;
     assert!(answer["held"].is_string());
     app.wait_for("text:/notes.txt is not there to attach/")?;
     app.wait_for("label:Take back “Read the notes”")?;
     std::fs::write(file, "notes").unwrap();
     app.press("text:/^Send now$/")?;
     app.wait_for_gone("text:/notes.txt is not there to attach/", GONE)?;
-    app.wait_for("text:/Tern heard: “Read the notes”/")?;
+    app.wait_for("text:/Gannet heard: “Read the notes”/")?;
     Ok(())
 }
 
@@ -1941,9 +1944,9 @@ fn a_device_paired_with_one_computer_comes_to_see_the_computer_that_one_is_paire
     let _ = std::fs::remove_dir_all(&pc_home);
     let _pc = computer(&pc_home, false);
     let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, tern_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
     let (_, long) = invited(&pc_own, &pc_heard)?;
-    tern_client::join(&mac_home, &long, "The Mac", true)?;
+    gannet_client::join(&mac_home, &long, "The Mac", true)?;
     let mut app = bench.app(PANES);
     app.wait_for("Pair with your computer")?;
     app.open_with_url(&invited(&mac_own, &mac_heard)?.1)?;
@@ -1966,7 +1969,7 @@ fn bar_shows(screen: &nsh_testing::Screen) -> bool {
 }
 
 fn on_its_side(width: f32, height: f32) -> Headless {
-    let mut config = EngineConfig::new(Root::of::<tern::App>().links_json(include_str!("../../nsh.json")));
+    let mut config = EngineConfig::new(Root::of::<gannet::App>().links_json(include_str!("../../nsh.json")));
     config.viewport = Size::new(Points(width), Points(height));
     let (side, foot) = (Points(62.0), Points(21.0));
     config.environment.safe_area = nsh_core::Edges { top: Points(0.0), right: side, bottom: foot, left: side };

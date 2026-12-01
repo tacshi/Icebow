@@ -1,5 +1,6 @@
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use gannet_proto::SessionId;
 use nsh_core::notifications::Notification;
 use nsh_platform_apple::notifications::{ForeignNotification, ForeignNotificationHandler, set_foreign_handler};
 use objc2::{
@@ -8,14 +9,13 @@ use objc2::{
     runtime::{AnyClass, AnyObject},
 };
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
-use tern_proto::SessionId;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{ALLOW, Answers, DENY, Heard};
 
-const ASKS: &str = "app.capyvibe.tern.asks";
-const ALLOWS: &str = "app.capyvibe.tern.allow";
-const DENIES: &str = "app.capyvibe.tern.deny";
+const ASKS: &str = "app.capyvibe.gannet.asks";
+const ALLOWS: &str = "app.capyvibe.gannet.allow";
+const DENIES: &str = "app.capyvibe.gannet.deny";
 const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
 const KEYS: [&str; 5] = ["home", "session", "request", "allow", "deny"];

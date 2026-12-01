@@ -10,9 +10,9 @@ pub use picker::{Computer, Place, WherePicker};
 
 use std::{path::PathBuf, rc::Rc};
 
+use gannet_proto::Quote;
 use nsh_base::theme;
 use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
-use tern_proto::Quote;
 
 use self::composer::Composer;
 use super::{

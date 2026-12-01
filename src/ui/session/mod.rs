@@ -1,4 +1,4 @@
-use tern_proto::SessionState;
+use gannet_proto::SessionState;
 
 use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
@@ -263,7 +263,7 @@ pub fn request_card<M>(
     card(label(title, Type::Body).font_weight(STRONG), command, place, choices, means)
 }
 
-/// What Tern itself offers, like watching the CI of a push: a request card with a cross in its
+/// What Gannet itself offers, like watching the CI of a push: a request card with a cross in its
 /// corner, so the person can ignore it and leave things as they are.
 pub fn offer_card<M>(
     title: impl IntoReactive<SharedString>,

@@ -1,5 +1,5 @@
+use gannet_proto::{Bytes, Quote, SessionState};
 use nsh_core::prelude::*;
-use tern_proto::{Bytes, Quote, SessionState};
 
 use crate::timeline::{Answer, Block, Entry, Stands, Work};
 
@@ -303,7 +303,7 @@ fn notices() -> impl IntoElement {
     view()
         .gap_3()
         .child(view().h(px(210.0)).child(notice(
-            "Tern\u{2019}s host did not start",
+            "Gannet\u{2019}s host did not start",
             "It was started, and has not answered.",
             button(Variant::Primary, Size::Md, "Try again"),
         )))
@@ -348,7 +348,7 @@ fn choices() -> impl IntoElement {
             way(
                 "claude",
                 "Claude Code",
-                "Tern\u{2019}s own copy, 0.113.0. 0.114.0 is out.",
+                "Gannet\u{2019}s own copy, 0.113.0. 0.114.0 is out.",
                 "Installed",
                 true,
                 "Update",
@@ -427,7 +427,7 @@ fn choices() -> impl IntoElement {
                         "Screen Recording",
                         "See the screen: take screenshots and recordings of it.",
                         screen.0,
-                        "In System Settings, Privacy & Security, Screen Recording, turn on ternd.",
+                        "In System Settings, Privacy & Security, Screen Recording, turn on gannetd.",
                         screen.1,
                     ),
                     one("files", "Full Disk Access", "Open every folder.", None, "", ""),
@@ -482,7 +482,7 @@ fn chips() -> impl IntoElement {
             where_chip(elsewhere, || vec!["windows-build".into()], branch(Some("main"))).into_element(),
             place_mark(elsewhere, || vec!["windows-build".into()], branch(Some("main"))).into_element(),
         ]))
-        .child(row([said(&[], None), said(&["storefront"], Some("main")), said(several, Some("tern/w12"))]))
+        .child(row([said(&[], None), said(&["storefront"], Some("main")), said(several, Some("gannet/w12"))]))
         .child(row([
             agent_chip(|| "Claude Code".into(), || "Default (recommended)".into()),
             agent_chip(|| "Codex".into(), SharedString::default),
@@ -579,8 +579,8 @@ fn chips() -> impl IntoElement {
         )))
         .child(row([
             result_chip(ResultKind::Changes, "Changes", || "5 files".into()),
-            result_chip(ResultKind::Ci(tern_proto::CiState::Running), "CI", || "Running".into()),
-            result_chip(ResultKind::Ci(tern_proto::CiState::Failed), "CI", || "Failed".into()),
+            result_chip(ResultKind::Ci(gannet_proto::CiState::Running), "CI", || "Running".into()),
+            result_chip(ResultKind::Ci(gannet_proto::CiState::Failed), "CI", || "Failed".into()),
             result_chip(ResultKind::File, "File", || "receipts-2026-10.csv".into()),
             result_chip(ResultKind::Page { left: 0.7, kept: false }, "Page", || "Checkout latency · 42 min".into()),
             result_chip(ResultKind::Page { left: 0.05, kept: false }, "Page", || "Tax table · 3 min".into()),
@@ -687,7 +687,7 @@ fn content(sample: Sample) -> impl IntoElement {
         .child(
             view()
                 .gap_1()
-                .child(heading("Tern"))
+                .child(heading("Gannet"))
                 .child(label("The design system. Every control, in every variant and state.", Type::Body)),
         )
         .child(section("Buttons", buttons()))

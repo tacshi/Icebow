@@ -5,7 +5,7 @@ mod ios;
 #[cfg(target_os = "ios")]
 pub(crate) use ios::register;
 
-const NAME: &str = "tern.scanner";
+const NAME: &str = "gannet.scanner";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Seen {
@@ -41,8 +41,8 @@ mod tests {
 
     #[test]
     fn a_view_says_what_it_read_or_why_it_shows_nothing() {
-        let code = JsonValue::String("tern1:abc".into());
-        assert_eq!(seen("code", &code), Some(Seen::Code("tern1:abc".into())));
+        let code = JsonValue::String("gannet1:abc".into());
+        assert_eq!(seen("code", &code), Some(Seen::Code("gannet1:abc".into())));
         assert_eq!(seen("refused", &JsonValue::Null), Some(Seen::Refused));
         assert_eq!(seen("unavailable", &JsonValue::Null), Some(Seen::NoCamera));
         assert_eq!(seen("code", &JsonValue::Null), None);

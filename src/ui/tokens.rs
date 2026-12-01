@@ -1,10 +1,10 @@
 use nsh_base::{Theme, theme};
 use nsh_core::{color::rgb, platform::Os, prelude::*};
 
-/// On an iPhone or an iPad Tern takes iOS's own colours: its whites, blacks
+/// On an iPhone or an iPad Gannet takes iOS's own colours: its whites, blacks
 /// and greys, controls in the colour of the text, orange only for what
 /// waits for the person and red for what failed or destroys; and iOS's own
-/// font. The Mac keeps Tern's theme. Values as iOS draws them, light then
+/// font. The Mac keeps Gannet's theme. Values as iOS draws them, light then
 /// dark.
 const IOS: [(&str, u32, u32); 30] = [
     ("background", 0xFFFFFF, 0x000000),
