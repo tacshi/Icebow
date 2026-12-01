@@ -169,6 +169,7 @@ mod tests {
             repository: true,
             branch: None,
             github: false,
+            added_ms: 0,
         };
         let all = Event::Snapshot { seq: Seq(3), sessions: vec![session("a", "one")], projects: vec![project("p1")] };
         assert_eq!(sessions.hear(all), Heard::Everything);

@@ -12,6 +12,7 @@ mod asking;
 mod background;
 mod pairing;
 mod pictures;
+mod pointing;
 mod projects;
 mod push;
 mod settling;
@@ -63,15 +64,17 @@ impl Bench {
         .unwrap()
     }
 
+    /// Adds `code/<name>` as another device would, and waits for the host's answer: a device that
+    /// hangs up as soon as it has asked can be gone before the host reads what it asked.
     fn project(&self, name: &str) {
         let folder = self.home.join("code").join(name);
         std::fs::create_dir_all(folder.join(".git")).unwrap();
-        let other = gannet_client::Client::connect(gannet_client::Host::Here(self.home.clone()), |_| {});
+        let path = folder.to_string_lossy().into_owned();
         let added = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
-            other.ask(gannet_proto::Call::AddProject { path: folder.to_string_lossy().into_owned() })
+            gannet_client::ask_once(&self.home, gannet_proto::Call::AddProject { path: path.clone() }).is_ok()
         });
-        assert!(added, "the host never heard the other device");
+        assert!(added, "the host never added {name}");
     }
 
     fn repository(&self, name: &str) {
@@ -821,28 +824,6 @@ fn on_a_computer_escape_leaves_the_session_for_the_list_in_one_column_only() -> 
 }
 
 #[test]
-fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said() -> Result<(), String> {
-    let bench = Bench::new("at-files");
-    let _host = bench.host(5);
-    let mut app = bench.app(PANES);
-    app.wait_for("Nothing here yet")?;
-    bench.repository("tides");
-    let folder = bench.home.join("code").join("tides");
-    std::fs::create_dir_all(folder.join("src")).unwrap();
-    std::fs::write(folder.join("src/moon.rs"), "fn moon() {}\n").unwrap();
-    app.wait_for("label:Work in tides")?;
-    app.press("label:Work in tides")?;
-    app.wait_for(ON_MAIN)?;
-    app.type_text(LINE, "Read @mo")?;
-    app.wait_for("label:Point at moon.rs")?;
-    app.press("label:Point at moon.rs")?;
-    app.wait_for_gone("label:Point at moon.rs", GONE)?;
-    app.press("label:Send")?;
-    app.wait_for("text:/^Read @src\\/moon\\.rs$/")?;
-    Ok(())
-}
-
-#[test]
 fn on_a_phone_or_a_tablet_back_closes_the_session_and_what_covers_the_screen() -> Result<(), String> {
     let bench = Bench::new("back-key");
     let _host = bench.host(5);
@@ -874,7 +855,8 @@ fn on_a_phone_or_a_tablet_back_closes_the_session_and_what_covers_the_screen() -
 }
 
 #[test]
-fn with_no_session_open_a_wide_window_offers_its_projects_and_leaves_its_sessions_to_the_inbox() -> Result<(), String> {
+fn with_no_session_open_a_wide_window_offers_its_projects_as_added_and_leaves_its_sessions_to_the_inbox()
+-> Result<(), String> {
     let bench = Bench::new("home");
     let _host = bench.host(5);
     let mut app = bench.app(PANES);
@@ -882,6 +864,11 @@ fn with_no_session_open_a_wide_window_offers_its_projects_and_leaves_its_session
     bench.project("storefront");
     bench.project("harbour");
     app.wait_for("label:Work in storefront")?;
+    app.wait_for("label:Work in harbour")?;
+    let first_leads = |app: &Headless| {
+        Ok::<_, String>(top_of(app, "label:Work in storefront")? < top_of(app, "label:Work in harbour")?)
+    };
+    assert!(first_leads(&app)?, "the project added first leads");
     app.press("label:Work in storefront")?;
     app.wait_for("label:Where: storefront")?;
     app.wait_for("text:/^Say what you want$/")?;
@@ -894,6 +881,7 @@ fn with_no_session_open_a_wide_window_offers_its_projects_and_leaves_its_session
     app.press("label:New session")?;
     app.wait_for("label:Work in storefront")?;
     app.wait_for("text:/^Done$/")?;
+    assert!(first_leads(&app)?, "a session in harbour moves no project");
     assert_eq!(app.screen().count("Look around")?, 1, "the inbox alone lists the session");
     app.press("id:inbox >> Look around")?;
     app.wait_for("text:/^\u{200b}?Say more/")?;
@@ -1666,35 +1654,6 @@ fn the_plus_attaches_files_and_a_folder_on_the_computer() -> Result<(), String> 
     app.type_text(LINE, "Compare these")?;
     app.press_key("mod+u")?;
     app.wait_for("label:Attached: tide table.csv")?;
-    Ok(())
-}
-
-#[test]
-fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
-    let bench = Bench::new("point");
-    let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Chart the tides for Whitby")?;
-    app.wait_for("text:/^Looked\\./")?;
-    app.press("label:New session")?;
-    app.wait_for("text:/^\u{200b}?Say what you want/")?;
-    app.type_text(LINE, "Do the same for Staithes @Ch")?;
-    app.wait_for("label:Point at Chart the tides for Whitby")?;
-    app.press("label:Point at Chart the tides for Whitby")?;
-    app.wait_for("label:Pointed at: Chart the tides for Whitby")?;
-    assert_eq!(app.screen().count("label:Point at Chart the tides for Whitby")?, 0);
-    app.press("label:Send")?;
-    app.wait_for(FOLDED)?;
-    app.wait_for("label:Pointed at: Chart the tides for Whitby")?;
-    app.wait_for("text:/^Session$/")?;
-    app.press(FOLDED)?;
-    app.wait_for("text:/^Read README.md$/")?;
-    assert_eq!(app.screen().count("text:/^Pointed at/")?, 0);
-    assert_eq!(app.screen().count("text:/@Ch/")?, 0);
-    app.type_text(LINE, "@")?;
-    app.wait_for("label:Point at Chart the tides for Whitby")?;
-    assert_eq!(app.screen().count("label:Point at Do the same for Staithes")?, 0);
     Ok(())
 }
 

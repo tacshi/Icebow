@@ -868,6 +868,7 @@ mod tests {
                 repository: true,
                 branch: None,
                 github: false,
+                added_ms: 0,
             }],
             sessions: vec![session],
             ..Described::default()

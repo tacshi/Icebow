@@ -263,7 +263,7 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
     let tools = panels_hang().then(|| tools(desk, field));
     let results = tray::button(host, ways.gh);
-    let trail = view().flex_row().items_center().gap_0p5().child(results).child(tools).child(screen).child(gear);
+    let trail = view().flex_row().items_center().gap_0p5().child(results).child(screen).child(tools).child(gear);
     bar(lead, title, move || host().open_session().is_none(), trail)
 }
 
@@ -446,7 +446,7 @@ impl Bars {
             _ => host.session(&id.get()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
         };
         let results = tray::bar_button(move || Some((host, id.get())));
-        PageBar::new(title).trail([self.screen(), results, self.new_session()])
+        PageBar::new(title).trail([results, self.screen(), self.new_session()])
     }
 }
 
@@ -1007,10 +1007,6 @@ fn ended(session: &SessionSummary) -> bool {
     matches!(session.state, SessionState::Done | SessionState::Stopped)
 }
 
-fn begun(session: &SessionSummary) -> u64 {
-    if session.created_ms > 0 { session.created_ms } else { session.since_ms }
-}
-
 fn resting(session: &SessionSummary) -> bool {
     ended(session) && timeline::in_background(session) == 0
 }
@@ -1024,7 +1020,7 @@ fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let begun = move |holds: Holds| {
         move || {
             let mut all = held(holds)();
-            all.sort_by_key(|listed| std::cmp::Reverse(begun(&listed.session)));
+            all.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
             all
         }
     };
@@ -1211,10 +1207,8 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>, 
     stack(stacked("under", bars.map(Bars::list), || {}, list), session)
 }
 
-const RECENT_PROJECTS: usize = 3;
-
 fn start(desk: Desk, field: LineField) -> impl IntoElement {
-    let projects = move || desk.recent_projects(RECENT_PROJECTS);
+    let projects = move || desk.projects();
     let project = move |known: ReadSignal<(Host, gannet_proto::Project)>, _| {
         let (there, known) = known.get_untracked();
         let name = SharedString::from(known.name.clone());
@@ -1232,17 +1226,17 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         view().px_1().child(row)
     };
     let key = |(host, project): &(Host, gannet_proto::Project)| (host.key(), project.id.clone());
-    let recent = view()
+    let listed = view()
         .gap_5()
         .child(when(move || !projects().is_empty(), move || listing("Projects", each(projects, key, project))));
-    home("Say what you want", recent)
+    home("Say what you want", listed)
 }
 
 fn pane(desk: Desk, field: LineField, gh: github::Open) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
-    let offers = computed(move || desk.has_sessions() || !desk.recent_projects(1).is_empty());
+    let offers = computed(move || desk.has_sessions() || !desk.projects().is_empty());
     dynamic(move || {
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
         untracked(|| match (open, showing) {

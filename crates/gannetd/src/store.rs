@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT NOT NULL,
     path TEXT NOT NULL UNIQUE,
     repository INTEGER NOT NULL,
-    github INTEGER NOT NULL DEFAULT 0
+    github INTEGER NOT NULL DEFAULT 0,
+    added_ms INTEGER NOT NULL DEFAULT 0
 );
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.
@@ -426,11 +427,12 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         repository,
         branch: None,
         github,
+        added_ms: row.get::<_, i64>(5)? as u64,
     })
 }
 
 fn projects(db: &Connection, branches: &HashMap<String, String>) -> rusqlite::Result<Vec<Project>> {
-    let mut all = db.prepare("SELECT id, name, path, repository, github FROM projects ORDER BY id")?;
+    let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
     let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
     let seen = |project: Project| Project { branch: branches.get(&project.path).cloned(), ..project };
     Ok(all.into_iter().map(seen).collect())
@@ -536,7 +538,9 @@ impl Store {
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
-            add_column(&tx, "projects", "github", "INTEGER NOT NULL DEFAULT 0")?;
+            for column in ["github", "added_ms"] {
+                add_column(&tx, "projects", column, "INTEGER NOT NULL DEFAULT 0")?;
+            }
             for (column, kind) in [("branch", "TEXT"), ("head", "TEXT")] {
                 add_column(&tx, "turns", column, kind)?;
             }
@@ -571,8 +575,9 @@ impl Store {
         let path = folder.path.to_string_lossy();
         let tx = self.db.transaction()?;
         let added = tx.execute(
-            "INSERT INTO projects (name, path, repository, github) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (path) DO NOTHING",
-            params![name, path, folder.repository, folder.github],
+            "INSERT INTO projects (name, path, repository, github, added_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (path) DO NOTHING",
+            params![name, path, folder.repository, folder.github, now_ms()],
         )?;
         if added == 0 {
             return Ok(None);
@@ -1966,14 +1971,14 @@ mod tests {
     }
 
     #[test]
-    fn a_project_carries_the_branch_last_seen_and_a_switch_is_told_once() {
+    fn a_project_carries_when_it_was_added_and_the_branch_last_seen_and_a_switch_is_told_once() {
         let (folder, mut store) = fresh("branches");
         let tide =
             Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()), github: false };
         let Some(Event::Projects { projects, .. }) = store.add_project("tide-tables", &tide).unwrap() else {
             panic!("a project added is told")
         };
-        assert_eq!(projects[0].branch.as_deref(), Some("main"));
+        assert_eq!((projects[0].branch.as_deref(), projects[0].added_ms > 0), (Some("main"), true));
         let seen = |branch: Option<&str>| HashMap::from([("/code/tide-tables".to_owned(), branch.map(str::to_owned))]);
         assert!(store.branches_seen(seen(Some("main"))).unwrap().is_none(), "the same branch tells nothing");
         let Some(Event::Projects { projects, .. }) = store.branches_seen(seen(Some("tide-fix"))).unwrap() else {

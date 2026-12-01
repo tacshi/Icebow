@@ -1436,16 +1436,9 @@ impl Host {
         branch.map(Into::into)
     }
 
-    pub(crate) fn projects_used(&self) -> Vec<(Option<u64>, Project)> {
-        let sessions = self.sessions.get();
-        let last = |project: &Project| {
-            sessions
-                .iter()
-                .filter(|session| session.projects.contains(&project.name))
-                .map(|session| session.updated_ms)
-                .max()
-        };
-        self.projects.with(|all| all.iter().map(|project| (last(project), project.clone())).collect())
+    /// Its projects, in the order it added them.
+    pub(crate) fn projects_added(&self) -> Vec<Project> {
+        self.projects.get()
     }
 
     pub(crate) fn written(&self, path: &str) -> SharedString {

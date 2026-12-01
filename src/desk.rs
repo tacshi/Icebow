@@ -118,6 +118,14 @@ fn asked_for(draft: &str) -> Option<&str> {
     (begins && !after.contains(char::is_whitespace)).then_some(after)
 }
 
+/// Projects as their computers list them, put in the order they were added, the first first. Those
+/// added before hosts kept when come before the rest, as listed: computer by computer, each in the
+/// order it added them.
+fn in_order_added<T>(mut all: Vec<(T, Project)>) -> Vec<(T, Project)> {
+    all.sort_by_key(|(_, project)| project.added_ms);
+    all
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Offered {
     Session(Box<Listed>),
@@ -165,6 +173,13 @@ pub(crate) struct Listed {
 impl Listed {
     pub(crate) fn key(&self) -> (PathBuf, SessionId) {
         (self.host.place().home().clone(), self.session.id.clone())
+    }
+
+    /// When the session began, which nothing it does later moves; from a host that does not say,
+    /// when its present turn began.
+    pub(crate) fn begun(&self) -> u64 {
+        let session = &self.session;
+        if session.created_ms > 0 { session.created_ms } else { session.since_ms }
     }
 }
 
@@ -375,18 +390,10 @@ impl Desk {
         }
     }
 
-    pub(crate) fn recent_projects(&self, most: usize) -> Vec<(Host, Project)> {
-        let used = |host: Host| host.projects_used().into_iter().map(move |(last, project)| (last, host, project));
-        let mut all: Vec<(Option<u64>, usize, Host, Project)> = self
-            .hosts
-            .get()
-            .into_iter()
-            .flat_map(used)
-            .enumerate()
-            .map(|(at, (last, host, project))| (last, at, host, project))
-            .collect();
-        all.sort_by_key(|(last, at, ..)| std::cmp::Reverse((*last, *at)));
-        all.into_iter().take(most).map(|(_, _, host, project)| (host, project)).collect()
+    /// Every computer's projects, in the order they were added, so that using one moves none.
+    pub(crate) fn projects(&self) -> Vec<(Host, Project)> {
+        let added = |host: Host| host.projects_added().into_iter().map(move |project| (host, project));
+        in_order_added(self.hosts.get().into_iter().flat_map(added).collect())
     }
 
     pub(crate) fn along(&self) -> Vec<Along> {
@@ -499,7 +506,10 @@ impl Desk {
             let rank = if title.starts_with(&asked) { 0 } else { 1 };
             (!taken && shown && title.contains(&asked)).then_some(rank)
         };
-        let sessions = self.sessions().into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
+        // The last begun first, so that sessions at work do not move while one is being chosen.
+        let mut sessions = self.sessions();
+        sessions.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
+        let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
         let files = self.current().found(typed).into_iter();
         if asked.is_empty() {
             let files: Vec<Offered> = files.take(OFFERED / 2).map(Offered::File).collect();
@@ -820,9 +830,32 @@ impl Desk {
 mod tests {
     use nsh_core::prelude::PastedFile;
 
-    use gannet_proto::AgentCommand;
+    use gannet_proto::{AgentCommand, Project, ProjectId};
 
-    use super::{asked_for, found_by, found_in, pasted_name, search_words};
+    use super::{asked_for, found_by, found_in, in_order_added, pasted_name, search_words};
+
+    #[test]
+    fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
+        let project = |name: &str, added_ms| Project {
+            id: ProjectId(name.into()),
+            name: name.into(),
+            path: format!("/code/{name}"),
+            repository: true,
+            branch: None,
+            github: false,
+            added_ms,
+        };
+        // As the computers list them: this Mac's, then the PC's. Gannet and build came before
+        // hosts kept when a project was added.
+        let listed = vec![
+            ("mac", project("gannet", 0)),
+            ("mac", project("tides", 300)),
+            ("pc", project("build", 0)),
+            ("pc", project("harbour", 200)),
+        ];
+        let names: Vec<String> = in_order_added(listed).into_iter().map(|(_, project)| project.name).collect();
+        assert_eq!(names, ["gannet", "build", "harbour", "tides"]);
+    }
 
     #[test]
     fn a_command_is_found_by_how_its_name_begins_then_by_its_name_then_by_what_it_does() {
