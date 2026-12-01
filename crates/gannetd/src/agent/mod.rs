@@ -1,5 +1,6 @@
 mod account;
 mod acp;
+mod always;
 mod form;
 mod install;
 mod known;
@@ -57,6 +58,9 @@ pub(crate) struct Start {
     pub inbox: PathBuf,
     pub attached: PathBuf,
     pub tool: Option<Vec<String>>,
+    /// What the person let the agent run without asking, for the rest of the session: the words
+    /// each such command starts with.
+    pub allowed: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +135,9 @@ pub(crate) enum Did {
     },
     Commands(Vec<AgentCommand>),
     Asked(Request),
+    /// The person let the agent run more without asking, for the rest of the session: all it may
+    /// run so now, by the words each such command starts with.
+    Allowed(Vec<Vec<String>>),
     Next(Option<String>),
     Saying(String),
     Busy(Option<String>),

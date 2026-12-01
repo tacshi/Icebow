@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     ci_folder TEXT,
     ci_told INTEGER NOT NULL DEFAULT 0,
     asked TEXT,
-    forks INTEGER NOT NULL DEFAULT 0
+    forks INTEGER NOT NULL DEFAULT 0,
+    allowed TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -504,6 +505,7 @@ impl Store {
                 ("ci_told", "INTEGER NOT NULL DEFAULT 0"),
                 ("asked", "TEXT"),
                 ("forks", "INTEGER NOT NULL DEFAULT 0"),
+                ("allowed", "TEXT"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
@@ -1107,6 +1109,23 @@ impl Store {
 
     pub(crate) fn keep_agent_session(&mut self, session: &SessionId, id: &str) -> Result<()> {
         self.db.execute("UPDATE sessions SET agent_session = ?2 WHERE id = ?1", params![row(session)?, id])?;
+        Ok(())
+    }
+
+    /// What the person let the session's agent run without asking: the words each such command
+    /// starts with.
+    pub(crate) fn allowed(&self, session: &SessionId) -> Result<Vec<Vec<String>>> {
+        let kept: Option<String> = self
+            .db
+            .query_row("SELECT allowed FROM sessions WHERE id = ?1", [row(session)?], |row| row.get(0))
+            .optional()?
+            .flatten();
+        Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
+    }
+
+    pub(crate) fn keep_allowed(&mut self, session: &SessionId, allowed: &[Vec<String>]) -> Result<()> {
+        let kept = serde_json::to_string(allowed)?;
+        self.db.execute("UPDATE sessions SET allowed = ?2 WHERE id = ?1", params![row(session)?, kept])?;
         Ok(())
     }
 
