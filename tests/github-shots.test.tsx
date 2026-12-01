@@ -10,17 +10,11 @@ for (const c of cases) {
   test(`github, ${c.name}`, async () => {
     const app = await open("..", { width: c.width, height: c.height, colorScheme: c.colorScheme });
     await app.waitFor("label:New session", { timeout: 20000 });
-    await app.press("label:Where: No folder");
-    await app.waitFor("label:tide-tables");
-    await app.press("label:tide-tables");
-    await app.waitFor("label:tide-tables, chosen");
-    await app.press("label:Where: tide-tables");
-
-    await app.waitFor("label:Browse GitHub pull requests and issues", { timeout: 10000 });
+    await app.waitFor("label:GitHub", { timeout: 10000 });
     await app.wait(300);
     await app.screenshot(`out/github-${c.name}-chip.png`);
 
-    await app.press("label:Browse GitHub pull requests and issues");
+    await app.press("label:GitHub");
     await app.waitFor("label:Pull request #12: Fix the Tuesday times", { timeout: 15000 });
     await app.wait(300);
     await app.screenshot(`out/github-${c.name}-pulls.png`);
