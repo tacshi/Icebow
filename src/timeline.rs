@@ -1,5 +1,5 @@
 use gannet_client::{By, Step};
-use gannet_proto::{HandedFile, Mention, PlanItem, Quote, SessionSummary, Task, TaskState};
+use gannet_proto::{HandedFile, Mention, Quote, SessionSummary, Task, TaskState, Todo};
 use nsh_core::prelude::SharedString;
 
 pub(crate) fn live(task: &Task) -> bool {
@@ -110,7 +110,7 @@ pub(crate) enum Entry {
     Moment(SharedString),
     Note(SharedString),
     Picture(Picture),
-    Plan(Vec<PlanItem>),
+    Todos(Vec<Todo>),
     /// A plan the agent put to the person to approve, kept in the conversation.
     Proposal(SharedString),
 }
@@ -180,7 +180,7 @@ impl Work {
             .map(|entry| match entry {
                 Entry::Step { times, .. } => *times,
                 Entry::Moment(_) => 1,
-                Entry::Note(_) | Entry::Picture(_) | Entry::Plan(_) | Entry::Proposal(_) => 0,
+                Entry::Note(_) | Entry::Picture(_) | Entry::Todos(_) | Entry::Proposal(_) => 0,
             })
             .sum()
     }
@@ -197,7 +197,7 @@ impl Work {
         match self.entries.last()? {
             Entry::Step { text, times: 1 } => Some(text.clone()),
             Entry::Step { text, times } => Some(format!("{text} \u{00d7}{times}").into()),
-            Entry::Moment(_) | Entry::Note(_) | Entry::Picture(_) | Entry::Plan(_) | Entry::Proposal(_) => None,
+            Entry::Moment(_) | Entry::Note(_) | Entry::Picture(_) | Entry::Todos(_) | Entry::Proposal(_) => None,
         }
     }
 
@@ -206,7 +206,7 @@ impl Work {
         let behind = &self.entries[..self.entries.len() - going];
         let live = self.stands == Stands::Live;
         let kept = |entry: &Entry| match entry {
-            Entry::Plan(_) => !live,
+            Entry::Todos(_) => !live,
             Entry::Note(_) | Entry::Picture(_) | Entry::Proposal(_) => true,
             Entry::Step { .. } | Entry::Moment(_) => open,
         };
@@ -268,11 +268,11 @@ impl Building {
         }
     }
 
-    fn plan(&mut self, items: &[PlanItem]) {
-        let before = self.work.iter_mut().find(|entry| matches!(entry, Entry::Plan(_)));
+    fn todos(&mut self, items: &[Todo]) {
+        let before = self.work.iter_mut().find(|entry| matches!(entry, Entry::Todos(_)));
         match before {
-            Some(entry) => *entry = Entry::Plan(items.to_vec()),
-            None if !items.is_empty() => self.work.push(Entry::Plan(items.to_vec())),
+            Some(entry) => *entry = Entry::Todos(items.to_vec()),
+            None if !items.is_empty() => self.work.push(Entry::Todos(items.to_vec())),
             None => {}
         }
     }
@@ -397,7 +397,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
             By::Agent => built.step(&step.text),
             By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
             By::Mentions => built.mention(&step.mentions),
-            By::Plan => built.plan(&step.plan),
+            By::Todos => built.todos(&step.todos),
             By::Picture => {
                 let shown = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
                 built.work.extend(shown.into_iter().map(Entry::Picture));
@@ -441,7 +441,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::PlanState;
+    use gannet_proto::TodoState;
 
     use super::*;
 
@@ -454,7 +454,7 @@ mod tests {
             drawn: None,
             files: Vec::new(),
             mentions: Vec::new(),
-            plan: Vec::new(),
+            todos: Vec::new(),
             at,
             seq: 0,
             point: None,
@@ -696,25 +696,25 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_one_card_in_its_turn_that_changes_in_place_and_waits_for_the_turn_to_end() {
-        let item = |text: &str, state| PlanItem { text: text.into(), state };
-        let planned = |states: [PlanState; 2]| Step {
-            plan: vec![item("Rename the field", states[0]), item("Run the tests", states[1])],
-            ..step(By::Plan, "", 1_000)
+    fn the_to_dos_are_one_card_in_their_turn_that_changes_in_place_and_waits_for_the_turn_to_end() {
+        let item = |text: &str, state| Todo { text: text.into(), state };
+        let listed = |states: [TodoState; 2]| Step {
+            todos: vec![item("Rename the field", states[0]), item("Run the tests", states[1])],
+            ..step(By::Todos, "", 1_000)
         };
         let steps = [
-            planned([PlanState::Going, PlanState::Waiting]),
+            listed([TodoState::Going, TodoState::Waiting]),
             step(By::Agent, "Rename the field", 2_000),
-            planned([PlanState::Done, PlanState::Going]),
+            listed([TodoState::Done, TodoState::Going]),
             step(By::Agent, "Run the tests", 3_000),
         ];
         let blocks = build(&steps, live(), first());
         let Block::Work(going) = &blocks[1] else { panic!("live work") };
-        assert_eq!(going.shown(true).iter().filter(|(_, entry)| matches!(entry, Entry::Plan(_))).count(), 0);
+        assert_eq!(going.shown(true).iter().filter(|(_, entry)| matches!(entry, Entry::Todos(_))).count(), 0);
         let blocks = build(&steps, Now::default(), first());
         let Block::Work(done) = &blocks[1] else { panic!("work") };
-        let plan = vec![item("Rename the field", PlanState::Done), item("Run the tests", PlanState::Going)];
-        assert_eq!(done.shown(false), [(0, Entry::Plan(plan))]);
+        let todos = vec![item("Rename the field", TodoState::Done), item("Run the tests", TodoState::Going)];
+        assert_eq!(done.shown(false), [(0, Entry::Todos(todos))]);
         assert_eq!(done.steps(), 2);
     }
 

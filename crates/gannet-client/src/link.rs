@@ -22,7 +22,7 @@ pub struct Step {
     pub drawn: Option<String>,
     pub files: Vec<HandedFile>,
     pub mentions: Vec<gannet_proto::Mention>,
-    pub plan: Vec<gannet_proto::PlanItem>,
+    pub todos: Vec<gannet_proto::Todo>,
     pub at: u64,
     pub seq: u64,
     pub point: Option<Point>,
@@ -35,7 +35,7 @@ pub enum By {
     Moment,
     Mentions,
     Picture,
-    Plan,
+    Todos,
     /// A plan the agent put to the person to approve, kept in the conversation.
     Proposal,
     Person,

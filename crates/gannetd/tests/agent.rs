@@ -244,10 +244,10 @@ fn an_agent_works_in_the_sessions_project_and_its_steps_are_the_sessions() {
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
     assert_eq!(said, ["I'll look around first.", "", "Look at the folder", "Read README.md", "Run ls"]);
     let whose: Vec<gannet_client::By> = steps.iter().map(|step| step.by).collect();
-    let (words, plan, did) = (gannet_client::By::AgentSaid, gannet_client::By::Plan, gannet_client::By::Agent);
-    assert_eq!(whose, [words, plan, did, did, did]);
-    let going = gannet_proto::PlanItem { text: "Look at the folder".into(), state: gannet_proto::PlanState::Going };
-    assert_eq!(steps[1].plan, [going]);
+    let (words, todos, did) = (gannet_client::By::AgentSaid, gannet_client::By::Todos, gannet_client::By::Agent);
+    assert_eq!(whose, [words, todos, did, did, did]);
+    let going = gannet_proto::Todo { text: "Look at the folder".into(), state: gannet_proto::TodoState::Going };
+    assert_eq!(steps[1].todos, [going]);
     let full = message(&updates);
     assert!(full.starts_with("**Looked.** This is turn 1 of a new session, in `storefront` with 1 more."), "{full}");
     assert!(full.ends_with("You said: What is in here?"), "{full}");

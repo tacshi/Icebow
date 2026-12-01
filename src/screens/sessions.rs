@@ -26,8 +26,8 @@ use crate::{
         away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame, group,
         history, home, in_background, leave_room_underneath, listed as named_row, listing, note, notice, offer_card,
         offer_list, offering, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark,
-        plan_card, project_mark, quoted, result_chip, result_frame, row, row_button, search_field, segmented,
-        side_list, small_icon_button, stack, stacked, suggestion, tile_row, toast, unfolded, update_button, waiting,
+        project_mark, quoted, result_chip, result_frame, row, row_button, search_field, segmented, side_list,
+        small_icon_button, stack, stacked, suggestion, tile_row, toast, todos_card, unfolded, update_button, waiting,
         waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
@@ -1612,8 +1612,8 @@ fn dock(desk: Desk) -> impl IntoElement {
     let open = move || host().open_session();
     let live =
         move || open().is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting));
-    let plan = move || open().filter(|_| live()).map(|session| host().plan_of(&session.id)).unwrap_or_default();
-    let planned = computed(move || !plan().is_empty());
+    let todos = move || open().filter(|_| live()).map(|session| host().todos_of(&session.id)).unwrap_or_default();
+    let listed = computed(move || !todos().is_empty());
     let tasks = computed(move || open().is_some_and(|session| !session.tasks.is_empty()));
     let says = move || open().and_then(|session| background_says(&session));
     let details = move || {
@@ -1628,7 +1628,7 @@ fn dock(desk: Desk) -> impl IntoElement {
             view()
                 .gap_1p5()
                 .pointer_events(PointerEvents::BoxNone)
-                .child(when(move || planned.get(), move || plan_card(plan, true, true)))
+                .child(when(move || listed.get(), move || todos_card(todos, true, true)))
                 .child(when(move || tasks.get(), move || in_background(says, details)))
         })
     }))

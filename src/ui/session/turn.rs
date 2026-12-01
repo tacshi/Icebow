@@ -184,7 +184,7 @@ enum Look {
     Words,
     Step,
     Pictures,
-    Plan,
+    Todos,
     Proposal,
 }
 
@@ -201,7 +201,7 @@ impl Line {
         match self {
             Line::Entry(Entry::Note(_)) => Look::Words,
             Line::Entry(Entry::Step { .. } | Entry::Moment(_)) => Look::Step,
-            Line::Entry(Entry::Plan(_)) => Look::Plan,
+            Line::Entry(Entry::Todos(_)) => Look::Todos,
             Line::Entry(Entry::Proposal(_)) => Look::Proposal,
             Line::Entry(Entry::Picture(_)) | Line::Pictures(_) => Look::Pictures,
         }
@@ -212,7 +212,7 @@ impl Line {
             Line::Entry(
                 Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. } | Entry::Proposal(words),
             ) => words.clone(),
-            Line::Entry(Entry::Picture(_) | Entry::Plan(_)) | Line::Pictures(_) => SharedString::default(),
+            Line::Entry(Entry::Picture(_) | Entry::Todos(_)) | Line::Pictures(_) => SharedString::default(),
         }
     }
 }
@@ -254,17 +254,17 @@ fn lines(
                 };
                 return view().bind_motion(&arrives).py_1().child(shots(run, on_look)).into_element();
             }
-            Look::Plan => {
+            Look::Todos => {
                 let items = move || {
                     line.with(|(_, line)| match line {
-                        Line::Entry(Entry::Plan(items)) => items.clone(),
+                        Line::Entry(Entry::Todos(items)) => items.clone(),
                         Line::Entry(_) | Line::Pictures(_) => Vec::new(),
                     })
                 };
                 return view()
                     .bind_motion(&arrives)
                     .py_1()
-                    .child(super::plan::plan_card(items, false, false))
+                    .child(super::todos::todos_card(items, false, false))
                     .into_element();
             }
             Look::Proposal => {

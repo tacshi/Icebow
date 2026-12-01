@@ -489,8 +489,11 @@ pub enum Item {
     Picture {
         file: HandedFile,
     },
-    Plan {
-        items: Vec<PlanItem>,
+    /// The agent's to-do list, as it stands. Its tag stays "plan", the name kept conversations and
+    /// older apps know it by.
+    #[serde(rename = "plan")]
+    Todos {
+        items: Vec<Todo>,
     },
     /// A plan the agent put to the person to approve, kept in the conversation: where they answered
     /// it, or where the agent wrote it, for one that then asks only in words.
@@ -525,15 +528,15 @@ pub struct Point {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanItem {
+pub struct Todo {
     pub text: String,
     #[serde(default)]
-    pub state: PlanState,
+    pub state: TodoState,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PlanState {
+pub enum TodoState {
     #[default]
     Waiting,
     Going,
@@ -606,6 +609,14 @@ mod tests {
         ] });
         assert_eq!(serde_json::to_value(&mentions).unwrap(), json);
         assert_eq!(serde_json::from_value::<Item>(json).unwrap(), mentions);
+    }
+
+    #[test]
+    fn to_dos_go_and_are_kept_as_the_plan_they_were_called_before() {
+        let todos = Item::Todos { items: vec![Todo { text: "Run the tests".into(), state: TodoState::Going }] };
+        let json = json!({ "item": "plan", "items": [{ "text": "Run the tests", "state": "going" }] });
+        assert_eq!(serde_json::to_value(&todos).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Item>(json).unwrap(), todos);
     }
 
     #[test]

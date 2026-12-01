@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use gannet_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, PlanItem, PlanState, Point, Request};
+use gannet_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, Point, Request, Todo, TodoState};
 use serde_json::{Value, json};
 
 const STEP: usize = 140;
@@ -17,7 +17,7 @@ pub(super) enum Shown {
     Moment(String),
     Said(String),
     Picture(super::Picture),
-    Plan(Vec<PlanItem>),
+    Todos(Vec<Todo>),
     /// A plan the agent wrote for the person to review.
     Proposal(String),
     Busy(Option<String>),
@@ -38,8 +38,8 @@ struct Call {
 #[derive(Default)]
 pub(super) struct Turn {
     calls: HashMap<String, Call>,
-    plan: String,
-    planned: Vec<PlanItem>,
+    doing: String,
+    listed: Vec<Todo>,
     message: String,
     summing: Option<String>,
     thought: String,
@@ -140,9 +140,10 @@ fn notice(update: &Value) -> Option<String> {
     Some(line(&told.replace("**", "").replace('`', ""), STEP))
 }
 
-/// Antigravity keeps its plan with a tool of its own, `update_steps`, each call of which carries the
-/// whole list: such a call is read as the plan, and is never a step.
-fn steps_planned(update: &Value) -> Option<Value> {
+/// Antigravity keeps its to-do list with a tool of its own, `update_steps`, each call of which
+/// carries the whole list: such a call is read as ACP's plan update, which carries to-dos, and is
+/// never a step.
+fn steps_as_todos(update: &Value) -> Option<Value> {
     let call = matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update"));
     (call && update["name"] == "update_steps").then(|| {
         let entry = |step: &Value| json!({ "content": step["title"], "status": step["status"] });
@@ -184,8 +185,8 @@ impl Turn {
     }
 
     pub(super) fn shown(&mut self, update: &Value) -> Vec<Shown> {
-        let planned = steps_planned(update);
-        let update = planned.as_ref().unwrap_or(update);
+        let as_todos = steps_as_todos(update);
+        let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let step = self.step(update);
         let went_on = match kind {
@@ -195,13 +196,13 @@ impl Turn {
             _ => false,
         };
         let said = if went_on { self.said() } else { None };
-        let planned = self.planned(update);
+        let todos = self.todos(update);
         let proposal = self.proposal(update);
         let pictures = self.pictures(update);
         let busy = self.busy(update, step.is_some());
         let noticed = notice(update).map(Shown::Moment);
         let steps = step.map(Shown::Step).into_iter().chain(noticed);
-        said.into_iter().chain(planned).chain(proposal).chain(steps).chain(pictures).chain(busy).collect()
+        said.into_iter().chain(todos).chain(proposal).chain(steps).chain(pictures).chain(busy).collect()
     }
 
     /// A plan the agent wrote for the person to review, once written, and once only.
@@ -271,23 +272,23 @@ impl Turn {
         announced.then(|| call.title.clone())
     }
 
-    fn planned(&mut self, update: &Value) -> Option<Shown> {
+    fn todos(&mut self, update: &Value) -> Option<Shown> {
         if update["sessionUpdate"] != "plan" {
             return None;
         }
         let item = |entry: &Value| {
             let text = line(entry["content"].as_str()?, SENTENCE);
             let state = match entry["status"].as_str() {
-                Some("completed") => PlanState::Done,
-                Some("in_progress") => PlanState::Going,
-                _ => PlanState::Waiting,
+                Some("completed") => TodoState::Done,
+                Some("in_progress") => TodoState::Going,
+                _ => TodoState::Waiting,
             };
-            (!text.is_empty()).then_some(PlanItem { text, state })
+            (!text.is_empty()).then_some(Todo { text, state })
         };
-        let items: Vec<PlanItem> = update["entries"].as_array()?.iter().filter_map(item).collect();
-        (items != self.planned).then(|| {
-            self.planned.clone_from(&items);
-            Shown::Plan(items)
+        let items: Vec<Todo> = update["entries"].as_array()?.iter().filter_map(item).collect();
+        (items != self.listed).then(|| {
+            self.listed.clone_from(&items);
+            Shown::Todos(items)
         })
     }
 
@@ -333,8 +334,8 @@ impl Turn {
             "plan" => {
                 let doing = update["entries"].as_array()?.iter().find(|entry| entry["status"] == "in_progress")?;
                 let doing = line(doing["content"].as_str()?, STEP);
-                (doing != self.plan && !doing.is_empty()).then(|| {
-                    self.plan.clone_from(&doing);
+                (doing != self.doing && !doing.is_empty()).then(|| {
+                    self.doing.clone_from(&doing);
                     doing
                 })
             }
@@ -837,32 +838,32 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_shown_whole_each_time_it_changes() {
+    fn a_to_do_list_is_shown_whole_each_time_it_changes() {
         let mut turn = Turn::default();
-        let plan = |second: &str| {
+        let list = |second: &str| {
             json!({ "sessionUpdate": "plan", "entries": [
                 { "content": "Find every use of postcode", "status": "completed" },
                 { "content": "Rename the field", "status": second },
                 { "content": "Run the tests", "status": "pending" } ] })
         };
-        let item = |text: &str, state| PlanItem { text: text.to_owned(), state };
-        let shown = turn.shown(&plan("in_progress"));
+        let item = |text: &str, state| Todo { text: text.to_owned(), state };
+        let shown = turn.shown(&list("in_progress"));
         assert_eq!(
             shown[0],
-            Shown::Plan(vec![
-                item("Find every use of postcode", PlanState::Done),
-                item("Rename the field", PlanState::Going),
-                item("Run the tests", PlanState::Waiting),
+            Shown::Todos(vec![
+                item("Find every use of postcode", TodoState::Done),
+                item("Rename the field", TodoState::Going),
+                item("Run the tests", TodoState::Waiting),
             ])
         );
         assert_eq!(shown[1], Shown::Step("Rename the field".to_owned()));
-        assert_eq!(turn.shown(&plan("in_progress")), [], "the same plan again shows nothing");
-        let done = turn.shown(&plan("completed"));
-        assert!(matches!(&done[..], [Shown::Plan(items)] if items[1].state == PlanState::Done));
+        assert_eq!(turn.shown(&list("in_progress")), [], "the same list again shows nothing");
+        let done = turn.shown(&list("completed"));
+        assert!(matches!(&done[..], [Shown::Todos(items)] if items[1].state == TodoState::Done));
     }
 
     #[test]
-    fn the_steps_antigravity_keeps_with_its_own_tool_are_its_plan_and_the_call_no_step() {
+    fn the_steps_antigravity_keeps_with_its_own_tool_are_its_to_dos_and_the_call_no_step() {
         let mut turn = Turn::default();
         let steps = |second: &str| {
             json!({ "steps": [
@@ -875,14 +876,14 @@ mod tests {
                 "args": steps(second), "status": status, "kind": "other", "title": "Run update_steps",
                 "rawInput": steps(second) })
         };
-        let item = |text: &str, state| PlanItem { text: text.to_owned(), state };
+        let item = |text: &str, state| Todo { text: text.to_owned(), state };
         assert_eq!(
             turn.shown(&call("tool_call", "in_progress", "in_progress")),
             [
-                Shown::Plan(vec![
-                    item("Create a.txt", PlanState::Done),
-                    item("Create b.txt", PlanState::Going),
-                    item("List the folder", PlanState::Waiting),
+                Shown::Todos(vec![
+                    item("Create a.txt", TodoState::Done),
+                    item("Create b.txt", TodoState::Going),
+                    item("List the folder", TodoState::Waiting),
                 ]),
                 Shown::Step("Create b.txt".to_owned()),
             ]
@@ -892,7 +893,7 @@ mod tests {
             "name": "update_steps", "status": "completed", "kind": "other", "title": "Run update_steps" });
         assert_eq!(turn.shown(&bare), []);
         let done = turn.shown(&call("tool_call", "in_progress", "completed"));
-        assert!(matches!(&done[..], [Shown::Plan(items)] if items[1].state == PlanState::Done), "{done:?}");
+        assert!(matches!(&done[..], [Shown::Todos(items)] if items[1].state == TodoState::Done), "{done:?}");
     }
 
     #[test]

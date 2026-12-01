@@ -34,7 +34,7 @@ pub(crate) use session::{
     plan_tile, questions_form, request_card, unfolded, waiting_list,
 };
 pub(crate) use session::{
-    plan::plan_card,
+    todos::todos_card,
     turn::{history, in_background, printout, reading},
 };
 pub(crate) use settings::{

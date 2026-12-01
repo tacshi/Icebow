@@ -109,7 +109,7 @@ pub(crate) enum Did {
     Moment(String),
     Said(String),
     Picture(Picture),
-    Plan(Vec<gannet_proto::PlanItem>),
+    Todos(Vec<gannet_proto::Todo>),
     /// A plan the agent wrote for the person to review, kept in the conversation as written.
     Proposal(String),
     /// The agent's turn ended on a plan it asked, in words only, to have approved while it planned:

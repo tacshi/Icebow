@@ -370,7 +370,7 @@ impl Keeper {
                             drawn: None,
                             files: Vec::new(),
                             mentions: Vec::new(),
-                            plan: Vec::new(),
+                            todos: Vec::new(),
                             at,
                             seq: seq.0,
                             point: None,
@@ -400,8 +400,8 @@ impl Keeper {
                             Item::Visual { title, svg } => {
                                 timeline.steps.push(Step { drawn: Some(svg), ..step(title, By::Visual) });
                             }
-                            Item::Plan { items } => {
-                                timeline.steps.push(Step { plan: items, ..step(String::new(), By::Plan) });
+                            Item::Todos { items } => {
+                                timeline.steps.push(Step { todos: items, ..step(String::new(), By::Todos) });
                             }
                             Item::Proposal { text } => timeline.steps.push(step(text, By::Proposal)),
                             Item::Picture { file } => {

@@ -481,7 +481,7 @@ fn did_of(shown: shape::Shown) -> Did {
         shape::Shown::Moment(moment) => Did::Moment(moment),
         shape::Shown::Said(words) => Did::Said(words),
         shape::Shown::Picture(picture) => Did::Picture(picture),
-        shape::Shown::Plan(items) => Did::Plan(items),
+        shape::Shown::Todos(items) => Did::Todos(items),
         shape::Shown::Proposal(plan) => Did::Proposal(plan),
         shape::Shown::Busy(busy) => Did::Busy(busy),
     }
