@@ -21,6 +21,23 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
 }
 
 #[test]
+fn on_a_computer_the_bar_names_the_open_session_by_its_folder_and_its_title() -> Result<(), String> {
+    let bench = Bench::new("bar-title");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.project("storefront");
+    app.press("label:Where: No folder")?;
+    app.press("label:storefront")?;
+    app.press_key("Escape")?;
+    app.wait_for("label:Where: storefront")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("text:storefront/Look around")?;
+    Ok(())
+}
+
+#[test]
 fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched() -> Result<(), String> {
     let bench = Bench::new("branch");
     let _host = bench.host(5);
