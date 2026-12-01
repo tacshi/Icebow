@@ -41,7 +41,8 @@ fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), 
     app.wait_for("label:Picture: Pasted image.png")?;
     app.wait_for("label:Save tide notes.txt")?;
     app.press("id:result >> label:Look at Pasted image.png")?;
-    app.wait_for("text:/^1 of 1$/")?;
+    app.wait_for("id:pictures")?;
+    assert_eq!(app.screen().count("text:/^1 of 1$/")?, 0, "one picture over the window is not counted");
     app.press(BACK)?;
     app.wait_for_gone("id:pictures", GONE)?;
     app.wait_for("label:Save tide notes.txt")?;
@@ -73,6 +74,15 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     app.press_key("escape")?;
     app.wait_for_gone("id:pictures", GONE)?;
     app.wait_for("label:Attached: Pasted image 2.png")?;
+    // Over the window, a press beside the pictures puts them away; the buttons that turn them did not.
+    app.press("label:Look at Pasted image.png")?;
+    app.wait_for("text:/^1 of 2$/")?;
+    app.press_at("id:backdrop", nsh_engine::Point::new(Points(12.0), Points(400.0)))?;
+    app.wait_for_gone("id:pictures", GONE)?;
+    app.press("label:Look at Pasted image.png")?;
+    app.wait_for("text:/^1 of 2$/")?;
+    app.press("label:Close")?;
+    app.wait_for_gone("id:pictures", GONE)?;
     app.press_keys(&["h", "i"])?;
     app.wait_for("text:/^hi$/")?;
     let mut phone = bench.app(390.0);

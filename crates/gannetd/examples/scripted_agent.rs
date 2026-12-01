@@ -598,7 +598,9 @@ test tides ... ok
             |names: &[&str]| names.iter().map(|name| json!({ "const": name, "title": name })).collect::<Vec<_>>();
         let schema = format!(
             r#"{{"type":"object","properties":{{"question_0":{},"question_0_custom":{},"question_1":{},"question_1_custom":{}}}}}"#,
-            json!({ "type": "string", "title": "Database", "description": "Which database should hold the tide tables?", "oneOf": picks(&["Postgres", "SQLite"]) }),
+            json!({ "type": "string", "title": "Database", "description": "Which database should hold the tide tables?", "oneOf": [
+                { "const": "Postgres", "title": "Postgres (Recommended)", "description": "The one in production, so the tables sit beside the rest" },
+                { "const": "SQLite", "title": "SQLite", "description": "A file next to tides.csv" }] }),
             mine("question_0"),
             json!({ "type": "array", "title": "Ports", "description": "Which ports should it chart?", "items": { "anyOf": picks(&["Whitby", "Staithes", "Robin Hood's Bay"]) } }),
             mine("question_1"),

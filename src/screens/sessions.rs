@@ -850,7 +850,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         move || watch_offered.with(Option::is_some),
         move || {
             let pushed = watch_offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
-            let watch = button(Variant::Primary, Size::Md, "Watch CI").on_press(move || host.watch_ci(&id(), true));
+            let watch = button(Variant::Primary, Size::Sm, "Watch CI").on_press(move || host.watch_ci(&id(), true));
             let what = "Gannet asks GitHub how its checks went, says if they fail, and offers to fix them.";
             offer_card("Watch the CI of this push?", pushed, what, watch, move || host.watch_ci(&id(), false))
         },
@@ -859,7 +859,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField) -> impl IntoE
         move || pr_offered.with(Option::is_some),
         move || {
             let pushed = pr_offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
-            let open = button(Variant::Primary, Size::Md, "Open PR").on_press(move || host.open_pr(&id(), true));
+            let open = button(Variant::Primary, Size::Sm, "Open PR").on_press(move || host.open_pr(&id(), true));
             let what = "The agent writes it. Gannet follows its checks, and settles this session once it is merged.";
             offer_card("Open a pull request for this branch?", pushed, what, open, move || host.open_pr(&id(), false))
         },

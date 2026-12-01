@@ -586,35 +586,69 @@ pub struct Shot {
     pub src: SharedString,
 }
 
+/// The size a picture of `natural` pixels shows at in `room`: whole, and no larger than its
+/// pixels, a point to each.
+fn fitted(natural: (f32, f32), room: (f32, f32)) -> (f32, f32) {
+    let (wide, high) = natural;
+    if wide <= 0.0 || high <= 0.0 {
+        return room;
+    }
+    let scale = (room.0 / wide).min(room.1 / high).min(1.0);
+    (wide * scale, high * scale)
+}
+
+/// Whether `at`, in a page of `room`, lands on its picture, shown at `shown` in its middle.
+fn on_picture(at: Point<Points>, shown: (f32, f32), room: (f32, f32)) -> bool {
+    let (left, top) = ((room.0 - shown.0) / 2.0, (room.1 - shown.1) / 2.0);
+    (left..=left + shown.0).contains(&at.x.0) && (top..=top + shown.1).contains(&at.y.0)
+}
+
+/// Pictures to look at one after another, from the `first`. On a computer they show over the
+/// window, dimmed around them, and a press beside a picture puts them away, as Escape does; the
+/// buttons that turn them do not. On a phone or a tablet they show in the system's sheet.
 pub fn pictures(
     all: impl Fn() -> Vec<Shot> + Copy + 'static,
     first: usize,
     on_back: impl Fn() + Copy + 'static,
 ) -> AnyElement {
+    let over = is_desktop();
     let pager = element_ref();
-    let width = signal(0.0_f32);
+    let room = signal((0.0_f32, 0.0_f32));
     let at = signal(first);
     let count = move || all().len();
     let go = move |to: usize| {
         let to = to.min(count().saturating_sub(1));
         at.set(to);
-        let x = Points(to as f32 * width.get_untracked());
+        let x = Points(to as f32 * room.get_untracked().0);
         pager.scroll_to(Point::new(x, Points(0.0)), !reduce_motion());
     };
     let page = move |shot: ReadSignal<(usize, Shot)>, _| {
         let name = move || shot.with(|(_, shot)| shot.name.clone());
-        view()
-            .w(move || px(width.get()))
-            .h_full()
-            .p_3()
-            .accessible(true)
-            .label(move || SharedString::from(format!("Picture: {}", name())))
-            .child(
-                image(move || nsh_core::element::ImageSrc::from(shot.with(|(_, shot)| shot.src.clone())))
-                    .flex_1()
-                    .object_fit(nsh_core::ResizeMode::Contain)
-                    .fade_duration(motion::INSTANT),
-            )
+        let natural = signal(None::<(f32, f32)>);
+        let shown = move || natural.get().map(|natural| fitted(natural, room.get()));
+        let picture = image(move || nsh_core::element::ImageSrc::from(shot.with(|(_, shot)| shot.src.clone())))
+            .flex_1()
+            .object_fit(nsh_core::ResizeMode::Contain)
+            .fade_duration(motion::INSTANT)
+            .on_load(move |size: &Size<DevicePixels>| natural.set(Some((size.width.0 as f32, size.height.0 as f32))));
+        let framed =
+            view().accessible(true).label(move || SharedString::from(format!("Picture: {}", name()))).child(picture);
+        let page = view().w(move || px(room.get().0)).h_full();
+        if !over {
+            return page.p_3().child(framed.flex_1());
+        }
+        let framed =
+            framed.rounded(|| tokens::corner(Corner::Medium)).overflow_hidden().style_with(move |s| match shown() {
+                Some((wide, high)) => s.w(px(wide)).h(px(high)).bg(|| theme().card),
+                None => s.w_full().h_full(),
+            });
+        let beside = move |pressed: &PressEvent| {
+            let room = room.get_untracked();
+            if !untracked(shown).is_some_and(|shown| on_picture(pressed.position, shown, room)) {
+                on_back();
+            }
+        };
+        page.items_center().justify_center().focusable(false).on_press(beside).child(framed)
     };
     let strip = scroll()
         .horizontal()
@@ -623,12 +657,12 @@ pub fn pictures(
         .element_ref(&pager)
         .test_id("pictures")
         .on_layout(move |bounds: &Bounds<Points>| {
-            width.set(bounds.size.width.0);
+            room.set((bounds.size.width.0, bounds.size.height.0));
             let x = Points(at.get_untracked() as f32 * bounds.size.width.0);
             pager.scroll_to(Point::new(x, Points(0.0)), false);
         })
         .on_scroll(move |moved: &ScrollEvent| {
-            let width = width.get_untracked();
+            let width = room.get_untracked().0;
             if width > 0.0 {
                 let shown = (moved.offset.x.0 / width).round().max(0.0) as usize;
                 if shown != at.get_untracked() {
@@ -666,9 +700,67 @@ pub fn pictures(
     on_key_with("right", options(), move |_| go(at.get_untracked() + 1));
     let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
     let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
-    let body = view().flex_1().relative().child(strip).child(chevrons);
-    result_frame(Icon::File, name, of, on_back, None::<View>, body)
+    if !over {
+        let body = view().flex_1().relative().child(strip).child(chevrons);
+        return result_frame(Icon::File, name, of, on_back, None::<View>, body);
+    }
+    let caption = view()
+        .self_center()
+        .max_w(relative(1.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_1p5()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(|| theme().card)
+        .shadow_lg()
+        .pointer_events(PointerEvents::None)
+        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+        .child(when(
+            move || count() > 1,
+            move || label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground),
+        ));
+    let side = if tokens::compact() { tokens::MARGIN } else { TURNERS };
+    let stage = view()
+        .flex_1()
+        .gap_3()
+        .px(px(side))
+        .pt(px(CLOSER))
+        .pb_4()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(strip)
+        .child(caption);
+    let close = icon_button(Icon::Close, "Close").bg(|| theme().card).shadow_lg().on_press(on_back);
+    let corner = view().absolute().top_2().right_2().child(close);
+    let backdrop = overlay()
+        .inset_0()
+        .focusable(false)
+        .bg(|| tokens::ink(Ink::Scrim).opacity(0.78))
+        .test_id("backdrop")
+        .on_press(on_back);
+    let front = overlay()
+        .inset_0()
+        .pt_safe_area()
+        .px_safe_area()
+        .pb_safe_area()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(stage)
+        .child(chevrons)
+        .child(corner);
+    nsh_base::dialog()
+        .label("Pictures")
+        .animation(ModalAnimation::Fade)
+        .on_cancel(on_back)
+        .child(backdrop)
+        .child(front)
+        .into_element()
 }
+
+/// The room on each side of the pictures over the window, where the buttons that turn them are.
+const TURNERS: f32 = 64.0;
+/// The room above them, where the button that puts them away is.
+const CLOSER: f32 = 52.0;
 
 const FOLLOWS: f32 = 40.0;
 const MOVED_BY_PERSON: f64 = 600.0;
@@ -915,4 +1007,27 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
 
 pub fn row<M>(content: impl IntoChild<M>) -> View {
     view().flex_row().flex_wrap().items_center().gap_2().child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_shows_whole_in_its_room_and_no_larger_than_its_pixels() {
+        assert_eq!(fitted((3840.0, 2098.0), (960.0, 600.0)), (960.0, 524.5), "a wide one, as wide as the room");
+        assert_eq!(fitted((600.0, 1200.0), (960.0, 600.0)), (300.0, 600.0), "a tall one, as tall");
+        assert_eq!(fitted((320.0, 200.0), (960.0, 600.0)), (320.0, 200.0), "a small one, a point to a pixel");
+        assert_eq!(fitted((0.0, 0.0), (960.0, 600.0)), (960.0, 600.0), "none known, the room");
+    }
+
+    #[test]
+    fn a_press_lands_on_a_picture_only_within_it_in_the_middle_of_its_room() {
+        let (room, shown) = ((960.0, 600.0), (300.0, 600.0));
+        let at = |x: f32, y: f32| Point::new(Points(x), Points(y));
+        assert!(on_picture(at(480.0, 300.0), shown, room));
+        assert!(on_picture(at(330.0, 0.0), shown, room), "its edge is on it");
+        assert!(!on_picture(at(320.0, 300.0), shown, room), "beside it, on the left");
+        assert!(!on_picture(at(640.0, 300.0), shown, room), "and on the right");
+    }
 }
