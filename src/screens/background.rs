@@ -20,8 +20,9 @@ fn lasted(task: &Task, now_ms: f64) -> String {
 
 const WATCHES: &str = "monitor";
 
-fn under(task: &Task, now_ms: f64) -> SharedString {
-    let how = match task.state {
+/// How a task stands, in a word.
+pub(super) fn how(task: &Task) -> &'static str {
+    match task.state {
         TaskState::Running if task.kind == WATCHES => "Watching",
         TaskState::Running => "Running",
         TaskState::Paused => "Paused",
@@ -29,9 +30,12 @@ fn under(task: &Task, now_ms: f64) -> SharedString {
         TaskState::Failed => "Failed",
         TaskState::Stopped => "Stopped",
         TaskState::Unknown => "Not known",
-    };
+    }
+}
+
+fn under(task: &Task, now_ms: f64) -> SharedString {
     let says = if task.says.is_empty() { String::new() } else { format!(" \u{00b7} {}", task.says) };
-    format!("{how}{}{says}", lasted(task, now_ms)).into()
+    format!("{}{}{says}", how(task), lasted(task, now_ms)).into()
 }
 
 fn printed(host: Host, task: ReadSignal<Task>) -> impl IntoElement {

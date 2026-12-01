@@ -728,52 +728,6 @@ fn sent_pictures(
     )
 }
 
-pub fn in_background(
-    says: impl Fn() -> Option<(SharedString, u64)> + Copy + 'static,
-    on_details: impl Fn() + 'static,
-) -> impl IntoElement {
-    let now = clock();
-    let live = computed(move || says().is_some_and(|(_, since)| since > 0));
-    let live = move || live.get();
-    let words = move || says().map(|(words, _)| words).unwrap_or_default();
-    let took = move || match says() {
-        Some((_, since)) if since > 0 => lasted((now.get() as u64).saturating_sub(since)).into(),
-        _ => SharedString::default(),
-    };
-    let mark = dynamic(move || {
-        let live = live();
-        untracked(|| match live {
-            true => breathing_dot(Ink::Live).into_element(),
-            false => view().size(px(7.0)).rounded_full().bg(|| theme().border).into_element(),
-        })
-    });
-    let details = nsh_base::button()
-        .h(px(if tokens::fingers() { tokens::small() } else { 26.0 }))
-        .px_2()
-        .flex_row()
-        .items_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .hover(|s| s.bg(|| theme().border))
-        .focus_visible(focus_ring)
-        .accessibility_label(|| Some(SharedString::from("Details of what runs in the background")))
-        .on_press(on_details)
-        .child(label("Details", Type::Meta).font_weight(STRONG));
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1p5()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(move || if live() { tokens::ink(Ink::LiveWash) } else { theme().muted })
-        .test_id("in-background")
-        .child(view().w(px(DOT_SLOT)).items_center().child(mark))
-        .child(label(words, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
-        .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
-        .child(details)
-}
-
 #[derive(Clone, PartialEq)]
 struct Marked {
     words: SharedString,

@@ -372,6 +372,11 @@ pub(crate) struct Background {
     pub printed: Option<Printed>,
 }
 
+/// The first list of to-dos among `steps`.
+fn last_todos<'a>(mut steps: impl Iterator<Item = &'a Step>) -> Vec<gannet_proto::Todo> {
+    steps.find(|step| step.by == By::Todos).map(|step| step.todos.clone()).unwrap_or_default()
+}
+
 /// Opens the way to the host again when Gannet comes back from the background or a sleep, and tells
 /// the host whenever Gannet comes to the front, so it looks at once for work merged meanwhile.
 fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
@@ -427,6 +432,8 @@ pub(crate) struct Host {
     fleeting: Signal<HashMap<SessionId, Fleeting>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
     background: Signal<Option<Background>>,
+    /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
+    tray: Signal<Option<SessionId>>,
     pictures: Signal<Option<Pictures>>,
     open: Signal<Option<SessionId>>,
     shared: Shared,
@@ -500,6 +507,7 @@ impl Host {
             fleeting: signal(HashMap::new()),
             sent_along: signal(HashMap::new()),
             background: signal(None),
+            tray: signal(None),
             pictures: shared.pictures,
             shared,
             open: signal(None),
@@ -887,11 +895,18 @@ impl Host {
             .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
     }
 
-    pub(crate) fn todos_of(&self, session: &SessionId) -> Vec<gannet_proto::Todo> {
+    /// The to-dos pinned over the Line: while a turn goes on, its own list; between turns, while
+    /// something its agent started still runs in the background, the last list, as long as some
+    /// of it is left to do.
+    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<gannet_proto::Todo> {
         self.steps.with(|all| {
             let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
-            let turn = steps.iter().rev().take_while(|step| step.by != By::Answer);
-            turn.into_iter().find(|step| step.by == By::Todos).map(|step| step.todos.clone()).unwrap_or_default()
+            if turn {
+                return last_todos(steps.iter().rev().take_while(|step| step.by != By::Answer));
+            }
+            let last = last_todos(steps.iter().rev());
+            let left = last.iter().any(|todo| todo.state != gannet_proto::TodoState::Done);
+            if left { last } else { Vec::new() }
         })
     }
 
@@ -923,6 +938,18 @@ impl Host {
 
     pub(crate) fn close_background(&self) {
         self.background.set(None);
+    }
+
+    pub(crate) fn tray(&self) -> Option<SessionId> {
+        self.tray.get()
+    }
+
+    pub(crate) fn open_tray(&self, session: &SessionId) {
+        self.tray.set(Some(session.clone()));
+    }
+
+    pub(crate) fn close_tray(&self) {
+        self.tray.set(None);
     }
 
     pub(crate) fn look_at_task(&self, task: Option<String>) {
@@ -984,6 +1011,7 @@ impl Host {
         self.shown.set(None);
         self.files.set(None);
         self.background.set(None);
+        self.tray.set(None);
         self.leave();
     }
 
@@ -1632,6 +1660,7 @@ impl Host {
     fn open_as(&self, to: Option<SessionId>) {
         self.shared.follow(self.place().home(), to.clone());
         self.shells.scope(to.clone());
+        self.tray.set(None);
         self.open.set(to);
     }
 
