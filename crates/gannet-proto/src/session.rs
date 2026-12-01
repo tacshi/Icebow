@@ -267,6 +267,9 @@ pub struct Project {
     pub branch: Option<String>,
     #[serde(default)]
     pub github: bool,
+    /// When its host added it: 0 for one added before hosts kept that.
+    #[serde(default)]
+    pub added_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
