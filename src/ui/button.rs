@@ -421,6 +421,7 @@ pub struct BarButton {
     press: Rc<dyn Fn()>,
     shown: Option<Holds>,
     waits: Option<(Holds, &'static str)>,
+    open: Option<(Holds, &'static str)>,
 }
 
 type Holds = Rc<dyn Fn() -> bool>;
@@ -433,7 +434,7 @@ impl BarButton {
         name: impl Fn() -> SharedString + 'static,
         press: impl Fn() + 'static,
     ) -> Self {
-        Self { key, icon, symbol, name: Rc::new(name), press: Rc::new(press), shown: None, waits: None }
+        Self { key, icon, symbol, name: Rc::new(name), press: Rc::new(press), shown: None, waits: None, open: None }
     }
 
     pub fn shown_when(self, shown: impl Fn() -> bool + 'static) -> Self {
@@ -445,10 +446,17 @@ impl BarButton {
         Self { waits: Some((Rc::new(waits), symbol)), ..self }
     }
 
+    /// A tool's button: while `open`, the panel it opens is, Gannet's button is filled as
+    /// [`tool_button`]'s, and iOS's shows `symbol`.
+    pub fn open_while(self, open: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
+        Self { open: Some((Rc::new(open), symbol)), ..self }
+    }
+
     /// The SF Symbol it shows now.
     pub(super) fn symbol(&self) -> &'static str {
-        match &self.waits {
-            Some((waits, symbol)) if waits() => symbol,
+        match (&self.waits, &self.open) {
+            (Some((waits, symbol)), _) if waits() => symbol,
+            (_, Some((open, symbol))) if open() => symbol,
             _ => self.symbol,
         }
     }
@@ -467,9 +475,10 @@ impl BarButton {
         let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
         when(shown, move || {
             let (name, press) = (copied(self.name.clone()), self.press.clone());
-            let button = match &self.waits {
-                Some((waits, _)) => waiting_icon_button(self.icon, name, copied(waits.clone())),
-                None => small_icon_button(self.icon, name),
+            let button = match (&self.waits, &self.open) {
+                (Some((waits, _)), _) => waiting_icon_button(self.icon, name, copied(waits.clone())),
+                (None, Some((open, _))) => tool_button(self.icon, name, copied(open.clone())),
+                (None, None) => small_icon_button(self.icon, name),
             };
             button.test_id(self.key).on_press(move || press())
         })

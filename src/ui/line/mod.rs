@@ -348,15 +348,15 @@ where
             None => line,
         };
         let about = quotes_going(quotes);
-        let controls = view()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .child(adds)
-            .child(agent)
-            .child(view().flex_1())
-            .child(tools)
-            .child(commit);
+        // On a touch screen a press beside the buttons is still in the Line: it puts the keyboard
+        // in the field rather than away, as a press anywhere else does.
+        let between = view().flex_1().self_stretch().accessibility_elements_hidden(true);
+        let between = match is_desktop() {
+            true => between,
+            false => between.on_press(move || handle.focus()),
+        };
+        let controls =
+            view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(tools).child(commit);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {

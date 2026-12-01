@@ -627,12 +627,13 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
     app.wait_for_gone("id:inbox >> text:/^Found$/", GONE)?;
     app.press("label:Hide the list of sessions")?;
     app.wait_for_gone("id:inbox", GONE)?;
-    app.wait_until("the bar to hold them", GONE, |screen| in_the_bar(screen, NEW) && in_the_bar(screen, SEARCH))?;
-    app.press(SEARCH)?;
+    app.wait_for_gone(NEW, GONE)?;
+    assert_eq!(app.screen().count(SEARCH)?, 0, "both are hidden with the list, the bar does not take them");
+    app.press_key("mod+f")?;
     app.wait_for("id:inbox")?;
     type_keys(&mut app, "tide")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
-    assert!(!in_the_bar(app.screen(), NEW), "searching brings the list back, its field taking the keys");
+    assert!(!in_the_bar(app.screen(), NEW), "Command-F brings the list back, its field taking the keys");
     Ok(())
 }
 

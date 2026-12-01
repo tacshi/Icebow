@@ -6,8 +6,9 @@ use super::terminal::Stands;
 use crate::{
     simulator::Simulators,
     ui::{
-        BAR, Corner, Icon, MARGIN, Size, Type, Variant, arriving, away_glyph, button as text_button, compact, corner,
-        device_picture, foot_icon_button, glance, label, panels_hang, room_below, tool_button,
+        BAR, BarButton, Corner, Icon, MARGIN, Size, Type, Variant, arriving, away_glyph, button as text_button,
+        compact, corner, device_picture, foot_icon_button, glance, label, panels_hang, room_above, room_below,
+        tool_button,
     },
 };
 
@@ -32,21 +33,30 @@ fn kind(system: System) -> &'static str {
 
 pub(crate) fn button(simulators: Simulators) -> impl IntoElement {
     let open = move || simulators.is_open();
-    let name = move || -> SharedString {
-        match simulators.current() {
-            Some(simulator) => format!("{} {}", simulator.name, kind(simulator.system)).into(),
-            None => "Simulator".into(),
-        }
-    };
     when(
         move || simulators.current().is_some(),
         move || {
-            tool_button(Icon::Phone, name, open)
+            tool_button(Icon::Phone, move || name(simulators), open)
                 .mr_1()
-                .test_id("simulator-button")
+                .test_id(KEY)
                 .on_press(move || simulators.toggle())
         },
     )
+}
+
+/// The simulator's tool in the system's bar (tablets), for the computer spoken to.
+pub(crate) fn bar_button(simulators: impl Fn() -> Simulators + Copy + 'static) -> BarButton {
+    BarButton::new(KEY, Icon::Phone, "iphone", move || name(simulators()), move || simulators().toggle())
+        .shown_when(move || simulators().current().is_some())
+}
+
+const KEY: &str = "simulator-button";
+
+fn name(simulators: Simulators) -> SharedString {
+    match simulators.current() {
+        Some(simulator) => format!("{} {}", simulator.name, kind(simulator.system)).into(),
+        None => "Simulator".into(),
+    }
 }
 
 fn head(simulators: Simulators) -> impl IntoElement {
@@ -149,8 +159,9 @@ fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'sta
     let full = move || simulators.full();
     let little = move || compact() && !full();
     let shape = move || simulators.size().map_or(SHAPE, |(width, height)| (width / height.max(1.0)) as f32);
-    let above = if hangs { BAR } else { MARGIN };
-    let tallest = move || window().height.0 - above - below() - 2.0 * MARGIN;
+    let over = room_above();
+    let above = move || if hangs { BAR.max(over()) } else { MARGIN };
+    let tallest = move || window().height.0 - above() - below() - 2.0 * MARGIN;
     let tall = move || {
         if little() {
             return SMALL / shape();
@@ -192,8 +203,9 @@ fn window_of(simulators: Simulators, terminal: impl Fn() -> Stands + Copy + 'sta
         false => untracked(|| view().flex_1().child(body(simulators)).child(head(simulators)).into_element()),
     });
     let top = move || match (full(), hangs) {
-        (true, _) => Length::from(px(0.0)),
-        (false, true) => px(MARGIN).into(),
+        (true, true) => Length::from(px(over())),
+        (true, false) => px(0.0).into(),
+        (false, true) => px(over() + MARGIN).into(),
         (false, false) => auto(),
     };
     let bottom = move || match (full(), hangs) {

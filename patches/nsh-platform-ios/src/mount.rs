@@ -883,6 +883,9 @@ impl Mounter {
         let mut views = Vec::with_capacity(256);
         views.resize_with(2, || None);
         root.setTag(nsh_core::ROOT_ID as isize);
+        // Taps outside every scroll view that put the keyboard away
+        // ([`Mounter::keyboard_tap`]); each scroll view has its own.
+        root.addGestureRecognizer(&crate::target::keyboard_tap_recognizer(mtm, &target));
         views[nsh_core::ROOT_ID as usize] = Some(Slot::new(Native::Root(root)));
         Self {
             views,
@@ -2826,9 +2829,17 @@ impl Mounter {
         None
     }
 
+    /// Whether `view` is in one of the app's scroll views (or is one).
+    pub(crate) fn in_scroll(&self, view: &UIView) -> bool {
+        self.scroll_of(view).is_some()
+    }
+
     /// How a touch on `view` treats the keyboard, when it is up and the
     /// touch is outside the focused input: its scroll view's
-    /// `keyboardShouldPersistTaps`.
+    /// `keyboardShouldPersistTaps`. Outside every scroll view (a bar, the
+    /// room around a field) it is "handled": a tap on nothing that handles
+    /// it puts the keyboard away, as one on a scroll view's blank space
+    /// does, and a button or another input keeps it.
     pub(crate) fn keyboard_tap(&self, view: &UIView) -> Option<nsh_core::KeyboardTaps> {
         if self.keyboard <= 0.0 {
             return None;
@@ -2843,7 +2854,9 @@ impl Mounter {
         if view.isDescendantOfView(input.view()) {
             return None;
         }
-        let (scroll, _) = self.scroll_of(view)?;
+        let Some((scroll, _)) = self.scroll_of(view) else {
+            return Some(nsh_core::KeyboardTaps::Handled);
+        };
         Some(
             scroll
                 .behavior

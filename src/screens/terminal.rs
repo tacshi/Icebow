@@ -9,8 +9,8 @@ use crate::{
     host::Host,
     terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
     ui::{
-        Corner, Icon, LineField, MARGIN, Type, arriving, away_glyph, compact, corner, foot_icon_button, icon_of, label,
-        panels_hang, room_below, system_menu, tool_button,
+        BarButton, Corner, Icon, LineField, MARGIN, Type, arriving, away_glyph, compact, corner, foot_icon_button,
+        icon_of, label, panels_hang, room_above, room_below, system_menu, tool_button,
     },
 };
 
@@ -104,19 +104,33 @@ pub(crate) fn toggle_keys(
 
 /// The terminal's tool: it opens the terminal, and puts it away while it is open.
 pub(crate) fn button(shells: Shells, start: impl Fn() -> Start + Copy + 'static, field: LineField) -> impl IntoElement {
-    let open = move || shells.is_open();
-    let name = move || -> SharedString {
-        match (open(), shells.count()) {
-            (true, _) | (false, 0) => "Terminal".into(),
-            (false, 1) => "Terminal: 1 shell running".into(),
-            (false, n) => format!("Terminal: {n} shells running").into(),
-        }
-    };
-    tool_button(Icon::Terminal, name, open).test_id("terminal-button").on_press(move || {
+    tool_button(Icon::Terminal, move || name(shells), move || shells.is_open()).test_id(KEY).on_press(move || {
         if !shells.toggle(start()) && is_desktop() {
             field.focus();
         }
     })
+}
+
+/// The terminal's tool in the system's bar (tablets), for the computer spoken to.
+pub(crate) fn bar_button(
+    shells: impl Fn() -> Shells + Copy + 'static,
+    start: impl Fn() -> Start + Copy + 'static,
+) -> BarButton {
+    let toggle = move || {
+        shells().toggle(start());
+    };
+    BarButton::new(KEY, Icon::Terminal, "terminal", move || name(shells()), toggle)
+        .open_while(move || shells().is_open(), "terminal.fill")
+}
+
+const KEY: &str = "terminal-button";
+
+fn name(shells: Shells) -> SharedString {
+    match (shells.is_open(), shells.count()) {
+        (true, _) | (false, 0) => "Terminal".into(),
+        (false, 1) => "Terminal: 1 shell running".into(),
+        (false, n) => format!("Terminal: {n} shells running").into(),
+    }
 }
 
 fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
@@ -460,12 +474,11 @@ fn body(shells: Shells) -> impl IntoElement {
         .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)))
 }
 
-/// Gives the keyboard to the Line when the terminal goes away with the keyboard in it: after `exit`
-/// in its last shell, its last tab closed, or Hide. The keyboard typing elsewhere stays there.
+/// When the terminal goes away with the keyboard in it (after `exit` in its last shell, its last
+/// tab closed, or Hide), gives the keyboard to the Line on a computer, and puts it away on a touch
+/// screen, where the hidden terminal would otherwise keep it up with nothing to type into. The
+/// keyboard typing elsewhere stays there.
 fn hand_back(window: ElementRef, shells: Shells, field: LineField) {
-    if !is_desktop() {
-        return;
-    }
     let inside = signal(false);
     window.on_focus_in(move || inside.set(true));
     window.on_focus_out(move || {
@@ -476,7 +489,11 @@ fn hand_back(window: ElementRef, shells: Shells, field: LineField) {
     effect(move || {
         if !shells.is_open() && inside.get_untracked() {
             inside.set(false);
-            field.focus();
+            if is_desktop() {
+                field.focus();
+            } else {
+                dismiss_keyboard();
+            }
         }
     });
 }
@@ -567,9 +584,11 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
             .child(edge(false, true))
             .child(edge(true, true).test_id("terminal-resize"))
     };
+    let above = room_above();
     let top = move || match (filled(), hangs) {
-        (true, _) => Length::from(px(0.0)),
-        (false, true) => px(MARGIN).into(),
+        (true, true) => Length::from(px(above())),
+        (true, false) => px(0.0).into(),
+        (false, true) => px(above() + MARGIN).into(),
         (false, false) => auto(),
     };
     let bottom = move || match (full(), filled(), hangs) {

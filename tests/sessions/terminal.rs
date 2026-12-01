@@ -23,6 +23,26 @@ fn on_a_computer_the_line_takes_the_keyboard_when_exit_or_hide_puts_the_terminal
 }
 
 #[test]
+fn on_a_tablet_the_terminal_is_in_the_bar_and_hangs_below_it_and_a_phone_keeps_it_in_the_line() -> Result<(), String> {
+    let bench = Bench::new("tablet-terminal");
+    let _host = bench.host(5);
+    let mut tablet = bench.app(PANES);
+    tablet.wait_for("Nothing here yet")?;
+    assert!(top_of(&tablet, "id:terminal-button")? < top_of(&tablet, LINE)?, "the tool is in the bar, not the Line");
+    tablet.press("id:terminal-button")?;
+    tablet.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    let tool = tablet.screen().layout("id:terminal-button")?.ok_or("the tool is not laid out")?;
+    let bar_ends = tool.bounds.origin.y.0 + tool.bounds.size.height.0;
+    assert!(top_of(&tablet, "id:terminal")? >= bar_ends, "the terminal hangs below the bar");
+    tablet.press("id:terminal-button")?;
+    tablet.wait_for_gone("id:terminal", GONE)?;
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    assert!(top_of(&phone, "id:terminal-button")? > top_of(&phone, LINE)?, "a phone's is in the Line, under the thumb");
+    Ok(())
+}
+
+#[test]
 fn on_a_computer_what_a_shell_prints_while_the_terminal_is_away_is_in_its_place_when_it_comes_back()
 -> Result<(), String> {
     let bench = Bench::new("away");

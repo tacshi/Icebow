@@ -38,13 +38,28 @@ struct Underneath {
     kept: Stored<Vec<ElementRef>>,
 }
 
+/// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
+/// page under it starts, measured from the top of the window.
+#[derive(Clone, Copy)]
+struct Overhead(Signal<f32>);
+
+/// Keeps what stays at the bottom over the pages (the Line) and what the system's bar takes at
+/// their top, for what floats over them.
 pub fn leave_room_underneath() {
     provide_context(Underneath { room: signal(0.0), scrolls: signal(Vec::new()), kept: stored(Vec::new()) });
+    provide_context(Overhead(signal(0.0)));
 }
 
 pub fn room_below() -> impl Fn() -> f32 + Copy {
     let room = use_context::<Underneath>();
     move || room.map_or(0.0, |room| room.room.get())
+}
+
+/// How far the system's bar reaches into what covers the pages, whose top is the safe area's: a
+/// panel hanging from the bar starts below it. Nothing on a computer, whose own bar is above them.
+pub fn room_above() -> impl Fn() -> f32 + Copy {
+    let bar = use_context::<Overhead>();
+    move || bar.map_or(0.0, |Overhead(reach)| (reach.get() - safe_area().top.0).max(0.0))
 }
 
 /// `scroll` runs under what stays at the bottom while it is shown: that
@@ -968,11 +983,17 @@ pub fn stacked<M>(
     on_back: impl Fn() + 'static,
     content: impl IntoChild<M>,
 ) -> Screen {
-    let page = nav_page()
-        .key(key)
-        .pop_on_back(!is_desktop())
-        .on_dismiss(on_back)
-        .child(view().flex_1().bg(tokens::page()).child(content));
+    let content = view().flex_1().bg(tokens::page()).child(content);
+    // Laid out under the system's bar, its top is where the bar ends.
+    let content = match use_context::<Overhead>().filter(|_| bar.is_some()) {
+        Some(Overhead(reach)) => content.on_layout(move |laid: &Bounds<Points>| {
+            if reach.get_untracked() != laid.origin.y.0 {
+                reach.set(laid.origin.y.0);
+            }
+        }),
+        None => content,
+    };
+    let page = nav_page().key(key).pop_on_back(!is_desktop()).on_dismiss(on_back).child(content);
     match bar {
         Some(bar) => bar.over(page),
         None => page.header_visible(false),

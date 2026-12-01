@@ -168,12 +168,12 @@ pub fn panes() -> bool {
     across() >= 820.0
 }
 
-/// On a computer the tools that open a panel (the terminal, the simulator)
-/// sit in the window's bar, out of the way of Send, and their panels hang
-/// from it; on a touch screen they sit in the Line, under the thumb, and
-/// their panels rise above it.
+/// On a computer, and on a touch screen with room for panes (a tablet), the
+/// tools that open a panel (the terminal, the simulator) sit in the bar, out
+/// of the way of Send, and their panels hang from it; on a phone they sit in
+/// the Line, under the thumb, and their panels rise above it.
 pub fn panels_hang() -> bool {
-    is_desktop()
+    is_desktop() || panes()
 }
 
 pub fn control() -> f32 {

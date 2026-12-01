@@ -458,8 +458,12 @@ define_class!(
             recognizer.isKindOfClass(UITapGestureRecognizer::class())
                 && other.isKindOfClass(UITapGestureRecognizer::class())
                 && match (recognizer.view(), other.view()) {
+                    // Not the root's: it takes only taps on nothing that
+                    // handles them, so the taps under it never wait for it.
                     (Some(scroll), Some(inside)) => {
-                        !std::ptr::eq::<UIView>(&*scroll, &*inside) && inside.isDescendantOfView(&scroll)
+                        scroll.isKindOfClass(UIScrollView::class())
+                            && !std::ptr::eq::<UIView>(&*scroll, &*inside)
+                            && inside.isDescendantOfView(&scroll)
                     }
                     _ => false,
                 }
@@ -486,6 +490,15 @@ define_class!(
                 return true.into();
             }
             self.ivars().held.set(false);
+            // The root's keyboard tap takes the taps outside every scroll
+            // view; each scroll view's own takes those inside it.
+            if recognizer
+                .view()
+                .is_some_and(|v| !v.isKindOfClass(UIScrollView::class()))
+                && touch.view().is_some_and(|v| self.in_scroll(&v))
+            {
+                return false.into();
+            }
             let dismisses = self.tap_dismisses_keyboard(touch);
             let never = touch
                 .view()
@@ -617,9 +630,9 @@ define_class!(
 /// How far a tap that dismisses the keyboard may move (points).
 const TAP_MOVEMENT: f64 = 10.0;
 
-/// A tap on a scroll view that dismisses the keyboard; its delegate
-/// (`gestureRecognizer:shouldReceiveTouch:`) lets through only taps that
-/// should.
+/// A tap on a scroll view, or on the root outside them, that dismisses the
+/// keyboard; its delegate (`gestureRecognizer:shouldReceiveTouch:`) lets
+/// through only taps that should.
 pub(crate) fn keyboard_tap_recognizer(
     mtm: MainThreadMarker,
     target: &Retained<EventTarget>,
@@ -1037,6 +1050,15 @@ impl EventTarget {
         match self.ivars().mounter.get(self.mtm()).try_borrow() {
             Ok(m) => m.as_ref().and_then(|m| m.keyboard_tap(view)),
             Err(_) => None,
+        }
+    }
+
+    /// Whether `view` is in one of the app's scroll views; when that cannot
+    /// be told, as if it were, so the root's keyboard tap leaves it alone.
+    fn in_scroll(&self, view: &UIView) -> bool {
+        match self.ivars().mounter.get(self.mtm()).try_borrow() {
+            Ok(m) => m.as_ref().is_none_or(|m| m.in_scroll(view)),
+            Err(_) => true,
         }
     }
 

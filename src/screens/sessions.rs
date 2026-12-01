@@ -225,19 +225,18 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     };
     let (back, forward) = (way(Go::Back, Icon::ChevronLeft, "Back"), way(Go::Forward, Icon::ChevronRight, "Forward"));
     let arrows = view().flex_row().items_center().mr_1().child(back).child(forward);
-    let starts = when(
-        move || !beside(desk),
-        move || {
-            let search = when(
-                move || desk.has_sessions(),
-                move || {
-                    let named = || "Search sessions".into();
-                    small_icon_button(Icon::Search, named).on_press(move || open_search(desk, finder))
-                },
-            );
-            view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field)).child(search)
-        },
-    );
+    // New session and Search top the list beside the open session, and are hidden with it; only a
+    // window with no room for that list has them in its bar.
+    let starts = (!panes()).then(|| {
+        let search = when(
+            move || desk.has_sessions(),
+            move || {
+                let named = || "Search sessions".into();
+                small_icon_button(Icon::Search, named).on_press(move || open_search(desk, finder))
+            },
+        );
+        view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field)).child(search)
+    });
     let screen = when(
         move || shows_screen(host()),
         move || {
@@ -288,8 +287,8 @@ fn new_session(desk: Desk, field: LineField) {
     field.focus();
 }
 
-/// New session, on a computer: at the top of the list beside the open session, or in the bar while
-/// that list is away.
+/// New session, on a computer: at the top of the list beside the open session, or in the bar of a
+/// window with no room for that list.
 fn new_button(desk: Desk, field: LineField) -> impl IntoElement {
     when(
         move || desk.current().has_host(),
@@ -418,13 +417,25 @@ impl Bars {
             host.open_session().map(|session| (host, session.id))
         };
         let results = tray::bar_button(open);
-        PageBar::new(title).lead(toggle).trail([
-            self.screen(),
+        let [simulator, terminal] = self.tools();
+        let trail = [
             results,
+            self.screen(),
+            simulator,
+            terminal,
             self.settings().shown_when(hidden),
             self.github().shown_when(hidden),
             new,
-        ])
+        ];
+        PageBar::new(title).lead(toggle).trail(trail)
+    }
+
+    /// The tools that open the simulator and the terminal of the computer spoken to, which hang
+    /// their panels from the bar (see [`panels_hang`]).
+    fn tools(self) -> [BarButton; 2] {
+        let host = move || self.desk.current();
+        let simulator = simulator::bar_button(move || host().simulators());
+        [simulator, terminal::bar_button(move || host().shells(), move || host().shell_start())]
     }
 
     fn session(self, host: Host, id: SessionId) -> PageBar {
@@ -842,11 +853,14 @@ fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
-    let row = SessionRow(face(host, of)).listed(
-        move || host.is_open(&id()),
-        move || desk.toggle(&host, &id()),
-        move || host.settle(&id()),
-    );
+    // A press outside the Line puts a touch screen's keyboard away, this one too.
+    let open = move || {
+        if !is_desktop() {
+            dismiss_keyboard();
+        }
+        desk.toggle(&host, &id());
+    };
+    let row = SessionRow(face(host, of)).listed(move || host.is_open(&id()), open, move || host.settle(&id()));
     let act = move |key: &'static str| match key {
         SETTLE => host.settle(&id()),
         ARCHIVE => host.archive(&id(), true),
