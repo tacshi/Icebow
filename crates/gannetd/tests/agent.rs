@@ -559,6 +559,18 @@ fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
 }
 
 #[test]
+fn an_agent_that_is_not_signed_in_says_so_and_how_to_go_on() {
+    let (home, _host, device, updates, _storefront) = bench("signed-out");
+    assert!(device.add_project(folder(&home, "signed-out", true).to_str().unwrap()));
+    let projects = projects_when(&updates, |projects| projects.len() == 2);
+    let project = projects.into_iter().find(|project| project.name == "signed-out").unwrap();
+    device.send("Anything", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    let says = ended(&updates, &session, SessionState::Stopped).says;
+    assert!(says.contains("could not open its own session: it is not signed in on this computer"), "{says}");
+}
+
+#[test]
 fn sessions_with_no_project_share_one_folder() {
     let (home, _host, device, updates, _storefront) = bench("general");
     for asked in ["Nowhere in particular", "Nowhere either"] {

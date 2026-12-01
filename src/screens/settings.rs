@@ -119,21 +119,18 @@ fn app_icons(desk: Desk) -> impl IntoElement {
     group_of("Icon", swatches("App icon", icons, move || prefs.icon().key(), choose))
 }
 
+/// The way shown as chosen: the agent the person picked or, while they have picked none and the
+/// host takes the first it finds, the agent it takes.
+fn chosen_way(settings: &HostSettings) -> String {
+    if settings.agent != AGENT_AUTO {
+        return settings.agent.clone();
+    }
+    let taking = settings.taking.as_ref();
+    let agent = settings.agents.iter().find(|agent| agent.found && Some(&agent.name) == taking);
+    agent.map(|agent| agent.id.clone()).unwrap_or_default()
+}
+
 fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
-    let found = settings.agents.iter().find(|agent| agent.found).map(|agent| agent.name.clone());
-    let auto = Way {
-        key: AGENT_AUTO.into(),
-        glyph: None,
-        name: "Choose for me".into(),
-        about: "The first agent found on the computer.".into(),
-        act: SharedString::default(),
-        says: match (settings.agent == AGENT_AUTO, &settings.taking, found) {
-            (true, Some(taking), _) => taking.clone().into(),
-            (false, _, Some(found)) => found.into(),
-            _ => "None found".into(),
-        },
-        open: changes,
-    };
     let known = settings.agents.iter().map(|agent| Way {
         key: agent.id.clone().into(),
         glyph: Some(Icon::of_agent(&agent.name)),
@@ -162,7 +159,7 @@ fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
         open: changes,
         act: SharedString::default(),
     };
-    std::iter::once(auto).chain(known).chain(std::iter::once(custom)).collect()
+    known.chain(std::iter::once(custom)).collect()
 }
 
 fn agent_about(agent: &AgentOffer) -> String {
@@ -219,7 +216,7 @@ fn agent_on(host: Host) -> impl IntoElement {
         })
     };
     let all = move || agent_ways(&settings(), changes);
-    let chosen = move || SharedString::from(settings().agent);
+    let chosen = move || SharedString::from(chosen_way(&settings()));
     let own_command = when(
         move || changes && settings().agent == AGENT_CUSTOM,
         move || {
@@ -736,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ways_to_choose_an_agent_say_what_is_installed_and_what_would_be_used() {
+    fn the_ways_to_choose_an_agent_say_what_is_installed_and_the_one_in_use_is_chosen() {
         let settings = HostSettings {
             agents: vec![offered("Claude", false), offered("Codex", true)],
             agent: AGENT_AUTO.to_owned(),
@@ -746,19 +743,21 @@ mod tests {
         assert_eq!(
             says(&agent_ways(&settings, true)),
             [
-                ("Choose for me".to_owned(), "Codex".to_owned(), true),
                 ("Claude".to_owned(), "Not installed".to_owned(), false),
                 ("Codex".to_owned(), "Installed".to_owned(), true),
                 ("Another agent".to_owned(), String::new(), true),
             ]
         );
         assert!(agent_ways(&settings, false).iter().all(|way| !way.open));
+        assert_eq!(chosen_way(&settings), "codex-acp");
+        let picked = HostSettings { agent: AGENT_CUSTOM.to_owned(), ..settings.clone() };
+        assert_eq!(chosen_way(&picked), AGENT_CUSTOM);
         let none = HostSettings {
             agents: vec![offered("Claude", false)],
             agent: AGENT_AUTO.to_owned(),
             ..HostSettings::default()
         };
-        assert_eq!(agent_ways(&none, true)[0].says, "None found");
+        assert_eq!(chosen_way(&none), "");
     }
 
     #[test]
@@ -826,7 +825,7 @@ mod tests {
         let ways = |agent: AgentOffer, changes: bool| {
             let settings =
                 HostSettings { agents: vec![agent], agent: AGENT_AUTO.to_owned(), ..HostSettings::default() };
-            let way = agent_ways(&settings, changes).remove(1);
+            let way = agent_ways(&settings, changes).remove(0);
             (way.says.to_string(), way.act.to_string(), way.about.to_string())
         };
         let claude = AgentOffer { installable: true, latest: "0.113.0".into(), ..offered("Claude", false) };

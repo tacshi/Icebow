@@ -5,21 +5,18 @@ the Line, watch sessions, open what they leave behind. A terminal is one gesture
 away, and your devices are one workspace. It was called Mayfly while it had
 no name.
 
-Why it exists: [docs/prd.md](docs/prd.md). What could go wrong, and what stops it:
-[docs/threat-model.md](docs/threat-model.md).
-
 ## Run it
 
 Needs Rust and the [NSH](https://nsh.dev) command line at the version in `Cargo.toml`.
 
 ```sh
 make daemon   # the host on this machine, in this terminal. It runs the agent chosen in
-              # Settings, else the one GANNET_AGENT names, else claude-agent-acp or codex-acp
-              # from your path, or a stand-in if there is none
+              # Settings, else the one GANNET_AGENT names, else claude-agent-acp, codex-acp or
+              # agy (Antigravity) from your path, or a stand-in if there is none
 make run      # the app on this machine: it starts a host itself when it finds none
 make test     # unit tests and the headless flows
 make check    # formatting, lints and deslop-please
-make shots    # the gallery and the home screen on a real macOS window, to out/*.png
+make shots    # the home screen, sessions, devices and settings on a real macOS window, to out/*.png
 ```
 
 Nobody needs a terminal to use Gannet. The Mac app carries its host (`gannetd`, beside its own

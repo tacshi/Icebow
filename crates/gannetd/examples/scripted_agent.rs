@@ -583,6 +583,10 @@ test tides ... ok
             }
             Some("session/new") => {
                 self.place(params);
+                if self.folder == "signed-out" {
+                    let error = json!({ "code": -32000, "message": "Authentication required" });
+                    return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                }
                 let options = config_options(&self.model, &self.mode);
                 answer(id, json!({ "sessionId": self.session, "configOptions": options }));
                 let commands = [

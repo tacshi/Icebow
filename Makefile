@@ -13,7 +13,7 @@ make test     unit tests and the headless flows
 make pr       check + test: the full gate
 
 make run      the app on this machine
-make shots    the gallery and the home screen on a real macOS window, written to out/*.png
+make shots    the home screen, sessions, devices and settings on a real macOS window, to out/*.png
 make daemon   the host on this machine in this terminal: what `make run` connects to, or else starts
 make agent-test   the daemon against a real agent in a throwaway repository (a little usage)
 

@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 use super::{
     icons::{Icon, icon},
     motion,
-    text::{STRONG, Type, label},
+    text::{Type, label},
     tokens::{self, Ink},
 };
 
@@ -26,14 +26,6 @@ impl Tone {
             Tone::Attention => tokens::ink(Ink::AttentionText),
         }
     }
-
-    fn wash(self) -> AdaptiveColor {
-        match self {
-            Tone::Neutral => theme().muted,
-            Tone::Live => tokens::ink(Ink::LiveWash),
-            Tone::Attention => tokens::ink(Ink::AttentionWash),
-        }
-    }
 }
 
 pub fn breathing_dot(ink: Ink) -> View {
@@ -42,16 +34,6 @@ pub fn breathing_dot(ink: Ink) -> View {
         let _ = breath.play(motion::breathes());
     }
     view().size(px(7.0)).flex_shrink_0().rounded_full().bg(move || tokens::ink(ink)).bind_motion(&breath)
-}
-
-pub fn pill(content: impl IntoReactive<SharedString>, tone: Tone) -> View {
-    view()
-        .px_2()
-        .py_0p5()
-        .self_start()
-        .rounded_full()
-        .bg(move || tone.wash())
-        .child(label(content, Type::Micro).font_weight(STRONG).number_of_lines(1).text_color(move || tone.ink()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,51 +86,6 @@ fn spoken(state: SessionState) -> &'static str {
         SessionState::Done => "Done",
         SessionState::Stopped => "Stopped",
     }
-}
-
-fn shape(state: SessionState) -> AnyElement {
-    match state {
-        SessionState::Running => {
-            let turn = motion();
-            let _ = turn.play(MotionPreset::Spin);
-            view()
-                .bind_motion(&turn)
-                .size(px(16.0))
-                .text_color(|| tokens::ink(Ink::Live))
-                .child(icon(Icon::Arc, 16.0))
-                .into_element()
-        }
-        SessionState::Waiting => view()
-            .size(px(20.0))
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(|| tokens::ink(Ink::AttentionWash))
-            .child(view().size(px(14.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)))
-            .into_element(),
-        SessionState::Done => {
-            view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 16.0)).into_element()
-        }
-        SessionState::Stopped => view().size(px(10.0)).rounded(px(2.0)).bg(|| theme().muted_foreground).into_element(),
-    }
-}
-
-pub fn status_glyph(state: impl Fn() -> SessionState + Copy + 'static) -> View {
-    let shown = computed(state);
-    view()
-        .w(px(GLYPH_SLOT))
-        .h(px(24.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .label(move || spoken(state()))
-        .child(dynamic(move || {
-            let now = shown.get();
-            untracked(|| {
-                let swap = motion().entering(motion::glyph_swaps());
-                view().bind_motion(&swap).items_center().justify_center().child(shape(now))
-            })
-        }))
 }
 
 const HUES: [f32; 9] = [4.0, 24.0, 42.0, 145.0, 172.0, 205.0, 235.0, 275.0, 325.0];

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-parts="${*:-gallery works history devices choices changes settings agent ask}"
+parts="${*:-works history devices choices changes settings agent ask}"
 adapter="$(command -v claude-agent-acp || true)"
 
 daemon=""
@@ -35,10 +35,6 @@ tides() {
   git -C "$repo" -c user.name=Ada -c user.email=ada@example.com commit --quiet -m first
   target/debug/gannetd add "$repo"
 }
-
-if [[ " $parts " == *" gallery "* ]]; then
-  GANNET_SHOW=gallery nsh test --target macos tests/shots.test.tsx
-fi
 
 cargo build -p gannetd
 if [[ " $parts " == *" works "* ]]; then

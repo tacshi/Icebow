@@ -25,20 +25,35 @@ pub struct Listing {
     pub id: String,
 }
 
-const KNOWN: [(&str, &str, &str); 2] =
-    [("claude-agent-acp", "Claude Code", "claude-acp"), ("codex-acp", "Codex", "codex-acp")];
+/// Each agent Gannet knows: its id (also the folder its copies go in), its name, the command that
+/// runs the person's own install, and its id in the ACP registry when Gannet installs copies of it.
+/// Antigravity's registry copy is a server of its own, signed in apart from `agy` and only through
+/// ACP `authenticate`, which Gannet does not call, so Gannet runs the person's own `agy`.
+const KNOWN: [(&str, &str, &[&str], Option<&str>); 3] = [
+    ("claude-agent-acp", "Claude Code", &["claude-agent-acp"], Some("claude-acp")),
+    ("codex-acp", "Codex", &["codex-acp"], Some("codex-acp")),
+    ("agy", "Antigravity", &["agy", "acp"], None),
+];
 
 impl KnownAgent {
     pub fn known() -> Vec<KnownAgent> {
-        let known = |(id, name, listed): (&str, &str, &str)| KnownAgent {
+        let known = |(id, name, command, listed): (&str, &str, &[&str], Option<&str>)| KnownAgent {
             id: id.to_owned(),
             name: name.to_owned(),
-            command: vec![id.to_owned()],
-            found: on_path(id).is_some(),
-            listed: Some(Listing { registry: ACP_REGISTRY.to_owned(), id: listed.to_owned() }),
+            command: command.iter().map(|part| (*part).to_owned()).collect(),
+            found: command.first().is_some_and(|program| on_path(program).is_some()),
+            listed: listed.map(|listed| Listing { registry: ACP_REGISTRY.to_owned(), id: listed.to_owned() }),
         };
         KNOWN.into_iter().map(known).collect()
     }
+}
+
+/// Whether a command line names this id as a word of its own: `/usr/local/bin/agy acp` and
+/// `@agentclientprotocol/codex-acp@2.12.1` do, `/Users/agyeman/bin/tool` does not.
+fn names(line: &str, id: &str) -> bool {
+    let apart = |letter: Option<char>| !letter.is_some_and(char::is_alphanumeric);
+    line.match_indices(id)
+        .any(|(at, _)| apart(line[..at].chars().next_back()) && apart(line[at + id.len()..].chars().next()))
 }
 
 pub(crate) fn command_line(written: &str) -> Option<Vec<String>> {
@@ -103,7 +118,7 @@ impl Agents {
     }
 
     pub(crate) fn called(&self, line: &str) -> Option<String> {
-        self.known.iter().find(|agent| line.contains(&agent.id)).map(|agent| agent.name.clone())
+        self.known.iter().find(|agent| names(line, &agent.id)).map(|agent| agent.name.clone())
     }
 
     pub(crate) fn offers(&self) -> Vec<AgentOffer> {
@@ -276,12 +291,34 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_gannet_knows_are_claude_code_then_codex_each_in_the_acp_registry() {
+    fn the_agents_gannet_knows_are_claude_code_and_codex_from_the_acp_registry_and_antigravity_as_agy() {
         let known = KnownAgent::known();
-        assert_eq!(known.iter().map(|agent| agent.name.as_str()).collect::<Vec<_>>(), ["Claude Code", "Codex"]);
-        assert!(known.iter().all(|agent| agent.command == [agent.id.clone()]));
-        let listed: Vec<_> =
-            known.iter().filter_map(|agent| agent.listed.as_ref()).map(|listed| listed.id.as_str()).collect();
-        assert_eq!(listed, ["claude-acp", "codex-acp"]);
+        let run: Vec<_> = known
+            .iter()
+            .map(|agent| {
+                (agent.name.as_str(), agent.command.join(" "), agent.listed.as_ref().map(|listed| listed.id.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            run,
+            [
+                ("Claude Code", "claude-agent-acp".to_owned(), Some("claude-acp")),
+                ("Codex", "codex-acp".to_owned(), Some("codex-acp")),
+                ("Antigravity", "agy acp".to_owned(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_line_is_known_by_the_id_it_names_as_a_word_of_its_own() {
+        let agents = Agents::open(&std::env::temp_dir().join("gannet-known-called"), KnownAgent::known());
+        let called = |line: &str| agents.called(line);
+        assert_eq!(called("agy acp").as_deref(), Some("Antigravity"));
+        assert_eq!(called("/Users/me/.local/bin/agy acp").as_deref(), Some("Antigravity"));
+        assert_eq!(called("/opt/homebrew/bin/agy acp --add-dir /code/api").as_deref(), Some("Antigravity"));
+        assert_eq!(called("npx @agentclientprotocol/codex-acp@2.12.1").as_deref(), Some("Codex"));
+        assert_eq!(called("/opt/claude-agent-acp/claude-agent-acp").as_deref(), Some("Claude Code"));
+        assert_eq!(called("/Users/agyeman/bin/quill-acp"), None);
+        assert_eq!(called("legacy-acp"), None);
     }
 }

@@ -371,7 +371,7 @@ fn an_earlier_session_is_a_row_that_opens_in_the_lists_place() -> Result<(), Str
     let mut app = bench.app(COLUMN);
     app.wait_for("Asked before this window opened")?;
     assert_eq!(app.screen().count("Reading what you asked")?, 0);
-    app.press("text:/^Nothing was done/")?;
+    app.press("id:feed >> Asked before this window opened")?;
     app.wait_for(FOLDED)?;
     assert_eq!(app.screen().count("Reading what you asked")?, 0);
     app.press(FOLDED)?;
@@ -695,10 +695,10 @@ fn on_a_computer_escape_leaves_the_session_for_the_list_in_one_column_only() -> 
     app.wait_for(asked)?;
     let reopen = |app: &mut Headless| -> Result<(), String> {
         app.wait_for("text:/^Done$/")?;
-        app.press("text:/^Nothing was done/")?;
+        app.press(&format!("id:feed >> {asked}"))?;
         app.wait_for(FOLDED)
     };
-    app.press("text:/^Nothing was done/")?;
+    app.press(&format!("id:feed >> {asked}"))?;
     app.wait_for(FOLDED)?;
     app.press("label:Settings")?;
     app.wait_for("label:Close Settings")?;
@@ -772,7 +772,7 @@ fn on_a_phone_or_a_tablet_back_closes_the_session_and_what_covers_the_screen() -
     phone.wait_for("Nothing is running")?;
     let mut tablet = bench.app(PANES);
     tablet.wait_for("text:/^Done$/")?;
-    tablet.press("text:/^Nothing was done/ >> nth=0")?;
+    tablet.press("id:inbox >> The first thing")?;
     tablet.wait_for(FOLDED)?;
     tablet.back()?;
     tablet.wait_for_gone(FOLDED, GONE)?;
@@ -1275,11 +1275,14 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.press("label:Settings")?;
     app.press("text:/^Agent$/")?;
     app.wait_for("On this computer now: Quill.")?;
-    app.wait_for("label:Choose for me, Quill, chosen")?;
-    assert!(!app.screen().enabled("label:Absent, Not installed")?);
-    app.press("label:Quill, Installed")?;
     app.wait_for("label:Quill, Installed, chosen")?;
+    assert_eq!(app.screen().count("text:Choose for me")?, 0);
+    assert!(!app.screen().enabled("label:Absent, Not installed")?);
     assert_eq!(app.screen().count("label:Agent command")?, 0);
+    app.press("label:Another agent")?;
+    app.wait_for("text:/^No agent would start on this computer now/")?;
+    app.press("label:Quill, Installed")?;
+    app.wait_for("On this computer now: Quill.")?;
     app.press("label:Another agent")?;
     app.wait_for("text:/^No agent would start on this computer now/")?;
     app.type_text("label:Agent command", &scripted)?;
