@@ -411,9 +411,9 @@ impl Sessions {
             why
         };
         for chosen in &said.chosen {
-            self.prefer(&session, &chosen.id, &chosen.value).map_err(&fail_back)?;
+            self.prefer(&session, &chosen.id, &chosen.value).map_err(fail_back)?;
         }
-        if let Some(event) = self.store().attach(&session, &kept).map_err(&fail_back)? {
+        if let Some(event) = self.store().attach(&session, &kept).map_err(fail_back)? {
             self.tell(Change::Shell(event));
         }
         let names: Vec<String> =
@@ -428,7 +428,7 @@ impl Sessions {
             .map(|session| Mention { title: session.title.trim().to_owned(), on: Some(session.on.trim().to_owned()) });
         let sessions: Vec<Mention> = here.chain(there).collect();
         if !sessions.is_empty() {
-            self.record(&session, Item::Mentions { sessions }, None).map_err(&fail_back)?;
+            self.record(&session, Item::Mentions { sessions }, None).map_err(fail_back)?;
         }
         let mut asked = attached::asked_about(&about, text);
         if let Some(ran) = &said.ran {
@@ -468,8 +468,8 @@ impl Sessions {
             })?;
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
-        let turn = self.store().turn(&session).map_err(&fail_back)?;
-        self.ask(&session, &asked, files, of).map_err(&fail_back)?;
+        let turn = self.store().turn(&session).map_err(fail_back)?;
+        self.ask(&session, &asked, files, of).map_err(fail_back)?;
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
