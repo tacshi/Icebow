@@ -10,7 +10,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use gannet_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HostId, HostSettings, SessionId, THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, HostId, HostSettings, SessionId, Shell,
+    THIS_COMPUTER,
 };
 
 use super::{
@@ -18,7 +19,9 @@ use super::{
     shared::{Change, NAME, Screen, Shared},
 };
 use crate::{
-    agent::{self, Agents},
+    agent::{self, Agents, Login, TerminalLogin},
+    machine::terminals::{self, Terminals},
+    projects,
     store::Store,
 };
 
@@ -30,12 +33,15 @@ const HOST_NAME: usize = 40;
 
 const OFFERS: &str = "offers:";
 const COMMANDS: &str = "commands:";
+const LOGINS: &str = "logins:";
 const OPTION: &str = "option:";
 
 #[derive(Debug, Clone)]
 enum Probe {
     Asking,
     Heard,
+    /// It said it must be signed in first.
+    SignedOut,
     Failed(String),
 }
 
@@ -44,6 +50,7 @@ pub(super) struct Setup {
     pairing: Arc<Pairing>,
     given: Option<Vec<String>>,
     agents: Arc<Agents>,
+    terminals: Arc<Terminals>,
     probes: Mutex<HashMap<String, Probe>>,
 }
 
@@ -53,8 +60,9 @@ impl Setup {
         pairing: Arc<Pairing>,
         given: Option<Vec<String>>,
         agents: Arc<Agents>,
+        terminals: Arc<Terminals>,
     ) -> Arc<Self> {
-        Arc::new(Self { shared, pairing, given, agents, probes: Mutex::new(HashMap::new()) })
+        Arc::new(Self { shared, pairing, given, agents, terminals, probes: Mutex::new(HashMap::new()) })
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -137,10 +145,6 @@ impl Setup {
         Ok(offer.id.clone())
     }
 
-    fn options(&self) -> Vec<AgentOption> {
-        self.taking().map(|(agent, _)| self.options_of(&agent)).unwrap_or_default()
-    }
-
     pub(super) fn options_of(&self, agent: &str) -> Vec<AgentOption> {
         let store = self.store();
         let said = store.setting(&format!("{OFFERS}{agent}")).ok().flatten();
@@ -166,9 +170,21 @@ impl Setup {
         self.store().set(&format!("{COMMANDS}{agent}"), &serde_json::to_string(said)?)
     }
 
-    fn choose_option(&self, id: &str, value: &str) -> Result<()> {
-        let Some((agent, _)) = self.taking() else { bail!("No agent would start on this host now.") };
-        let options = self.options();
+    /// Chooses an option of the agent new sessions start with, given as `id`, or of another agent
+    /// installed here, as `agent:id`.
+    fn choose_option(&self, key: &str, value: &str) -> Result<()> {
+        let named = key.split_once(':').filter(|(agent, _)| self.agents.knows(agent));
+        let (agent, id) = match named {
+            Some((agent, id)) => {
+                let Some((name, _)) = self.agents.start(agent) else { bail!("That agent is not installed here.") };
+                (name, id)
+            }
+            None => {
+                let Some((name, _)) = self.taking() else { bail!("No agent would start on this host now.") };
+                (name, key)
+            }
+        };
+        let options = self.options_of(&agent);
         let Some(option) = options.iter().find(|option| option.id == id) else {
             bail!("The agent on this host has not offered that to choose.")
         };
@@ -202,14 +218,24 @@ impl Setup {
             "linux" => "Linux",
             other => other,
         };
-        let agents = self.agents.offers().into_iter().map(|offer| AgentOffer {
-            options: self.options_of(&offer.name),
-            commands: self.commands_of(&offer.name),
-            ..offer
+        let agents = self.agents.offers().into_iter().map(|offer| {
+            let probed = match self.probes().get(&offer.name) {
+                Some(Probe::Heard) => Some(true),
+                Some(Probe::SignedOut) => Some(false),
+                _ => None,
+            };
+            AgentOffer {
+                options: self.options_of(&offer.name),
+                commands: self.commands_of(&offer.name),
+                signed_in: offer.signed_in.or(probed),
+                sign_ins: self.logins(&offer.id).into_iter().map(|login| login.way).collect(),
+                ..offer
+            }
         });
         let taking = self.taking().map(|(name, _)| name);
         HostSettings {
             name: self.shared.name().unwrap_or_default(),
+            checked_ms: self.agents.checked_ms(),
             agents: agents.collect(),
             updating: self.agents.updating(),
             agent: kept(AGENT).unwrap_or_else(|| AGENT_AUTO.to_owned()),
@@ -234,7 +260,19 @@ impl Setup {
     pub(super) fn look_for_agents(self: &Arc<Self>) {
         let host = self.clone();
         self.agents.look(move || host.tell(Change::Settings));
+        self.check(false);
         self.probe_agents();
+    }
+
+    /// Asks the agents again whether they are signed in, and those that said no what they offer.
+    pub(super) fn check_agents(self: &Arc<Self>) {
+        self.check(true);
+        self.probe_agents();
+    }
+
+    fn check(self: &Arc<Self>, again: bool) {
+        let host = self.clone();
+        self.agents.check(again, move || host.tell(Change::Settings));
     }
 
     pub(super) fn probe_agents(self: &Arc<Self>) {
@@ -244,19 +282,24 @@ impl Setup {
         let usual = taking.as_ref().map(|(name, _)| name.clone());
         for (name, command) in taking.into_iter().chain(others) {
             let again = match self.probes().get(&name) {
-                None => true,
-                Some(Probe::Failed(_)) => usual.as_ref() == Some(&name),
-                Some(_) => false,
+                None => !self.heard(&name),
+                Some(Probe::Failed(_)) => usual.as_ref() == Some(&name) && !self.heard(&name),
+                Some(Probe::SignedOut) => true,
+                Some(Probe::Asking | Probe::Heard) => false,
             };
-            self.probe(name, command, again);
+            if again {
+                self.probe(name, command);
+            }
         }
     }
 
-    fn probe(self: &Arc<Self>, name: String, command: Vec<String>, again: bool) {
-        let heard = self.store().setting(&format!("{OFFERS}{name}")).ok().flatten().is_some();
-        if heard || !again {
-            return;
-        }
+    /// Whether the agent told Gannet before what it offers to choose and how it signs in.
+    fn heard(&self, name: &str) -> bool {
+        let store = self.store();
+        [OFFERS, LOGINS].iter().all(|kept| store.setting(&format!("{kept}{name}")).ok().flatten().is_some())
+    }
+
+    fn probe(self: &Arc<Self>, name: String, command: Vec<String>) {
         self.probes().insert(name.clone(), Probe::Asking);
         let host = self.clone();
         tokio::spawn(async move {
@@ -265,20 +308,56 @@ impl Setup {
             let said = agent::probe(&command, &folder).await;
             let keep = |key: &str, said: String| drop(host.store().set(&format!("{key}{name}"), &said));
             let probe = match said {
-                Ok((options, commands)) => {
-                    if !options.is_empty() {
-                        keep(OFFERS, serde_json::to_string(&options).unwrap_or_default());
+                Ok(probed) => {
+                    keep(LOGINS, serde_json::to_string(&probed.logins).unwrap_or_default());
+                    if !probed.options.is_empty() {
+                        keep(OFFERS, serde_json::to_string(&probed.options).unwrap_or_default());
                     }
-                    if !commands.is_empty() {
-                        keep(COMMANDS, serde_json::to_string(&commands).unwrap_or_default());
+                    if !probed.commands.is_empty() {
+                        keep(COMMANDS, serde_json::to_string(&probed.commands).unwrap_or_default());
                     }
-                    Probe::Heard
+                    if probed.signed_in { Probe::Heard } else { Probe::SignedOut }
                 }
                 Err(why) => Probe::Failed(format!("{why:#}")),
             };
             host.probes().insert(name, probe);
             host.tell(Change::Settings);
         });
+    }
+
+    /// The ways an agent installed here signs in: those its ACP server offers in a terminal, run as
+    /// it runs now, and one through a program of its own.
+    fn logins(&self, id: &str) -> Vec<Login> {
+        let Some((name, server)) = self.agents.start(id) else { return Vec::new() };
+        let kept = self.store().setting(&format!("{LOGINS}{name}")).ok().flatten();
+        let offered: Vec<TerminalLogin> = kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
+        let run = |login: TerminalLogin| Login {
+            way: login.way,
+            argv: server.iter().cloned().chain(login.args).collect(),
+            env: login.env,
+        };
+        offered.into_iter().map(run).chain(agent::own_login(id, &server)).collect()
+    }
+
+    /// Runs one way an agent signs in, in a terminal of its own; once it ends, however it went, the
+    /// agent is asked again.
+    pub(super) async fn sign_in(self: &Arc<Self>, id: &str, way: &str, size: Cells) -> Result<Shell> {
+        let Some(login) = self.logins(id).into_iter().find(|login| login.way.id == way) else {
+            bail!("That way to sign in is not offered on this computer.")
+        };
+        let folder = projects::home_dir().unwrap_or_else(|| self.shared.home().to_path_buf());
+        let (line, terminals) = (terminals::line_of(&login.argv, &login.env), self.terminals.clone());
+        let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run(&folder, None, size, &line)).await??;
+        let (host, id) = (Arc::downgrade(self), id.to_owned());
+        tokio::spawn(async move {
+            let Ok(_) = ran.await else { return };
+            let Some(host) = host.upgrade() else { return };
+            host.check(true);
+            if let Some((name, server)) = host.agents.start(&id) {
+                host.probe(name, server);
+            }
+        });
+        Ok(shell)
     }
 
     fn probes(&self) -> MutexGuard<'_, HashMap<String, Probe>> {

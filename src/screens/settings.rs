@@ -12,11 +12,12 @@ use crate::{
     desk::Desk,
     host::Host,
     scanner::scans,
+    timeline,
     ui::{
-        Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part, Pick,
-        Projects, Way, allowances, compact, glyph_tile, group_of, grouped_here, grouped_page, kept_field, listed, note,
-        pairing, panes, part_head, pick, row_button, segmented, setting, settings_frame, settings_list, stack, stacked,
-        swatches, tile_row, ways,
+        AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
+        Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, glyph_tile, group_of, grouped_here,
+        grouped_page, kept_field, label, listed, note, pairing, panes, part_head, pick, row_button, segmented, setting,
+        settings_frame, settings_list, stack, stacked, swatches, tile_row, ways,
     },
 };
 
@@ -59,7 +60,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         parts.push(part(GENERAL, "General", Icon::Sliders));
     }
     parts.push(part(APPEARANCE, "Appearance", Icon::Contrast));
-    parts.push(part(AGENT, "Agent", Icon::Agent));
+    parts.push(part(AGENT, "Agents", Icon::Agent));
     parts.push(part(PERMISSIONS, "Permissions", Icon::Shield));
     parts.push(part(PROJECTS, "Projects", Icon::Folder));
     parts.push(part(PAIRED, if own { "Devices" } else { "Computers" }, if own { Icon::Phone } else { Icon::Computer }));
@@ -119,60 +120,88 @@ fn app_icons(desk: Desk) -> impl IntoElement {
     group_of("Icon", swatches("App icon", icons, move || prefs.icon().key(), choose))
 }
 
-/// The way shown as chosen: the agent the person picked or, while they have picked none and the
-/// host takes the first it finds, the agent it takes.
-fn chosen_way(settings: &HostSettings) -> String {
+/// The agent new sessions start with: the one the person picked or, while they have picked none
+/// and the host takes the first it finds, the one it takes.
+/// One the host was given as it started, by a command, stands as another agent.
+fn usual_agent(settings: &HostSettings) -> String {
     if settings.agent != AGENT_AUTO {
         return settings.agent.clone();
     }
-    let taking = settings.taking.as_ref();
-    let agent = settings.agents.iter().find(|agent| agent.found && Some(&agent.name) == taking);
-    agent.map(|agent| agent.id.clone()).unwrap_or_default()
+    let Some(taking) = settings.taking.as_ref() else { return String::new() };
+    let agent = settings.agents.iter().find(|agent| agent.found && agent.name == *taking);
+    agent.map_or_else(|| AGENT_CUSTOM.to_owned(), |agent| agent.id.clone())
 }
 
-fn agent_ways(settings: &HostSettings, changes: bool) -> Vec<Way> {
-    let known = settings.agents.iter().map(|agent| Way {
+/// Whether an agent waits to be signed in, with a way to do it here.
+fn signs_in(agent: &AgentOffer) -> bool {
+    agent.found && agent.signed_in == Some(false) && !agent.sign_ins.is_empty()
+}
+
+const SIGN_IN: &str = "Sign in";
+
+fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
+    let usual = usual_agent(settings);
+    let known = settings.agents.iter().map(|agent| AgentRow {
         key: agent.id.clone().into(),
-        glyph: Some(Icon::of_agent(&agent.name)),
+        glyph: Icon::of_agent(&agent.name),
         name: agent.name.clone().into(),
-        about: agent_about(agent).into(),
-        says: match (agent.installing, agent.version.is_empty(), agent.found) {
-            (true, false, _) => "Updating\u{2026}".into(),
-            (true, true, _) => "Installing\u{2026}".into(),
-            (false, _, true) => "Installed".into(),
-            (false, _, false) => "Not installed".into(),
-        },
-        open: changes && agent.found,
+        version: agent.version.clone().into(),
+        says: agent_says(agent).into(),
+        usual: agent.found && agent.id == usual,
         act: match () {
-            _ if !changes || agent.installing || !agent.installable => SharedString::default(),
+            _ if agent.installing => SharedString::default(),
+            _ if signs_in(agent) => SIGN_IN.into(),
+            _ if !changes || !agent.installable => SharedString::default(),
             _ if agent.version.is_empty() => "Install".into(),
             _ if !agent.latest.is_empty() => "Update".into(),
             _ => SharedString::default(),
         },
     });
-    let custom = Way {
+    let custom = AgentRow {
         key: AGENT_CUSTOM.into(),
-        glyph: None,
+        glyph: Icon::Terminal,
         name: "Another agent".into(),
-        about: "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
-        says: SharedString::default(),
-        open: changes,
+        version: SharedString::default(),
+        says: match (settings.command.trim(), settings.taking.as_deref()) {
+            ("", Some(taking)) if usual == AGENT_CUSTOM => taking.to_owned().into(),
+            ("", _) => "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
+            (command, _) => command.to_owned().into(),
+        },
+        usual: usual == AGENT_CUSTOM,
         act: SharedString::default(),
     };
     known.chain(std::iter::once(custom)).collect()
 }
 
-fn agent_about(agent: &AgentOffer) -> String {
-    match (agent.trouble.is_empty(), agent.version.is_empty(), agent.latest.is_empty()) {
-        (false, ..) => agent.trouble.clone(),
-        (true, false, false) => format!("Gannet\u{2019}s own copy, {}. {} is out.", agent.version, agent.latest),
-        (true, false, true) => format!("Gannet\u{2019}s own copy, {}.", agent.version),
-        (true, true, _) if agent.found => "Your own install.".to_owned(),
-        (true, true, _) => String::new(),
+/// What a row says of an agent: what is happening to it, or who it is signed in as, and where it
+/// comes from.
+fn agent_says(agent: &AgentOffer) -> String {
+    match (agent.installing, agent.version.is_empty()) {
+        (true, false) => return "Updating\u{2026}".to_owned(),
+        (true, true) => return "Installing\u{2026}".to_owned(),
+        _ => {}
     }
+    if !agent.trouble.is_empty() {
+        return agent.trouble.clone();
+    }
+    if !agent.found {
+        return "Not installed".to_owned();
+    }
+    let signed = match agent.signed_in {
+        Some(false) => Some("Not signed in".to_owned()),
+        Some(true) if !agent.account.is_empty() => Some(agent.account.clone()),
+        Some(true) => Some("Signed in".to_owned()),
+        None => None,
+    };
+    let from = match (agent.version.is_empty(), agent.latest.is_empty()) {
+        (false, false) => format!("Gannet\u{2019}s own copy, {} is out", agent.latest),
+        (false, true) => "Gannet\u{2019}s own copy".to_owned(),
+        (true, _) => "Your own install".to_owned(),
+    };
+    signed.into_iter().chain([from]).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-fn agent(desk: Desk) -> impl IntoElement {
+fn agent(desk: Desk, open: Open) -> impl IntoElement {
     let shown = signal(untracked(|| desk.current()));
     let computers = move || {
         let at = shown.get();
@@ -197,57 +226,58 @@ fn agent(desk: Desk) -> impl IntoElement {
             )
         },
     );
-    view().child(part_head("Agent")).child(which).child(dynamic(move || {
+    view().child(part_head("Agents")).child(which).child(dynamic(move || {
         let host = shown.get();
-        untracked(|| agent_on(host).into_element())
+        untracked(|| agent_on(host, open).into_element())
     }))
 }
 
-fn agent_on(host: Host) -> impl IntoElement {
+/// Runs a way an agent signs in, in Gannet's terminal, out from Settings, which stands over it.
+fn sign_in(host: Host, open: Open, agent: &str, way: &str) {
+    host.sign_in(agent, way);
+    open.set(None);
+}
+
+fn agent_on(host: Host, open: Open) -> impl IntoElement {
+    host.look_settings();
     let changes = !host.elsewhere();
     let settings = move || host.settings().unwrap_or_default();
-    let stands = move || {
-        SharedString::from(match settings().taking {
-            Some(taking) => format!("On {} now: {taking}.", called(host)),
-            None => format!(
-                "No agent would start on {} now. Until one is installed, Gannet only says back what it heard.",
-                called(host)
-            ),
-        })
-    };
-    let all = move || agent_ways(&settings(), changes);
-    let chosen = move || SharedString::from(chosen_way(&settings()));
-    let own_command = when(
-        move || changes && settings().agent == AGENT_CUSTOM,
+    let none = when(
+        move || settings().taking.is_none(),
         move || {
-            let command = move || SharedString::from(settings().command);
-            view().pt_2().child(kept_field("Agent command", command, "node /path/to/agent.js", true, move |command| {
-                host.set("command", &command);
-            }))
+            note(move || {
+                SharedString::from(format!(
+                    "No agent would start on {} now. Until one is installed, Gannet only says back what it heard.",
+                    called(host)
+                ))
+            })
         },
     );
-    let whose = if changes {
-        "It is used from the next session you start.".to_owned()
-    } else {
-        format!("This is chosen on the screen of {}.", called(host))
+    let checked = move || {
+        let at = settings().checked_ms;
+        let ago = if at == 0 { "not yet".to_owned() } else { timeline::ago(host.now_ms(), at).to_lowercase() };
+        SharedString::from(format!("Sign-ins checked {ago}"))
     };
+    let head = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(view().flex_1().min_w(px(0.0)).child(note(checked).number_of_lines(1)))
+        .child(row_button("Check again").on_press(move || host.check_agents()));
+    let act = move |key: &SharedString| {
+        let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
+        match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {
+            Some(way) => sign_in(host, open, key, &way.id),
+            None => host.install(key),
+        }
+    };
+    let rows = move || agent_rows(&settings(), changes);
     view()
-        .child(group_of(
-            "Which agent",
-            view()
-                .gap_2()
-                .child(note(stands))
-                .child(ways(
-                    "Agent",
-                    all,
-                    chosen,
-                    move |key: &SharedString| host.set("agent", key),
-                    move |key: &SharedString| host.install(key),
-                ))
-                .child(own_command)
-                .child(note(whose)),
-        ))
-        .child(group_of("The agent\u{2019}s own settings", agent_options(host)))
+        .mt_2()
+        .gap_3()
+        .child(none)
+        .child(head)
+        .child(agent_list(rows, act, move |key| agent_body(host, open, key, changes)))
 }
 
 fn unheard(agent: &str, asking: bool, why: &str) -> String {
@@ -264,10 +294,78 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     )
 }
 
-fn agent_options(host: Host) -> impl IntoElement {
-    host.look_settings();
-    let options = move || host.settings().map(|settings| settings.options).unwrap_or_default();
-    let agent = move || host.settings().and_then(|settings| settings.taking).unwrap_or_else(|| "the agent".into());
+/// What an agent's row opens on: whether new sessions start with it, the ways it signs in, and
+/// what it lets the person choose.
+fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl IntoElement {
+    let key = stored(key);
+    let settings = move || host.settings().unwrap_or_default();
+    let custom = key.with(|key| key == AGENT_CUSTOM);
+    let offer = move || settings().agents.into_iter().find(|agent| *agent.id == *key.get());
+    let usual = move || usual_agent(&settings()) == *key.get();
+    let named = move || {
+        if custom {
+            settings().taking.filter(|_| usual()).unwrap_or_else(|| "It".to_owned())
+        } else {
+            offer().map(|agent| agent.name).unwrap_or_default()
+        }
+    };
+    let startable =
+        move || if custom { !settings().command.trim().is_empty() } else { offer().is_some_and(|agent| agent.found) };
+    let command = when(
+        move || custom && changes,
+        move || {
+            let command = move || SharedString::from(settings().command);
+            kept_field("Agent command", command, "node /path/to/agent.js", true, move |command| {
+                host.set("command", &command);
+            })
+        },
+    );
+    let start = dynamic(move || {
+        let (usual, startable) = (usual(), startable());
+        untracked(|| match () {
+            _ if usual => note(SharedString::from(format!(
+                "New sessions on {} start with it. For one session, pick another in the line.",
+                called(host)
+            )))
+            .into_element(),
+            _ if !changes => {
+                note(SharedString::from(format!("This is chosen on the screen of {}.", called(host)))).into_element()
+            }
+            _ if startable => setting(
+                "New sessions",
+                "For one session, pick another in the line.",
+                row_button("Make default").on_press(move || host.set("agent", &key.get())),
+            )
+            .into_element(),
+            _ if custom => note("Give the command that starts it, and new sessions can start with it.").into_element(),
+            _ => note("Once it is installed, new sessions can start with it.").into_element(),
+        })
+    });
+    let ways = move || offer().filter(|agent| agent.found).map(|agent| agent.sign_ins).unwrap_or_default();
+    let signing = when(
+        move || !ways().is_empty(),
+        move || {
+            let about = move || {
+                SharedString::from(match offer().unwrap_or_default().signed_in {
+                    Some(true) => "Signing in again can switch its account. It runs in Gannet\u{2019}s terminal.",
+                    _ => "Its own sign-in runs in Gannet\u{2019}s terminal, so you can finish it from a phone.",
+                })
+            };
+            let buttons = each(
+                ways,
+                |way: &gannet_proto::SignIn| way.id.clone(),
+                move |way, _| {
+                    let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
+                    row_button(name).on_press(move || sign_in(host, open, &key.get(), &id))
+                },
+            );
+            setting(SIGN_IN, about, view().flex_row().flex_wrap().gap_2().child(buttons))
+        },
+    );
+    let options = move || {
+        let settings = settings();
+        if usual() { settings.options } else { offer().map(|agent| agent.options).unwrap_or_default() }
+    };
     let row = move |option: ReadSignal<AgentOption>, _| {
         let id = stored(option.with_untracked(|option| option.id.clone()));
         let name = move || SharedString::from(option.with(|option| option.name.clone()));
@@ -283,19 +381,40 @@ fn agent_options(host: Host) -> impl IntoElement {
                 .with(|option| if option.chosen.is_empty() { option.current.clone() } else { option.chosen.clone() });
             SharedString::from(at)
         };
-        let choose = move |value: &SharedString| host.set(&format!("option:{}", id.get()), value);
+        let choose = move |value: &SharedString| {
+            let of = if usual() { id.get() } else { format!("{}:{}", key.get(), id.get()) };
+            host.set(&format!("option:{of}"), value);
+        };
         setting(name, about, pick(name, all, chosen, choose))
     };
-    let none = when(
-        move || options().is_empty(),
+    let unheard_yet = when(
+        move || options().is_empty() && (startable() || usual()),
         move || {
             note(move || {
-                let settings = host.settings().unwrap_or_default();
-                SharedString::from(unheard(&agent(), settings.asking, &settings.unheard))
+                let settings = settings();
+                let agent = offer().unwrap_or_default();
+                SharedString::from(match () {
+                    _ if agent.signed_in == Some(false) => {
+                        "What it lets you choose, such as its model, shows here once it is signed in.".to_owned()
+                    }
+                    _ if usual() => unheard(&named(), settings.asking, &settings.unheard),
+                    _ => "What it lets you choose, such as its model, shows here once Gannet has heard from it."
+                        .to_owned(),
+                })
             })
         },
     );
-    view().gap_1().child(none).child(view().child(each(options, |option: &AgentOption| option.id.clone(), row)))
+    let own = view()
+        .gap_1()
+        .child(label("Its own settings", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+        .child(unheard_yet)
+        .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row)));
+    view()
+        .gap_3()
+        .child(command)
+        .child(start)
+        .child(signing)
+        .child(when(move || startable() || usual(), move || own.clone()))
 }
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -635,7 +754,7 @@ fn about(desk: Desk) -> impl IntoElement {
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, Some(own)) => general(own).into_element(),
-        (AGENT, _) => agent(desk).into_element(),
+        (AGENT, _) => agent(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (PROJECTS, _) => projects(desk).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
@@ -728,36 +847,52 @@ mod tests {
         AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
     }
 
-    fn says(ways: &[Way]) -> Vec<(String, String, bool)> {
-        ways.iter().map(|way| (way.name.to_string(), way.says.to_string(), way.open)).collect()
+    fn rows(settings: &HostSettings, changes: bool) -> Vec<(String, String, bool, String)> {
+        let rows = agent_rows(settings, changes).into_iter();
+        rows.map(|row| (row.name.to_string(), row.says.to_string(), row.usual, row.act.to_string())).collect()
     }
 
     #[test]
-    fn the_ways_to_choose_an_agent_say_what_is_installed_and_the_one_in_use_is_chosen() {
+    fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_new_sessions_take_is_marked() {
+        let signed = AgentOffer {
+            version: "0.113.0".into(),
+            signed_in: Some(true),
+            account: "ada@example.com \u{b7} Max 20x".into(),
+            ..offered("Claude", true)
+        };
+        let way = gannet_proto::SignIn { id: "chat-gpt".into(), name: "ChatGPT".into(), about: String::new() };
+        let out = AgentOffer { signed_in: Some(false), sign_ins: vec![way], ..offered("Codex", true) };
         let settings = HostSettings {
-            agents: vec![offered("Claude", false), offered("Codex", true)],
+            agents: vec![signed, out, offered("Quill", false)],
             agent: AGENT_AUTO.to_owned(),
-            taking: Some("Codex".to_owned()),
+            taking: Some("Claude".to_owned()),
             ..HostSettings::default()
         };
+        let own = "Gannet\u{2019}s own copy";
         assert_eq!(
-            says(&agent_ways(&settings, true)),
+            rows(&settings, true),
             [
-                ("Claude".to_owned(), "Not installed".to_owned(), false),
-                ("Codex".to_owned(), "Installed".to_owned(), true),
-                ("Another agent".to_owned(), String::new(), true),
+                ("Claude".into(), format!("ada@example.com \u{b7} Max 20x \u{b7} {own}"), true, String::new()),
+                ("Codex".into(), "Not signed in \u{b7} Your own install".into(), false, "Sign in".into()),
+                ("Quill".into(), "Not installed".into(), false, String::new()),
+                (
+                    "Another agent".into(),
+                    "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
+                    false,
+                    String::new()
+                ),
             ]
         );
-        assert!(agent_ways(&settings, false).iter().all(|way| !way.open));
-        assert_eq!(chosen_way(&settings), "codex-acp");
-        let picked = HostSettings { agent: AGENT_CUSTOM.to_owned(), ..settings.clone() };
-        assert_eq!(chosen_way(&picked), AGENT_CUSTOM);
-        let none = HostSettings {
-            agents: vec![offered("Claude", false)],
-            agent: AGENT_AUTO.to_owned(),
-            ..HostSettings::default()
-        };
-        assert_eq!(chosen_way(&none), "");
+        assert_eq!(rows(&settings, false)[1].3, "Sign in", "an agent signs in from a phone too");
+        assert_eq!(usual_agent(&settings), "claude-acp");
+        let picked = HostSettings { agent: AGENT_CUSTOM.to_owned(), command: "node agent.js".into(), ..settings };
+        assert_eq!(usual_agent(&picked), AGENT_CUSTOM);
+        assert_eq!(rows(&picked, true)[3], ("Another agent".into(), "node agent.js".into(), true, String::new()));
+        let none = HostSettings { agents: vec![offered("Claude", false)], ..HostSettings::default() };
+        assert_eq!(usual_agent(&HostSettings { agent: AGENT_AUTO.to_owned(), ..none.clone() }), "");
+        let given = HostSettings { agent: AGENT_AUTO.to_owned(), taking: Some("scripted_agent".into()), ..none };
+        assert_eq!(usual_agent(&given), AGENT_CUSTOM, "one given as the host started stands as another agent");
+        assert_eq!(rows(&given, true)[1], ("Another agent".into(), "scripted_agent".into(), true, String::new()));
     }
 
     #[test]
@@ -822,37 +957,27 @@ mod tests {
 
     #[test]
     fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it() {
-        let ways = |agent: AgentOffer, changes: bool| {
+        let row = |agent: AgentOffer, changes: bool| {
             let settings =
                 HostSettings { agents: vec![agent], agent: AGENT_AUTO.to_owned(), ..HostSettings::default() };
-            let way = agent_ways(&settings, changes).remove(0);
-            (way.says.to_string(), way.act.to_string(), way.about.to_string())
+            let row = agent_rows(&settings, changes).remove(0);
+            (row.says.to_string(), row.act.to_string())
         };
         let claude = AgentOffer { installable: true, latest: "0.113.0".into(), ..offered("Claude", false) };
-        assert_eq!(ways(claude.clone(), true), ("Not installed".into(), "Install".into(), String::new()));
-        assert_eq!(ways(claude.clone(), false).1, "");
+        assert_eq!(row(claude.clone(), true), ("Not installed".into(), "Install".into()));
+        assert_eq!(row(claude.clone(), false).1, "");
         let installing = AgentOffer { installing: true, ..claude.clone() };
-        assert_eq!(ways(installing, true), ("Installing\u{2026}".into(), String::new(), String::new()));
+        assert_eq!(row(installing, true), ("Installing\u{2026}".into(), String::new()));
         let installed = AgentOffer { found: true, version: "0.113.0".into(), latest: String::new(), ..claude.clone() };
-        assert_eq!(
-            ways(installed.clone(), true),
-            ("Installed".into(), String::new(), "Gannet\u{2019}s own copy, 0.113.0.".into())
-        );
+        assert_eq!(row(installed.clone(), true), ("Gannet\u{2019}s own copy".into(), String::new()));
         let behind = AgentOffer { latest: "0.114.0".into(), ..installed.clone() };
-        assert_eq!(
-            ways(behind, true),
-            ("Installed".into(), "Update".into(), "Gannet\u{2019}s own copy, 0.113.0. 0.114.0 is out.".into())
-        );
+        assert_eq!(row(behind.clone(), true), ("Gannet\u{2019}s own copy, 0.114.0 is out".into(), "Update".into()));
+        assert_eq!(row(AgentOffer { installing: true, ..behind }, true), ("Updating\u{2026}".into(), String::new()));
         let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
-        assert_eq!(
-            ways(failed, true),
-            ("Not installed".into(), "Install".into(), "npm could not install Claude: offline.".into())
-        );
+        assert_eq!(row(failed, true), ("npm could not install Claude: offline.".into(), "Install".into()));
         let own = AgentOffer { installable: true, latest: "2.12.1".into(), ..offered("Codex", true) };
-        assert_eq!(ways(own.clone(), true), ("Installed".into(), "Install".into(), "Your own install.".into()));
-        let copying = AgentOffer { installing: true, ..own };
-        assert_eq!(ways(copying, true).0, "Installing\u{2026}");
+        assert_eq!(row(own.clone(), true), ("Your own install".into(), "Install".into()));
         let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
-        assert_eq!(ways(theirs, true), ("Installed".into(), String::new(), "Your own install.".into()));
+        assert_eq!(row(theirs, true), ("Your own install".into(), String::new()));
     }
 }

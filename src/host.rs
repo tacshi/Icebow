@@ -955,6 +955,21 @@ impl Host {
         }
     }
 
+    /// Runs one way an agent signs in, its own login, in a terminal tab of its own.
+    pub(crate) fn sign_in(&self, agent: &str, way: &str) {
+        match self.connected() {
+            true => self.shells.sign_in(agent.to_owned(), way.to_owned()),
+            false => self.say("The host did not hear that."),
+        }
+    }
+
+    /// Asks the agents again whether they are signed in.
+    pub(crate) fn check_agents(&self) {
+        if !self.ask(Call::CheckAgents {}) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn shell_start(&self) -> Start {
         let session = self.open.get_untracked().filter(|_| self.open_session().is_some());
         Start { session, projects: self.chosen.get_untracked() }

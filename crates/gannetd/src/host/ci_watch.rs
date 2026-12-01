@@ -1,7 +1,7 @@
 //! What follows a push a turn made: which remotes a repository had before the turn, then for a
 //! push to the trunk the offer to watch its CI; for a branch of its own the checks of its open pull
 //! request, followed without asking, or the offer to open one; and following those checks until
-//! they end.
+//! they end or the pull request is merged.
 
 use std::{
     collections::HashMap,
@@ -173,13 +173,24 @@ impl CiWatch {
         }
     }
 
+    /// The session's work landed: the pull request whose checks it followed is merged, and they
+    /// are followed no more.
+    pub(super) fn landed(&self, session: &SessionId) {
+        let landed = self.store().ci_landed(session);
+        match landed {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => eprintln!("gannetd: the merged pull request's checks were not let go: {why:#}"),
+        }
+    }
+
     fn follow(self: &Arc<Self>, session: SessionId, mut watch: ci::Watch) {
         let host = Arc::downgrade(self);
         tokio::spawn(async move {
             while let Some(heard) = watch.next().await {
                 let Some(host) = host.upgrade() else { return };
                 let watched = host.store().ci(&session).ok().flatten();
-                if watched.is_none_or(|now| now.commit != watch.commit()) {
+                if watched.is_none_or(|now| now.commit != watch.commit() || now.state != CiState::Running) {
                     return;
                 }
                 host.heard(&session, watch.commit(), heard.as_ref());

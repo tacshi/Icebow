@@ -287,11 +287,14 @@ impl Turn {
         if update["sessionUpdate"] != "plan" {
             return None;
         }
+        // ACP's plan says a step is completed; Antigravity's steps say done, skipped or failed.
         let item = |entry: &Value| {
             let text = line(entry["content"].as_str()?, SENTENCE);
             let state = match entry["status"].as_str() {
-                Some("completed") => TodoState::Done,
+                Some("completed" | "done") => TodoState::Done,
                 Some("in_progress") => TodoState::Going,
+                Some("skipped") => TodoState::Skipped,
+                Some("failed") => TodoState::Failed,
                 _ => TodoState::Waiting,
             };
             (!text.is_empty()).then_some(Todo { text, state })
@@ -878,7 +881,7 @@ mod tests {
         let mut turn = Turn::default();
         let steps = |second: &str| {
             json!({ "steps": [
-                { "status": "completed", "title": "Create a.txt" },
+                { "status": "done", "title": "Create a.txt" },
                 { "status": second, "title": "Create b.txt" },
                 { "status": "pending", "title": "List the folder" } ] })
         };
@@ -903,8 +906,12 @@ mod tests {
         let bare = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call_11128023967374919546",
             "name": "update_steps", "status": "completed", "kind": "other", "title": "Run update_steps" });
         assert_eq!(turn.shown(&bare), []);
-        let done = turn.shown(&call("tool_call", "in_progress", "completed"));
+        let done = turn.shown(&call("tool_call", "in_progress", "done"));
         assert!(matches!(&done[..], [Shown::Todos(items)] if items[1].state == TodoState::Done), "{done:?}");
+        for (status, state) in [("skipped", TodoState::Skipped), ("failed", TodoState::Failed)] {
+            let over = turn.shown(&call("tool_call", "in_progress", status));
+            assert!(matches!(&over[..], [Shown::Todos(items)] if items[1].state == state), "{status}: {over:?}");
+        }
     }
 
     #[test]

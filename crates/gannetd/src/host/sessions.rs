@@ -488,7 +488,8 @@ impl Sessions {
         }
         let folder = self.shell_folder(Some(session), &[])?;
         let (terminals, of) = (self.terminals.clone(), session.clone());
-        let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run(&folder, of, size, &command)).await??;
+        let (shell, ran) =
+            tokio::task::spawn_blocking(move || terminals.run(&folder, Some(of), size, &command)).await??;
         let (host, session) = (Arc::downgrade(self), session.clone());
         tokio::spawn(async move {
             let Ok(ran) = ran.await else { return };
@@ -563,6 +564,7 @@ impl Sessions {
         let sessions = Arc::downgrade(self);
         self.landings.watch(move |session| {
             if let Some(sessions) = sessions.upgrade() {
+                sessions.ci.landed(session);
                 let _ = sessions.settle_seen(session);
             }
         });

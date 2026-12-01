@@ -8,7 +8,10 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use gannet_proto::AgentOffer;
 
-use super::install::{ACP_REGISTRY, Installed, Offered, Registry, newer, on_path};
+use super::{
+    account::{self, Account},
+    install::{ACP_REGISTRY, Installed, Offered, Registry, newer, on_path},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownAgent {
@@ -64,6 +67,8 @@ pub(crate) fn command_line(written: &str) -> Option<Vec<String>> {
 }
 
 const FRESH: Duration = Duration::from_secs(60 * 60);
+/// How long what the agents said of their sign-in stands before a look at Settings asks again.
+const CHECKED_FOR: Duration = Duration::from_secs(60);
 const SETTLING: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -81,6 +86,9 @@ struct Standing {
     trouble: HashMap<String, String>,
     looked: Option<Instant>,
     updating: bool,
+    accounts: HashMap<String, Account>,
+    checked: Option<Instant>,
+    checked_ms: u64,
 }
 
 impl Agents {
@@ -137,10 +145,54 @@ impl Agents {
                 installable: agent.listed.is_some(),
                 installing: now.installing.contains(&agent.id),
                 trouble: now.trouble.get(&agent.id).cloned().unwrap_or_default(),
+                signed_in: now.accounts.get(&agent.id).and_then(|account| account.signed_in),
+                account: now.accounts.get(&agent.id).map(|account| account.who.clone()).unwrap_or_default(),
                 ..AgentOffer::default()
             }
         };
         self.known.iter().map(offer).collect()
+    }
+
+    /// When the agents last said whether they are signed in.
+    pub(crate) fn checked_ms(&self) -> u64 {
+        self.now().checked_ms
+    }
+
+    /// Asks each agent here that says it who is signed in: again only after a minute, unless
+    /// `again`. `news` follows once they answered.
+    pub(crate) fn check(self: &Arc<Self>, again: bool, news: impl FnOnce() + Send + 'static) {
+        {
+            let mut now = self.now();
+            if !again && now.checked.is_some_and(|checked| checked.elapsed() < CHECKED_FOR) {
+                return;
+            }
+            now.checked = Some(Instant::now());
+        }
+        let agents = self.clone();
+        tokio::spawn(async move {
+            let here: Vec<(String, Vec<String>)> = agents
+                .known
+                .iter()
+                .filter_map(|agent| agents.started(agent).map(|(_, server)| (agent.id.clone(), server)))
+                .collect();
+            let mut said = Vec::new();
+            for (id, server) in here {
+                let account = account::ask(&id, &server).await;
+                said.push((id, account));
+            }
+            let mut now = agents.now();
+            for (id, account) in said {
+                match account {
+                    Some(account) => now.accounts.insert(id, account),
+                    None => now.accounts.remove(&id),
+                };
+            }
+            now.checked_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64);
+            drop(now);
+            news();
+        });
     }
 
     pub(crate) fn updating(&self) -> bool {
