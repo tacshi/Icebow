@@ -4,32 +4,44 @@ use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 mod drawing;
+mod mention;
 pub(super) mod plan;
 pub(super) mod turn;
 
+pub use mention::{Named, Sessions};
+
 use super::{
     button::{focus_ring, small_icon_button},
-    icons::{Icon, icon_of},
+    icons::{Icon, icon, icon_of},
     motion,
     status::session_badge,
     text::{STRONG, Type, code_tile, label},
     tokens::{self, Corner, Ink},
 };
 
-const UNDER_TITLE: f32 = 30.0;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub state: SessionState,
     pub folders: Vec<SharedString>,
+    /// Its id on its computer (`w4`), as agents and its worktree's branch name it.
+    pub id: SharedString,
     pub title: SharedString,
-    pub place: SharedString,
+    /// The computer it runs on.
+    pub computer: SharedString,
     pub agent: SharedString,
-    pub says: SharedString,
     pub when: SharedString,
     pub settles: bool,
     /// What it holds that only one session at a time uses, as its agent claimed it.
     pub holds: SharedString,
+}
+
+/// The project a row names: its first folder, and how many more it works in.
+fn project_line(folders: &[SharedString]) -> SharedString {
+    match folders {
+        [] => "No folder".into(),
+        [only] => only.clone(),
+        [first, more @ ..] => format!("{first} +{}", more.len()).into(),
+    }
 }
 
 pub struct SessionRow<Of>(pub Of);
@@ -44,17 +56,21 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let face = computed(self.0);
         let state = move || face.with(|face| face.state);
         let settles = move || face.with(|face| face.settles);
-        let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
-        let name = label(move || face.with(|face| face.title.clone()), step)
-            .font_weight(STRONG)
-            .flex_1()
-            .min_w(px(0.0))
-            .line_height(px(line))
-            .number_of_lines(1_u32);
+        let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
+        let folders = move || face.with(|face| face.folders.clone());
+        let glyph = view().h(px(head)).justify_center().child(session_badge(folders, state));
+        let project = label(move || face.with(|face| project_line(&face.folders)), small)
+            .number_of_lines(1_u32)
+            .flex_shrink(1.0)
+            .min_w(px(0.0));
+        let id = label(move || face.with(|face| face.id.clone()), small)
+            .flex_shrink_0()
+            .tabular_nums()
+            .text_color(|| theme().muted_foreground.opacity(0.7));
         let moved = move || face.with(|face| face.when.clone());
-        let time = label(moved, Type::Meta).line_height(px(line)).number_of_lines(1).style_with(move |s| {
+        let time = label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
             let s = match state() {
                 SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
                 SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
@@ -62,19 +78,23 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             };
             if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
         });
-        let folders = move || face.with(|face| face.folders.clone());
-        let glyph = view().h(px(line)).justify_center().child(session_badge(folders, state));
-        let head = view().flex_row().items_start().gap_2p5().child(glyph).child(name).child(time);
-        let says = move || face.with(|face| face.says.clone());
-        let sentence = label(says, if fingers { Type::Body } else { Type::Step })
+        let named = view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id);
+        let top = view()
+            .flex_row()
+            .h(px(head))
+            .items_center()
+            .gap_2()
+            .text_color(|| theme().muted_foreground)
+            .child(glyph)
+            .child(named)
+            .child(time);
+        let name = label(move || face.with(|face| face.title.clone()), step)
             .mt_1()
-            .text_pretty()
-            .number_of_lines(1_u32)
-            .style_with(move |s| {
-                if live() { s.text_color(|| theme().foreground) } else { s.text_color(|| theme().muted_foreground) }
-            });
-        let (projects, agent) =
-            (move || face.with(|face| face.place.clone()), move || face.with(|face| face.agent.clone()));
+            .font_weight(STRONG)
+            .line_height(px(line))
+            .number_of_lines(1_u32);
+        let (computer, agent) =
+            (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agent.clone()));
         let holds = move || face.with(|face| face.holds.clone());
         let row = nsh_base::button()
             .items_stretch()
@@ -88,12 +108,13 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .style_when(open, |s| s.bg(|| theme().muted))
             .focus_visible(focus_ring)
             .on_press(on_press)
-            .child(head)
-            .child(view().pl(px(UNDER_TITLE)).child(place(projects, agent, holds)).child(sentence));
+            .child(top)
+            .child(name)
+            .child(place(computer, holds, agent, small).mt_1());
         let settle = when(settles, move || {
             small_icon_button(Icon::Settle, || "Settle".into())
                 .absolute()
-                .top(px(line / 2.0 - 6.0))
+                .top(px(head / 2.0 - 4.0))
                 .right(px(4.0))
                 .opacity(0.0)
                 .pointer_events(PointerEvents::None)
@@ -110,55 +131,49 @@ pub fn unfolded<D>(detail: impl IntoChild<D>) -> View {
     view().bind_motion(&arrives).pt_2().gap_4().child(detail)
 }
 
+/// Where a session runs: its computer and what it holds there, and its agent at the end.
 fn place(
-    projects: impl Fn() -> SharedString + Copy + 'static,
-    agent: impl Fn() -> SharedString + Copy + 'static,
+    computer: impl Fn() -> SharedString + Copy + 'static,
     holds: impl Fn() -> SharedString + Copy + 'static,
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    size: Type,
 ) -> View {
-    let folders = label(projects, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0));
-    let by = when(
-        move || !agent().is_empty(),
-        move || {
-            view()
-                .flex_row()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .items_center()
-                .gap_1()
-                .child(label("\u{00b7}", Type::Meta))
-                .child(icon_of(move || Icon::of_agent(&agent()), 12.0))
-        },
-    );
     let held = when(
         move || !holds().is_empty(),
         move || {
             let holds = move || SharedString::from(format!("\u{00b7} holds {}", holds()));
-            label(holds, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
+            label(holds, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0))
         },
     );
-    let spoken = move || {
-        let by = match agent() {
-            agent if agent.is_empty() => projects(),
-            agent => format!("{} \u{00b7} {agent}", projects()).into(),
-        };
-        match holds() {
-            holds if holds.is_empty() => by,
-            holds => format!("{by} \u{00b7} holds {holds}").into(),
-        }
-    };
-    let place = view()
+    let on = view()
         .flex_row()
-        .flex_shrink(1.0)
+        .flex_1()
         .min_w(px(0.0))
         .items_center()
-        .gap_1()
+        .gap_1p5()
+        .child(icon(Icon::Computer, 14.0))
+        .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+        .child(held);
+    let by = when(move || !agent().is_empty(), move || icon_of(move || Icon::of_agent(&agent()), 14.0));
+    let spoken = move || {
+        let mut said = computer().to_string();
+        if !holds().is_empty() {
+            said.push_str(&format!(", holds {}", holds()));
+        }
+        if !agent().is_empty() {
+            said.push_str(&format!(", {}", agent()));
+        }
+        SharedString::from(said)
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
         .text_color(|| theme().muted_foreground)
         .accessible(true)
         .label(spoken)
-        .child(folders)
+        .child(on)
         .child(by)
-        .child(held);
-    view().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1().child(place)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

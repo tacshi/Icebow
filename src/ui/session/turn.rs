@@ -3,11 +3,14 @@ use std::time::Duration;
 use gannet_proto::{Mention, Quote};
 use nsh_base::{
     ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
-    TextViewParts, TextViewSelectionEvent, input, text_view, theme,
+    TextViewParts, TextViewSelectionEvent, input, text_view, text_view::CustomNode, theme,
 };
 use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms};
 
-use super::drawing::{WIDE, drawn, flowcharts};
+use super::{
+    drawing::{WIDE, drawn, flowchart, flowcharts},
+    mention::{self, Naming},
+};
 use crate::{
     timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted},
     ui::{
@@ -142,18 +145,24 @@ fn note(
     quotable(told(words, on_run).gap_1p5(), on_ask)
 }
 
-/// The agent's words: prose, its shell commands runnable, its flowcharts drawn.
+/// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions it
+/// names chips that open them.
 fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
     let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
-    flowcharts(runnable(prose(words), on_run), written)
+    let sessions = use_context::<Naming>();
+    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], sessions.clone());
+    runnable(shown, on_run).render_custom(move |node: &CustomNode| match node.name.as_str() {
+        mention::SESSION => mention::chip(node, sessions.as_ref()),
+        _ => flowchart(node, &written),
+    })
 }
 
 fn prose(words: impl Fn() -> SharedString + 'static) -> TextViewElement {
-    text_view()
-        .markdown(move || Some(words()))
-        .text_size(px(tokens::prose()))
-        .line_height(px(tokens::prose_line()))
-        .text_color(|| theme().foreground)
+    styled(text_view()).markdown(move || Some(words()))
+}
+
+fn styled(shown: TextViewElement) -> TextViewElement {
+    shown.text_size(px(tokens::prose())).line_height(px(tokens::prose_line())).text_color(|| theme().foreground)
 }
 
 fn runnable(shown: TextViewElement, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
@@ -466,6 +475,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
 
 pub fn history(
     blocks: impl Fn() -> Vec<Block> + Copy + 'static,
+    sessions: Option<Naming>,
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
@@ -482,6 +492,9 @@ pub fn history(
     };
     let held = signal(false);
     provide_context(Held(held));
+    if let Some(sessions) = sessions {
+        provide_context(sessions);
+    }
     provide_context(
         TextViewParts::new()
             .part(TextViewPart::ListMarker, |s| s.tabular_nums())

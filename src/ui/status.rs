@@ -233,23 +233,25 @@ fn badge(folders: &[SharedString]) -> View {
     }
 }
 
-fn corner(state: SessionState) -> Option<View> {
+/// A session's state on the corner of its mark, in a ring `ring` across.
+fn corner(state: SessionState, ring: f32) -> Option<View> {
+    let spin = ring * 0.75;
     let mark = match state {
         SessionState::Running => {
             let turn = motion();
             let _ = turn.play(MotionPreset::Spin);
-            view().bind_motion(&turn).size(px(9.0)).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, 9.0))
+            view().bind_motion(&turn).size(px(spin)).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, spin))
         }
-        SessionState::Waiting => view().size(px(8.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)),
-        SessionState::Stopped => view().size(px(6.0)).rounded(px(1.5)).bg(|| theme().muted_foreground),
+        SessionState::Waiting => view().size(px(ring * 2.0 / 3.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)),
+        SessionState::Stopped => view().size(px(ring / 2.0)).rounded(px(ring / 8.0)).bg(|| theme().muted_foreground),
         SessionState::Done => return None,
     };
     Some(
         view()
             .absolute()
-            .right(px(-3.0))
-            .bottom(px(-3.0))
-            .size(px(12.0))
+            .right(px(-ring / 4.0))
+            .bottom(px(-ring / 4.0))
+            .size(px(ring))
             .items_center()
             .justify_center()
             .rounded_full()
@@ -258,7 +260,22 @@ fn corner(state: SessionState) -> Option<View> {
     )
 }
 
+/// A session's mark in a line of text: its first project's tile, `side` across, its state on the
+/// corner as its row's badge has it.
+pub fn session_mark(
+    folders: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    state: impl Fn() -> SessionState + Copy + 'static,
+    side: f32,
+) -> View {
+    let (marks, shown) = (computed(folders), computed(state));
+    view().flex_shrink_0().child(dynamic(move || {
+        let (all, now) = (marks.get(), shown.get());
+        untracked(|| tile(all.first(), side).child(corner(now, (side * 0.65).round())))
+    }))
+}
+
 const BADGE: f32 = 18.0;
+const RING: f32 = 12.0;
 const CAP_TOP: f32 = 1.5;
 
 pub fn session_badge(
@@ -275,7 +292,7 @@ pub fn session_badge(
         .label(move || spoken(state()))
         .child(view().relative().top(px(CAP_TOP)).child(dynamic(move || {
             let (all, now) = (marks.get(), shown.get());
-            untracked(|| badge(&all).child(corner(now)))
+            untracked(|| badge(&all).child(corner(now, RING)))
         })))
 }
 

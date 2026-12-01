@@ -32,7 +32,8 @@ pub(crate) use line::{
 };
 pub(crate) use open::open_in;
 pub(crate) use session::{
-    Act, Face, SessionRow, Waiting, offer_card, offering, picture, request_card, unfolded, waiting_list,
+    Act, Face, Named, SessionRow, Sessions, Waiting, offer_card, offering, picture, request_card, unfolded,
+    waiting_list,
 };
 pub(crate) use session::{
     plan::plan_card,

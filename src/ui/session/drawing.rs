@@ -5,7 +5,7 @@ mod flowchart;
 
 use std::rc::Rc;
 
-use nsh_base::{MarkdownExtension, TextViewElement, text_view::CustomNode, theme};
+use nsh_base::{MarkdownExtension, text_view::CustomNode, theme};
 use nsh_core::{
     ResizeMode,
     canvas::{CanvasTextAlign, CanvasTextBaseline, LineCap, LineJoin},
@@ -52,18 +52,18 @@ fn to_byte(part: f32) -> u8 {
     (part.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// `shown` with its Mermaid flowcharts drawn; other Mermaid diagrams are code, as `written`
+/// Mermaid blocks in the words, read as custom nodes [`FLOWCHART`] for [`flowchart`] to draw.
+pub(super) fn flowcharts() -> MarkdownExtension {
+    MarkdownExtension::language(FLOWCHART, MERMAID)
+}
+
+/// Mermaid block `node` as its flowchart drawn; other Mermaid diagrams are code, as `written`
 /// shows a fenced block.
-pub(super) fn flowcharts(
-    shown: TextViewElement,
-    written: impl Fn(SharedString) -> AnyElement + 'static,
-) -> TextViewElement {
-    shown.extensions(vec![MarkdownExtension::language(FLOWCHART, MERMAID)]).render_custom(move |node: &CustomNode| {
-        match Chart::read(&node.text).filter(|chart| !chart.is_empty()) {
-            Some(chart) => charted(&chart).into_element(),
-            None => written(fenced(&node.text)),
-        }
-    })
+pub(super) fn flowchart(node: &CustomNode, written: impl Fn(SharedString) -> AnyElement) -> AnyElement {
+    match Chart::read(&node.text).filter(|chart| !chart.is_empty()) {
+        Some(chart) => charted(&chart).into_element(),
+        None => written(fenced(&node.text)),
+    }
 }
 
 /// `code` as a fenced Mermaid block, its fence longer than any run of backticks in it.

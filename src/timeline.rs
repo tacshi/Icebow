@@ -219,6 +219,18 @@ pub(crate) fn ago(now_ms: f64, then_ms: u64) -> String {
     }
 }
 
+/// The time since `then_ms` in its largest whole unit, as a list's rows show it: `now`, `12m`,
+/// `3h`, `2d`.
+pub(crate) fn brief(now_ms: f64, then_ms: u64) -> String {
+    let minutes = ((now_ms - then_ms as f64) / 60_000.0).max(0.0) as u64;
+    match minutes {
+        0 => "now".into(),
+        1..=59 => format!("{minutes}m"),
+        60..=1439 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    }
+}
+
 pub(crate) fn lasted(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {

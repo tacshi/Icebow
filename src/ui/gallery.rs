@@ -45,7 +45,6 @@ struct SampleWork {
     projects: SharedString,
     agent: SharedString,
     state: SessionState,
-    says: SharedString,
     when: SharedString,
     steps: Vec<SharedString>,
     asked: Option<Asked>,
@@ -62,13 +61,12 @@ struct Sample {
 
 impl Sample {
     fn new() -> Self {
-        let done = |id, title: &'static str, says: &'static str, when: &'static str, left| SampleWork {
+        let done = |id, title: &'static str, when: &'static str, left| SampleWork {
             id,
             title: title.into(),
             projects: "storefront".into(),
             agent: "Claude Code".into(),
             state: SessionState::Done,
-            says: says.into(),
             when: when.into(),
             steps: Vec::new(),
             asked: None,
@@ -82,7 +80,6 @@ impl Sample {
                 projects: "storefront".into(),
                 agent: "Claude Code".into(),
                 state: SessionState::Waiting,
-                says: "Waiting for you. It wants to install a package.".into(),
                 when: "Needs you".into(),
                 steps: vec![
                     "Reading src/tax/lookup.ts".into(),
@@ -102,8 +99,7 @@ impl Sample {
                 projects: "storefront · storefront-web · storefront-ios".into(),
                 agent: "Codex".into(),
                 state: SessionState::Running,
-                says: "storefront-web: updating the API types and the address form".into(),
-                when: "Working".into(),
+                when: "12m".into(),
                 steps: vec![
                     "Finding every use of postcode in the three projects".into(),
                     "storefront: renaming the field and accepting the old name for one release".into(),
@@ -116,15 +112,13 @@ impl Sample {
             done(
                 2,
                 "Draft the release notes for 3.8",
-                "Drafted from 31 merged pull requests. Three items need your wording.",
-                "2 h ago",
+                "2h",
                 vec![Left { kind: ResultKind::File, name: "File", says: "RELEASE-3.8.md".into() }],
             ),
             done(
                 1,
                 "Find the flaky test in checkout",
-                "It was a timer in cart.spec.ts. Fixed, then ran it 50 times without a failure.",
-                "Yesterday",
+                "1d",
                 vec![Left { kind: ResultKind::Changes, name: "Changes", says: "1 file".into() }],
             ),
         ];
@@ -148,13 +142,11 @@ impl Sample {
             session.asked = None;
             if allowed {
                 session.state = SessionState::Running;
-                session.when = "Working".into();
-                session.says = "Allowed once. Installing lru-cache".into();
+                session.when = "now".into();
                 session.steps.push("Installing lru-cache".into());
             } else {
                 session.state = SessionState::Stopped;
-                session.when = "Just now".into();
-                session.says = "Stopped. You said no to installing lru-cache.".into();
+                session.when = "now".into();
             }
         });
     }
@@ -168,8 +160,7 @@ impl Sample {
         self.change(id, |session| {
             session.asked = None;
             session.state = SessionState::Stopped;
-            session.when = "Just now".into();
-            session.says = "Stopped by you.".into();
+            session.when = "now".into();
         });
     }
 
@@ -187,8 +178,7 @@ impl Sample {
                     projects: "storefront".into(),
                     agent: "Claude Code".into(),
                     state: SessionState::Running,
-                    says: "Starting".into(),
-                    when: "Working".into(),
+                    when: "now".into(),
                     steps: vec!["Starting".into()],
                     asked: None,
                     left: Vec::new(),
@@ -550,6 +540,7 @@ fn chips() -> impl IntoElement {
         })))
         .child(view().max_w(px(420.0)).child(history(
             || vec![sample_work(Stands::Done), sample_answer(), sample_work(Stands::Live)],
+            None,
             |_| {},
             |_, _| {},
             |_| {},
@@ -613,10 +604,10 @@ fn face(session: ReadSignal<SampleWork>) -> impl Fn() -> Face + Copy {
         session.with(|session| Face {
             state: session.state,
             folders: session.projects.split(" \u{00b7} ").map(|name| SharedString::from(name.to_owned())).collect(),
+            id: format!("w{}", session.id).into(),
             title: session.title.clone(),
-            place: session.projects.clone(),
+            computer: "The studio Mac".into(),
             agent: session.agent.clone(),
-            says: session.says.clone(),
             when: session.when.clone(),
             settles: false,
             holds: SharedString::default(),
@@ -675,7 +666,7 @@ fn opened(sample: Sample, session: ReadSignal<SampleWork>) -> impl IntoElement {
         view()
             .gap_3()
             .child(view().flex_row().flex_wrap().gap_2().child(left))
-            .child(history(blocks, |_| {}, |_, _| {}, |_| {}, |_| {}))
+            .child(history(blocks, None, |_| {}, |_, _| {}, |_| {}, |_| {}))
             .child(request),
     )
 }

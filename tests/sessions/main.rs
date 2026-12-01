@@ -842,7 +842,7 @@ fn what_is_running_keeps_the_order_it_began_in() -> Result<(), String> {
     say(&mut app, "The newer one")?;
     app.wait_for("id:inbox >> The newer one")?;
     for step in ["Reading what you asked", "Looking for an agent on this host", "Finding none connected yet"] {
-        app.wait_for(&format!("id:inbox >> text:{step} >> nth=0"))?;
+        app.wait_for(&format!("text:{step} >> nth=0"))?;
         let (newer, older) = (top_of(&app, "id:inbox >> The newer one")?, top_of(&app, "id:inbox >> The older one")?);
         assert!(newer < older, "the newer session stays above the older one as each works ({step})");
     }
@@ -1089,7 +1089,6 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     app.press("text:/^Watch CI$/")?;
     app.wait_for_gone("text:/^Watch the CI of this push\\?$/", GONE)?;
     app.wait_for_within("label:CI, Failed", Duration::from_secs(20))?;
-    app.wait_for("id:inbox >> text:/^CI failed: daemon \\(windows-latest\\)$/")?;
     app.wait_for("text:Fix CI")?;
     app.press("label:CI, Failed")?;
     let opened = app.screen().opened_urls().last().cloned().unwrap_or_default();
@@ -1476,8 +1475,9 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
     app.wait_for("text:/^Done$/")?;
-    app.wait_for("id:inbox >> label:/^The studio PC \u{00b7} windows-build \u{00b7} scripted_agent$/")?;
-    app.wait_for(&format!("id:inbox >> label:/^{HERE} \u{00b7} No folder$/"))?;
+    app.wait_for("id:inbox >> text:/^windows-build$/")?;
+    app.wait_for("id:inbox >> label:/^The studio PC, scripted_agent$/")?;
+    app.wait_for(&format!("id:inbox >> label:/^{HERE}$/"))?;
     app.type_text(LINE, "And the notes for @Build")?;
     app.wait_for("label:Point at Build the Windows version and deliver it")?;
     app.press("label:Point at Build the Windows version and deliver it")?;
@@ -1549,8 +1549,8 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     app.press(FOLDED)?;
     app.wait_for("text:/^Asked The studio PC: Build it and deliver the build$/")?;
     app.wait_for("text:/^Brought a file back from The studio PC$/")?;
-    app.wait_for("id:inbox >> label:/^The studio PC \u{00b7} No folder \u{00b7} scripted_agent$/")?;
-    app.wait_for(&format!("id:inbox >> label:/^{HERE} \u{00b7} No folder \u{00b7} scripted_agent$/"))?;
+    app.wait_for("id:inbox >> label:/^The studio PC, scripted_agent$/")?;
+    app.wait_for(&format!("id:inbox >> label:/^{HERE}, scripted_agent$/"))?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
     app.wait_for("text:/^Agents on this computer ask it to do work without asking you first\\.$/")?;
@@ -1567,7 +1567,7 @@ fn a_session_holding_a_claim_says_what_it_holds_in_the_list() -> Result<(), Stri
     let mut app = bench.app(PANES);
     app.wait_for("text:/^No folder$/")?;
     say(&mut app, r#"and hold on: use gannet.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
-    app.wait_for("id:inbox >> label:/ \u{00b7} scripted_agent \u{00b7} holds iOS simulator$/")?;
+    app.wait_for("id:inbox >> label:/, holds iOS simulator, scripted_agent$/")?;
     app.wait_for("id:inbox >> text:/^\u{00b7} holds iOS simulator$/")?;
     Ok(())
 }
