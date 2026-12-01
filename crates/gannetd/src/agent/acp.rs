@@ -40,13 +40,9 @@ const WAITS: &str = "The person is often away from this computer and waits on wh
 the whole request short, not only each step. Before anything that may take minutes (a build from scratch, a fresh \
 checkout or copy, a full test run, a long download), look at what it costs here first (the size of what you would \
 copy, a build that already exists, how long the last one took), take the shortest way to the same answer (what is \
-already built, only the tests that cover the change), and say how long it will take and why. Once what you have \
-waited on in this request and what you are about to wait on come to more than ten minutes, stop and ask before going \
-on: say what the wait buys and what you would do instead. A step the person asked for by name needs no asking, and \
-their yes covers that step only. A check that only adds confidence to work already tested, such as screenshots that \
-need a fresh build, counts towards the ten minutes like any other. When work handed over by another session plans \
-something slow, question it before you start. When a step runs well past what you said, tell the person why and what \
-is left, and ask before starting the next slow one.";
+already built, only the tests that cover the change), and say how long it will take, why, and what it buys, then go \
+on: they can stop or redirect you from any device. When work handed over by another session plans something slow, \
+question it before you start. When a step runs well past what you said, tell the person why and what is left.";
 
 const HANDS: &str = "To hand them a file (a build, an export, a report), copy it into the folder named next: Gannet \
 offers it on whichever device they hold. The folder:";
