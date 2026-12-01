@@ -316,6 +316,7 @@ impl Keeper {
                     self.shared.doors.go(way);
                 }
                 (self.hear)(Update::ShowsScreen(theirs.shows_screen()));
+                (self.hear)(Update::ChoosesBranches(theirs.chooses_branches()));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     (self.hear)(Update::Home(home));
@@ -560,6 +561,11 @@ impl Keeper {
                     && let Ok(listing) = serde_json::from_value(listing.clone())
                 {
                     (self.hear)(Update::Folders(listing));
+                }
+                if let Some(branches) = value.get("branches")
+                    && let Ok(branches) = serde_json::from_value(branches.clone())
+                {
+                    (self.hear)(Update::Branches(branches));
                 }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     (self.hear)(Update::Computers(computers));

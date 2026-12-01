@@ -15,14 +15,21 @@ pub struct Hello {
 
 const EVENT_PARTS: &str = "event_parts";
 const SCREEN: &str = "screen";
+const BRANCHES: &str = "branches";
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
-        Self { lowest: 2, highest: 2, build: build.into(), features: vec![EVENT_PARTS.into()], name: None, home: None }
+        let features = vec![EVENT_PARTS.into(), BRANCHES.into()];
+        Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None }
     }
 
     pub fn accepts_event_parts(&self) -> bool {
         self.features.iter().any(|f| f == EVENT_PARTS)
+    }
+
+    /// Whether a new session's branch can be chosen: `Saying::branching` and `Call::Branches`.
+    pub fn chooses_branches(&self) -> bool {
+        self.features.iter().any(|feature| feature == BRANCHES)
     }
 
     pub fn showing_screen(mut self, shows: bool) -> Self {
@@ -83,6 +90,14 @@ mod tests {
         assert!(!Hello::ours("0.1.0").showing_screen(false).shows_screen());
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
         assert!(!older.shows_screen());
+    }
+
+    #[test]
+    fn a_host_that_chooses_branches_says_so_and_an_older_one_reads_as_not_choosing_them() {
+        let wire = serde_json::to_value(Hello::ours("0.1.0")).unwrap();
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().chooses_branches());
+        let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
+        assert!(!older.chooses_branches());
     }
 
     #[test]

@@ -146,6 +146,7 @@ impl Host {
             }
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
+            Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
             Call::OpenPr { session, open } => match self.ci.open_pr(&session, open)? {
