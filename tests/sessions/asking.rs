@@ -96,6 +96,7 @@ fn the_agents_questions_are_answered_on_their_card_by_picking_and_in_ones_own_wo
     say(&mut app, "Please ask me where the tides go")?;
     app.wait_for("id:questions")?;
     app.wait_for("text:Which database should hold the tide tables?")?;
+    app.wait_for("text:/^Postgres \\(Recommended\\)$/")?;
     app.press("label:SQLite")?;
     app.press("label:Whitby")?;
     app.press("label:Robin Hood's Bay")?;

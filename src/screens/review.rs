@@ -41,7 +41,7 @@ fn feedback(host: Host, session: &SessionId, request: &Request) -> View {
         .bg(|| theme().card)
         .text_size(px(if compact() { 16.0 } else { 14.0 }));
     let revise =
-        when(saying, move || button(Variant::Primary, Size::Md, "Revise the plan").on_press(move || host.revise()));
+        when(saying, move || button(Variant::Primary, Size::Sm, "Revise the plan").on_press(move || host.revise()));
     let choices = requests::plan_buttons(host, session, request, saying, move || host.close_plan());
     let row = view().flex_row().flex_wrap().gap_2().child(revise).children(choices);
     let foot = view()

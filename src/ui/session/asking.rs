@@ -6,7 +6,7 @@ use nsh_base::{ButtonElement, input, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::{LINE_BUTTON, focus_ring},
+    button::focus_ring,
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -200,6 +200,10 @@ fn option_row(question: &Question, option: &OptionChoice, answers: Answers) -> B
         .child(words)
 }
 
+/// How tall the field for the person's own answer starts: room for two lines, as it grows with
+/// what they write.
+const OWN_WORDS: f32 = 60.0;
+
 /// A field for the person's own answer to `question`: beside the options when it has some, as
 /// its whole answer when it has none.
 fn own_words(question: &Question, answers: Answers) -> impl IntoElement {
@@ -208,14 +212,17 @@ fn own_words(question: &Question, answers: Answers) -> impl IntoElement {
     let placeholder = if alone { "Your answer" } else { "Or write your own answer" };
     let about = if question.header.is_empty() { &question.text } else { &question.header };
     input()
+        .multiline(true)
         .value(move || answers.written(&id.get()))
         .on_change(move |text: &str| answers.write(&id.get(), text))
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
         .label(SharedString::from(format!("Your own answer to {about}")))
-        .h(px(LINE_BUTTON))
+        .min_h(px(OWN_WORDS))
+        .max_h(px(160.0))
         .px_3()
+        .py_2()
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)

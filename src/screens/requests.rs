@@ -42,7 +42,7 @@ pub(super) fn plan_buttons(
     let each = |offered: &Choice| {
         let (chosen, name) = (stored(offered.id.clone()), stored(SharedString::from(offered.name.trim().to_owned())));
         let shown = move |variant: Variant| {
-            button(variant, Size::Md, name.get()).on_press(move || {
+            button(variant, Size::Sm, name.get()).on_press(move || {
                 host.choose(&session.get(), &asked.get(), &chosen.get());
                 then();
             })
@@ -78,12 +78,12 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
     let answers = Answers::to(&request.questions);
     let form = questions_form(&request.questions, answers, &request.title);
     let (to, asked) = (stored(session.clone()), stored(request.id.clone()));
-    let answer = button(Variant::Primary, Size::Md, "Answer")
+    let answer = button(Variant::Primary, Size::Sm, "Answer")
         .disabled(move || !answers.given())
         .on_press(move || host.reply(&to.get(), &asked.get(), answers.all()));
     let skips = request.choices.iter().map(|skip| {
         let (chosen, name) = (stored(skip.id.clone()), SharedString::from(skip.name.clone()));
-        button(Variant::Default, Size::Md, name).on_press(move || host.choose(&to.get(), &asked.get(), &chosen.get()))
+        button(Variant::Default, Size::Sm, name).on_press(move || host.choose(&to.get(), &asked.get(), &chosen.get()))
     });
     let choices: Vec<_> = std::iter::once(answer).chain(skips).collect();
     asking_card(SharedString::from(request.title), form, place, choices, Vec::new())
@@ -106,7 +106,7 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
                 _ => Variant::Default,
             };
             let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
-            button(variant, Size::Md, name).on_press(move || host.choose(&session, &asked, &chosen))
+            button(variant, Size::Sm, name).on_press(move || host.choose(&session, &asked, &chosen))
         })
         .collect();
     request_card(

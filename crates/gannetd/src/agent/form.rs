@@ -106,14 +106,12 @@ fn text(value: &Value) -> String {
 
 const RECOMMENDED: &str = "(Recommended)";
 
-/// An option's name without the "(Recommended)" an agent writes into it, Claude after the name and
-/// Antigravity before it, and what is said under it, which then says so.
-fn recommended(name: String, about: String) -> (String, String) {
-    let bare = name.strip_suffix(RECOMMENDED).or_else(|| name.strip_prefix(RECOMMENDED)).map(str::trim);
-    match bare.filter(|bare| !bare.is_empty()) {
-        Some(bare) if about.is_empty() => (bare.to_owned(), "Recommended".to_owned()),
-        Some(bare) => (bare.to_owned(), format!("Recommended \u{00b7} {about}")),
-        None => (name, about),
+/// An option's name with the "(Recommended)" an agent writes into it at its end, where Claude
+/// writes it; Antigravity writes it first.
+fn recommended(name: String) -> String {
+    match name.strip_prefix(RECOMMENDED).map(str::trim) {
+        Some(bare) if !bare.is_empty() => format!("{bare} {RECOMMENDED}"),
+        _ => name,
     }
 }
 
@@ -124,8 +122,7 @@ fn offered(option: &Value) -> Option<OptionChoice> {
         other => other.to_string(),
     };
     let name = Some(text(&option["title"])).filter(|name| !name.is_empty()).unwrap_or_else(|| value.clone());
-    let (name, about) = recommended(name, text(&option["description"]));
-    Some(OptionChoice { value, name, about })
+    Some(OptionChoice { value, name: recommended(name), about: text(&option["description"]) })
 }
 
 fn listed(values: &Value, names: &Value) -> Vec<OptionChoice> {
@@ -335,15 +332,15 @@ mod tests {
         assert_eq!((request.id.as_str(), request.title.as_str()), ("call_713356694650135578", asks));
         let [named] = request.questions.as_slice() else { panic!("one question: {:?}", request.questions) };
         assert_eq!((named.header.as_str(), named.text.as_str(), named.own, named.many), ("", asks, true, false));
-        assert_eq!(picks(named), [("1", "notes.md"), ("2", "readme-notes.md")]);
-        assert_eq!(named.options[0].about, "Recommended");
+        assert_eq!(picks(named), [("1", "notes.md (Recommended)"), ("2", "readme-notes.md")]);
+        assert_eq!(named.options[0].about, "");
         let answers = [QuestionAnswer { question: "q1".into(), picked: vec!["2".into()], written: "or notes/".into() }];
         assert_eq!(
             form.filled(&answers),
             json!({ "action": "accept", "content": { "q1": "2", "q1_other": "or notes/" } })
         );
-        let claudes = recommended("Postgres (Recommended)".into(), "In production".into());
-        assert_eq!(claudes, ("Postgres".to_owned(), "Recommended \u{00b7} In production".to_owned()));
+        assert_eq!(recommended("Postgres (Recommended)".into()), "Postgres (Recommended)", "where Claude writes it");
+        assert_eq!(recommended("(Recommended)".into()), "(Recommended)", "a name of nothing else stays");
     }
 
     #[test]

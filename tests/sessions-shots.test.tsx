@@ -94,7 +94,7 @@ for (const size of sizes) {
       await app.waitFor("text:/^1 of 2$/");
       await app.wait(600);
       await app.screenshot(`out/sessions-${name}-pictures.png`);
-      await app.press("label:Back to sessions");
+      await app.press("label:Close");
     });
 
     if (name !== "computer-light" && name !== "phone-dark") continue;
