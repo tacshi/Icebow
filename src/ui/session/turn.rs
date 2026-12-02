@@ -726,7 +726,7 @@ fn said(
         .gap_2()
         .rounded(|| tokens::corner(Corner::Largest))
         .bg(|| theme().muted)
-        .child(each(about, |quote: &Quote| quote.words.clone(), sent_quote))
+        .child(each(about, |quote: &Quote| quote.words.clone(), move |quote, _| sent_quote(quote, on_look)))
         .child(quotable(
             words::reading(text_view(), move || kept_lines(&words()).into(), Vec::new(), Fill::Bubble)
                 .gap_1p5()
@@ -800,11 +800,23 @@ fn kept_lines(words: &str) -> String {
     }
     kept
 }
-/// A quote sent with a message, and what the person said about it under it.
-fn sent_quote(quote: ReadSignal<Quote>, _: ReadSignal<usize>) -> View {
+/// A quote sent with a message, and what the person said about it under it. A picture quoted
+/// shows small, opened by `on_look` when pressed.
+fn sent_quote(
+    quote: ReadSignal<Quote>,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+) -> View {
     let words = move || SharedString::from(quote.with(|quote| quote.words.clone()));
     let reply = move || SharedString::from(quote.with(|quote| quote.reply.clone()));
-    view().gap_1p5().child(quoted(words)).child(when(
+    // A quote is known by its words, so what it quotes stays what it was.
+    let picture = quote.with_untracked(|quote| {
+        quote.quoted_picture().map(|(name, at)| (SharedString::from(name.to_owned()), SharedString::from(at.to_owned())))
+    });
+    let shown = match picture {
+        Some((name, address)) => quoted_picture(name, address, on_look),
+        None => quoted(words),
+    };
+    view().gap_1p5().child(shown).child(when(
         move || quote.with(|quote| !quote.reply.is_empty()),
         move || {
             text(reply)
@@ -816,6 +828,38 @@ fn sent_quote(quote: ReadSignal<Quote>, _: ReadSignal<usize>) -> View {
 }
 
 const THUMBNAIL: f32 = 64.0;
+
+/// A picture quoted, small beside the quote's rule, opened by `on_look` when pressed.
+fn quoted_picture(
+    name: SharedString,
+    address: SharedString,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+) -> View {
+    let look = {
+        let (name, address) = (name.clone(), address.clone());
+        move || on_look(vec![(name.clone(), address.clone())], 0)
+    };
+    let label_name = name.clone();
+    let shot = nsh_base::button()
+        .size(px(THUMBNAIL))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .overflow_hidden()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .focus_visible(focus_ring)
+        .accessibility_label(move || {
+            let label = if label_name.is_empty() {
+                SharedString::from("Look at the quoted picture")
+            } else {
+                SharedString::from(format!("Look at the quoted picture {label_name}"))
+            };
+            Some(label)
+        })
+        .on_press(look)
+        .child(image(ImageSrc::from(address)).size_full().object_fit(ResizeMode::Cover).fade_duration(180.0));
+    view().border_l(px(3.0)).border_color(|| theme().border).pl_2p5().items_start().child(shot)
+}
 
 fn sent_pictures(
     all: impl Fn() -> Vec<Picture> + Copy + 'static,

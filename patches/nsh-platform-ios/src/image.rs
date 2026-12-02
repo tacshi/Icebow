@@ -40,7 +40,7 @@ use objc2_image_io::{
     kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCacheImmediately,
     kCGImageSourceThumbnailMaxPixelSize,
 };
-use objc2_ui_kit::{UIImage, UIImageOrientation};
+use objc2_ui_kit::{UIImage, UIImageOrientation, UIImageRenderingMode};
 use rustc_hash::FxHashMap;
 
 /// Decoded images kept in memory (bytes), before `NSCache` evicts.
@@ -965,6 +965,24 @@ fn decode_svg(bytes: &[u8], d: Decoding) -> Option<DecodedImage> {
         height,
     })
 }
+
+/// An SVG drawn at its size in points, at the main screen's scale, as a
+/// template image (its shape alone, tinted by the view showing it), or
+/// `None` when it cannot be drawn.
+pub(crate) fn template_svg(bytes: &[u8]) -> Option<Retained<UIImage>> {
+    let scale = SCREEN_SCALE;
+    let raster = nsh_core::svg::rasterize_scaled(bytes, scale as f32)
+        .inspect_err(|e| log::warn!("{e}"))
+        .ok()?;
+    let image = rgba_image(&raster)?;
+    let image =
+        UIImage::imageWithCGImage_scale_orientation(&image, scale, UIImageOrientation::Up);
+    Some(image.imageWithRenderingMode(UIImageRenderingMode::AlwaysTemplate))
+}
+
+/// The scale glyphs drawn for bars are drawn at: the sharpest any iPhone or
+/// iPad has, which UIKit scales down on a screen with fewer pixels.
+const SCREEN_SCALE: CGFloat = 3.0;
 
 /// A CGImage of premultiplied sRGB RGBA pixels.
 fn rgba_image(raster: &nsh_core::svg::Raster) -> Option<CFRetained<CGImage>> {

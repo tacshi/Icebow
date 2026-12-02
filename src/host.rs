@@ -177,6 +177,8 @@ fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
 pub(crate) struct Pictures {
     pub all: Vec<(SharedString, SharedString)>,
     pub first: usize,
+    /// The session whose conversation shows them, where they can be quoted.
+    pub said_in: Option<SessionId>,
 }
 
 /// A session the words sent name, to go along with them: the home of the host it is on, how that
@@ -902,9 +904,9 @@ impl Host {
         made
     }
 
-    pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize) {
+    pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize, said_in: Option<SessionId>) {
         if !all.is_empty() {
-            self.pictures.set(Some(Pictures { first: first.min(all.len() - 1), all }));
+            self.pictures.set(Some(Pictures { first: first.min(all.len() - 1), all, said_in }));
         }
     }
 

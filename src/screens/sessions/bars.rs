@@ -17,6 +17,9 @@ use crate::{
     ui::{BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button},
 };
 
+/// The GitHub button's glyph on iOS, the one Gannet draws elsewhere: SF Symbols has no pull request.
+static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
+
 /// What the system's bar over the list and over a session holds (phones and tablets).
 #[derive(Clone, Copy)]
 pub(super) struct Bars {
@@ -64,7 +67,7 @@ impl Bars {
         BarButton::new(
             "open-github",
             Icon::PullRequest,
-            "arrow.triangle.pull",
+            &PULL_REQUEST,
             || "GitHub".into(),
             move || {
                 github::open_default(desk.current(), gh);

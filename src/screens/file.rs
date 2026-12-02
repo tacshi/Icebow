@@ -175,7 +175,7 @@ pub(super) fn screen(host: Host) -> impl IntoElement {
                                 host.run(&open.session, command);
                             }
                         },
-                        move |all, first| host.show_pictures(all, first),
+                        move |all, first| host.show_pictures(all, first, None),
                     );
                     scroll().flex_1().min_h(px(0.0)).child(
                         view()

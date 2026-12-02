@@ -1138,6 +1138,28 @@ fn what_a_watch_left_running_notices_is_the_agents_alone() {
 }
 
 #[test]
+fn a_quoted_picture_goes_to_the_agent_as_the_picture_it_is() {
+    let (_home, _host, device, updates, storefront) = bench("quotes-picture");
+    device.send("Please show me the picture", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    answer_of(&updates, &session, "Shown");
+    ended(&updates, &session, SessionState::Done);
+    std::fs::remove_file(Path::new(&storefront.path).join("shot.png")).unwrap();
+    let quote = Quote { reply: "Why is it red?".into(), ..Quote::picture("The shot", "gannet:shown/shot.png") };
+    let said = gannet_proto::Saying {
+        session: Some(session.clone()),
+        about: vec![quote.clone()],
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(said)), "a reply to a quoted picture is enough to send");
+    let steps = steps_when(&updates, |steps| steps.iter().any(|step| step.about == [quote.clone()]));
+    assert!(steps.iter().any(|step| step.by == By::Person && step.files.is_empty()), "it is quoted, not sent again");
+    let full = answer_of(&updates, &session, "Why is it red?");
+    assert!(full.contains("Shown a picture: image/png"), "the kept copy reaches the agent: {full}");
+    assert!(full.contains("> ![The shot](gannet:shown/shot.png)\n\nWhy is it red?"), "{full}");
+}
+
+#[test]
 fn a_question_about_selected_words_carries_them_to_the_agent() {
     let (_home, _host, device, updates, storefront) = bench("about");
     device.send("First", std::slice::from_ref(&storefront.id), None, None);
