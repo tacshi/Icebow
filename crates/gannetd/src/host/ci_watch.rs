@@ -576,7 +576,8 @@ impl CiWatch {
         on_wake: impl Fn(SessionId, String) + Send + Sync + 'static,
         on_merged: impl Fn(SessionId) + Send + Sync + 'static,
     ) {
-        for (session, watched, folder) in self.store().watching_ci().unwrap_or_default() {
+        let watching = self.store().watching_ci().unwrap_or_default();
+        for (session, watched, folder) in watching {
             self.follow(session, ci::Watch::new(watched, folder));
         }
         let host = Arc::downgrade(self);
