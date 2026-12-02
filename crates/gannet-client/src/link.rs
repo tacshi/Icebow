@@ -81,6 +81,7 @@ pub enum Update {
     Branches(gannet_proto::Branches),
     GitHubList(Box<gannet_proto::GitHubList>),
     GitHubDetail(Box<gannet_proto::GitHubDetail>),
+    GitHubActed(Box<gannet_proto::GitHubDetail>),
     Found(gannet_proto::Found),
     Patched(Box<gannet_proto::Patched>),
     Computers(Vec<Computer>),

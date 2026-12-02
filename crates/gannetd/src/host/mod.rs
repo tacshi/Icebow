@@ -214,7 +214,18 @@ impl Host {
                     let _ = sessions.settle_seen(session);
                 }
                 self.in_front();
-                Ok(Value::Null)
+                let merged = self.github.after(&project, number, &format!("PR #{number} is merged")).await?;
+                Ok(json!({ "acted": merged }))
+            }
+            Call::GitHubDeleteBranch { project, number } => {
+                self.github.delete_branch(&project, number).await?;
+                let left = self.github.after(&project, number, &format!("PR #{number}'s branch is deleted")).await?;
+                Ok(json!({ "acted": left }))
+            }
+            Call::GitHubRevert { project, number } => {
+                let reverting = self.github.revert(&project, number).await?;
+                let opened = format!("PR #{reverting} is opened to revert it");
+                Ok(json!({ "acted": self.github.after(&project, reverting, &opened).await? }))
             }
             Call::GitHubReview { project, number, verdict, body, expected_head_sha, session } => {
                 let folder = self.github.project_folder(&project)?;

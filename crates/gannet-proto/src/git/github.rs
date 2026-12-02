@@ -252,6 +252,27 @@ pub struct GitHubComment {
     pub updated_ms: u64,
 }
 
+/// What is left of a merged pull request's branch, on GitHub and in the repository on the host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchLeft {
+    /// Still on GitHub or here, holding nothing the merged pull request lacks: it can be deleted.
+    Deletable,
+    /// Gone from GitHub and from here.
+    Deleted,
+    /// Not for the GitHub view to delete: the pull request is not merged, the branch is in a fork
+    /// or protected, or the copy here holds work the pull request lacks or is checked out.
+    #[default]
+    #[serde(other)]
+    Kept,
+}
+
+impl BranchLeft {
+    fn is_kept(&self) -> bool {
+        *self == BranchLeft::Kept
+    }
+}
+
 /// Full details of a pull request shown in-app.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullDetail {
@@ -272,6 +293,8 @@ pub struct PullDetail {
     pub comments: Vec<GitHubComment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_merge_methods: Vec<MergeMethod>,
+    #[serde(default, skip_serializing_if = "BranchLeft::is_kept")]
+    pub branch: BranchLeft,
 }
 
 /// Full details of an issue shown in-app.

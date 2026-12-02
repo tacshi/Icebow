@@ -21,9 +21,9 @@ pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
 pub use files::{FolderEntry, FolderListing, Found, FoundFile, HandedFile, change_pictures, shows_kept_pictures};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use git::{
-    Base, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail, GitHubKind,
-    GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull, PrOffer,
-    PrWatchState, PullDetail, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail,
+    GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull,
+    PrOffer, PrWatchState, PullDetail, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};

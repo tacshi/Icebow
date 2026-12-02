@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    Choice, ChoiceKind, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList, MergeMethod, ProjectId,
-    Request, ReviewVerdict, SessionId,
+    Choice, ChoiceKind, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList, MergeMethod, Mergeability,
+    ProjectId, Request, ReviewVerdict, SessionId,
 };
 
 use super::{
@@ -25,6 +25,9 @@ use super::{
 use crate::files;
 
 static APPROVALS: AtomicU64 = AtomicU64::new(1);
+/// How long GitHub is given to work out whether an open pull request conflicts with its base,
+/// which it starts on when first asked, before it is asked again.
+const CONFLICTS_KNOWN_IN: Duration = Duration::from_secs(2);
 const DEFAULT_APPROVAL_WAIT: u64 = 50;
 const MAX_APPROVAL_WAIT: u64 = 600;
 
@@ -114,7 +117,18 @@ impl GitHub {
                 Ok(GitHubDetail::Issue(Box::new(detail)))
             }
             _ => {
-                let mut detail = files::github::pull_detail(&folder, number).await?;
+                let (mut detail, mut merged) = files::github::pull(&folder, number).await?;
+                if detail.summary.state == "open" && detail.summary.mergeable == Mergeability::Unknown {
+                    tokio::time::sleep(CONFLICTS_KNOWN_IN).await;
+                    if let Ok(again) = files::github::pull(&folder, number).await {
+                        (detail, merged) = again;
+                    }
+                }
+                if let Some(merged) = merged {
+                    let folder = folder.clone();
+                    let left = tokio::task::spawn_blocking(move || files::left_of(&folder, &merged));
+                    detail.branch = left.await.unwrap_or_default();
+                }
                 let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::PullRequest)?;
                 let reviewed = github_db::reviewed_shas(&self.shared, &repo)?;
                 if let Some(sessions) = linked.get(&number) {
@@ -149,7 +163,7 @@ impl GitHub {
                     }
                 }
                 _ => {
-                    if let Ok(detail) = files::github::pull_detail(&folder, link.number).await {
+                    if let Ok((detail, _)) = files::github::pull(&folder, link.number).await {
                         if link.title.is_empty() {
                             link.title = detail.summary.title;
                         }
@@ -198,6 +212,27 @@ impl GitHub {
             self.shared.tell(Change::Shell(event));
         }
         Ok(())
+    }
+
+    /// Deletes the branch merged PR `number` of `project` left, on GitHub and here.
+    pub(super) async fn delete_branch(&self, project: &ProjectId, number: u64) -> Result<()> {
+        let folder = self.project_folder(project)?;
+        let (_, merged) = files::github::pull(&folder, number).await?;
+        let merged = merged.with_context(|| {
+            format!("PR #{number} is not merged from a branch of its own, so no branch is deleted.")
+        })?;
+        files::delete_left(&folder, &merged).await
+    }
+
+    /// Opens a pull request that reverts merged PR `number` of `project`, and says which it is.
+    pub(super) async fn revert(&self, project: &ProjectId, number: u64) -> Result<u64> {
+        files::github::revert_pr(&self.project_folder(project)?, number).await
+    }
+
+    /// PR `number` of `project` as GitHub has it once what was `done` to it is done.
+    pub(super) async fn after(&self, project: &ProjectId, number: u64, done: &str) -> Result<GitHubDetail> {
+        let now = self.detail(project, GitHubKind::PullRequest, number).await;
+        now.with_context(|| format!("{done}, but GitHub did not say how it is now."))
     }
 
     /// Submits a review on PR `number` in `folder` and records its reviewed head SHA.

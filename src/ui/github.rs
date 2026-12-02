@@ -1,17 +1,19 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
-use nsh_base::{input, theme};
-use nsh_core::prelude::*;
+use nsh_base::{ButtonElement, input, theme};
+use nsh_core::{color::rgb, prelude::*};
 
 use super::{
-    button::focus_ring,
+    button::{Size, focus_ring},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink, compact, corner, ink},
+    tokens::{self, Corner, compact, corner},
 };
 
-/// Semantic tone for GitHub status badges, mapped strictly to theme tokens.
+/// What a pull request, an issue or a check is, in GitHub's own colours on every device, so a
+/// state reads as it does on GitHub: open and passing green, merged purple, closed and failing
+/// red, waiting amber, news blue, the rest grey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitHubTone {
     Neutral,
@@ -19,28 +21,115 @@ pub enum GitHubTone {
     Danger,
     Warning,
     Accent,
+    Done,
+}
+
+/// One of GitHub's colours, light then dark.
+fn github(light: u32, dark: u32) -> AdaptiveColor {
+    AdaptiveColor::new(rgb(light), rgb(dark))
 }
 
 impl GitHubTone {
+    /// Its colour for glyphs and words.
     fn fg(self) -> AdaptiveColor {
         match self {
             GitHubTone::Neutral => theme().muted_foreground,
-            GitHubTone::Success => ink(Ink::Success),
-            GitHubTone::Danger => theme().destructive,
-            GitHubTone::Warning => ink(Ink::AttentionText),
-            GitHubTone::Accent => ink(Ink::Live),
+            GitHubTone::Success => github(0x1A7F37, 0x3FB950),
+            GitHubTone::Danger => github(0xD1242F, 0xF85149),
+            GitHubTone::Warning => github(0x9A6700, 0xD29922),
+            GitHubTone::Accent => github(0x0969DA, 0x4493F8),
+            GitHubTone::Done => github(0x8250DF, 0xAB7DF8),
         }
     }
 
+    /// Its wash, behind words in its colour.
     fn bg(self) -> AdaptiveColor {
         match self {
             GitHubTone::Neutral => theme().muted,
-            GitHubTone::Success => ink(Ink::Success).opacity(0.12),
-            GitHubTone::Danger => theme().destructive.opacity(0.12),
-            GitHubTone::Warning => ink(Ink::AttentionWash),
-            GitHubTone::Accent => ink(Ink::LiveWash),
+            tone => tone.fg().opacity(0.14),
         }
     }
+
+    /// Its colour under white words, as GitHub's state labels have it.
+    fn solid(self) -> AdaptiveColor {
+        match self {
+            GitHubTone::Neutral => github(0x59636E, 0x656C76),
+            GitHubTone::Success => github(0x1F883D, 0x238636),
+            GitHubTone::Danger => github(0xCF222E, 0xDA3633),
+            GitHubTone::Warning => github(0x9A6700, 0x9E6A03),
+            GitHubTone::Accent => github(0x0969DA, 0x1F6FEB),
+            GitHubTone::Done => github(0x8250DF, 0x8957E5),
+        }
+    }
+}
+
+fn white() -> AdaptiveColor {
+    github(0xFFFFFF, 0xFFFFFF)
+}
+
+/// What a pull request or an issue is, as GitHub labels it at its top: its glyph and state in
+/// white on the state's colour.
+pub fn gh_state(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) -> View {
+    let text: SharedString = text.into();
+    let spoken = text.clone();
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .px_2p5()
+        .py_1()
+        .rounded_full()
+        .bg(move || tone.solid())
+        .text_color(white)
+        .accessible(true)
+        .label(move || spoken.clone())
+        .child(icon(glyph, 14.0))
+        .child(label(move || text.clone(), Type::Step).font_weight(STRONG))
+}
+
+/// One line of what stands between a pull request and its merge, as GitHub's merge box says it:
+/// a glyph in its tone, what is so, and what follows from it.
+pub fn gh_status(glyph: Icon, tone: GitHubTone, says: impl Into<SharedString>, then: Option<SharedString>) -> View {
+    let says: SharedString = says.into();
+    let then =
+        then.map(|then| label(move || then.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+    view()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .child(view().flex_shrink_0().pt_0p5().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_0p5()
+                .child(label(move || says.clone(), Type::Step).font_weight(STRONG).text_pretty())
+                .child(then),
+        )
+}
+
+/// The button that merges a pull request, green as GitHub's is.
+pub fn gh_merge_button(content: impl IntoReactive<SharedString>) -> ButtonElement {
+    let tone = GitHubTone::Success;
+    nsh_base::button()
+        .h(px(Size::Sm.height()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .px_2p5()
+        .rounded(|| corner(Corner::Medium))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.5))
+        .bg(move || tone.solid())
+        .text_color(white)
+        .hover(move |s| s.bg(move || tone.solid().opacity(0.9)))
+        .active(move |s| s.bg(move || tone.solid().opacity(0.8)).scale(motion::press_scale(false)))
+        .child(label(content, Type::Step).number_of_lines(1).font_weight(STRONG))
 }
 
 /// Compact badge pairing a glyph and readable label (never color-only).

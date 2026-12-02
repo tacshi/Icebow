@@ -5,11 +5,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use gannet_proto::{Branches, KnownBranch, ProjectId};
+use gannet_proto::{BranchLeft, Branches, KnownBranch, ProjectId};
 
 use super::{
     git,
-    github::{BranchPr, open_pulls},
+    github::{self, BranchPr, MergedBranch, open_pulls},
     out, word,
 };
 
@@ -91,6 +91,80 @@ impl Branch {
         let Some(pr) = BranchPr::of(folder, &self.name).await else { return false };
         self.merged_in(folder, &pr).await
     }
+}
+
+/// What is left of the branch a pull request was merged from, on GitHub and here.
+pub(crate) fn left_of(folder: &Path, merged: &MergedBranch) -> BranchLeft {
+    let here = if merged.fork { Leftover::Gone } else { Leftover::of(folder, &merged.name, &merged.head) };
+    match here {
+        Leftover::Spare => BranchLeft::Deletable,
+        _ if merged.deletable_there.is_some() => BranchLeft::Deletable,
+        Leftover::Gone if !merged.there => BranchLeft::Deleted,
+        _ => BranchLeft::Kept,
+    }
+}
+
+/// Deletes what is left of the branch a pull request was merged from: on GitHub when the viewer
+/// may, and here when it holds nothing the pull request lacks and no worktree has it checked out.
+pub(crate) async fn delete_left(folder: &Path, merged: &MergedBranch) -> Result<()> {
+    if let Some(id) = &merged.deletable_there {
+        github::delete_ref(folder, id).await?;
+    }
+    if merged.fork {
+        return Ok(());
+    }
+    let gone_there = !merged.there || merged.deletable_there.is_some();
+    let (folder, merged) = (folder.to_path_buf(), merged.clone());
+    tokio::task::spawn_blocking(move || delete_here(&folder, &merged.name, &merged.head, gone_there)).await?
+}
+
+/// What a pull request merged at `merged` left here of its branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leftover {
+    /// There is no branch of that name.
+    Gone,
+    /// One holding nothing beyond what merged, checked out nowhere: it can be deleted.
+    Spare,
+    /// One holding work of its own, checked out in a worktree, or the trunk.
+    Kept,
+}
+
+impl Leftover {
+    /// What is left here of branch `name`, whose pull request merged at commit `merged`.
+    fn of(folder: &Path, name: &str, merged: &str) -> Leftover {
+        let kept = format!("refs/heads/{name}");
+        let Ok(told) = git(folder).args(["rev-parse", "--verify", "--quiet", &kept]).output() else {
+            return Leftover::Kept;
+        };
+        if !told.status.success() {
+            return if told.status.code() == Some(1) { Leftover::Gone } else { Leftover::Kept };
+        }
+        let head = String::from_utf8_lossy(&told.stdout).trim().to_owned();
+        let holds_no_more =
+            head == merged || succeeds(git(folder).args(["merge-base", "--is-ancestor", &head, merged]));
+        let spare = holds_no_more && trunk(folder).as_deref() != Some(name) && !in_a_worktree(folder, &kept);
+        if spare { Leftover::Spare } else { Leftover::Kept }
+    }
+}
+
+/// Deletes what a pull request merged at `merged` left here of its branch `name`: the branch when
+/// it is spare, and, once it is `gone_there` too, what the repository remembers of it on `origin`.
+fn delete_here(folder: &Path, name: &str, merged: &str, gone_there: bool) -> Result<()> {
+    if Leftover::of(folder, name, merged) == Leftover::Spare {
+        out(git(folder).args(["branch", "--delete", "--force", name]))?;
+    }
+    let remembered = format!("refs/remotes/origin/{name}");
+    if gone_there && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &remembered])) {
+        out(git(folder).args(["update-ref", "-d", &remembered]))?;
+    }
+    Ok(())
+}
+
+/// Whether a worktree of the repository has `branch`, a full ref, checked out.
+fn in_a_worktree(folder: &Path, branch: &str) -> bool {
+    let told = out(git(folder).args(["for-each-ref", "--format=%(refname)%00%(worktreepath)", branch]));
+    let told = String::from_utf8_lossy(&told.unwrap_or_default()).into_owned();
+    told.lines().any(|line| line.split_once('\0').is_some_and(|(name, at)| name == branch && !at.is_empty()))
 }
 
 fn in_its_trunk(folder: &Path, head: &str) -> bool {
@@ -279,6 +353,44 @@ mod tests {
         assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "the one here, gone its own way");
         run(&["switch", "--quiet", "-c", "tide-fix"]);
         assert_eq!(trunk_base(&repo).as_deref(), Some("refs/heads/main"), "whatever the folder has checked out");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_merged_branch_left_here_can_go_only_while_it_holds_nothing_more_and_no_worktree_has_it() {
+        let (home, repo) = repository("leftover");
+        let run = |args: &[&str]| {
+            let done = git(&repo).args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]).args(args).output();
+            assert!(done.unwrap().status.success(), "git {args:?}");
+        };
+        let head = |name: &str| word(git(&repo).args(["rev-parse", name])).unwrap();
+        run(&["switch", "--quiet", "-c", "tide-fix"]);
+        run(&["commit", "--quiet", "--allow-empty", "-m", "fix tuesday"]);
+        run(&["switch", "--quiet", "main"]);
+        let merged = head("tide-fix");
+        assert_eq!(Leftover::of(&repo, "tide-fix", &merged), Leftover::Spare, "the branch as it merged");
+        assert_eq!(Leftover::of(&repo, "harbour", &merged), Leftover::Gone);
+        assert_eq!(Leftover::of(&repo, "main", &merged), Leftover::Kept, "the trunk, though the merge holds it");
+        run(&["switch", "--quiet", "tide-fix"]);
+        run(&["commit", "--quiet", "--allow-empty", "-m", "more"]);
+        assert_eq!(Leftover::of(&repo, "tide-fix", &merged), Leftover::Kept, "checked out, with work of its own");
+        run(&["switch", "--quiet", "main"]);
+        assert_eq!(Leftover::of(&repo, "tide-fix", &merged), Leftover::Kept, "with work of its own");
+        run(&["branch", "--quiet", "--force", "tide-fix", &merged]);
+        let apart = home.join("apart");
+        run(&["worktree", "add", "--quiet", &apart.to_string_lossy(), "tide-fix"]);
+        assert_eq!(Leftover::of(&repo, "tide-fix", &merged), Leftover::Kept, "in a worktree");
+        run(&["worktree", "remove", &apart.to_string_lossy()]);
+        assert_eq!(Leftover::of(&repo, "tide-fix", &merged), Leftover::Spare);
+
+        run(&["update-ref", "refs/remotes/origin/tide-fix", &merged]);
+        delete_here(&repo, "tide-fix", &merged, false).unwrap();
+        let known = |name: &str| succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", name]));
+        assert!(!known("refs/heads/tide-fix"), "the branch here goes");
+        assert!(known("refs/remotes/origin/tide-fix"), "what is known of GitHub's stays while it is there");
+        delete_here(&repo, "tide-fix", &merged, true).unwrap();
+        assert!(!known("refs/remotes/origin/tide-fix"), "and goes with it");
+        assert!(known("refs/heads/main"));
         let _ = std::fs::remove_dir_all(home);
     }
 }

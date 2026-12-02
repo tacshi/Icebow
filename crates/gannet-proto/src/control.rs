@@ -138,6 +138,12 @@ pub enum Call {
         #[serde(default)]
         session: Option<SessionId>,
     },
+    /// Deletes the branch a merged pull request left, on GitHub and in the project's repository.
+    #[serde(rename = "github.deleteBranch")]
+    GitHubDeleteBranch { project: ProjectId, number: u64 },
+    /// Opens a pull request that reverts a merged one.
+    #[serde(rename = "github.revert")]
+    GitHubRevert { project: ProjectId, number: u64 },
     #[serde(rename = "github.review")]
     GitHubReview {
         project: ProjectId,
