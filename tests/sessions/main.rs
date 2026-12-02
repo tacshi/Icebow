@@ -1933,3 +1933,38 @@ fn a_phone_on_its_side_has_panes_only_where_they_fit_and_its_bar_steps_aside_for
     larger.wait_for("label:New session")?;
     Ok(())
 }
+
+#[test]
+fn on_a_mac_reopening_from_the_dock_brings_back_a_closed_window_with_its_session() -> Result<(), String> {
+    let bench = Bench::new("dock-reopen");
+    let _host = bench.host(5);
+    let mut app = bench.on(nsh_core::platform::Os::MacOs, PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Keep this open")?;
+    app.wait_for(FOLDED)?;
+    assert_eq!(app.window_ids()?, vec!["main"]);
+
+    app.press_window_close("main")?;
+    assert!(app.window_ids()?.is_empty(), "closing the window removes it");
+    assert!(!app.quit(), "on macOS closing the window keeps Gannet running in the Dock");
+
+    app.reopen()?;
+    assert_eq!(app.window_ids()?, vec!["main"], "clicking the Dock icon opens the window again");
+    app.wait_for(FOLDED)?;
+    app.wait_for("text:/^Keep this open/")?;
+
+    // Closing and reopening again works repeatedly, and reopening while open keeps the window.
+    app.press_window_close("main")?;
+    assert!(app.window_ids()?.is_empty());
+    app.reopen()?;
+    assert_eq!(app.window_ids()?, vec!["main"]);
+    app.wait_for(FOLDED)?;
+    app.reopen()?;
+    assert_eq!(app.window_ids()?, vec!["main"]);
+
+    let mut windows = bench.on(nsh_core::platform::Os::Windows, PANES);
+    windows.wait_for("id:inbox")?;
+    windows.press_window_close("main")?;
+    assert!(windows.quit(), "closing the last window on Windows still quits the app");
+    Ok(())
+}

@@ -15,3 +15,11 @@ mod tray;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) use notices::hear as hear_notices;
 pub(crate) use sessions::sessions;
+
+pub(crate) fn start(show: impl Fn() + Copy + 'static) -> crate::desk::Desk {
+    terminal::emulators();
+    let desk = crate::desk::Desk::start();
+    crate::ui::tell_projects_apart(move || desk.project_names());
+    notices::watch(desk, show);
+    desk
+}

@@ -117,11 +117,12 @@ fn answers(listed: &Listed, asked: notice::Answers) -> Answers {
     Answers { home, session, request: asked.request, allow: asked.allow, deny: asked.deny }
 }
 
-fn act(desk: Desk, heard: Heard) {
+fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
     match heard {
         Heard::Open { of, session } => {
             if let Some(host) = of.host(desk) {
                 desk.open(host.place().home(), &session);
+                reveal();
             }
         }
         Heard::Choose { of, session, request, choice } => {
@@ -133,6 +134,7 @@ fn act(desk: Desk, heard: Heard) {
             if let Some(host) = of.host(desk) {
                 desk.show(&host);
                 host.look_at_screen();
+                reveal();
             }
         }
     }
@@ -217,7 +219,7 @@ fn push_here(desk: Desk) {
     });
 }
 
-pub(crate) fn watch(desk: Desk) {
+pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     #[cfg(target_os = "ios")]
     push_here(desk);
     let seen = stored(Seen::<(PathBuf, SessionId)>::default());
@@ -265,7 +267,7 @@ pub(crate) fn watch(desk: Desk) {
     let (tell, mut heard) = heard();
     spawn(async move {
         while let Some(heard) = heard.recv().await {
-            act(desk, heard);
+            act(desk, heard, reveal);
         }
     });
     spawn(async move {

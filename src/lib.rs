@@ -13,8 +13,8 @@ mod ui;
 mod unlock;
 
 use nsh_core::{
-    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
-    element::desktop::window as app_window,
+    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowPlacement},
+    element::desktop::{WindowRef, current_window, on_reopen, window as app_window},
     geometry::Points,
     prelude::*,
 };
@@ -35,10 +35,52 @@ fn components(components: &nsh_platform_ios::Components) {
 #[component]
 pub fn App() -> impl IntoElement {
     ui::take_the_systems_colours();
+    let shown = signal(true);
+    let active = stored(None::<WindowRef>);
+    let placed = stored(None::<WindowPlacement>);
+    let opened = stored(false);
+    let show = move || {
+        if !shown.get_untracked() {
+            shown.set(true);
+        } else {
+            active.with(|win| {
+                if let Some(win) = win {
+                    win.focus();
+                }
+            });
+        }
+    };
+    let desk = screens::start(show);
+    on_reopen(show);
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
     bar.height = Some(Points(ui::BAR));
     let mut window = WindowAttributes::default();
     window.title_bar = Some(bar);
-    app_window().id("main").attributes(window).content(screens::sessions)
+    app_window()
+        .id("main")
+        .title("Gannet")
+        .attributes(window)
+        .open(shown)
+        .on_open_change(move |change| shown.set(change.open))
+        .content(move || {
+            let win = current_window();
+            active.replace(Some(win.clone()));
+            cleanup(move || {
+                active.replace(None);
+            });
+            if opened.replace(true) {
+                if let Some(placement) = placed.get() {
+                    win.set_placement(placement);
+                }
+                win.focus();
+            }
+            let track = win.clone();
+            effect(move || {
+                if let Some(state) = track.state() {
+                    placed.replace(Some(state.placement));
+                }
+            });
+            screens::sessions(desk)
+        })
 }
