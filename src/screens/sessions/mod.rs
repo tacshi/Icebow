@@ -27,8 +27,9 @@ use crate::{
     timeline::{self, Block, Going, is_picture},
     ui::{
         Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, Shot, Shown, Size, Stop,
-        TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark,
+        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PageBar, Pick, Place, Shot, Shown,
+        Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
+        away_mark,
         bar, button, capsule, capsule_button, column_list, compact, feed, file_size, following, foot_icon_button,
         for_form, frame, github_chip, history, home, leave_room_underneath, list_head, listed as named_row, listing,
         note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures,
@@ -1812,6 +1813,14 @@ pub(crate) fn sessions() -> impl IntoElement {
     notices::watch(desk);
     let open: Open = signal(None);
     let gh: github::Open = signal(None);
+    provide_context(OpenLink(Rc::new(move |url, modifiers| {
+        let browser = if matches!(os(), nsh_core::platform::Os::Ios | nsh_core::platform::Os::MacOs) {
+            modifiers.cmd
+        } else {
+            modifiers.ctrl || modifiers.cmd
+        };
+        !browser && github::open_url_in_app(desk.current(), gh, url)
+    })));
     let ways = Ways { desk, open, gh, history: History::start(desk) };
     if is_desktop() {
         let first = KeyOptions { over_focused: true, ..KeyOptions::default() };

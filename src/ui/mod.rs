@@ -43,7 +43,7 @@ pub(crate) use session::{
 };
 pub(crate) use session::{
     todos::todos_card,
-    turn::{Unfolded, history, printout, reading},
+    turn::{OpenLink, Unfolded, history, printout, reading},
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
