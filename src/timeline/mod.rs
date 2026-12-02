@@ -313,6 +313,30 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
     }
 }
 
+/// The to-dos pinned over the Line. While a `live` turn goes on, its own list, or, until it
+/// writes one, the list of the turn before when that one ended with some of it left, as when an
+/// agent stopped at its quota and the person said to go on. Between turns, the last list while
+/// some of it is left to do.
+pub(crate) fn pinned_todos(steps: &[Step], live: bool) -> Vec<Todo> {
+    let last = |steps: &[Step]| {
+        steps.iter().rev().find(|step| step.by == By::Todos).map(|step| step.todos.clone()).unwrap_or_default()
+    };
+    let left = |todos: Vec<Todo>| {
+        if todos.iter().any(|todo| todo.state != gannet_proto::TodoState::Done) { todos } else { Vec::new() }
+    };
+    if !live {
+        return left(last(steps));
+    }
+    let answered = |steps: &[Step]| steps.iter().rposition(|step| step.by == By::Answer);
+    let Some(ended) = answered(steps) else { return last(steps) };
+    let now = last(&steps[ended + 1..]);
+    if !now.is_empty() {
+        return now;
+    }
+    let before = &steps[..ended];
+    left(last(answered(before).map_or(before, |at| &before[at + 1..])))
+}
+
 /// An agent's words as one plain line: without code fences, headings, bullets, bold and code marks.
 fn plain(text: &str) -> String {
     let lines = text.lines().map(str::trim).filter(|line| !line.starts_with("```")).map(|line| {
@@ -642,6 +666,33 @@ mod tests {
         assert_eq!(first.said.as_deref(), Some("The Tuesday times were off."));
         assert_eq!(first.todos, None, "a turn with no list has no to-dos");
         assert_eq!(glimpse(&[], true, None), Glimpse::default());
+    }
+
+    #[test]
+    fn a_turn_said_to_go_on_after_one_stopped_short_pins_the_list_it_left_until_it_writes_its_own() {
+        let todo = |text: &str, state| Todo { text: text.into(), state };
+        let list = |states: [TodoState; 2]| Step {
+            todos: vec![todo("Find the cause", states[0]), todo("Fix it", states[1])],
+            ..step(By::Todos, "", 0)
+        };
+        let stopped = [
+            step(By::Person, "Fix the tides", 0),
+            list([TodoState::Done, TodoState::Going]),
+            step(By::Answer, "Quota reached.", 0),
+            step(By::Person, "continue", 0),
+        ];
+        assert_eq!(pinned_todos(&stopped, true), list([TodoState::Done, TodoState::Going]).todos);
+        let mut rewritten = stopped.to_vec();
+        rewritten.push(list([TodoState::Done, TodoState::Done]));
+        assert_eq!(pinned_todos(&rewritten, true), list([TodoState::Done, TodoState::Done]).todos);
+        let mut finished = stopped.to_vec();
+        finished[1] = list([TodoState::Done, TodoState::Done]);
+        assert!(pinned_todos(&finished, true).is_empty(), "a list all done is not carried on");
+        let mut older = stopped.to_vec();
+        older.extend([step(By::Answer, "Done.", 0), step(By::Person, "Now docs", 0)]);
+        assert!(pinned_todos(&older, true).is_empty(), "only the turn just before is carried on");
+        assert_eq!(pinned_todos(&stopped[..3], false), list([TodoState::Done, TodoState::Going]).todos);
+        assert!(pinned_todos(&finished[..3], false).is_empty());
     }
 
     #[test]
