@@ -641,12 +641,18 @@ impl Host {
                 g.loading = false;
             }),
             Update::GitHubDetail(detail) => self.github.update(|g| {
+                if let Some(list) = &mut g.list {
+                    list.freshen(&detail);
+                }
                 g.detail = Some(*detail);
                 g.loading = false;
             }),
             Update::GitHubActed(detail) => {
                 if self.github.with_untracked(|g| g.asked.is_some()) {
                     self.github.update(|g| {
+                        if let Some(list) = &mut g.list {
+                            list.freshen(&detail);
+                        }
                         g.detail = Some(*detail);
                         g.asked = None;
                     });

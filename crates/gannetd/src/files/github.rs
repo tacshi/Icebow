@@ -312,7 +312,10 @@ query($owner: String!, $name: String!, $number: Int!) {
               contexts(first: 100) {
                 nodes {
                   __typename
-                  ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) }
+                  ... on CheckRun {
+                    name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber: $number)
+                    checkSuite { workflowRun { workflow { name } } }
+                  }
                   ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }
                 }
               }
@@ -347,7 +350,10 @@ query($owner: String!, $name: String!, $number: Int!) {
               contexts(first: 100) {
                 nodes {
                   __typename
-                  ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) }
+                  ... on CheckRun {
+                    name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber: $number)
+                    checkSuite { workflowRun { workflow { name } } }
+                  }
                   ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }
                 }
               }
@@ -631,42 +637,63 @@ fn parse_labels(val: &Value) -> Vec<String> {
     nodes.map(|items| items.iter().filter_map(|l| l["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
+/// The checks of a commit, one for each check: a re-run of a check leaves its earlier runs on the
+/// commit, and only its latest run, the one started last, says how it stands.
 fn parse_checks_array(nodes: &[Value]) -> Vec<CheckItem> {
-    nodes
-        .iter()
-        .filter_map(|node| {
-            let typename = node["__typename"].as_str().unwrap_or("");
-            if typename == "StatusContext" || node.get("context").is_some() {
-                let name = node["context"].as_str()?.to_owned();
-                let state = node["state"].as_str().unwrap_or("").to_lowercase();
-                let (status, conclusion) = match state.as_str() {
-                    "pending" | "expected" => ("in_progress".to_owned(), String::new()),
-                    "success" => ("completed".to_owned(), "success".to_owned()),
-                    other => ("completed".to_owned(), other.to_owned()),
-                };
-                return Some(CheckItem {
-                    name,
-                    status,
-                    conclusion,
-                    url: node["targetUrl"].as_str().unwrap_or_default().to_owned(),
-                    required: node["isRequired"].as_bool().unwrap_or(false),
-                    awaiting_approval: false,
-                });
-            }
-            let name = node["name"].as_str()?.to_owned();
-            let status = node["status"].as_str().unwrap_or("").to_lowercase();
-            let conclusion = node["conclusion"].as_str().unwrap_or("").to_lowercase();
-            let awaiting_approval = status == "waiting" || conclusion == "action_required";
-            Some(CheckItem {
-                name,
-                status,
-                conclusion,
-                url: node["detailsUrl"].as_str().or_else(|| node["url"].as_str()).unwrap_or_default().to_owned(),
-                required: node["isRequired"].as_bool().unwrap_or(false),
-                awaiting_approval,
-            })
-        })
-        .collect()
+    let mut latest: Vec<(String, String, CheckItem)> = Vec::new();
+    for node in nodes {
+        let Some((workflow, started, check)) = parse_check(node) else { continue };
+        match latest.iter_mut().find(|(w, _, kept)| *w == workflow && kept.name == check.name) {
+            Some(kept) if started >= kept.1 => *kept = (workflow, started, check),
+            Some(_) => {}
+            None => latest.push((workflow, started, check)),
+        }
+    }
+    latest.into_iter().map(|(_, _, check)| check).collect()
+}
+
+/// One check run or commit status, with the workflow it belongs to and when it started (an
+/// RFC 3339 time, which orders as text), as `gh pr list` and GraphQL each tell them.
+fn parse_check(node: &Value) -> Option<(String, String, CheckItem)> {
+    let typename = node["__typename"].as_str().unwrap_or("");
+    if typename == "StatusContext" || node.get("context").is_some() {
+        let name = node["context"].as_str()?.to_owned();
+        let state = node["state"].as_str().unwrap_or("").to_lowercase();
+        let (status, conclusion) = match state.as_str() {
+            "pending" | "expected" => ("in_progress".to_owned(), String::new()),
+            "success" => ("completed".to_owned(), "success".to_owned()),
+            other => ("completed".to_owned(), other.to_owned()),
+        };
+        let started = node["startedAt"].as_str().or_else(|| node["createdAt"].as_str()).unwrap_or("").to_owned();
+        let check = CheckItem {
+            name,
+            status,
+            conclusion,
+            url: node["targetUrl"].as_str().unwrap_or_default().to_owned(),
+            required: node["isRequired"].as_bool().unwrap_or(false),
+            awaiting_approval: false,
+        };
+        return Some((String::new(), started, check));
+    }
+    let name = node["name"].as_str()?.to_owned();
+    let status = node["status"].as_str().unwrap_or("").to_lowercase();
+    let conclusion = node["conclusion"].as_str().unwrap_or("").to_lowercase();
+    let awaiting_approval = status == "waiting" || conclusion == "action_required";
+    let workflow = node["workflowName"]
+        .as_str()
+        .or_else(|| node["checkSuite"]["workflowRun"]["workflow"]["name"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let started = node["startedAt"].as_str().or_else(|| node["completedAt"].as_str()).unwrap_or("").to_owned();
+    let check = CheckItem {
+        name,
+        status,
+        conclusion,
+        url: node["detailsUrl"].as_str().or_else(|| node["url"].as_str()).unwrap_or_default().to_owned(),
+        required: node["isRequired"].as_bool().unwrap_or(false),
+        awaiting_approval,
+    };
+    Some((workflow, started, check))
 }
 
 pub(crate) fn rollup_checks(checks: &[CheckItem]) -> CheckRollup {
@@ -946,6 +973,41 @@ mod tests {
         assert_eq!(parse_github_slug("https://github.com/ada/gannet/").as_deref(), Some("ada/gannet"));
         assert_eq!(parse_github_slug("ssh://git@github.com/ada/gannet.git").as_deref(), Some("ada/gannet"));
         assert_eq!(parse_github_slug("https://gitlab.com/ada/gannet.git"), None);
+    }
+
+    #[test]
+    fn a_rerun_check_stands_as_its_latest_run_and_not_as_the_run_it_replaced() {
+        // As `gh pr list` tells them: the failed run first, its passing re-run after it.
+        let listed = [
+            json!({ "__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-01T10:00:00Z", "completedAt": "2026-12-01T10:05:00Z" }),
+            json!({ "__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-12-01T11:00:00Z", "completedAt": "2026-12-01T11:05:00Z" }),
+            json!({ "__typename": "CheckRun", "name": "lint", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-12-01T10:00:00Z" }),
+        ];
+        let checks = parse_checks_array(&listed);
+        assert_eq!(checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["test", "lint"]);
+        assert_eq!(checks[0].conclusion, "success");
+        assert_eq!(rollup_checks(&checks), CheckRollup::Passed, "the failure was re-run and passed");
+
+        // As GraphQL may tell them, newest first, with the re-run still going.
+        let workflow = json!({ "workflowRun": { "workflow": { "name": "CI" } } });
+        let told = [
+            json!({ "__typename": "CheckRun", "name": "test", "checkSuite": workflow, "status": "IN_PROGRESS", "conclusion": null, "startedAt": "2026-12-01T11:00:00Z" }),
+            json!({ "__typename": "CheckRun", "name": "test", "checkSuite": workflow, "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-01T10:00:00Z" }),
+        ];
+        let checks = parse_checks_array(&told);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(rollup_checks(&checks), CheckRollup::Pending, "the re-run is what stands, still running");
+    }
+
+    #[test]
+    fn checks_of_one_name_in_different_workflows_are_each_kept() {
+        let listed = [
+            json!({ "__typename": "CheckRun", "name": "test", "workflowName": "Linux", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-01T10:00:00Z" }),
+            json!({ "__typename": "CheckRun", "name": "test", "workflowName": "macOS", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-12-01T11:00:00Z" }),
+        ];
+        let checks = parse_checks_array(&listed);
+        assert_eq!(checks.len(), 2);
+        assert_eq!(rollup_checks(&checks), CheckRollup::Failed);
     }
 
     #[test]

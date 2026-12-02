@@ -286,7 +286,11 @@ impl Drop for Emulator {
 fn built(name: &str) -> PathBuf {
     let tests = std::env::current_exe().unwrap();
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let found = tests.ancestors().map(|above| above.join(&name)).find(|program| program.is_file());
+    // This checkout's own build first: with a build folder shared between checkouts, the one
+    // beside the tests may be another checkout's.
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug").join(&name);
+    let found =
+        std::iter::once(own).chain(tests.ancestors().map(|above| above.join(&name))).find(|program| program.is_file());
     found.unwrap_or_else(|| panic!("{name} is built: cargo build --workspace --examples"))
 }
 
