@@ -81,9 +81,8 @@ const ALLOWED: &str = "When macOS refuses you the screen, the mouse and keyboard
 ask_to_allow asks the person for it on the device they hold.";
 
 const BROWSES: &str = "To see a web page as the person would, one you made and serve on this computer or any other, \
-use agent-browser (`agent-browser skills get core` shows how) without its `--session`: every command already reaches \
-this session's own browser, closed once the session goes quiet. Open each screenshot you take, so the person sees it \
-here too.";
+use agent-browser (`agent-browser skills get core` shows how): the browsers you open with it are this session's own, \
+closed once the session goes quiet. Open each screenshot you take, so the person sees it here too.";
 
 const PLAN_TOOLS: [(&str, &str); 2] =
     [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#)];

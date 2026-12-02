@@ -1,7 +1,7 @@
-//! A browser of its own for each session's agent, when agent-browser is on the PATH the host was
-//! given. Gannet does not ship it: the agent drives it from the shell, and Gannet names the
-//! session's browser, points it at a Chrome or Edge already installed, and closes it once the agent
-//! ends.
+//! Browsers of its own for each session's agent, when agent-browser is on the PATH the host was
+//! given. Gannet does not ship it: the agent drives it from the shell, and Gannet gives the session
+//! a namespace of its own there, points it at a Chrome or Edge already installed, and closes what
+//! the agent opened once the agent ends.
 
 use std::{
     ffi::OsString,
@@ -17,20 +17,23 @@ use tokio::process::Command;
 use super::install::on_path;
 use crate::projects::home_dir;
 
-/// How long agent-browser has to list its sessions, and then to close one.
+/// How long agent-browser has to close the session's browsers.
 const CLOSING: Duration = Duration::from_secs(30);
 
+const NAMESPACE: &str = "AGENT_BROWSER_NAMESPACE";
 const SESSION: &str = "AGENT_BROWSER_SESSION";
 const ENGINE: &str = "AGENT_BROWSER_EXECUTABLE_PATH";
 const NO_DIALOGS: &str = "AGENT_BROWSER_NO_AUTO_DIALOG";
 
-/// A session's browser in agent-browser: its agent opens it with its first command, and Gannet
-/// closes it once the agent ends.
+/// A session's browsers in agent-browser, in a namespace of the session's own: its agent opens
+/// them under any names, and Gannet closes them all once the agent ends.
 #[derive(Debug, Clone)]
 pub(crate) struct Browser {
     program: PathBuf,
-    name: String,
+    namespace: String,
     env: Vec<(&'static str, OsString)>,
+    /// The namespace's folder among agent-browser's: Gannet's alone, unlike the folders around it.
+    folder: Option<PathBuf>,
 }
 
 /// What the person set for agent-browser themselves, in the host's environment or in its config.
@@ -45,17 +48,26 @@ struct Kept {
 }
 
 impl Browser {
-    /// The session's browser, when agent-browser is on the PATH.
+    /// The session's browsers, when agent-browser is on the PATH.
     pub(crate) fn for_session(session: &SessionId) -> Option<Browser> {
         let program = on_path("agent-browser")?;
         let kept = Kept::of(&config(), |name| std::env::var_os(name).is_some());
-        Some(Browser::new(program, session, installed_engine(), cfg!(windows), kept))
+        let sockets = sockets(|name| std::env::var_os(name), home_dir().as_deref());
+        Some(Browser::new(program, session, installed_engine(), cfg!(windows), kept, sockets))
     }
 
-    fn new(program: PathBuf, session: &SessionId, engine: Option<PathBuf>, windows: bool, kept: Kept) -> Browser {
-        let name = format!("gannet-{}", session.0);
-        // Without its own name, every agent on the computer would share agent-browser's one browser.
-        let mut env = vec![(SESSION, OsString::from(&name))];
+    fn new(
+        program: PathBuf,
+        session: &SessionId,
+        engine: Option<PathBuf>,
+        windows: bool,
+        kept: Kept,
+        sockets: Option<PathBuf>,
+    ) -> Browser {
+        let namespace = format!("gannet-{}", session.0);
+        // Whatever the agent names a browser, it is in the namespace, apart from every other agent's
+        // on the computer; one it does not name is the session's own.
+        let mut env = vec![(NAMESPACE, OsString::from(&namespace)), (SESSION, OsString::from(&namespace))];
         if let Some(engine) = engine.filter(|_| !kept.engine) {
             env.push((ENGINE, engine.into_os_string()));
         }
@@ -64,31 +76,30 @@ impl Browser {
         if windows && !kept.dialogs {
             env.push((NO_DIALOGS, "1".into()));
         }
-        Browser { program, name, env }
+        let folder = sockets.map(|sockets| sockets.join("namespaces").join(&namespace));
+        Browser { program, namespace, env, folder }
     }
 
-    /// What the session's agent is started with, so that its agent-browser commands reach this browser.
+    /// What the session's agent is started with, so that its agent-browser commands stay in the
+    /// session's namespace.
     pub(super) fn env(&self) -> &[(&'static str, OsString)] {
         &self.env
     }
 
-    /// Closes the browser, if the agent opened one: closing one never opened leaves an empty lock
-    /// file in ~/.agent-browser. On a failure, agent-browser closes it itself after an idle hour.
+    /// Closes every browser the agent opened, under any name, then removes the namespace's folder,
+    /// where agent-browser leaves a lock file for each. Not when closing failed: a browser still
+    /// running there would be out of reach until agent-browser closes it itself, after an idle hour.
+    /// A namespace never used stays as it was: agent-browser makes nothing for it.
     pub(crate) async fn close(&self) {
-        let mut listing = self.command();
-        listing.args(["session", "list", "--json"]);
-        let Ok(Ok(listed)) = tokio::time::timeout(CLOSING, listing.output()).await else { return };
-        if sessions(&listed.stdout).contains(&self.name) {
-            let mut closing = self.command();
-            closing.args(["--session", &self.name, "close"]).stdout(Stdio::null()).stderr(Stdio::null());
-            let _ = tokio::time::timeout(CLOSING, closing.status()).await;
+        let mut closing = Command::new(&self.program);
+        closing.args(["--namespace", &self.namespace, "close", "--all"]);
+        closing.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        let closed = tokio::time::timeout(CLOSING, closing.status()).await;
+        if matches!(closed, Ok(Ok(status)) if status.success())
+            && let Some(folder) = &self.folder
+        {
+            let _ = tokio::fs::remove_dir_all(folder).await;
         }
-    }
-
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.program);
-        command.stdin(Stdio::null()).kill_on_drop(true);
-        command
     }
 }
 
@@ -112,6 +123,16 @@ fn config() -> Value {
 /// The config in `file`: nothing, when there is none or it does not read as JSON.
 fn read_config(file: &Path) -> Value {
     std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// Where agent-browser keeps its daemons' sockets, a folder for each namespace in it, as `var` gives
+/// the host's environment: AGENT_BROWSER_SOCKET_DIR, else agent-browser in XDG_RUNTIME_DIR, else
+/// ~/.agent-browser.
+fn sockets(var: impl Fn(&str) -> Option<OsString>, home: Option<&Path>) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    set("AGENT_BROWSER_SOCKET_DIR")
+        .or_else(|| set("XDG_RUNTIME_DIR").map(|runtime| runtime.join("agent-browser")))
+        .or_else(|| home.map(|home| home.join(".agent-browser")))
 }
 
 /// A Chrome or Edge already on this computer, so that agent-browser runs it rather than download a
@@ -145,19 +166,11 @@ fn installed_engine() -> Option<PathBuf> {
     }
 }
 
-/// The sessions `agent-browser session list --json` lists, as
-/// `{"success":true,"data":{"sessions":["gannet-w8"]}}`: none, for anything else.
-fn sessions(listed: &[u8]) -> Vec<String> {
-    let listed: Value = serde_json::from_slice(listed).unwrap_or_default();
-    let sessions = listed["data"]["sessions"].as_array().map(Vec::as_slice).unwrap_or_default();
-    sessions.iter().filter_map(|session| session.as_str().map(str::to_owned)).collect()
-}
-
 #[cfg(test)]
 impl Browser {
-    /// A session's browser where agent-browser is installed and nothing else is.
+    /// A session's browsers where agent-browser is installed and nothing else is.
     pub(super) fn plain(session: &str) -> Browser {
-        Browser::new("agent-browser".into(), &SessionId(session.to_owned()), None, false, Kept::default())
+        Browser::new("agent-browser".into(), &SessionId(session.to_owned()), None, false, Kept::default(), None)
     }
 }
 
@@ -171,37 +184,39 @@ mod tests {
     const EDGE: &str = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
 
     fn browser(engine: Option<&str>, windows: bool, kept: Kept) -> Browser {
-        Browser::new("agent-browser".into(), &SessionId("w8".to_owned()), engine.map(PathBuf::from), windows, kept)
+        let session = SessionId("w8".to_owned());
+        Browser::new("agent-browser".into(), &session, engine.map(PathBuf::from), windows, kept, None)
     }
 
     fn env(browser: &Browser) -> Vec<(&str, &str)> {
         browser.env().iter().map(|(name, value)| (*name, value.to_str().unwrap())).collect()
     }
 
+    const OWN: [(&str, &str); 2] = [(NAMESPACE, "gannet-w8"), (SESSION, "gannet-w8")];
+
     #[test]
-    fn a_session_has_a_browser_of_its_own_run_on_the_chrome_or_edge_found_here() {
+    fn a_session_has_browsers_of_its_own_run_on_the_chrome_or_edge_found_here() {
         let found = browser(Some(CHROME), false, Kept::default());
-        assert_eq!(found.name, "gannet-w8");
-        assert_eq!(env(&found), [(SESSION, "gannet-w8"), (ENGINE, CHROME)]);
-        assert_eq!(env(&browser(None, false, Kept::default())), [(SESSION, "gannet-w8")]);
+        assert_eq!(env(&found), [OWN[0], OWN[1], (ENGINE, CHROME)]);
+        assert_eq!(env(&browser(None, false, Kept::default())), OWN);
     }
 
     #[test]
     fn only_on_windows_does_agent_browser_leave_dialogs_to_the_agent() {
         let windows = browser(Some(EDGE), true, Kept::default());
-        assert_eq!(env(&windows), [(SESSION, "gannet-w8"), (ENGINE, EDGE), (NO_DIALOGS, "1")]);
-        assert_eq!(env(&browser(None, true, Kept::default())), [(SESSION, "gannet-w8"), (NO_DIALOGS, "1")]);
-        assert_eq!(env(&browser(None, false, Kept::default())), [(SESSION, "gannet-w8")]);
+        assert_eq!(env(&windows), [OWN[0], OWN[1], (ENGINE, EDGE), (NO_DIALOGS, "1")]);
+        assert_eq!(env(&browser(None, true, Kept::default())), [OWN[0], OWN[1], (NO_DIALOGS, "1")]);
+        assert_eq!(env(&browser(None, false, Kept::default())), OWN);
     }
 
     #[test]
     fn what_the_person_set_themselves_is_kept() {
         let engine = Kept { engine: true, dialogs: false };
-        assert_eq!(env(&browser(Some(EDGE), true, engine)), [(SESSION, "gannet-w8"), (NO_DIALOGS, "1")]);
+        assert_eq!(env(&browser(Some(EDGE), true, engine)), [OWN[0], OWN[1], (NO_DIALOGS, "1")]);
         let dialogs = Kept { engine: false, dialogs: true };
-        assert_eq!(env(&browser(Some(EDGE), true, dialogs)), [(SESSION, "gannet-w8"), (ENGINE, EDGE)]);
+        assert_eq!(env(&browser(Some(EDGE), true, dialogs)), [OWN[0], OWN[1], (ENGINE, EDGE)]);
         let both = Kept { engine: true, dialogs: true };
-        assert_eq!(env(&browser(Some(EDGE), true, both)), [(SESSION, "gannet-w8")]);
+        assert_eq!(env(&browser(Some(EDGE), true, both)), OWN);
     }
 
     #[test]
@@ -229,12 +244,40 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_agent_browser_lists_are_read_and_garbage_lists_none() {
-        let listed = br#"{"success":true,"data":{"sessions":["gannet-w99","default"]}}"#;
-        assert_eq!(sessions(listed), ["gannet-w99", "default"]);
-        assert!(sessions(br#"{"success":true,"data":{"sessions":[]}}"#).is_empty());
-        assert!(sessions(br#"{"success":false,"error":"no daemon"}"#).is_empty());
-        assert!(sessions(b"Error: something went wrong").is_empty());
-        assert!(sessions(b"").is_empty());
+    fn the_namespace_is_kept_where_agent_browser_keeps_its_sockets() {
+        let home = Path::new("/home/rocky");
+        let given = |pairs: &'static [(&str, &str)]| {
+            move |name: &str| pairs.iter().find(|(set, _)| *set == name).map(|(_, value)| OsString::from(value))
+        };
+        assert_eq!(sockets(given(&[]), Some(home)), Some(home.join(".agent-browser")));
+        assert_eq!(sockets(given(&[]), None), None);
+        let runtime = given(&[("XDG_RUNTIME_DIR", "/run/user/1000")]);
+        assert_eq!(sockets(runtime, Some(home)), Some(PathBuf::from("/run/user/1000/agent-browser")));
+        let both = given(&[("XDG_RUNTIME_DIR", "/run/user/1000"), ("AGENT_BROWSER_SOCKET_DIR", "/tmp/ab")]);
+        assert_eq!(sockets(both, Some(home)), Some(PathBuf::from("/tmp/ab")));
+        assert_eq!(sockets(given(&[("AGENT_BROWSER_SOCKET_DIR", "")]), Some(home)), Some(home.join(".agent-browser")));
+        let session = SessionId("w8".to_owned());
+        let kept = Browser::new("agent-browser".into(), &session, None, false, Kept::default(), Some("/tmp/ab".into()));
+        assert_eq!(kept.folder, Some(PathBuf::from("/tmp/ab/namespaces/gannet-w8")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_removes_the_namespaces_folder_and_nothing_around_it_once_its_browsers_closed() {
+        let sockets = std::env::temp_dir().join(format!("gannet-browser-sockets-{}", std::process::id()));
+        let (ours, theirs) = (sockets.join("namespaces/gannet-w8/run"), sockets.join("namespaces/gannet-w9/run"));
+        for folder in [&ours, &theirs] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("default.lock"), "").unwrap();
+        }
+        std::fs::write(sockets.join("default.lock"), "").unwrap();
+        let session = SessionId("w8".to_owned());
+        let closed = |by: &str| Browser::new(by.into(), &session, None, false, Kept::default(), Some(sockets.clone()));
+        closed("false").close().await;
+        assert!(ours.is_dir(), "a browser that may still run keeps its folder");
+        closed("true").close().await;
+        assert!(!sockets.join("namespaces/gannet-w8").exists());
+        assert!(theirs.join("default.lock").is_file() && sockets.join("default.lock").is_file());
+        let _ = std::fs::remove_dir_all(&sockets);
     }
 }

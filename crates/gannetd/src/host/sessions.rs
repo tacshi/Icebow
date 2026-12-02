@@ -862,8 +862,8 @@ impl Sessions {
                 let _ = host.keep_tasks(&session, &[]);
                 host.ci.forget(&session);
             }
-            // The browser goes with its agent, also when archiving ended the agent, but stays for a
-            // newer agent of the session. It goes before the worktrees: on Windows, a browser started
+            // The browsers go with their agent, also when archiving ended the agent, but stay for a
+            // newer agent of the session. They go before the worktrees: on Windows, a browser started
             // in one keeps it from being removed.
             if let Some(browser) = browser.filter(|_| !replaced) {
                 browser.close().await;

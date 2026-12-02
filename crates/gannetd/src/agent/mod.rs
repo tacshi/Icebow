@@ -64,8 +64,8 @@ pub(crate) struct Start {
     /// What the person let the agent run without asking, for the rest of the session: the words
     /// each such command starts with.
     pub allowed: Vec<Vec<String>>,
-    /// The session's own browser, when agent-browser is installed: the agent is started with what
-    /// reaches it, and told it has one.
+    /// The session's own browsers, when agent-browser is installed: the agent is started with what
+    /// keeps them its own, and told it has them.
     pub browser: Option<Browser>,
 }
 
