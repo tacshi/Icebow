@@ -1281,12 +1281,16 @@ impl Input {
     }
 
     /// Applies a configuration; switching `multiline` swaps the editor.
+    /// Returns whether a new input focuses itself (`autoFocus`): the
+    /// mounter focuses it once its batch has laid it out
+    /// ([`crate::mount::Mounter::focus_new_inputs`]).
+    #[must_use]
     pub(crate) fn configure(
         &mut self,
         config: InputConfig,
         target: &EventTarget,
         mtm: MainThreadMarker,
-    ) {
+    ) -> bool {
         let multiline = matches!(self.editor, Editor::Area { .. });
         if config.multiline != multiline {
             let text = self.text();
@@ -1380,9 +1384,7 @@ impl Input {
         if reports {
             target.input_scrolled(self.editor_view());
         }
-        if first && auto_focus {
-            self.editor_view().becomeFirstResponder();
-        }
+        first && auto_focus
     }
 
     /// Scrolls a text area's text to `y` (`Command::ScrollTo`, a built-in
