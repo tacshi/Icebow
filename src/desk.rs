@@ -1012,6 +1012,7 @@ mod tests {
             repository: true,
             branch: None,
             github: false,
+            github_repo: None,
             added_ms,
         };
         // As the computers list them: this Mac's, then the PC's. Gannet and build came before

@@ -221,6 +221,7 @@ impl LocalDoor {
 pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
     #[cfg(unix)]
     if let Ok(stream) = std::os::unix::net::UnixStream::connect(socket(home)) {
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
         let (write, end) = (stream.try_clone()?, stream.try_clone()?);
         return Ok(Line {
             read: Box::new(stream),
@@ -239,6 +240,7 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not a Gannet host"));
     }
     stream.set_read_timeout(None)?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let (write, end) = (stream.try_clone()?, stream.try_clone()?);
     Ok(Line {
         read: Box::new(stream),

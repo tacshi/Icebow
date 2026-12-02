@@ -654,9 +654,7 @@ impl Sessions {
                 self.tell(Change::Shell(event));
             }
             if clear {
-                if self.live().remove(session).is_some() {
-                    let _ = self.keep_tasks(session, &[]);
-                }
+                self.retire_settled(session);
                 ready.push(session.clone());
             }
         }
@@ -730,6 +728,18 @@ impl Sessions {
         files::branches(project.clone(), &folder, self.busy_paths()).await
     }
 
+    fn retire_settled(&self, session: &SessionId) -> bool {
+        let mut live = self.live();
+        if !self.store().is_settled_or_archived(session).unwrap_or(false) {
+            return false;
+        }
+        let retired = live.remove(session).is_some();
+        if retired {
+            let _ = self.keep_tasks(session, &[]);
+        }
+        retired
+    }
+
     fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {
         let (has_wt, has_made) = {
             let store = self.store();
@@ -741,8 +751,7 @@ impl Sessions {
         if !has_wt && !has_made && !links_merged {
             return;
         }
-        if self.live().remove(session).is_some() {
-            let _ = self.keep_tasks(session, &[]);
+        if self.retire_settled(session) {
             return;
         }
         let (host, session) = (Arc::downgrade(self), session.clone());
@@ -805,6 +814,9 @@ impl Sessions {
     async fn tidy_session(host: Arc<Self>, session: SessionId, ask_github: bool) {
         let (left, made_places, folders) = {
             let store = host.store();
+            if !store.is_settled_or_archived(&session).unwrap_or(false) {
+                return;
+            }
             (
                 store.worktrees_left(&session).unwrap_or_default(),
                 store.made_places(&session).unwrap_or_default(),
@@ -1147,30 +1159,36 @@ impl Sessions {
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
             host.attend(&session, id, command, start, asked).await;
-            let (own, replaced) = {
-                let mut pending = host.rewinds();
-                let mut live = host.live();
-                let running = live.get(&session).map(|agent| agent.id);
-                let own = running == Some(id);
-                if own {
-                    pending.remove(&session);
-                    live.remove(&session);
-                }
-                (own, running.is_some_and(|running| running != id))
-            };
-            if own {
-                let _ = host.keep_tasks(&session, &[]);
-                host.ci.forget(&session);
-            }
-            // The browsers go with their agent, also when archiving ended the agent, but stay for a
-            // newer agent of the session. They go before the worktrees: on Windows, a browser started
-            // in one keeps it from being removed.
-            if let Some(browser) = browser.filter(|_| !replaced) {
-                browser.close().await;
-            }
-            host.clear_worktrees(&session);
+            host.agent_exited(session, id, browser).await;
         });
         Ok(())
+    }
+
+    async fn agent_exited(self: &Arc<Self>, session: SessionId, id: u64, browser: Option<agent::Browser>) {
+        let (own, replaced) = {
+            let mut pending = self.rewinds();
+            let mut live = self.live();
+            let running = live.get(&session).map(|agent| agent.id);
+            let own = running == Some(id);
+            if own {
+                pending.remove(&session);
+                live.remove(&session);
+            }
+            (own, running.is_some_and(|running| running != id))
+        };
+        if own {
+            let _ = self.keep_tasks(&session, &[]);
+            self.ci.forget(&session);
+        }
+        // The browsers go with their agent, also when archiving ended the agent, but stay for a
+        // newer agent of the session. They go before the worktrees: on Windows, a browser started
+        // in one keeps it from being removed.
+        if let Some(browser) = browser.filter(|_| !replaced) {
+            browser.close().await;
+        }
+        if !replaced && self.store().is_settled_or_archived(&session).unwrap_or(false) {
+            Self::tidy_session(self.clone(), session, true).await;
+        }
     }
 
     async fn attend(
@@ -1763,10 +1781,19 @@ impl Sessions {
         self.answer(session, request, Given::Answers(answers))
     }
 
+    pub(super) fn expire_approval(self: &Arc<Self>, session: &SessionId, request: &str) -> Result<bool> {
+        let Some(expired) = self.asking.expire(session, request)? else { return Ok(false) };
+        if expired.rests {
+            let _ = self.release(session);
+        }
+        Ok(true)
+    }
+
     fn answer(self: &Arc<Self>, session: &SessionId, request: &str, given: Given<'_>) -> Result<()> {
         let answered = self.asking.answer(session, request, given)?;
         let word = match given {
             Given::Choice(choice) => choice.to_owned(),
+            Given::Expired => unreachable!(),
             Given::Answers(_) => String::new(),
         };
         for caller in answered.also {
@@ -1777,6 +1804,7 @@ impl Sessions {
             Answer::Caller(caller) => drop(caller.send(word)),
             Answer::Agent => {
                 let ask = |request: &str| match given {
+                    Given::Expired => unreachable!(),
                     Given::Choice(choice) => Ask::Answer { request: request.to_owned(), choice: choice.to_owned() },
                     Given::Answers(answers) => Ask::Reply { request: request.to_owned(), answers: answers.to_vec() },
                 };
@@ -1863,4 +1891,42 @@ fn unsafe_svg(svg: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
+        let home = std::env::temp_dir().join(format!("gannet-old-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let host =
+            crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+                .unwrap();
+        let sessions = &host.sessions;
+        let session = sessions.begin("Cleanup race", &[], AGENT_AUTO, 0).unwrap();
+        let link =
+            serde_json::from_value(json!({"kind":"pull_request","number":12,"repo":"studio/repo","state":"merged"}))
+                .unwrap();
+        github_db::link_item(&sessions.shared, &session, &link).unwrap();
+        let (asks, mut received) = mpsc::unbounded_channel();
+        sessions.live().insert(
+            session.clone(),
+            Live {
+                id: 2,
+                name: "replacement".into(),
+                asks,
+                turn: 2,
+                steers: false,
+                outputs: HashMap::new(),
+                busy: Busy::default(),
+            },
+        );
+        sessions.agent_exited(session.clone(), 1, None).await;
+        sessions.live().get(&session).unwrap().asks.send(Ask::Stop).unwrap();
+        assert!(matches!(received.try_recv(), Ok(Ask::Stop)));
+        drop(host);
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }

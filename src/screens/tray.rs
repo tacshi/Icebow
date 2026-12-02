@@ -28,7 +28,7 @@ enum Kind {
     Changes,
     Files,
     Checks,
-    GitHubLink(GitHubKind, u64),
+    GitHubLink(GitHubKind, u64, String),
     PrAutoWake,
     Background,
     Attached,
@@ -40,8 +40,8 @@ impl Kind {
             Kind::Changes => "Changes",
             Kind::Files => "Files",
             Kind::Checks => "Checks",
-            Kind::GitHubLink(GitHubKind::Issue, _) => "Issue",
-            Kind::GitHubLink(_, _) => "Pull request",
+            Kind::GitHubLink(GitHubKind::Issue, ..) => "Issue",
+            Kind::GitHubLink(..) => "Pull request",
             Kind::PrAutoWake => "PR auto-wake",
             Kind::Background => "Background",
             Kind::Attached => "Attached",
@@ -53,8 +53,8 @@ impl Kind {
             Kind::Changes => Icon::Changes,
             Kind::Files => Icon::File,
             Kind::Checks => Icon::Branch,
-            Kind::GitHubLink(GitHubKind::Issue, _) => Icon::Issue,
-            Kind::GitHubLink(_, _) => Icon::PullRequest,
+            Kind::GitHubLink(GitHubKind::Issue, ..) => Icon::Issue,
+            Kind::GitHubLink(..) => Icon::PullRequest,
             Kind::PrAutoWake => Icon::Eye,
             Kind::Background => Icon::Terminal,
             Kind::Attached => Icon::Attach,
@@ -105,7 +105,7 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
         .links
         .iter()
         .map(|link| Row {
-            kind: Kind::GitHubLink(link.kind, link.number),
+            kind: Kind::GitHubLink(link.kind, link.number, link.repo.clone()),
             says: link_says(link),
             live: false,
             merged: link.state.eq_ignore_ascii_case("merged"),
@@ -216,9 +216,11 @@ fn open(host: Host, gh: github::Open, session: &SessionSummary, kind: &Kind) {
         Kind::Changes => host.open_changes(&session.id),
         Kind::Files => host.open_files(&session.id, false),
         Kind::Checks => open_checks(session.ci.as_ref()),
-        Kind::GitHubLink(gh_kind, number) => {
-            if let Some(link) = session.links.iter().find(|l| l.kind == *gh_kind && l.number == *number) {
-                github::open_link(host, gh, session, link);
+        Kind::GitHubLink(gh_kind, number, repo) => {
+            if let Some(link) =
+                session.links.iter().find(|l| l.kind == *gh_kind && l.number == *number && l.repo == *repo)
+            {
+                github::open_link(host, gh, link);
             }
         }
         Kind::PrAutoWake => {

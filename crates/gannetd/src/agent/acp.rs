@@ -1500,7 +1500,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.reply(&request, |pending| Some(pending.chose(&choice))).await
             }
             Ask::Reply { request, answers } => {
-                self.reply(&request, |pending| pending.form.as_ref().map(|form| form.filled(&answers))).await
+                self.reply(&request, |pending| pending.form.as_ref().and_then(|form| form.filled(&answers))).await
             }
             Ask::StopTask(task) => {
                 let Some(session) = self.session.as_mut() else { return Ok(()) };

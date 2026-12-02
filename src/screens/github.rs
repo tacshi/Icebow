@@ -142,15 +142,12 @@ fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHubKind, numbe
     pick(host, open, Some(Picked { project, kind, number }));
 }
 
-pub(super) fn open_link(host: Host, open: Open, session: &SessionSummary, link: &GitHubLink) {
-    let projects: Vec<Project> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
-    let matched = session
-        .projects
-        .iter()
-        .find_map(|name| projects.iter().find(|p| p.name == *name && p.github))
-        .or_else(|| projects.iter().find(|p| p.github));
-    if let Some(project) = matched {
-        open_item(host, open, project.id.clone(), link.kind, link.number);
+pub(super) fn open_link(host: Host, open: Open, link: &GitHubLink) {
+    let parsed = parse_github_url(&link.url);
+    let slug = parsed.as_ref().map(|p| format!("{}/{}", p.owner, p.repo)).unwrap_or_else(|| link.repo.clone());
+    let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
+    if let Some(project) = resolve_project(&projects, &slug) {
+        open_item(host, open, project, link.kind, link.number);
     } else if !link.url.is_empty() {
         drop(open_url(link.url.clone()));
     }
@@ -193,48 +190,8 @@ fn parse_github_url(url: &str) -> Option<ParsedGitHubUrl> {
     Some(ParsedGitHubUrl { owner: owner.to_owned(), repo: repo.to_owned(), kind, number })
 }
 
-fn session_github_project(projects: &[Project], session: &SessionSummary, repo: &str) -> Option<ProjectId> {
-    session
-        .projects
-        .iter()
-        .find_map(|name| projects.iter().find(|p| p.github && p.name == *name && p.name.eq_ignore_ascii_case(repo)))
-        .or_else(|| session.projects.iter().find_map(|name| projects.iter().find(|p| p.github && p.name == *name)))
-        .map(|p| p.id.clone())
-}
-
-fn resolve_project(
-    projects: &[Project],
-    open_session: Option<&SessionSummary>,
-    sessions: &[SessionSummary],
-    parsed: &ParsedGitHubUrl,
-    url: &str,
-) -> Option<ProjectId> {
-    let slug = format!("{}/{}", parsed.owner, parsed.repo);
-    let link_matches = |link: &GitHubLink| {
-        (!link.repo.is_empty() && link.repo.eq_ignore_ascii_case(&slug))
-            || (link.kind == parsed.kind && link.number == parsed.number && link.url.eq_ignore_ascii_case(url))
-    };
-
-    if let Some(session) = open_session {
-        if session.links.iter().any(link_matches)
-            && let Some(project) = session_github_project(projects, session, &parsed.repo)
-        {
-            return Some(project);
-        }
-        if let Some(project) = session.projects.iter().find_map(|name| {
-            projects.iter().find(|p| p.github && p.name == *name && p.name.eq_ignore_ascii_case(&parsed.repo))
-        }) {
-            return Some(project.id.clone());
-        }
-    }
-
-    if let Some(project) = sessions.iter().find_map(|session| {
-        session.links.iter().any(link_matches).then(|| session_github_project(projects, session, &parsed.repo))?
-    }) {
-        return Some(project);
-    }
-
-    projects.iter().find(|p| p.github && p.name.eq_ignore_ascii_case(&parsed.repo)).map(|p| p.id.clone())
+fn resolve_project(projects: &[Project], slug: &str) -> Option<ProjectId> {
+    projects.iter().find(|p| p.github_repo.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(slug))).map(|p| p.id.clone())
 }
 
 /// Opens a GitHub pull request or issue URL in the built-in GitHub detail view when its repository
@@ -243,11 +200,8 @@ pub(super) fn open_url_in_app(host: Host, open: Open, url: &str) -> bool {
     let Some(parsed) = parse_github_url(url) else {
         return false;
     };
-    let (projects, open_session, sessions) = untracked(|| {
-        let projects: Vec<Project> = host.projects().into_iter().map(|(p, _)| p).collect();
-        (projects, host.open_session(), host.sessions())
-    });
-    let Some(project) = resolve_project(&projects, open_session.as_ref(), &sessions, &parsed, url) else {
+    let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
+    let Some(project) = resolve_project(&projects, &format!("{}/{}", parsed.owner, parsed.repo)) else {
         return false;
     };
     open_item(host, open, project, parsed.kind, parsed.number);
@@ -344,7 +298,7 @@ pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, off
         }
         PrOffer::ReadyToMerge { pr, .. } => {
             if let Some(link) = session.links.iter().find(|l| l.kind == GitHubKind::PullRequest && l.number == *pr) {
-                open_link(host, open, session, link);
+                open_link(host, open, link);
             } else if let Some(url) = session.pr_watch.as_ref().map(|w| &w.url).filter(|u| !u.is_empty()) {
                 drop(open_url(url.clone()));
             }
@@ -1498,84 +1452,18 @@ mod tests {
 
     #[test]
     fn resolves_project_for_github_url_and_ignores_foreign_repos() {
-        let project = |id: &str, name: &str, github: bool| Project {
-            id: ProjectId(id.to_owned()),
-            name: name.to_owned(),
-            path: format!("/tmp/{name}"),
-            repository: github,
+        let project = |id: &str, slug: &str| Project {
+            id: ProjectId(id.into()),
+            name: "checkout".into(),
+            path: format!("/tmp/{id}"),
+            repository: true,
             branch: None,
-            github,
+            github: true,
+            github_repo: Some(slug.into()),
             added_ms: 0,
         };
-        let projects = vec![project("p1", "Gannet", true), project("p2", "my-checkout", true)];
-        let linked = SessionSummary {
-            id: SessionId("w1".into()),
-            title: "Renamed checkout".into(),
-            asked: None,
-            projects: vec!["my-checkout".into()],
-            state: gannet_proto::SessionState::Done,
-            says: String::new(),
-            updated_ms: 0,
-            settled: false,
-            next: None,
-            request: None,
-            changes: None,
-            handed: None,
-            attached: None,
-            chosen: Vec::new(),
-            held: Vec::new(),
-            agent: String::new(),
-            since_ms: 0,
-            turns: 0,
-            archived: false,
-            created_ms: 0,
-            tasks: Vec::new(),
-            ci: None,
-            forks: false,
-            worktree_branch: None,
-            claims: Vec::new(),
-            links: vec![GitHubLink {
-                kind: GitHubKind::PullRequest,
-                number: 7,
-                title: "Renamed checkout".into(),
-                url: "https://github.com/org/actual-repo/pull/7".into(),
-                state: "open".into(),
-                repo: "org/actual-repo".into(),
-                head_sha: None,
-                draft: false,
-            }],
-            pr_watch: None,
-            paused: None,
-        };
-
-        let gannet_pr = parse_github_url("https://github.com/ada/gannet/pull/44").unwrap();
-        assert_eq!(
-            resolve_project(&projects, None, &[], &gannet_pr, "https://github.com/ada/gannet/pull/44"),
-            Some(ProjectId("p1".to_owned()))
-        );
-
-        let renamed_pr = parse_github_url("https://github.com/org/actual-repo/pull/9").unwrap();
-        assert_eq!(
-            resolve_project(
-                &projects,
-                None,
-                std::slice::from_ref(&linked),
-                &renamed_pr,
-                "https://github.com/org/actual-repo/pull/9",
-            ),
-            Some(ProjectId("p2".to_owned()))
-        );
-
-        let foreign_pr = parse_github_url("https://github.com/rust-lang/rust/pull/12345").unwrap();
-        assert_eq!(
-            resolve_project(
-                &projects,
-                Some(&linked),
-                std::slice::from_ref(&linked),
-                &foreign_pr,
-                "https://github.com/rust-lang/rust/pull/12345",
-            ),
-            None
-        );
+        let projects = [project("p1", "ada/gannet"), project("p2", "studio/gannet")];
+        assert_eq!(resolve_project(&projects, "Studio/Gannet"), Some(ProjectId("p2".into())));
+        assert_eq!(resolve_project(&projects, "other/gannet"), None);
     }
 }

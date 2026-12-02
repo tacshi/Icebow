@@ -28,6 +28,9 @@ pub enum Size {
 
 impl Size {
     pub(super) fn height(self) -> f32 {
+        if !is_desktop() {
+            return tokens::touch_target();
+        }
         match (self, tokens::fingers()) {
             (Size::Sm, false) => 30.0,
             (Size::Sm, true) => 34.0,
@@ -62,6 +65,7 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
         .ease_out()
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.5));
+    let element = if is_desktop() { element } else { element.min_w(px(tokens::touch_target())) };
     let element = match size {
         Size::Sm => element.px_2p5().gap_1p5(),
         Size::Md => element.px_3().gap_1p5(),
@@ -247,7 +251,7 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
 pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     let scale = motion::press_scale(true);
     let side = if tokens::fingers() { 24.0 } else { 20.0 };
-    let reach = if tokens::fingers() { 44.0 - side } else { 0.0 };
+    let reach = if tokens::fingers() { tokens::touch_target() - side } else { 0.0 };
     nsh_base::button()
         .size(px(side))
         .flex_shrink_0()
@@ -697,4 +701,34 @@ pub fn system_menu<M>(
         .accessibility_label(move || Some(name()))
         .on_select(move |id: &SharedString| on_select(id))
         .child(view().accessibility_elements_hidden(true).child(content))
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Actions() -> impl IntoElement {
+        view()
+            .items_start()
+            .child(button(Variant::Primary, Size::Sm, "OK").test_id("ok"))
+            .child(button(Variant::Default, Size::Md, "No").test_id("no"))
+    }
+
+    #[test]
+    fn phone_action_targets_fit_both_platforms() {
+        for (os, minimum) in [(Os::Ios, 44.0), (Os::Android, 48.0)] {
+            let mut config = EngineConfig::new(Root::of::<Actions>());
+            config.environment.os = os;
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:ok").unwrap();
+            for id in ["id:ok", "id:no"] {
+                let size = app.screen().layout(id).unwrap().unwrap().bounds.size;
+                assert!(size.width.0 >= minimum && size.height.0 >= minimum, "{os:?} {id}: {size:?}");
+            }
+        }
+    }
 }

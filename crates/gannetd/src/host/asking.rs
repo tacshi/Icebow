@@ -26,6 +26,7 @@ pub(super) enum Answer {
 /// What the person answers with: one of the choices, or their answers to the questions.
 #[derive(Clone, Copy)]
 pub(super) enum Given<'a> {
+    Expired,
     Choice(&'a str),
     Answers(&'a [QuestionAnswer]),
 }
@@ -146,20 +147,44 @@ impl Asking {
     /// Takes the person's answer to what the session shows, and shows what it asks next. An
     /// "always" to a question Gannet asked answers those behind it that offer the same "always".
     pub(super) fn answer(&self, session: &SessionId, request: &str, given: Given<'_>) -> Result<Answered> {
+        self.finish(session, request, given)?.context("That has already been answered.")
+    }
+
+    pub(super) fn expire(&self, session: &SessionId, request: &str) -> Result<Option<Answered>> {
+        self.finish(session, request, Given::Expired)
+    }
+
+    fn finish(&self, session: &SessionId, request: &str, given: Given<'_>) -> Result<Option<Answered>> {
         let mut asked = self.lock();
+        if matches!(given, Given::Expired)
+            && let Some(asking) = asked.get_mut(session)
+            && let Some(at) = asking.questions.iter().position(|q| q.request.id == request)
+            && at > 0
+        {
+            let removed = asking.questions.remove(at).unwrap();
+            return Ok(Some(Answered { to: removed.answer, also: vec![], asked_too: vec![], rests: false }));
+        }
         let asking = asked
             .get_mut(session)
             .filter(|asking| asking.questions.front().is_some_and(|shown| shown.request.id == request));
-        let Some(asking) = asking else { bail!("That has already been answered.") };
+        let Some(asking) = asking else { return Ok(None) };
         let shown = &asking.questions[0];
         let (said, chosen) = match given {
+            Given::Expired => ("Approval expired".to_owned(), None),
             Given::Choice(choice) => {
                 let chosen = shown.request.choices.iter().find(|offered| offered.id == choice).cloned();
                 let chosen = chosen.context("That is not one of the choices.")?;
                 (format!("You chose \u{201c}{}\u{201d}", chosen.name), Some(chosen))
             }
             Given::Answers(_) if shown.request.questions.is_empty() => bail!("That asks for a choice, not answers."),
-            Given::Answers(answers) => (answered(&shown.request.questions, answers), None),
+            Given::Answers(answers) => {
+                for question in &shown.request.questions {
+                    if let Some(error) = question.answer_error(answers.iter().find(|a| a.question == question.id)) {
+                        bail!("{} {error}", question.text);
+                    }
+                }
+                (answered(&shown.request.questions, answers), None)
+            }
         };
         let always = chosen.as_ref().filter(|chosen| answers_more(&shown.answer, chosen));
         let answered_too = |question: &Question| always.is_some_and(|always| offers(question, always));
@@ -194,7 +219,7 @@ impl Asking {
             self.shared.tell(Change::Item { session: session.clone(), timed });
         }
         self.shared.tell(Change::Shell(event));
-        Ok(Answered { to, also, asked_too, rests })
+        Ok(Some(Answered { to, also, asked_too, rests }))
     }
 
     /// Ends a session's turn, as `state` says. A session that is stopped no longer asks anything;

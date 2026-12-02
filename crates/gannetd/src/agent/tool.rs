@@ -869,6 +869,7 @@ mod tests {
                 repository: true,
                 branch: None,
                 github: false,
+                github_repo: None,
                 added_ms: 0,
             }],
             sessions: vec![session],

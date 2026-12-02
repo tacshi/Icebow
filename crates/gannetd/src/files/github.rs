@@ -97,11 +97,6 @@ pub(crate) fn repo_slug(folder: &Path) -> Option<String> {
     parse_github_slug(&origin)
 }
 
-/// Fast check for whether `folder` has a GitHub `origin` remote (reads `.git/config` when possible).
-pub(crate) fn is_github_repo(folder: &Path) -> bool {
-    repo_slug(folder).is_some()
-}
-
 /// Cached GitHub rate-limit snapshot (kept in `HOME/github-rate.json`, refreshed via free call).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct QuotaStatus {

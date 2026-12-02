@@ -33,8 +33,8 @@ pub enum Host {
 }
 
 struct Out {
-    write: Box<dyn Write + Send>,
-    hang_up: Box<dyn Fn() + Send + Sync>,
+    send: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    hang_up: Arc<dyn Fn() + Send + Sync>,
 }
 
 struct Shared {
@@ -70,8 +70,17 @@ enum Asking {
 impl Shared {
     fn ask_with_id(&self, id: u64, call: Call) -> bool {
         let Ok(value) = serde_json::to_value(Frame::Req { id, call }) else { return false };
-        let mut out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        out.as_mut().is_some_and(|out| out.write.write_all(&encode(&value)).is_ok())
+        let bytes = encode(&value);
+        let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(out) = out.as_ref() else { return false };
+        let Some(send) = &out.send else { return false };
+        match send.try_send(bytes) {
+            Ok(()) => true,
+            Err(_) => {
+                (out.hang_up)();
+                false
+            }
+        }
     }
 
     fn ask(&self, call: Call) -> bool {
@@ -88,12 +97,12 @@ impl Shared {
     /// there is no connection to ask it on.
     fn awaited(&self, call: Call, asking: Asking) -> Option<u64> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.asked().push(Asked { id, asking });
-        if self.ask_with_id(id, call) {
-            return Some(id);
+        let mut pending = self.asked();
+        if !self.ask_with_id(id, call) {
+            return None;
         }
-        self.asked().retain(|kept| kept.id != id);
-        None
+        pending.push(Asked { id, asking });
+        Some(id)
     }
 
     fn asked(&self) -> MutexGuard<'_, Vec<Asked>> {
@@ -308,7 +317,9 @@ impl Keeper {
                     (self.hear)(Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
                 }
             }
-            *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            if let Some(out) = self.shared.out.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                (out.hang_up)();
+            }
             for said in self.shared.unanswered() {
                 (self.hear)(Update::Unsent { said, why: UNANSWERED.to_owned() });
             }
@@ -358,11 +369,23 @@ impl Keeper {
             Ok(line) => line,
             Err(link) => return Ok(link),
         };
-        let mut out = Out { write, hang_up };
+        let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
+        let mut write = write;
+        let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(128);
+        let stop = hang_up.clone();
+        {
+            let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
+            if self.closed() {
+                hang_up();
+                return Err(UNANSWERED.into());
+            }
+            // Publish the shutdown handle before waiting for the handshake.
+            *out = Some(Out { send: None, hang_up: hang_up.clone() });
+        }
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
-        if out.write.write_all(&encode(&hello)).is_err() {
-            (out.hang_up)();
+        if write.write_all(&encode(&hello)).is_err() {
+            hang_up();
             return Err("The connection to the host was lost.".to_owned());
         }
         let mut reader = Reader::default();
@@ -379,19 +402,34 @@ impl Keeper {
                 }
             }
             Ok(Frame::Bye { reason }) => {
-                (out.hang_up)();
+                hang_up();
                 return Err(reason);
             }
             Ok(_) => {
-                (out.hang_up)();
+                hang_up();
                 return Err(VERSIONS.into());
             }
             Err(why) => {
-                (out.hang_up)();
+                hang_up();
                 return Err(why);
             }
         }
-        *self.shared.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(out);
+        std::thread::Builder::new()
+            .name("gannet writer".into())
+            .spawn(move || {
+                for bytes in queued {
+                    if write.write_all(&bytes).is_err() {
+                        stop();
+                        break;
+                    }
+                }
+            })
+            .map_err(|why| why.to_string())?;
+        {
+            let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(out) = out.as_mut() else { return Err(UNANSWERED.into()) };
+            out.send = Some(send);
+        }
         self.shared.heard.fetch_add(1, Ordering::Relaxed);
         (self.hear)(Update::Link(Link::Connected));
         self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
@@ -708,5 +746,43 @@ pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, 
             Ok(0) | Err(_) => return Err("The connection to the host was lost.".into()),
             Ok(n) => reader.feed(&chunk[..n]),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{os::unix::net::UnixListener, sync::mpsc};
+
+    #[test]
+    fn a_local_peer_that_stops_reading_cannot_block_send_or_close() {
+        let home = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(home.path().join("gannetd.sock")).unwrap();
+        let (ready, connected) = mpsc::channel();
+        let client = Client::connect(Host::Here(home.path().to_owned()), move |event| {
+            if matches!(event, Update::Link(Link::Connected)) {
+                let _ = ready.send(());
+            }
+        });
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = Reader::default();
+        assert!(matches!(next(&mut peer, &mut reader), Ok(Frame::Hello(_))));
+        let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+        peer.write_all(&encode(&hello)).unwrap();
+        connected.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (done, closed) = mpsc::channel();
+        let sender = std::thread::spawn(move || {
+            for _ in 0..16 {
+                assert!(client.ask(Call::Input {
+                    terminal: TerminalId("t1".into()),
+                    data: gannet_proto::Bytes(vec![0; 128 * 1024])
+                }));
+            }
+            client.close();
+            done.send(()).unwrap();
+        });
+        closed.recv_timeout(Duration::from_secs(4)).expect("backpressure blocked the caller");
+        sender.join().unwrap();
     }
 }
