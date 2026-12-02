@@ -101,6 +101,8 @@ fn fake_graphql(asked: &[&str]) -> Value {
     let head = git(&["rev-parse", "HEAD"]);
     let state =
         std::fs::read_to_string(dir.join("fake-pr")).map(|s| s.trim().to_owned()).unwrap_or_else(|_| "OPEN".to_owned());
+    // A test leaves `fake-conflicting` for #12 to conflict with its base.
+    let mergeable = if dir.join("fake-conflicting").exists() { "CONFLICTING" } else { "MERGEABLE" };
     let check = json!({
         "__typename": "CheckRun",
         "name": "test",
@@ -123,7 +125,7 @@ fn fake_graphql(asked: &[&str]) -> Value {
         "headRefName": "tide-fix",
         "baseRefName": "main",
         "headRefOid": head,
-        "mergeable": "MERGEABLE",
+        "mergeable": mergeable,
         "reviewDecision": "APPROVED",
         "additions": 14,
         "deletions": 3,
