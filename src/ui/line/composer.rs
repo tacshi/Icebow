@@ -2,7 +2,10 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     rc::Rc,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use nsh_base::rich_editor::{
@@ -15,10 +18,10 @@ use nsh_base::rich_editor::{
     },
     formats::{DocFormat, MarkdownFormat, MarkdownNames},
     model::{AttrSpec, Attrs, Fragment, Mark, Node, NodeSpec, Schema, TextRender},
-    state::{EditorState, EditorStateConfig, Selection},
+    state::{EditorState, EditorStateConfig, Selection, TextSelection},
     view::{
         EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi, RichEditorClasses,
-        RichEditorPastedFiles, rich_editor,
+        RichEditorPastedFiles, SessionEventKind, rich_editor,
     },
 };
 use nsh_core::prelude::*;
@@ -46,13 +49,21 @@ pub(super) struct Composer {
 #[derive(Clone, Copy)]
 pub struct LineField {
     editor: ComponentRef<RichEditor>,
+    session: Stored<Option<EditorSession>>,
+    asked: Signal<Option<String>>,
     focused: Signal<bool>,
     returns: Signal<bool>,
 }
 
 impl Default for LineField {
     fn default() -> Self {
-        Self { editor: component_ref(), focused: signal(false), returns: signal(false) }
+        Self {
+            editor: component_ref(),
+            session: stored(None),
+            asked: signal(None),
+            focused: signal(false),
+            returns: signal(false),
+        }
     }
 }
 
@@ -61,6 +72,33 @@ impl LineField {
         if let Some(editor) = self.editor.api::<RichEditorApi>() {
             editor.focus();
         }
+    }
+
+    /// The `@` query immediately before the caret, if any.
+    pub fn asked(&self) -> Option<String> {
+        self.asked.get()
+    }
+
+    /// Replaces the `@` query at the caret (or inserts at the caret) with a session chip.
+    pub fn insert_session(&self, id: &str, on: Option<&str>) -> bool {
+        let Some(session) = self.session.get() else { return false };
+        let on = on.map(|on| (ON, on));
+        let given: Vec<(&str, &str)> = std::iter::once((ID, id)).chain(on).collect();
+        let ok = insert_chip(&session, SESSION, &given);
+        if ok {
+            self.focus();
+        }
+        ok
+    }
+
+    /// Replaces the `@` query at the caret (or inserts at the caret) with a file chip.
+    pub fn insert_file(&self, name: &str, path: &str) -> bool {
+        let Some(session) = self.session.get() else { return false };
+        let ok = insert_chip(&session, FILE, &[(PATH, path), (NAME, name)]);
+        if ok {
+            self.focus();
+        }
+        ok
     }
 
     /// Makes the bindings `bind` makes, keys the Line takes ahead of the view with the focus (Tab
@@ -180,7 +218,7 @@ impl Chipping<'_> {
             return node.clone();
         }
         let children = (0..node.child_count()).map(|at| node.child(at));
-        let content: Vec<Node> = match node.is_textblock() {
+        let content: Vec<Node> = match node.is_textblock() && !node.ty().spec().code {
             true => children.flat_map(|child| self.inline(child)).collect(),
             false => children.map(|child| self.node(child)).collect(),
         };
@@ -231,9 +269,210 @@ impl Chipping<'_> {
     }
 
     fn atom(&self, name: &str, given: &[(&str, &str)], marks: Vec<Mark>) -> Option<Node> {
-        let attrs: Attrs = given.iter().map(|(key, value)| ((*key).to_owned(), Value::from(*value))).collect();
-        self.schema.node(name, Some(attrs), Fragment::empty(), marks).ok()
+        atom(self.schema, name, given, marks)
     }
+}
+
+fn atom(schema: &Schema, name: &str, given: &[(&str, &str)], marks: Vec<Mark>) -> Option<Node> {
+    let attrs: Attrs = given.iter().map(|(key, value)| ((*key).to_owned(), Value::from(*value))).collect();
+    schema.node(name, Some(attrs), Fragment::empty(), marks).ok()
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+fn utf16_to_byte(text: &str, units: usize) -> usize {
+    let mut seen = 0;
+    for (i, c) in text.char_indices() {
+        if seen >= units {
+            return i;
+        }
+        seen += c.len_utf16();
+    }
+    text.len()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MentionAt {
+    from: usize,
+    to: usize,
+    query: String,
+}
+
+fn text_before_caret(block: &Node, offset: usize, hard_break: &str) -> String {
+    let mut out = String::new();
+    let mut seen = 0;
+    for at in 0..block.child_count() {
+        if seen >= offset {
+            break;
+        }
+        let child = block.child(at);
+        match child.text() {
+            Some(words) => {
+                let cut = utf16_to_byte(words, offset - seen);
+                out.push_str(&words[..cut]);
+                seen += utf16_len(&words[..cut]);
+            }
+            None => {
+                out.push(if child.ty().name() == hard_break { '\n' } else { '\u{fffc}' });
+                seen += child.node_size();
+            }
+        }
+    }
+    out
+}
+
+fn char_after_caret(block: &Node, offset: usize, hard_break: &str) -> Option<char> {
+    let mut seen = 0;
+    for at in 0..block.child_count() {
+        let child = block.child(at);
+        let size = child.node_size();
+        if seen + size <= offset {
+            seen += size;
+            continue;
+        }
+        return match child.text() {
+            Some(words) => words[utf16_to_byte(words, offset - seen)..].chars().next(),
+            None => Some(if child.ty().name() == hard_break { '\n' } else { '\u{fffc}' }),
+        };
+    }
+    None
+}
+
+/// The `@` query immediately before the caret in `state`, with its document range.
+fn asked_at(state: &EditorState) -> Option<MentionAt> {
+    let selection = state.selection();
+    if !selection.empty() {
+        return None;
+    }
+    let rp = selection.resolved_head();
+    let parent = rp.parent();
+    if !parent.is_textblock() || parent.ty().spec().code {
+        return None;
+    }
+    let names = MarkdownNames::default();
+    let in_code = state
+        .stored_marks()
+        .map(|marks| marks.iter().any(|mark| mark.ty.name() == names.code))
+        .unwrap_or_else(|| rp.marks().iter().any(|mark| mark.ty.name() == names.code));
+    if in_code {
+        return None;
+    }
+    let start = rp.start(rp.depth);
+    let offset = selection.head().saturating_sub(start);
+    let before = text_before_caret(parent, offset, &names.hard_break);
+    let at = before.rfind('@')?;
+    let (prefix, query) = (&before[..at], &before[at + 1..]);
+    let begins = prefix.chars().next_back().is_none_or(char::is_whitespace);
+    if !begins || query.contains(char::is_whitespace) {
+        return None;
+    }
+    let from = start + utf16_len(prefix);
+    Some(MentionAt { from, to: selection.head(), query: query.to_owned() })
+}
+
+/// Replaces the `@` query at the caret (or inserts at the selection) with a chip node and leaves
+/// a space after it with the caret right after that space.
+fn insert_chip(session: &EditorSession, name: &str, given: &[(&str, &str)]) -> bool {
+    let state = session.state();
+    let schema = state.schema();
+    let Some(chip) = atom(schema, name, given, Vec::new()) else { return false };
+    let names = MarkdownNames::default();
+    let (from, to, leading_space) = match asked_at(&state) {
+        Some(found) => (found.from, found.to, false),
+        None => {
+            let sel = state.selection();
+            let rp = sel.resolved_from();
+            let before = text_before_caret(rp.parent(), sel.from().saturating_sub(rp.start(rp.depth)), &names.hard_break);
+            let space = before.chars().next_back().is_some_and(|c| !c.is_whitespace());
+            (sel.from(), sel.to(), space)
+        }
+    };
+    let trailing_space = state.doc().resolve(to).ok().is_some_and(|rp| {
+        char_after_caret(rp.parent(), to.saturating_sub(rp.start(rp.depth)), &names.hard_break) == Some(' ')
+    });
+    let mut nodes = Vec::with_capacity(3);
+    if leading_space {
+        nodes.push(schema.text(" ", Vec::new()));
+    }
+    nodes.push(chip);
+    if !trailing_space {
+        nodes.push(schema.text(" ", Vec::new()));
+    }
+    let caret = from + usize::from(leading_space) + 2;
+    let mut tr = state.tr();
+    if tr.replace_with(from, to, Fragment::from(nodes)).is_err() {
+        return false;
+    }
+    let sel = TextSelection::create(tr.doc(), caret, None);
+    tr.set_selection(sel);
+    session.dispatch(tr).is_ok()
+}
+
+/// Turns any known session IDs and file links in plain text nodes of `session` into chips,
+/// preserving the selection via ProseMirror's position mapping.
+fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
+    let Some(naming) = naming else { return false };
+    let state = session.state();
+    let doc = state.doc();
+    let schema = state.schema();
+    let computers = naming.computers();
+    let names = MarkdownNames::default();
+    let mut replacements: Vec<(usize, usize, Node)> = Vec::new();
+    doc.descendants(&mut |node, pos, _, _| {
+        if !node.is_textblock() {
+            return true;
+        }
+        if node.ty().spec().code {
+            return false;
+        }
+        let mut at = pos + 1;
+        for i in 0..node.child_count() {
+            let child = node.child(i);
+            let size = child.node_size();
+            if let Some(words) = child.text() {
+                let marked = |name: &str| child.marks().iter().find(|mark| mark.ty.name() == name);
+                if let Some(link) = marked(&names.link) {
+                    let goes = link.attrs.get("href").and_then(Value::as_str).unwrap_or_default();
+                    if let Some((name, path)) = names::file_linked(words, goes) {
+                        let kept: Vec<Mark> =
+                            child.marks().iter().filter(|mark| mark.ty.name() != names.link).cloned().collect();
+                        if let Some(chip) = atom(schema, FILE, &[(PATH, &path), (NAME, &name)], kept) {
+                            replacements.push((at, at + size, chip));
+                        }
+                    }
+                } else if marked(&names.code).is_none() {
+                    let marks = child.marks().to_vec();
+                    for found in names::names_in(words, &computers) {
+                        if naming.named(&found.id, found.on.as_deref()).is_some() {
+                            let on = found.on.as_deref().map(|on| (ON, on));
+                            let given: Vec<(&str, &str)> =
+                                std::iter::once((ID, found.id.as_str())).chain(on).collect();
+                            if let Some(chip) = atom(schema, SESSION, &given, marks.clone()) {
+                                let from = at + utf16_len(&words[..found.at.start]);
+                                let to = at + utf16_len(&words[..found.at.end]);
+                                replacements.push((from, to, chip));
+                            }
+                        }
+                    }
+                }
+            }
+            at += size;
+        }
+        false
+    });
+    if replacements.is_empty() {
+        return false;
+    }
+    replacements.sort_by_key(|(from, _, _)| std::cmp::Reverse(*from));
+    let mut tr = state.tr();
+    for (from, to, chip) in replacements {
+        if tr.replace_with(from, to, Fragment::from(vec![chip])).is_err() {
+            return false;
+        }
+    }
+    session.dispatch(tr).is_ok()
 }
 
 fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
@@ -345,31 +584,59 @@ impl Composer {
     ) -> impl IntoElement {
         let Self { draft, returned, chose_files, blank, handle, label, on_files, naming } = self;
         let session = session(returned, chose_files);
+        handle.session.with(|slot| *slot = Some(session.clone()));
+        let pasted_doc = Arc::new(AtomicBool::new(false));
+        let saw_paste = pasted_doc.clone();
+        let _paste_sub = session.on(
+            SessionEventKind::Transaction,
+            Arc::new(move |event| {
+                let is_paste = event.payload.get("origin").and_then(Value::as_str) == Some("paste");
+                let doc_changed = event.payload.get("docChanged").and_then(Value::as_bool) == Some(true);
+                if is_paste && doc_changed {
+                    saw_paste.store(true, Ordering::Relaxed);
+                }
+            }),
+        );
         let session_of = session.clone();
         let looked = session.clone();
         let look = move || blank.set(untouched(looked.state().doc()) && !looked.composing());
+        let asked_from = session.clone();
+        let sync_asked = move || {
+            let next = asked_at(&asked_from.state()).map(|found| found.query);
+            if handle.asked.get_untracked() != next {
+                handle.asked.set(next);
+            }
+        };
         let written = Rc::new(RefCell::new(String::new()));
         let wanted = written.clone();
         let into = session.clone();
         let after_put = look.clone();
+        let asked_after_put = sync_asked.clone();
+        let naming_put = naming.clone();
         effect(move || {
             let text = draft.get();
             if *wanted.borrow() != text {
                 *wanted.borrow_mut() = text.clone();
                 untracked(|| {
-                    put(&into, handle, &text, naming.as_ref());
+                    put(&into, handle, &text, naming_put.as_ref());
+                    asked_after_put();
                     after_put();
                 });
             }
         });
         let from = session.clone();
         let after_change = look.clone();
+        let asked_after_change = sync_asked.clone();
         let changed = move |_: &_| {
+            if pasted_doc.swap(false, Ordering::Relaxed) && chip_doc(&from, naming.as_ref()) {
+                return;
+            }
             let text = markdown_of(from.state().doc());
             *written.borrow_mut() = text.clone();
             if draft.get_untracked() != text {
                 draft.set(text);
             }
+            asked_after_change();
             after_change();
         };
         let classes = move || {
@@ -407,6 +674,7 @@ impl Composer {
             .input_test_id("line")
             .classes(classes)
             .on_change(changed)
+            .on_selection_change(move |_: &_| sync_asked())
             .min_w(px(0.0))
             .min_h(px(least))
             .max_h(px(least + line * 4.0));
@@ -722,5 +990,86 @@ mod tests {
         assert_eq!(round("# Plan\n\nThen this"), "# Plan\n\nThen this");
         assert_eq!(round("```rust\nfn main() {}\n```"), "```rust\nfn main() {}\n```");
         assert_eq!(round("> quoted"), "> quoted");
+    }
+
+    fn editor_with(text: &str) -> EditorSession {
+        let schema = as_typed().schema().clone();
+        let blocks = blocks_of(&schema, text).unwrap();
+        let doc = schema.node("doc", None, blocks, Vec::new()).unwrap();
+        let state = EditorState::create(EditorStateConfig::new(schema).doc(doc)).unwrap();
+        EditorSession::new(state, NodeViews::new())
+    }
+
+    fn move_caret(session: &EditorSession, pos: usize) {
+        let state = session.state();
+        let mut tr = state.tr();
+        let sel = TextSelection::create(tr.doc(), pos, None);
+        tr.set_selection(sel);
+        session.dispatch(tr).unwrap();
+    }
+
+    #[test]
+    fn an_at_before_the_caret_in_a_multiline_message_asks_for_a_mention() {
+        let text = "Line one\nTake care of the issue in @\nBefore starting, cleanup stale worktrees";
+        let session = editor_with(text);
+        // Paragraph 1: pos 0..10 ("Line one" is 1..9), Paragraph 2: starts at 10, content at 11.
+        // "Take care of the issue in @" is 27 UTF-16 units, so caret right after '@' is 11 + 27 = 38.
+        move_caret(&session, 38);
+        assert_eq!(asked_at(&session.state()), Some(MentionAt { from: 37, to: 38, query: String::new() }));
+
+        // Moving the caret onto line 3 clears the mention query.
+        move_caret(&session, 45);
+        assert_eq!(asked_at(&session.state()), None);
+
+        // Query with characters in the middle of a line.
+        let mid = editor_with("Check @w2 and then continue");
+        move_caret(&mid, 1 + 9); // right after "@w2"
+        assert_eq!(asked_at(&mid.state()), Some(MentionAt { from: 1 + 6, to: 1 + 9, query: "w2".into() }));
+
+        // Email address does not trigger.
+        let mail = editor_with("mail ada@example.com");
+        move_caret(&mail, 1 + 9); // right after '@'
+        assert_eq!(asked_at(&mail.state()), None);
+    }
+
+    #[test]
+    fn inserting_a_chip_at_the_caret_keeps_following_lines_and_caret_position() {
+        let text = "Line one\nTake care of the issue in @w\nBefore starting, cleanup stale worktrees";
+        let session = editor_with(text);
+        // Paragraph 2 content starts at 11; "Take care of the issue in @w" is 28 chars -> caret at 39.
+        move_caret(&session, 39);
+        assert!(insert_chip(&session, SESSION, &[(ID, "w12")]));
+        let expected = "Line one\nTake care of the issue in w12 \nBefore starting, cleanup stale worktrees";
+        assert_eq!(markdown_of(session.state().doc()), expected);
+        // Caret sits right after the inserted chip (1) + space (1): 11 + 26 + 2 = 39.
+        assert_eq!(session.state().selection().head(), 39);
+        assert_eq!(asked_at(&session.state()), None);
+
+        // When a space already follows the '@', no duplicate space is added.
+        let mid = editor_with("Check @ and go");
+        move_caret(&mid, 1 + 7); // right after '@'
+        assert!(insert_chip(&mid, SESSION, &[(ID, "w12")]));
+        assert_eq!(markdown_of(mid.state().doc()), "Check w12 and go");
+        assert_eq!(mid.state().selection().head(), 1 + 6 + 2);
+    }
+
+    #[test]
+    fn pasting_a_copied_message_chips_known_sessions_and_preserves_selection() {
+        let naming: Naming = Rc::new(Knows(&[("w12", None), ("w7", Some("The studio PC"))]));
+        let session = editor_with("");
+        let pasted = "https://github.com/longbridge/nsh/releases/tag/v0.8.0\nTake care of the issue in w12\nBefore starting, cleanup stale worktrees";
+        assert!(session.paste_text(pasted));
+        assert!(chip_doc(&session, Some(&naming)));
+        let doc = session.state().doc().clone();
+        let mut chips = Vec::new();
+        doc.descendants(&mut |node, _, _, _| {
+            if node.ty().name() == SESSION {
+                chips.push(node.attrs().get(ID).and_then(Value::as_str).unwrap_or_default().to_owned());
+            }
+            true
+        });
+        assert_eq!(chips, ["w12"]);
+        assert_eq!(markdown_of(&doc), pasted);
+        assert_eq!(session.state().selection().head(), Selection::at_end(&doc).head());
     }
 }

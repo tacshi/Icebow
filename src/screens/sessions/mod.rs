@@ -1504,7 +1504,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     };
     let pick = move |key: &SharedString| {
         if let Some(offered) = desk.offers().into_iter().find(|offered| known(offered) == key.as_str()) {
-            desk.take(&offered);
+            take_offered(desk, field, &offered);
         }
     };
     let commands = move || {
@@ -1673,9 +1673,23 @@ fn dock(desk: Desk) -> impl IntoElement {
     }))
 }
 
+fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
+    let inserted = match offered {
+        Offered::Session(listed) => {
+            let on = desk.session_on(listed);
+            field.insert_session(&listed.session.id.0, on.as_deref())
+        }
+        Offered::File(file) => field.insert_file(&file.name, &file.path),
+    };
+    if !inserted {
+        desk.take(offered);
+    }
+}
+
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     leave_room_underneath();
     let field = LineField::default();
+    effect(move || desk.set_asked(field.asked()));
     let finder = element_ref();
     let host = move || desk.current();
     let trouble = when(move || desk.trouble().is_some(), move || toast(move || desk.trouble().unwrap_or_default()));
@@ -1718,7 +1732,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                     desk.paste(given.made, given.too_large);
                 })),
                 on_choose_files: Some(Box::new(move || desk.choose_files())),
-                takes_return: Some(Box::new(move || desk.take_offered())),
+                takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
                 naming: Some(Rc::new(Known { desk, said_in: None })),
             }
             .build(
