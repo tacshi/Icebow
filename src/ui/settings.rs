@@ -1,7 +1,9 @@
+use gannet_proto::Instruction;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, tab, tabs, theme};
 use nsh_core::{
     element::IntoChild,
     geometry::Axis,
+    keymap::When,
     mobile::{SegmentedControlItem, segmented_control},
     platform::Os,
     prelude::*,
@@ -12,6 +14,7 @@ use super::{
         Size, TILE, Variant, button, focus_ring, glyph_tile, icon_button, small_icon_button, system_menu, tile_row,
     },
     icons::{Icon, icon, icon_of},
+    layout::quiet_search,
     motion,
     status::project_mark,
     text::{STRONG, Type, label, mono, path_line},
@@ -23,10 +26,32 @@ pub struct Part {
     pub key: &'static str,
     pub name: &'static str,
     pub glyph: Icon,
+    /// The heading it is listed under beside the part shown on a computer: none for the first.
+    pub under: Option<&'static str>,
+    /// What it holds, in the words the search of Settings finds it by.
+    pub holds: &'static str,
 }
 
-const PARTS: f32 = 196.0;
-const MEASURE: f32 = 560.0;
+impl Part {
+    /// Whether each word typed in the search of Settings is in its name or in what it holds.
+    fn found(&self, typed: &str) -> bool {
+        let words = format!("{} {}", self.name, self.holds).to_lowercase();
+        typed.to_lowercase().split_whitespace().all(|word| words.contains(word))
+    }
+}
+
+/// How wide the parts of Settings are beside the part shown, on a computer.
+const PARTS: f32 = 224.0;
+/// How wide what a part shows runs at most.
+const MEASURE: f32 = 720.0;
+/// How wide and how high Settings stands over the window on a computer, at most.
+const OVER: (f32, f32) = (1040.0, 760.0);
+/// How much of the window shows around Settings when there is room for its parts beside it.
+const AROUND: f32 = 32.0;
+/// How far what a part shows stands in from the sides of Settings over a wide window.
+const SIDES: f32 = 28.0;
+/// The height of the bar that names the part shown.
+const HEAD: f32 = 52.0;
 
 /// The parts of Settings on the sheet's first page, each opening its own,
 /// as rows of the system's lists: a line between them from the name on.
@@ -82,51 +107,49 @@ pub fn grouped_page<M>(content: impl IntoChild<M>) -> impl IntoElement {
         .child(view().px(px(tokens::inset())).pt_2().pb_8().child(content))
 }
 
+/// The card a group of settings is in: the system's on a phone or a tablet, and on a computer one
+/// with an edge, its rows apart by lines ([`rule`]).
 fn card<M>(rows: impl IntoChild<M>) -> View {
-    view().px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(tokens::grouped_card).child(rows)
+    if grouped() {
+        return view().px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(tokens::grouped_card).child(rows);
+    }
+    view()
+        .px_4()
+        .py_1()
+        .rounded(|| tokens::corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(rows)
 }
 
+/// What a group holds other than rows of settings, with room around it in a computer's card: the
+/// system's cards on a phone or a tablet have their own.
+pub fn spaced<M>(content: impl IntoChild<M>) -> View {
+    let room = view().child(content);
+    if grouped() { room } else { room.py_2() }
+}
+
+/// The line between two rows of a card, from edge to edge on a computer.
+pub fn rule() -> View {
+    if grouped() {
+        return view().h(px(0.5)).bg(|| theme().border);
+    }
+    view().h(px(1.0)).mx(px(-16.0)).bg(|| theme().border)
+}
+
+/// Settings on a computer: over the window, which is dimmed around it, with the parts listed
+/// beside the part shown under the search that finds them, or across its top in a narrow window,
+/// and the part named after Settings in its bar. A press beside it closes it, as its cross does.
 pub fn settings_frame<B>(
     parts: Vec<Part>,
     shown: impl Fn() -> &'static str + Copy + 'static,
     on_show: impl Fn(&'static str) + Copy + 'static,
-    on_back: impl Fn() + 'static,
+    on_close: impl Fn() + Copy + 'static,
     body: impl IntoChild<B>,
 ) -> View {
-    let opens = motion().entering(motion::result_opens());
     let wide = tokens::panes();
-    let bar = view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1p5()
-        .border_b(px(1.0))
-        .border_color(|| theme().border)
-        .child(icon_button(Icon::Back, "Close Settings").on_press(on_back))
-        .child(label("Settings", Type::Step).font_weight(STRONG));
-    let named = move |part: Part| {
-        let chosen = move || shown() == part.key;
-        let one = tab()
-            .selected(chosen)
-            .on_press(move || on_show(part.key))
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap_2()
-            .h(px(tokens::control()))
-            .rounded(|| tokens::corner(Corner::Medium))
-            .text_color(|| theme().muted_foreground)
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-            .focus_visible(focus_ring)
-            .style_when(chosen, |s| s.bg(|| theme().muted).text_color(|| theme().foreground));
-        let one = if wide { one.px_2p5().child(icon(part.glyph, 16.0)) } else { one.px_3() };
-        one.child(label(part.name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
-    };
+    let sides = if wide { SIDES } else { tokens::inset() };
     // The section shown names what scrolls, for screen readers: the button that opens Settings is
     // called that already.
     let sections: Vec<Part> = parts.clone();
@@ -134,43 +157,197 @@ pub fn settings_frame<B>(
         let shown = sections.iter().find(|part| part.key == shown()).map_or("Settings", |part| part.name);
         SharedString::from(shown)
     };
-    let names = tabs()
-        .orientation(Some(if wide { Axis::Vertical } else { Axis::Horizontal }))
-        .accessibility_label("Sections of Settings")
-        .gap_0p5()
-        .child(parts.into_iter().map(named).collect::<Vec<_>>());
+    let quiet = |says: &'static str| label(says, Type::Body).text_color(|| theme().muted_foreground);
+    let crumbs = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(quiet("Settings"))
+        .child(quiet("/"))
+        .child(label(section.clone(), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1));
+    let head = view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .h(px(HEAD))
+        .pl(px(sides))
+        .pr_2p5()
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .child(crumbs)
+        .child(icon_button(Icon::Close, "Close Settings").on_press(on_close));
     let held = scroll()
         .flex_1()
         .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
         .keyboard_taps(KeyboardTaps::Handled)
         .test_id("settings-body")
         .label(section)
-        .child(view().px(px(tokens::inset())).pt_4().pb_8().child(view().w_full().max_w(px(MEASURE)).child(body)));
-    let under = if wide {
-        let side =
-            view().w(px(PARTS)).flex_shrink_0().p_2().border_r(px(1.0)).border_color(|| theme().border).child(names);
-        view().flex_1().min_h(px(0.0)).flex_row().child(side).child(held)
-    } else {
-        let across = scroll()
-            .horizontal()
-            .flex_shrink_0()
-            .border_b(px(1.0))
-            .border_color(|| theme().border)
-            .child(names.flex_row().px(px(tokens::inset() - 6.0)).py_1p5());
-        view().flex_1().min_h(px(0.0)).child(across).child(held)
-    };
-    view()
-        .absolute()
-        .inset(px(0.0))
-        .bind_motion(&opens)
+        .child(view().px(px(sides)).pt_7().pb_8().child(view().w_full().max_w(px(MEASURE)).child(body)));
+    let (side, across) =
+        if wide { (Some(beside(parts, shown, on_show)), None) } else { (None, Some(across(parts, shown, on_show))) };
+    let page = view().flex_1().min_w(px(0.0)).child(head).child(across).child(held);
+    let opens = motion().entering(motion::result_opens());
+    let card = view()
+        .w_full()
+        .h_full()
+        .max_w(px(OVER.0))
+        .max_h(px(OVER.1))
+        .flex_row()
+        .overflow_hidden()
+        .rounded(|| tokens::corner(Corner::Largest))
+        .border_1()
+        .border_color(|| theme().border)
         .bg(|| theme().background)
+        .shadow_2xl()
+        .bind_motion(&opens)
         .test_id("settings")
-        .child(bar)
-        .child(under)
+        .child(side)
+        .child(page);
+    let dims = motion().entering(motion::dims());
+    let backdrop = view()
+        .absolute()
+        .inset_0()
+        .focusable(false)
+        .bg(|| tokens::ink(Ink::Scrim).opacity(0.3))
+        .bind_motion(&dims)
+        .test_id("settings-backdrop")
+        .on_press(on_close);
+    let room = view()
+        .absolute()
+        .inset_0()
+        .items_center()
+        .justify_center()
+        .p(px(if wide { AROUND } else { tokens::MARGIN }))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(card);
+    view().absolute().inset_0().child(backdrop).child(room)
 }
 
-pub fn part_head(name: impl IntoReactive<SharedString>) -> Option<View> {
-    (!grouped()).then(|| view().pb_2().child(label(name, Type::Head)))
+/// One part of Settings to show, among the others: its glyph `marked` beside the part shown.
+fn part_tab(
+    part: Part,
+    marked: bool,
+    shown: impl Fn() -> &'static str + Copy + 'static,
+    on_show: impl Fn(&'static str) + Copy + 'static,
+) -> impl IntoElement {
+    let chosen = move || shown() == part.key;
+    tab()
+        .selected(chosen)
+        .on_press(move || on_show(part.key))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2p5()
+        .h(px(tokens::control()))
+        .px(px(if marked { 10.0 } else { 12.0 }))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border.opacity(0.0))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .style_when(chosen, |s| {
+            s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground).shadow_sm()
+        })
+        .child(marked.then(|| icon(part.glyph, 16.0)))
+        .child(label(part.name, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+}
+
+/// The parts of Settings beside the part shown, under their headings, and the search at their top
+/// that finds them by what they hold: `/` takes the keyboard to it.
+fn beside(
+    parts: Vec<Part>,
+    shown: impl Fn() -> &'static str + Copy + 'static,
+    on_show: impl Fn(&'static str) + Copy + 'static,
+) -> View {
+    let typed = signal(String::new());
+    let at = element_ref();
+    on_key_with("/", KeyOptions { when: When::NotEditing, ..KeyOptions::default() }, move |_| at.focus());
+    let ends = move || typed.set(String::new());
+    let search = quiet_search(at, "Search settings", move || typed.get(), move |text| typed.set(text), ends)
+        .child(when(move || typed.with(String::is_empty), || key_hint("/")));
+    let all = stored(parts);
+    let listed = dynamic(move || {
+        let found: Vec<Part> =
+            all.with(|parts| typed.with(|typed| parts.iter().filter(|part| part.found(typed)).copied().collect()));
+        untracked(|| {
+            if found.is_empty() {
+                return view().px_2p5().py_2().child(note("Nothing in Settings goes by that.")).into_element();
+            }
+            let mut rows = Vec::new();
+            let mut under = None;
+            for part in found {
+                if part.under != under {
+                    under = part.under;
+                    rows.extend(under.map(|heading| part_heading(heading).into_element()));
+                }
+                rows.push(part_tab(part, true, shown, on_show).into_element());
+            }
+            tabs()
+                .orientation(Some(Axis::Vertical))
+                .accessibility_label("Sections of Settings")
+                .gap_0p5()
+                .child(rows)
+                .into_element()
+        })
+    });
+    view()
+        .w(px(PARTS))
+        .flex_shrink_0()
+        .bg(|| theme().muted.opacity(0.45))
+        .border_r(px(1.0))
+        .border_color(|| theme().border)
+        .child(view().px_2().pt_2p5().pb_1p5().child(search))
+        .child(scroll().flex_1().child(view().px_2().pb_3().child(listed)))
+}
+
+fn part_heading(name: &'static str) -> Text {
+    label(name, Type::Meta)
+        .font_weight(FontWeight::MEDIUM)
+        .px_2p5()
+        .pt_4()
+        .pb_1()
+        .text_color(|| theme().muted_foreground)
+}
+
+/// The key that does something, as the keyboard shows it.
+fn key_hint(key: &'static str) -> View {
+    view()
+        .flex_shrink_0()
+        .mr_1p5()
+        .min_w(px(20.0))
+        .h(px(20.0))
+        .px_1()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().background)
+        .child(mono(key, Type::Micro).text_color(|| theme().muted_foreground))
+}
+
+/// The parts of Settings across its top, in a window with no room for them beside the part shown.
+fn across(
+    parts: Vec<Part>,
+    shown: impl Fn() -> &'static str + Copy + 'static,
+    on_show: impl Fn(&'static str) + Copy + 'static,
+) -> Scroll {
+    let names = tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label("Sections of Settings")
+        .flex_row()
+        .gap_0p5()
+        .px(px(tokens::inset() - 6.0))
+        .py_1p5()
+        .child(parts.into_iter().map(|part| part_tab(part, false, shown, on_show)).collect::<Vec<_>>());
+    scroll().horizontal().flex_shrink_0().border_b(px(1.0)).border_color(|| theme().border).child(names)
 }
 
 pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M>) -> View {
@@ -178,8 +355,7 @@ pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M
         let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
         return view().mt_6().gap_1p5().child(name).child(card(rows));
     }
-    let name = label(name, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
-    view().mt_4().pt_4().gap_2().border_t(px(1.0)).border_color(|| theme().border).child(name).child(rows)
+    view().mb_8().gap_3().child(label(name, Type::Title).font_weight(STRONG)).child(card(rows))
 }
 
 pub fn setting<C>(
@@ -205,9 +381,9 @@ pub fn setting<C>(
         .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
         .child(described(about));
     if tokens::compact() {
-        view().py_1p5().gap_2().child(words).child(view().child(control))
+        view().py_3().gap_2().child(words).child(view().child(control))
     } else {
-        view().py_1p5().flex_row().items_center().gap_4().child(words).child(view().flex_shrink_0().child(control))
+        view().py_3().flex_row().items_center().gap_6().child(words).child(view().flex_shrink_0().child(control))
     }
 }
 
@@ -503,7 +679,7 @@ pub fn agent_list<B: IntoElement + 'static>(
                     .number_of_lines(1)
                     .text_color(|| theme().muted_foreground),
             )
-            .child(when(move || agent.with(|agent| agent.usual), usual_mark));
+            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")));
         let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(named).child(when(
             move || agent.with(|agent| !agent.says.is_empty()),
             move || label(text(|agent| &agent.says), Type::Step).text_pretty().text_color(|| theme().muted_foreground),
@@ -564,7 +740,8 @@ pub fn agent_list<B: IntoElement + 'static>(
         .child(each(all, |agent: &AgentRow| agent.key.clone(), row))
 }
 
-fn usual_mark() -> View {
+/// A word or two marking a row: the agent new sessions start with, words the person changed.
+fn pill(says: &'static str) -> View {
     view()
         .flex_shrink_0()
         .px_1p5()
@@ -572,7 +749,7 @@ fn usual_mark() -> View {
         .rounded_full()
         .bg(|| tokens::ink(Ink::LiveWash))
         .text_color(|| tokens::ink(Ink::Live))
-        .child(label("Default", Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(label(says, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -590,7 +767,7 @@ pub fn allowances(
     all: impl Fn() -> Vec<Allowance> + Copy + 'static,
     on_act: impl Fn(&SharedString) + Copy + 'static,
 ) -> View {
-    let row = move |one: ReadSignal<Allowance>, _| {
+    let row = move |one: ReadSignal<Allowance>, at: ReadSignal<usize>| {
         let end = dynamic(move || {
             let (allowed, act, called) = one.with(|one| (one.allowed, one.act.clone(), one.name.clone()));
             untracked(|| match (allowed, act.is_empty()) {
@@ -619,13 +796,59 @@ pub fn allowances(
             move || one.with(|one| one.allowed != Some(true) && !one.how.is_empty()),
             move || view().pb_1p5().child(note(move || one.with(|one| one.how.clone()))),
         );
-        view().child(setting(move || words().0, move || words().1, end)).child(how)
+        view()
+            .child(when(move || at.get() > 0, rule))
+            .child(setting(move || words().0, move || words().1, end))
+            .child(how)
     };
     view().accessible(true).label(name).child(each(all, |one: &Allowance| one.key.clone(), row))
 }
 
 fn quiet_word(says: &'static str) -> Text {
     label(says, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)
+}
+
+/// What the person types in place of words kept elsewhere, until they keep it or let it go.
+#[derive(Clone, Copy)]
+struct Typing<Kept, Keep> {
+    typed: Signal<Option<String>>,
+    kept: Kept,
+    on_keep: Keep,
+}
+
+impl<Kept, Keep> Typing<Kept, Keep>
+where
+    Kept: Fn() -> SharedString + Copy + 'static,
+    Keep: Fn(String) + Copy + 'static,
+{
+    fn new(kept: Kept, on_keep: Keep) -> Self {
+        Self { typed: signal(None), kept, on_keep }
+    }
+
+    /// What its field shows: what is typed, else what is kept.
+    fn shown(self) -> String {
+        self.typed.get().unwrap_or_else(|| (self.kept)().to_string())
+    }
+
+    fn type_in(self, text: &str) {
+        self.typed.set(Some(text.to_owned()));
+    }
+
+    fn differs(self) -> bool {
+        self.typed.with(|typed| typed.as_ref().is_some_and(|typed| typed.trim() != (self.kept)().trim()))
+    }
+
+    fn keep(self) {
+        if let Some(text) = self.typed.get_untracked().filter(|_| self.differs()) {
+            (self.on_keep)(text.trim().to_owned());
+        }
+        self.let_go();
+        dismiss_keyboard();
+    }
+
+    fn let_go(self) {
+        self.typed.set(None);
+    }
 }
 
 pub fn kept_field(
@@ -635,20 +858,11 @@ pub fn kept_field(
     plain: bool,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
-    let typed = signal(None::<String>);
-    let now = move || typed.get().unwrap_or_else(|| kept().to_string());
-    let differs = move || typed.with(|typed| typed.as_ref().is_some_and(|typed| typed.trim() != kept().trim()));
-    let keep = move || {
-        if let Some(text) = typed.get_untracked().filter(|_| differs()) {
-            on_keep(text.trim().to_owned());
-        }
-        typed.set(None);
-        dismiss_keyboard();
-    };
+    let typing = Typing::new(kept, on_keep);
     let field = input()
-        .value(now)
-        .on_change(move |text: &str| typed.set(Some(text.to_owned())))
-        .on_submit(move |_: &str| keep())
+        .value(move || typing.shown())
+        .on_change(move |text: &str| typing.type_in(text))
+        .on_submit(move |_: &str| typing.keep())
         .placeholder(invites)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
@@ -663,8 +877,134 @@ pub fn kept_field(
         .border_color(|| theme().border)
         .bg(|| theme().card);
     let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
-    let save = button(Variant::Default, Size::Md, "Save").disabled(move || !differs()).on_press(keep);
+    let save =
+        button(Variant::Default, Size::Md, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
     view().flex_row().items_center().gap_2().child(field).child(save)
+}
+
+/// How tall a field of words starts, and how tall it grows before it scrolls.
+const WORDS: (f32, f32) = (88.0, 280.0);
+
+/// Words the person may change, in a field of several lines called `name`: Save keeps what they
+/// typed and Cancel lets it go; once their words differ from `gannets`, Gannet's own (none for
+/// words wholly theirs), a button puts Gannet's back.
+pub fn kept_words(
+    name: SharedString,
+    kept: impl Fn() -> SharedString + Copy + 'static,
+    gannets: impl Fn() -> SharedString + Copy + 'static,
+    invites: &'static str,
+    on_keep: impl Fn(String) + Copy + 'static,
+) -> View {
+    let typing = Typing::new(kept, on_keep);
+    let field = input()
+        .multiline(true)
+        .value(move || typing.shown())
+        .on_change(move |text: &str| typing.type_in(text))
+        .placeholder(invites)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label(name)
+        .min_h(px(WORDS.0))
+        .max_h(px(WORDS.1))
+        .px_3()
+        .py_2()
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().background);
+    let theirs = move || !gannets().is_empty() && kept().trim() != gannets().trim();
+    let back = when(
+        move || theirs() && !typing.differs(),
+        move || row_button("Use Gannet\u{2019}s words").on_press(move || on_keep(gannets().to_string())),
+    );
+    let cancel = when(move || typing.differs(), move || row_button("Cancel").on_press(move || typing.let_go()));
+    let save =
+        button(Variant::Default, Size::Sm, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
+    let acts = view().flex_row().flex_wrap().items_center().justify_end().gap_2().child(back).child(cancel).child(save);
+    view().gap_2().child(field).child(acts)
+}
+
+/// The pieces of what Gannet tells agents that ask a habit of them, each in a field the person may
+/// change: `on_keep` keeps the words they give for the piece of that id.
+pub fn habits(
+    all: impl Fn() -> Vec<Instruction> + Copy + 'static,
+    on_keep: impl Fn(&str, String) + Copy + 'static,
+) -> View {
+    let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
+        view().child(when(move || at.get() > 0, rule)).child(habit(piece, on_keep))
+    };
+    view().child(each(all, |piece: &Instruction| piece.id.clone(), row))
+}
+
+/// A piece that asks a habit of agents: its name, marked once the person changed it, the
+/// sessions it is told to, a word when Gannet's words changed under theirs, and its words.
+fn habit(piece: ReadSignal<Instruction>, on_keep: impl Fn(&str, String) + Copy + 'static) -> View {
+    let id = stored(piece.with_untracked(|piece| piece.id.clone()));
+    let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
+    let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));
+    let head = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(label(name.clone(), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(when(move || piece.with(|piece| piece.yours.is_some()), || pill("Yours")));
+    let moved = when(
+        move || piece.with(|piece| piece.moved),
+        move || {
+            let mine = move || piece.with(|piece| piece.yours.clone().unwrap_or_default());
+            view()
+                .gap_1p5()
+                .p_3()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .bg(|| tokens::ink(Ink::AttentionWash))
+                .child(label(
+                    "Gannet\u{2019}s own words for this changed since you put yours in their place. They now say:",
+                    Type::Step,
+                ))
+                .child(
+                    label(text(|piece| piece.gannets.clone()), Type::Step)
+                        .text_pretty()
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(view().flex_row().child(row_button("Keep mine").on_press(move || on_keep(&id.get(), mine()))))
+        },
+    );
+    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.gannets.clone()));
+    let words =
+        kept_words(name, kept, text(|piece| piece.gannets.clone()), "Agents are told nothing of this.", move |words| {
+            on_keep(&id.get(), words);
+        });
+    view().py_3().gap_2().child(head).child(goes_to(piece)).child(moved).child(words)
+}
+
+/// The sessions a piece is told to, when not every one.
+fn goes_to(piece: ReadSignal<Instruction>) -> impl IntoElement {
+    when(
+        move || piece.with(|piece| !piece.goes_to.is_empty()),
+        move || {
+            label(move || SharedString::from(piece.with(|piece| piece.goes_to.clone())), Type::Meta)
+                .text_color(|| theme().muted_foreground)
+        },
+    )
+}
+
+/// The pieces of what Gannet tells agents that its features need, in Gannet's words.
+pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
+    let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
+        let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));
+        let words = label(text(|piece| piece.gannets.clone()), Type::Step)
+            .text_pretty()
+            .text_color(|| theme().muted_foreground);
+        let piece = view()
+            .py_3()
+            .gap_1()
+            .child(label(text(|piece| piece.name.clone()), Type::Body).font_weight(FontWeight::MEDIUM))
+            .child(goes_to(piece))
+            .child(words);
+        view().child(when(move || at.get() > 0, rule)).child(piece)
+    };
+    view().child(each(all, |piece: &Instruction| piece.id.clone(), row))
 }
 
 fn named_row<E>(

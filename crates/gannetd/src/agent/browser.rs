@@ -167,14 +167,6 @@ fn installed_engine() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-impl Browser {
-    /// A session's browsers where agent-browser is installed and nothing else is.
-    pub(super) fn plain(session: &str) -> Browser {
-        Browser::new("agent-browser".into(), &SessionId(session.to_owned()), None, false, Kept::default(), None)
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use serde_json::json;
 

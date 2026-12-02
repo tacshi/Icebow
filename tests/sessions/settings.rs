@@ -1,0 +1,178 @@
+use super::*;
+
+#[test]
+fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> Result<(), String> {
+    let bench = Bench::new("settings");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.wait_for("text:/^Saved to Downloads$/")?;
+    assert!(!app.screen().enabled("text:/^Save$/")?);
+    app.clear("label:Computer name")?;
+    app.type_text("label:Computer name", "The studio Mac")?;
+    app.press("text:/^Save$/")?;
+    app.press("text:/^Appearance$/")?;
+    app.wait_for("text:/^Light or dark$/")?;
+    app.press("text:/^Dark$/")?;
+    let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
+    assert_eq!(kept(), "appearance=dark\nicon=ink\n");
+    let icon = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        app.wait_for("label:Ink, chosen")?;
+        app.press("label:Sea")?;
+        app.wait_for("label:Sea, chosen")?;
+        assert_eq!(kept(), "appearance=dark\nicon=sea\n");
+        "sea"
+    } else {
+        assert_eq!(app.screen().count("label:Ink, chosen")?, 0);
+        "ink"
+    };
+    app.press("text:/^System$/")?;
+    assert_eq!(kept(), format!("appearance=system\nicon={icon}\n"));
+    app.press("text:/^About$/")?;
+    app.wait_for("text:/^The studio Mac: Gannet\u{2019}s host /")?;
+    app.press("label:Close Settings")?;
+    app.wait_for_gone("text:/^Light or dark$/", GONE)?;
+    app.wait_for("Nothing here yet")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by_what_it_holds() -> Result<(), String> {
+    let bench = Bench::new("settings-over");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.wait_for("text:/^Saved to Downloads$/")?;
+    let card = app.screen().layout("id:settings")?.ok_or("Settings are not laid out")?.bounds;
+    assert!(card.origin.x.0 >= 32.0 && card.size.width.0 <= PANES - 64.0, "Settings fill the window: {card:?}");
+    app.wait_for("id:settings >> text:/^Workspace$/")?;
+    app.type_text("label:Search settings", "relay")?;
+    app.wait_for_gone("id:settings >> text:/^Appearance$/", GONE)?;
+    app.press("id:settings >> text:/^Devices$/")?;
+    app.wait_for("text:/^Away from home$/")?;
+    app.clear("label:Search settings")?;
+    app.type_text("label:Search settings", "nothing at all")?;
+    app.wait_for("Nothing in Settings goes by that.")?;
+    app.press("id:settings-backdrop")?;
+    app.wait_for_gone("label:Close Settings", GONE)?;
+    app.wait_for("Nothing here yet")?;
+    Ok(())
+}
+
+#[test]
+fn what_gannet_tells_agents_is_changed_in_settings_and_its_own_words_put_back() -> Result<(), String> {
+    let bench = Bench::new("instructions");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    let open = |app: &mut Headless| -> Result<(), String> {
+        app.press("label:Settings")?;
+        app.press("id:settings >> text:/^Instructions$/")?;
+        app.wait_for("text:/^Tidying up after a merge$/")
+    };
+    open(&mut app)?;
+    app.wait_for("text:/^Handing over files$/")?;
+    assert_eq!(app.screen().count("label:Handing over files")?, 0, "how Gannet works is not changed here");
+    assert_eq!(app.screen().count("text:/^Yours$/")?, 0);
+    app.clear("label:Tidying up after a merge")?;
+    app.type_text("label:Tidying up after a merge", "Leave every branch as it is.")?;
+    app.press("text:/^Save$/")?;
+    app.wait_for("text:/^Yours$/")?;
+    app.type_text("label:Your own words", "Answer in French.")?;
+    app.press("text:/^Save$/")?;
+    app.wait_until("the words to be kept", GONE, |screen| !screen.enabled("text:/^Cancel$/").unwrap_or(false))?;
+    app.press("label:Close Settings")?;
+    app.wait_for_gone("label:Close Settings", GONE)?;
+    open(&mut app)?;
+    app.wait_for("text:/^Yours$/")?;
+    let kept =
+        |app: &Headless, field: &str| app.screen().input_text(field).map(|text| text.unwrap_or_default().to_owned());
+    assert_eq!(kept(&app, "label:Your own words")?, "Answer in French.");
+    assert_eq!(kept(&app, "label:Tidying up after a merge")?, "Leave every branch as it is.");
+    app.press("text:/^Use Gannet\u{2019}s words$/")?;
+    app.wait_for_gone("text:/^Yours$/", GONE)?;
+    let back = kept(&app, "label:Tidying up after a merge")?;
+    assert!(back.starts_with("Once work is merged cleanly"), "{back}");
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("label:Settings")?;
+    phone.press("label:Settings")?;
+    phone.press("text:/^Instructions$/")?;
+    phone.wait_for("label:Tidying up after a merge")?;
+    assert_eq!(kept(&phone, "label:Your own words")?, "Answer in French.");
+    Ok(())
+}
+
+#[test]
+fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), String> {
+    let bench = Bench::new("permissions");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.press("text:/^Permissions$/")?;
+    app.wait_for("text:/^What agents may do$/")?;
+    if cfg!(windows) {
+        app.wait_for("text:/^Mouse and keyboard$/")?;
+        app.wait_for("Every agent Gannet starts on this computer can do these.")?;
+        assert_eq!(app.screen().count("text:/^Allowed$/")?, 2);
+        assert_eq!(app.screen().count("label:/^Allow /")?, 0);
+    } else if cfg!(target_os = "macos") {
+        app.wait_for("text:/^Full Disk Access$/")?;
+        app.wait_for("text:/^The system asks about every agent Gannet starts on this computer/")?;
+        let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
+        assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
+    } else {
+        app.wait_for("Gannet knows of nothing this computer has to allow first.")?;
+    }
+    close_settings(&mut app)?;
+    app.wait_for_gone("text:/^What agents may do$/", GONE)?;
+    Ok(())
+}
+
+#[test]
+fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String> {
+    let bench = Bench::new("agents");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let known = |id: &str, name: &str, found: bool| gannetd::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: vec![scripted.clone()],
+        found,
+        listed: None,
+    };
+    let _host = gannetd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("absent-acp", "Absent", false), known("quill-acp", "Quill", true)],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.press("text:/^Agents$/")?;
+    app.wait_for("label:/^Quill, .*new sessions start with it\\. Hide its settings$/")?;
+    app.wait_for("text:/^New sessions on this computer start with it/")?;
+    app.wait_for("label:/^Absent, Not installed\\. Show its settings$/")?;
+    assert_eq!(app.screen().count("text:Choose for me")?, 0);
+    assert_eq!(app.screen().count("label:Agent command")?, 0);
+    app.press("label:/^Another agent, /")?;
+    app.wait_for("label:Agent command")?;
+    app.wait_for("text:/^Give the command that starts it/")?;
+    assert_eq!(app.screen().count("text:/^Make default$/")?, 0, "with no command there is nothing to start");
+    app.type_text("label:Agent command", &scripted)?;
+    app.press("text:/^Save$/")?;
+    app.press("text:/^Make default$/")?;
+    app.wait_for("label:/^Another agent, .*scripted_agent.*, new sessions start with it/")?;
+    assert_eq!(app.screen().count("label:/^Quill, .*new sessions start with it/")?, 0);
+    close_settings(&mut app)?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/Looked\\./ >> nth=0")?;
+    Ok(())
+}

@@ -112,7 +112,7 @@ fn a_device_pairs_with_a_code_and_is_a_device_like_the_hosts_own() {
 }
 
 #[test]
-fn a_device_elsewhere_chooses_the_agents_own_settings_and_the_host_alone_which_agent_runs() {
+fn a_device_elsewhere_chooses_the_agents_own_settings_and_their_words_and_the_host_alone_which_agent_runs() {
     let (host_home, phone_home) = (home("link-options"), home("link-options-phone"));
     let _host = linked_host_with(&host_home, Some(scripted_agent()));
     let (own, own_updates) = device(&host_home);
@@ -138,6 +138,11 @@ fn a_device_elsewhere_chooses_the_agents_own_settings_and_the_host_alone_which_a
     large(&phone_updates);
     assert!(own.does(Call::Settings {}));
     large(&own_updates);
+    assert!(phone.does(set("own-words", "Answer in French.")));
+    until(&phone_updates, |update| match update {
+        Update::Settings(settings) => (settings.own_words == "Answer in French.").then_some(()),
+        _ => None,
+    });
     for key in ["agent", "command", "name"] {
         assert!(phone.does(set(key, "anything")));
         let refused = until(&phone_updates, |update| match update {

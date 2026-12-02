@@ -45,8 +45,8 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
-    grouped_page, kept_field, listed, note, part_head, pick, row_button, segmented, setting, settings_frame,
-    settings_list, swatches, ways,
+    grouped_page, habits, kept_field, kept_words, listed, note, pick, row_button, rule, segmented, setting,
+    settings_frame, settings_list, spaced, swatches, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};

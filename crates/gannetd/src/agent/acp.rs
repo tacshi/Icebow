@@ -33,57 +33,6 @@ const HELLO: Duration = Duration::from_secs(60);
 const OPEN: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
-const TOLD: &str = "You are working inside Gannet: a person hands you work from any of their devices, often a \
-phone, and follows it there. Gannet shows them your last message of a turn in full as Markdown, whose first sentence \
-is how their list sums up the work, and your steps and every file you change, so you need not repeat those. Files \
-they attach reach you as paths on this computer, and work of theirs they point at as a few lines after what they \
-said. Your own tools, commands, skills and settings work here as anywhere.";
-
-const WAITS: &str = "The person's time is precious: keep the total wait short, not just each step. Run only the \
-tests covering your change; the full suite, especially in Rust, only when the change spans most of the code or \
-they ask. Before a step that may take minutes, check its cost here (what is already built, how long it took last \
-time) and take the shortest way to the same answer. Say how long, why, and what it buys, then go on: they can stop \
-or redirect you from any device. If it runs well past that, say why and what is left. Question slow plans handed \
-over by another session before starting. Run nothing that can stop to ask something or hang where no one sees it: give \
-a command the flags that keep it from asking, and one that may run long a time limit.";
-
-const SHOWS: &str = "To show them a picture, such as a screenshot, put it in your message as Markdown with its full \
-path, ![what it shows](/path/to/it.png): Gannet shows it on whichever device they hold.";
-
-const TIDIES: &str = "Once work is merged cleanly, tidy up after it: delete its remote branch and any worktree or \
-branch you made here for it, leaving the session's own worktree to Gannet, which removes it once the work lands. \
-Remove only what holds nothing unmerged or uncommitted, never a branch the person chose; if in doubt, leave it and \
-say so.";
-
-const HANDS: &str = "To hand them a file (a build, an export, a report), copy it into the folder named next: Gannet \
-offers it on whichever device they hold. The folder:";
-
-const OTHERS: &str = "Gannet's tools also reach the person's other sessions and paired computers: list them, start a \
-session on any of those computers with the folders and agent you name, to build, run or check something there, and \
-message a session and hear its answer. Name a session you write about by its id, as w7, and one on another computer \
-with that computer's name too, as w7 on The studio PC: Gannet shows the person which session each is. Files those \
-sessions hand back arrive in the folder named next. The folder:";
-
-const CLAIMS: &str = "Other sessions may be working on this computer too. Before something only one session should do \
-at a time (driving the simulator or the screen, a build that shares a target folder, pushing a branch), claim it with \
-gannet's claim tool, which waits while another session holds it, and release it with release_claim once done.";
-
-const DRAWS: &str = "When a picture explains something better than words, draw it with gannet's draw tool: Gannet \
-shows it in the conversation.";
-
-const GITHUB: &str = "When working on a GitHub issue or pull request, link it with gannet's link_github_item tool so \
-the person can follow it in Gannet, and use watch_pull_request or read_ci_logs when watching checks. Prefer normal gh \
-commands over per-item gh api REST loops so the person's shared GitHub quota is preserved. Never run gh pr merge or \
-gh pr review --approve silently: use request_github_approval with expected_head_sha so the person can approve with \
-one tap from any device.";
-
-const ALLOWED: &str = "When macOS refuses you the screen, the mouse and keyboard, or a protected folder, gannet's \
-ask_to_allow asks the person for it on the device they hold.";
-
-const BROWSES: &str = "To see a web page as the person would, one you made and serve on this computer or any other, \
-use agent-browser (`agent-browser skills get core` shows how): the browsers you open with it are this session's own, \
-closed once the session goes quiet. Open each screenshot you take, so the person sees it here too.";
-
 const PLAN_TOOLS: [(&str, &str); 2] =
     [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#)];
 
@@ -462,28 +411,13 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
-    tell(&mut place, &agent, &told(start));
+    tell(&mut place, &agent, &start.told);
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
     let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
     if let Ok(mode) = std::env::var("GANNET_MODE") {
         let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
     }
     Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
-}
-
-/// Gannet's words to the agent about where it works and what it has there.
-fn told(start: &Start) -> String {
-    let mut told = format!("{TOLD} {SHOWS} {WAITS} {TIDIES} {HANDS} {}", start.outbox.display());
-    if start.tool.is_some() {
-        told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS} {GITHUB}", start.inbox.display());
-        if cfg!(target_os = "macos") {
-            told = format!("{told} {ALLOWED}");
-        }
-    }
-    if start.browser.is_some() {
-        told = format!("{told} {BROWSES}");
-    }
-    told
 }
 
 /// Adds Gannet's words to the end of the agent's system prompt: as the session's `systemPrompt`,
@@ -1412,26 +1346,5 @@ mod tests {
         tell(&mut place, &antigravity, told);
         assert_eq!(place["_meta"], json!({ "antigravity": { "systemPrompt": { "append": told } } }));
         assert_eq!(place["systemPrompt"], appended);
-    }
-
-    #[test]
-    fn an_agent_hears_of_its_browser_only_when_its_session_has_one() {
-        let mut start = Start {
-            folders: vec!["/code/web".into()],
-            agent_session: None,
-            outbox: "/gannet/handed/w8".into(),
-            inbox: "/gannet/received/w8".into(),
-            attached: "/gannet/attached".into(),
-            tool: Some(vec!["gannetd".into(), "tool".into()]),
-            allowed: Vec::new(),
-            browser: None,
-        };
-        let without = told(&start);
-        assert!(!without.contains("agent-browser"), "{without}");
-        start.browser = Some(Browser::plain("w8"));
-        let with = told(&start);
-        assert_eq!(with, format!("{without} {BROWSES}"));
-        start.tool = None;
-        assert!(told(&start).ends_with(BROWSES));
     }
 }

@@ -36,6 +36,11 @@ pub fn result_arrives() -> MotionSpec {
         .values(MotionChannel::TranslateY, [10.0, 0.0])
 }
 
+/// What lies behind something over the window, dimming as it comes.
+pub fn dims() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
+}
+
 pub fn result_opens() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])

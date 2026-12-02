@@ -67,6 +67,8 @@ pub(crate) struct Start {
     /// The session's own browsers, when agent-browser is installed: the agent is started with what
     /// keeps them its own, and told it has them.
     pub browser: Option<Browser>,
+    /// What Gannet tells the agent after its own system prompt.
+    pub told: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
