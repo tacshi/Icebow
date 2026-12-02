@@ -373,15 +373,26 @@ impl GitHub {
             plan: None,
             questions: Vec::new(),
         };
-        let answered = sessions.raise(session, request)?;
+        struct PendingApproval<'a>(&'a Arc<Sessions>, &'a SessionId, String);
+        impl Drop for PendingApproval<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.expire_approval(self.1, &self.2);
+            }
+        }
+        let pending = PendingApproval(sessions, session, request.id.clone());
+        let mut answered = sessions.raise(session, request)?;
         let secs = if wait == 0 { DEFAULT_APPROVAL_WAIT } else { wait.min(MAX_APPROVAL_WAIT) };
-        let choice = match tokio::time::timeout(Duration::from_secs(secs), answered).await {
+        let choice = match tokio::time::timeout(Duration::from_secs(secs), &mut answered).await {
             Ok(Ok(choice)) => choice,
             Ok(Err(_)) => return Ok("The approval request was cancelled.".to_owned()),
             Err(_) => {
-                return Ok(format!("The person has not answered yet after {secs}s. Nothing was changed on GitHub."));
+                if sessions.expire_approval(session, &pending.2)? {
+                    return Ok(format!("Approval expired after {secs}s. Nothing was changed on GitHub."));
+                }
+                answered.await.context("The approval request was cancelled.")?
             }
         };
+        drop(pending);
         if choice != "allow" {
             return Ok("The person declined. Nothing was changed on GitHub.".to_owned());
         }

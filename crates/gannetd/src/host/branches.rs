@@ -27,9 +27,10 @@ fn look(shared: &Shared) {
     let repositories = projects.into_iter().filter(|project| project.repository);
     let on_branch = |project: gannet_proto::Project| {
         let branch = files::checked_out(Path::new(&project.path));
-        (project.path, branch)
+        let slug = files::repo_slug(Path::new(&project.path));
+        (project.path, crate::store::Repository { branch, slug })
     };
-    let seen: HashMap<String, Option<String>> = repositories.map(on_branch).collect();
+    let seen: HashMap<_, _> = repositories.map(on_branch).collect();
     match shared.store().branches_seen(seen) {
         Ok(Some(event)) => shared.tell(Change::Shell(event)),
         Ok(None) => {}

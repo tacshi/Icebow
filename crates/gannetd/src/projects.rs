@@ -35,7 +35,7 @@ pub(crate) struct Folder {
     pub path: PathBuf,
     pub repository: bool,
     pub branch: Option<String>,
-    pub github: bool,
+    pub slug: Option<String>,
 }
 
 pub(crate) fn look(path: &str) -> Result<Folder> {
@@ -55,8 +55,8 @@ pub(crate) fn look(path: &str) -> Result<Folder> {
     }
     let repository = path.join(".git").exists();
     let branch = if repository { files::checked_out(&path) } else { None };
-    let github = repository && files::is_github_repo(&path);
-    Ok(Folder { path, repository, branch, github })
+    let slug = repository.then(|| files::repo_slug(&path)).flatten();
+    Ok(Folder { path, repository, branch, slug })
 }
 
 pub(crate) fn name(path: &Path, taken: &[String]) -> String {

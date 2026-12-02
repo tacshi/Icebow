@@ -47,6 +47,43 @@ pub struct Question {
     /// Whether an answer of the person's own can be written beside or instead of a pick.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric: Option<Numeric>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Numeric {
+    Integer,
+    Number,
+}
+
+impl Question {
+    pub fn answer_error(&self, answer: Option<&QuestionAnswer>) -> Option<&'static str> {
+        let words = answer.map_or("", |a| a.written.trim());
+        let picks = answer.map_or(&[][..], |a| a.picked.as_slice());
+        if self.required && picks.is_empty() && (words.is_empty() || !self.options.is_empty()) {
+            return Some("An answer is required.");
+        }
+        if (!self.many && picks.len() > 1) || picks.iter().any(|v| !self.options.iter().any(|o| o.value == *v)) {
+            return Some("Choose an offered option.");
+        }
+        if !words.is_empty() {
+            if !self.own && !self.options.is_empty() {
+                return Some("Choose an offered option.");
+            }
+            match self.numeric {
+                Some(Numeric::Integer) if words.parse::<i64>().is_err() => return Some("Enter a whole number."),
+                Some(Numeric::Number) if !words.parse::<f64>().is_ok_and(f64::is_finite) => {
+                    return Some("Enter a finite number.");
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 /// The person's answer to one question: what they picked, and what they wrote.
@@ -292,6 +329,8 @@ pub struct Project {
     pub branch: Option<String>,
     #[serde(default)]
     pub github: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_repo: Option<String>,
     /// When its host added it: 0 for one added before hosts kept that.
     #[serde(default)]
     pub added_ms: u64,

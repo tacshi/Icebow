@@ -44,6 +44,8 @@ impl<'de> Deserialize<'de> for Fields {
 #[derive(Deserialize)]
 struct Schema {
     #[serde(default)]
+    required: Vec<String>,
+    #[serde(default)]
     properties: Fields,
 }
 
@@ -85,7 +87,10 @@ struct Field {
 
 /// How the answers to a form go back into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Form(Vec<Field>);
+pub(super) struct Form {
+    fields: Vec<Field>,
+    required: Vec<String>,
+}
 
 /// The question whose answer the field `key` holds the person's own words for, beside or instead of
 /// a pick: Claude and Codex mark it, and Claude and Antigravity name it after the question, as
@@ -189,15 +194,27 @@ pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
     }
     let fields = &asked.requested_schema.properties.0;
     let keys: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
+    if asked.requested_schema.required.iter().any(|key| !keys.contains(&key.as_str())) {
+        return None;
+    }
     let owners: Vec<Option<String>> = fields.iter().map(|(key, field)| owner_of(key, field, &keys)).collect();
     let mut questions = Vec::new();
     let mut form = Vec::new();
     for ((key, field), owner) in fields.iter().zip(&owners) {
-        if owner.as_deref().is_some_and(|owner| keys.contains(&owner)) {
+        if !asked.requested_schema.required.contains(key) && owner.as_deref().is_some_and(|owner| keys.contains(&owner))
+        {
             continue;
         }
-        let Some((kind, options)) = kind_of(field) else { continue };
-        let own = fields.iter().zip(&owners).find(|(_, owner)| owner.as_deref() == Some(key.as_str()));
+        let required = asked.requested_schema.required.contains(key);
+        let Some((kind, options)) = kind_of(field) else {
+            if required {
+                return None;
+            }
+            continue;
+        };
+        let own = fields.iter().zip(&owners).find(|((other, _), owner)| {
+            owner.as_deref() == Some(key.as_str()) && !asked.requested_schema.required.contains(other)
+        });
         let own = own.map(|((own, _), _)| own.clone()).filter(|_| matches!(kind, Kind::One | Kind::Many));
         let (text, header) = wording(field);
         questions.push(Question {
@@ -207,6 +224,12 @@ pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
             options,
             many: kind == Kind::Many,
             own: own.is_some(),
+            required,
+            numeric: match kind {
+                Kind::Whole => Some(gannet_proto::Numeric::Integer),
+                Kind::Number => Some(gannet_proto::Numeric::Number),
+                _ => None,
+            },
         });
         form.push(Field { key: key.clone(), kind, own });
     }
@@ -242,15 +265,15 @@ pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
         plan: None,
         questions,
     };
-    Some((request, Form(form)))
+    Some((request, Form { fields: form, required: asked.requested_schema.required }))
 }
 
 impl Form {
     /// The form filled in with `answers`, as the agent reads it: each pick in its field, and the
     /// person's own words in the field beside it.
-    pub(super) fn filled(&self, answers: &[QuestionAnswer]) -> Value {
+    pub(super) fn filled(&self, answers: &[QuestionAnswer]) -> Option<Value> {
         let mut content = Map::new();
-        for field in &self.0 {
+        for field in &self.fields {
             let Some(answer) = answers.iter().find(|answer| answer.question == field.key) else { continue };
             let written = answer.written.trim();
             let picked: Vec<&str> = answer.picked.iter().map(String::as_str).filter(|pick| !pick.is_empty()).collect();
@@ -262,6 +285,9 @@ impl Form {
                 Kind::Whole => written.parse::<i64>().ok().map(|number| json!(number)),
                 Kind::YesNo => picked.first().map(|pick| json!(*pick == "true")),
             };
+            if !written.is_empty() && matches!(field.kind, Kind::Number | Kind::Whole) && value.is_none() {
+                return None;
+            }
             if let Some(value) = value {
                 content.insert(field.key.clone(), value);
             }
@@ -269,7 +295,10 @@ impl Form {
                 content.insert(own.clone(), json!(written));
             }
         }
-        json!({ "action": "accept", "content": content })
+        self.required
+            .iter()
+            .all(|key| content.contains_key(key))
+            .then(|| json!({ "action": "accept", "content": content }))
     }
 }
 
@@ -317,7 +346,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            form.filled(&answers),
+            form.filled(&answers).unwrap(),
             json!({ "action": "accept", "content": {
                 "question_0": "SQLite", "question_0_custom": "for now", "question_1": ["Whitby", "Robin Hood's Bay"] } })
         );
@@ -336,11 +365,27 @@ mod tests {
         assert_eq!(named.options[0].about, "");
         let answers = [QuestionAnswer { question: "q1".into(), picked: vec!["2".into()], written: "or notes/".into() }];
         assert_eq!(
-            form.filled(&answers),
+            form.filled(&answers).unwrap(),
             json!({ "action": "accept", "content": { "q1": "2", "q1_other": "or notes/" } })
         );
         assert_eq!(recommended("Postgres (Recommended)".into()), "Postgres (Recommended)", "where Claude writes it");
         assert_eq!(recommended("(Recommended)".into()), "(Recommended)", "a name of nothing else stays");
+    }
+
+    #[test]
+    fn required_fields_and_numeric_input_are_validated_before_submission() {
+        let (request,form)=asked_with(json!({"requestedSchema":{"properties":{"count":{"type":"integer"},"name":{"type":"string"}},"required":["count","name"]}})).unwrap();
+        let count = request.questions.iter().find(|q| q.id == "count").unwrap();
+        let mut answer = QuestionAnswer { question: "count".into(), written: "abc".into(), ..Default::default() };
+        assert!(count.answer_error(Some(&answer)).is_some());
+        assert!(request.questions.iter().find(|q| q.id == "name").unwrap().answer_error(None).is_some());
+        answer.written = "3".into();
+        assert!(count.answer_error(Some(&answer)).is_none());
+        assert!(form.filled(std::slice::from_ref(&answer)).is_none());
+        let name = QuestionAnswer { question: "name".into(), written: "Ada".into(), ..Default::default() };
+        assert_eq!(form.filled(&[answer.clone(), name.clone()]).unwrap()["content"]["count"], 3);
+        answer.written = "abc".into();
+        assert!(form.filled(&[answer, name]).is_none());
     }
 
     #[test]
@@ -359,7 +404,7 @@ mod tests {
         let written =
             [QuestionAnswer { question: "question_0".into(), picked: Vec::new(), written: "Scarborough".into() }];
         assert_eq!(
-            form.filled(&written),
+            form.filled(&written).unwrap(),
             json!({ "action": "accept", "content": { "question_0_custom": "Scarborough" } })
         );
     }
@@ -382,7 +427,7 @@ mod tests {
             QuestionAnswer { question: "audience".into(), picked: Vec::new(), written: "  Harbour masters ".into() },
         ];
         assert_eq!(
-            form.filled(&answers),
+            form.filled(&answers).unwrap(),
             json!({ "action": "accept", "content": { "styling": "Tidal", "styling_note": "darker", "audience": "Harbour masters" } })
         );
     }
@@ -401,7 +446,7 @@ mod tests {
             QuestionAnswer { question: "every".into(), picked: Vec::new(), written: "15".into() },
         ];
         assert_eq!(
-            form.filled(&answers),
+            form.filled(&answers).unwrap(),
             json!({ "action": "accept", "content": { "metric": false, "port": "staithes", "every": 15 } })
         );
         let consent = asked_with(json!({ "mode": "form", "message": "Fable declined this request. Retry with Opus?",

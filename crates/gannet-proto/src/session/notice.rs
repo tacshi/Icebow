@@ -39,7 +39,7 @@ impl<K: Eq + Hash> Seen<K> {
     /// a session is seen only marks how it stands.
     pub fn heard(&mut self, key: K, session: &SessionSummary) -> Option<(News, Notice)> {
         let now = Stands::of(session);
-        let news = self.stood.insert(key, now)?.news(now)?;
+        let news = self.stood.insert(key, now.clone())?.news(&now)?;
         Some((news, notice(news, session)))
     }
 
@@ -50,8 +50,9 @@ impl<K: Eq + Hash> Seen<K> {
 }
 
 /// How a session stands, as far as news goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Stands {
+    request: Option<String>,
     state: SessionState,
     ci_failed: bool,
     offered: bool,
@@ -61,12 +62,17 @@ impl Stands {
     fn of(session: &SessionSummary) -> Self {
         let ci_failed = session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
         let offered = session.pr_watch.as_ref().is_some_and(|watch| watch.pending_offer.is_some());
-        Stands { state: session.state, ci_failed, offered }
+        Stands { request: session.request.as_ref().map(|r| r.id.clone()), state: session.state, ci_failed, offered }
     }
 
     /// The news in a session that stood as `self` and stands as `now`.
-    fn news(self, now: Stands) -> Option<News> {
+    fn news(&self, now: &Stands) -> Option<News> {
         let turned = match (self.state, now.state) {
+            (_, SessionState::Waiting)
+                if now.request.is_some() && (self.state != now.state || self.request != now.request) =>
+            {
+                Some(News::NeedsYou)
+            }
             (SessionState::Running, SessionState::Waiting) => Some(News::NeedsYou),
             (SessionState::Running | SessionState::Waiting, SessionState::Done) => Some(News::Done),
             _ => None,
@@ -86,8 +92,7 @@ pub struct Notice {
     pub answers: Option<Answers>,
 }
 
-/// The answers to a request a notice's buttons give: its first choice that lets the agent go on, as
-/// the host puts the choices in the order to offer them, and the one that refuses it this once.
+/// The one-time choices bound to the notification's Allow once and Deny actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answers {
     pub request: String,
@@ -97,7 +102,7 @@ pub struct Answers {
 
 fn answers(request: &Request) -> Option<Answers> {
     let first = |kinds: &[ChoiceKind]| request.choices.iter().find(|choice| kinds.contains(&choice.kind));
-    let allow = first(&[ChoiceKind::AllowOnce, ChoiceKind::AllowAlways])?.id.clone();
+    let allow = first(&[ChoiceKind::AllowOnce])?.id.clone();
     let deny = first(&[ChoiceKind::RejectOnce])?.id.clone();
     Some(Answers { request: request.id.clone(), allow, deny })
 }
@@ -184,7 +189,7 @@ mod tests {
     use super::*;
 
     fn stands(state: SessionState, ci_failed: bool) -> Stands {
-        Stands { state, ci_failed, offered: false }
+        Stands { request: None, state, ci_failed, offered: false }
     }
 
     fn session(wire: serde_json::Value) -> SessionSummary {
@@ -195,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_session_is_news_when_it_comes_to_need_the_person_or_a_turn_ends_well() {
-        let news = |before, now| stands(before, false).news(stands(now, false));
+        let news = |before, now| stands(before, false).news(&stands(now, false));
         assert_eq!(news(SessionState::Running, SessionState::Waiting), Some(News::NeedsYou));
         assert_eq!(news(SessionState::Running, SessionState::Done), Some(News::Done));
         assert_eq!(news(SessionState::Waiting, SessionState::Done), Some(News::Done));
@@ -208,11 +213,22 @@ mod tests {
     #[test]
     fn a_session_is_news_again_when_the_ci_of_what_it_pushed_fails_or_its_pull_request_offers_something() {
         let done = stands(SessionState::Done, false);
-        assert_eq!(done.news(stands(SessionState::Done, true)), Some(News::CiFailed));
-        assert_eq!(stands(SessionState::Done, true).news(stands(SessionState::Done, true)), None);
-        assert_eq!(stands(SessionState::Running, false).news(stands(SessionState::Done, true)), Some(News::Done));
-        assert_eq!(done.news(done), None);
-        assert_eq!(done.news(Stands { offered: true, ..done }), Some(News::Offered));
+        assert_eq!(done.news(&stands(SessionState::Done, true)), Some(News::CiFailed));
+        assert_eq!(stands(SessionState::Done, true).news(&stands(SessionState::Done, true)), None);
+        assert_eq!(stands(SessionState::Running, false).news(&stands(SessionState::Done, true)), Some(News::Done));
+        assert_eq!(done.news(&done), None);
+        assert_eq!(done.news(&Stands { offered: true, ..done.clone() }), Some(News::Offered));
+    }
+
+    #[test]
+    fn each_new_waiting_request_notifies_once() {
+        let mut seen = Seen::default();
+        seen.heard(1, &session(json!({})));
+        for id in ["plan", "next"] {
+            let waiting = session(json!({"state":"waiting","request":{"id":id,"title":"Approve?","choices":[]}}));
+            assert_eq!(seen.heard(1, &waiting).map(|v| v.0), Some(News::NeedsYou));
+            assert_eq!(seen.heard(1, &waiting), None);
+        }
     }
 
     #[test]
@@ -256,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_that_needs_the_person_answers_from_its_buttons_with_the_first_allowing_choice_or_the_refusal() {
+    fn a_notice_that_needs_the_person_answers_from_its_buttons_with_only_the_one_time_choices() {
         let choices = json!([
             {"id": "always", "name": "Always", "kind": "allow_always"},
             {"id": "once", "name": "Once", "kind": "allow_once"},
@@ -264,9 +280,11 @@ mod tests {
         ]);
         let request = json!({"id": "r1", "title": "Run make test", "choices": choices});
         let waiting = session(json!({"state": "waiting", "request": request}));
-        let answers = Answers { request: "r1".into(), allow: "always".into(), deny: "no".into() };
+        let answers = Answers { request: "r1".into(), allow: "once".into(), deny: "no".into() };
         assert_eq!(notice(News::NeedsYou, &waiting).answers, Some(answers));
         assert_eq!(notice(News::Done, &waiting).answers, None, "only a notice that needs the person");
+        let persistent_only = json!({"id":"r2","title":"Continue?","choices":[choices[0],choices[2]]});
+        assert!(notice(News::NeedsYou, &session(json!({"request":persistent_only}))).answers.is_none());
         let unrefusable = json!({"id": "r1", "title": "Run make test", "choices": [choices[1]]});
         assert_eq!(notice(News::NeedsYou, &session(json!({"request": unrefusable}))).answers, None);
     }

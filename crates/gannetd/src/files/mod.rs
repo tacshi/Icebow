@@ -18,7 +18,7 @@ pub(crate) use branch::{
     tidy_landed_branch,
 };
 pub(crate) use find::find;
-pub(crate) use github::{BranchPr, is_github_repo, repo_slug};
+pub(crate) use github::{BranchPr, repo_slug};
 pub(crate) use remote::{Pushed, Remotes};
 pub(crate) use worktree::Worktree;
 

@@ -159,9 +159,15 @@ fn kept_before_sessions(db: &Connection) -> Result<bool> {
     Ok(found > 0)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Repository {
+    pub branch: Option<String>,
+    pub slug: Option<String>,
+}
+
 pub(crate) struct Store {
     db: Connection,
-    branches: HashMap<String, String>,
+    branches: HashMap<String, Repository>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -428,7 +434,7 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let path: String = row.get(2)?;
     let repository: bool = row.get(3)?;
     let stored_gh: bool = row.get(4)?;
-    let github = stored_gh || (repository && crate::files::is_github_repo(Path::new(&path)));
+    let github = stored_gh;
     Ok(Project {
         id: ProjectId(format!("p{}", row.get::<_, i64>(0)?)),
         name: row.get(1)?,
@@ -436,14 +442,22 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         repository,
         branch: None,
         github,
+        github_repo: None,
         added_ms: row.get::<_, i64>(5)? as u64,
     })
 }
 
-fn projects(db: &Connection, branches: &HashMap<String, String>) -> rusqlite::Result<Vec<Project>> {
+fn projects(db: &Connection, branches: &HashMap<String, Repository>) -> rusqlite::Result<Vec<Project>> {
     let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
     let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let seen = |project: Project| Project { branch: branches.get(&project.path).cloned(), ..project };
+    let seen = |mut project: Project| {
+        if let Some(repository) = branches.get(&project.path) {
+            project.branch.clone_from(&repository.branch);
+            project.github_repo.clone_from(&repository.slug);
+            project.github = repository.slug.is_some();
+        }
+        project
+    };
     Ok(all.into_iter().map(seen).collect())
 }
 
@@ -587,14 +601,13 @@ impl Store {
         let added = tx.execute(
             "INSERT INTO projects (name, path, repository, github, added_ms) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (path) DO NOTHING",
-            params![name, path, folder.repository, folder.github, now_ms()],
+            params![name, path, folder.repository, folder.slug.is_some(), now_ms()],
         )?;
         if added == 0 {
             return Ok(None);
         }
-        if let Some(branch) = &folder.branch {
-            self.branches.insert(path.into_owned(), branch.clone());
-        }
+        self.branches
+            .insert(path.into_owned(), Repository { branch: folder.branch.clone(), slug: folder.slug.clone() });
         let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
@@ -602,17 +615,12 @@ impl Store {
 
     /// Keeps the branch each repository was seen on, by its path, and tells the projects again
     /// when one differs from what was kept: every project told carries the branch kept for it.
-    pub(crate) fn branches_seen(&mut self, seen: HashMap<String, Option<String>>) -> Result<Option<Event>> {
-        let switched = seen.iter().any(|(path, branch)| self.branches.get(path) != branch.as_ref());
+    pub(crate) fn branches_seen(&mut self, seen: HashMap<String, Repository>) -> Result<Option<Event>> {
+        let switched = seen.iter().any(|(path, branch)| self.branches.get(path) != Some(branch));
         if !switched {
             return Ok(None);
         }
-        for (path, branch) in seen {
-            match branch {
-                Some(branch) => self.branches.insert(path, branch),
-                None => self.branches.remove(&path),
-            };
-        }
+        self.branches.extend(seen);
         let tx = self.db.transaction()?;
         let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
         tx.commit()?;
@@ -2149,12 +2157,17 @@ mod tests {
     fn a_project_carries_when_it_was_added_and_the_branch_last_seen_and_a_switch_is_told_once() {
         let (folder, mut store) = fresh("branches");
         let tide =
-            Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()), github: false };
+            Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()), slug: None };
         let Some(Event::Projects { projects, .. }) = store.add_project("tide-tables", &tide).unwrap() else {
             panic!("a project added is told")
         };
         assert_eq!((projects[0].branch.as_deref(), projects[0].added_ms > 0), (Some("main"), true));
-        let seen = |branch: Option<&str>| HashMap::from([("/code/tide-tables".to_owned(), branch.map(str::to_owned))]);
+        let seen = |branch: Option<&str>| {
+            HashMap::from([(
+                "/code/tide-tables".to_owned(),
+                Repository { branch: branch.map(str::to_owned), slug: None },
+            )])
+        };
         assert!(store.branches_seen(seen(Some("main"))).unwrap().is_none(), "the same branch tells nothing");
         let Some(Event::Projects { projects, .. }) = store.branches_seen(seen(Some("tide-fix"))).unwrap() else {
             panic!("a branch switched is told")

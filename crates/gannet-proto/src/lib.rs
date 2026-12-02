@@ -33,7 +33,7 @@ pub use permission::{Permission, Permissions};
 pub use screen::{Area, Display, Key, Picture, Prompt};
 pub use session::notice;
 pub use session::{
-    Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, Handed, Held, Opener, Patched,
+    Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, Handed, Held, Numeric, Opener, Patched,
     PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request, SessionState,
     SessionSummary, Task, TaskState,
 };

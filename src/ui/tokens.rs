@@ -176,11 +176,21 @@ pub fn panels_hang() -> bool {
     is_desktop() || panes()
 }
 
+pub fn touch_target() -> f32 {
+    if os() == Os::Android { 48.0 } else { 44.0 }
+}
+
 pub fn control() -> f32 {
+    if !is_desktop() {
+        return touch_target();
+    }
     if fingers() { 40.0 } else { 34.0 }
 }
 
 pub fn small() -> f32 {
+    if !is_desktop() {
+        return touch_target();
+    }
     if fingers() { 34.0 } else { 28.0 }
 }
 

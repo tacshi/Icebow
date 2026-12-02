@@ -248,7 +248,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
 
     assert!(device.does(Call::GitHubDetail { project: project.id.clone(), kind: GitHubKind::Issue, number: 18 }));
     let detail = until(&updates, |update| match update {
-        Update::GitHubActed(detail) => Some(detail.clone()),
+        Update::GitHubDetail(detail) => Some(detail.clone()),
         _ => None,
     });
     let GitHubDetail::Issue(issue) = *detail else { panic!("expected issue detail") };
@@ -312,6 +312,31 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
         _ => None,
     });
     assert!(refused.contains("moved to"), "expected SHA mismatch refusal: {refused}");
+
+    let expired = gannet_client::ask_once(
+        &home,
+        Call::GitHubRequestApproval {
+            session: session.clone(),
+            approval: GitHubApproval::Merge {
+                number: 12,
+                expected_head_sha: head.clone(),
+                method: MergeMethod::Squash,
+                summary: String::new(),
+            },
+            wait: 1,
+        },
+    )
+    .unwrap();
+    assert!(expired["told"].as_str().unwrap().contains("expired"));
+    let stale = when(&updates, &session, |s| s.request.is_some()).request.unwrap();
+    when(&updates, &session, |s| s.state == SessionState::Done && s.request.is_none());
+    assert!(
+        gannet_client::ask_once(
+            &home,
+            Call::Choose { session: session.clone(), request: stale.id, choice: "allow".into() }
+        )
+        .is_err()
+    );
 
     let (home_bg, session_bg, head_bg) = (home.clone(), session.clone(), head.clone());
     let approval_thread = std::thread::spawn(move || {

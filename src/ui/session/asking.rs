@@ -82,12 +82,12 @@ pub fn plan_tile(plan: impl Fn() -> SharedString + Copy + 'static, on_read: impl
 
 /// The person's answers to the questions so far, kept as they pick and write.
 #[derive(Clone, Copy)]
-pub struct Answers(Signal<Vec<QuestionAnswer>>);
+pub struct Answers(Signal<Vec<QuestionAnswer>>, Stored<Vec<Question>>);
 
 impl Answers {
     pub fn to(questions: &[Question]) -> Self {
         let blank = |question: &Question| QuestionAnswer { question: question.id.clone(), ..QuestionAnswer::default() };
-        Self(signal(questions.iter().map(blank).collect()))
+        Self(signal(questions.iter().map(blank).collect()), stored(questions.to_vec()))
     }
 
     fn change(&self, question: &str, change: impl FnOnce(&mut QuestionAnswer)) {
@@ -126,7 +126,12 @@ impl Answers {
 
     /// Whether anything is picked or written yet.
     pub fn given(&self) -> bool {
-        self.0.with(|all| all.iter().any(|answer| !answer.picked.is_empty() || !answer.written.trim().is_empty()))
+        self.0.with(|all| {
+            all.iter().any(|answer| !answer.picked.is_empty() || !answer.written.trim().is_empty())
+                && self.1.with(|questions| {
+                    questions.iter().all(|q| q.answer_error(all.iter().find(|a| a.question == q.id)).is_none())
+                })
+        })
     }
 
     pub fn all(&self) -> Vec<QuestionAnswer> {
@@ -206,7 +211,7 @@ const OWN_WORDS: f32 = 60.0;
 
 /// A field for the person's own answer to `question`: beside the options when it has some, as
 /// its whole answer when it has none.
-fn own_words(question: &Question, answers: Answers) -> impl IntoElement {
+fn own_words(question: &Question, answers: Answers) -> impl IntoElement + use<> {
     let id = stored(question.id.clone());
     let alone = question.options.is_empty();
     let placeholder = if alone { "Your answer" } else { "Or write your own answer" };
@@ -246,7 +251,13 @@ fn question_block(question: Question, answers: Answers, asked_above: bool) -> Vi
     let options: Vec<ButtonElement> =
         question.options.iter().map(|option| option_row(&question, option, answers)).collect();
     let own = (question.own || question.options.is_empty()).then(|| own_words(&question, answers));
-    view().gap_2().child(header).child(asks).child(view().gap_1p5().children(options)).child(own)
+    let error =
+        computed(move || answers.0.with(|all| question.answer_error(all.iter().find(|a| a.question == question.id))));
+    let hint = when(
+        move || error.get().is_some(),
+        move || label(move || SharedString::from(error.get().unwrap_or_default()), Type::Meta),
+    );
+    view().gap_2().child(header).child(asks).child(view().gap_1p5().children(options)).child(own).child(hint)
 }
 
 /// The questions an agent asks, one under another. With a single question, the card's title asks
