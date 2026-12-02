@@ -674,7 +674,9 @@ impl Host {
                 }
             }
             Update::Asking(asking) => self.asking.set(asking),
-            Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } => self.shells.hear(update),
+            Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => {
+                self.shells.hear(update)
+            }
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
             Update::Reach { .. } | Update::Joined { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),

@@ -95,6 +95,14 @@ mod tests {
     }
 
     #[test]
+    fn what_a_program_copied_is_text() {
+        let frame = Frame::Copied { terminal: TerminalId("t3".into()), text: "cargo test".into() };
+        let json = json!({ "frame": "copied", "terminal": "t3", "text": "cargo test" });
+        assert_eq!(serde_json::to_value(&frame).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+
+    #[test]
     fn a_new_shell_is_asked_for_with_its_size_and_where_it_starts() {
         let call = Call::OpenTerminal {
             session: Some(SessionId("w1".into())),

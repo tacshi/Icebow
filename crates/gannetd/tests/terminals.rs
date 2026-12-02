@@ -3,7 +3,7 @@ mod common;
 use std::sync::mpsc::Receiver;
 
 use common::{Person, connected, device, home, host};
-use gannet_client::{Client, Update};
+use gannet_client::Update;
 use gannet_proto::{Bytes, Call, Cells, Shell, TerminalId};
 
 fn opened(updates: &Receiver<Update>) -> (Shell, Option<String>) {
@@ -20,16 +20,13 @@ fn listed(updates: &Receiver<Update>, done: impl Fn(&[Shell]) -> bool) -> Vec<Sh
     })
 }
 
-fn shown(client: &Client, updates: &Receiver<Update>, terminal: &TerminalId, wanted: &str) -> (String, bool) {
+fn shown(updates: &Receiver<Update>, terminal: &TerminalId, wanted: &str) -> (String, bool) {
     let (mut said, mut fresh) = (String::new(), false);
     common::until_within(updates, std::time::Duration::from_secs(30), |update| {
         if let Update::Output { terminal: of, data, fresh: again } = update
             && of == terminal
         {
             let data = String::from_utf8_lossy(data);
-            if data.contains("\x1b[6n") {
-                client.ask(Call::Input { terminal: terminal.clone(), data: Bytes(b"\x1b[1;1R".to_vec()) });
-            }
             if *again {
                 said.clear();
                 fresh = true;
@@ -53,7 +50,7 @@ fn a_shell_opened_on_one_device_is_shared_with_the_next_and_closed_for_both() {
     assert_eq!(tag.as_deref(), Some("pane-1"));
     assert_eq!((shell.cols, shell.rows, shell.ended), (100, 30, None));
     first.ask(Call::Input { terminal: shell.id.clone(), data: Bytes(b"echo gannet-$((6*7))\r".to_vec()) });
-    let (said, fresh) = shown(&first, &heard, &shell.id, "gannet-42");
+    let (said, fresh) = shown(&heard, &shell.id, "gannet-42");
     assert!(fresh, "the first output starts the screen: {said}");
 
     let (second, also) = device(&home);
@@ -61,7 +58,7 @@ fn a_shell_opened_on_one_device_is_shared_with_the_next_and_closed_for_both() {
     let all = listed(&also, |shells| !shells.is_empty());
     assert_eq!(all.iter().map(|known| &known.id).collect::<Vec<_>>(), [&shell.id]);
     second.ask(Call::AttachTerminal { terminal: shell.id.clone() });
-    let (replayed, fresh) = shown(&second, &also, &shell.id, "gannet-42");
+    let (replayed, fresh) = shown(&also, &shell.id, "gannet-42");
     assert!(fresh, "{replayed}");
 
     second.ask(Call::Resize { terminal: shell.id.clone(), size: Cells { cols: 120, rows: 40 } });
@@ -71,6 +68,29 @@ fn a_shell_opened_on_one_device_is_shared_with_the_next_and_closed_for_both() {
     second.ask(Call::CloseTerminal { terminal: shell.id.clone() });
     listed(&heard, <[Shell]>::is_empty);
     listed(&also, <[Shell]>::is_empty);
+}
+
+#[test]
+fn what_a_program_in_a_shell_copies_reaches_the_device_typing_into_it_as_text() {
+    let home = home("terminals-copied");
+    let _host = host(&home, 10);
+    let (device, heard) = device(&home);
+    connected(&heard);
+    let size = Cells { cols: 100, rows: 30 };
+    assert!(device.ask(Call::OpenTerminal { session: None, projects: Vec::new(), size, tag: None }));
+    let (shell, _) = opened(&heard);
+    // An OSC 52 copy of "cargo test", as nvim's "+y sends it.
+    let copy = match cfg!(windows) {
+        true => "[Console]::Write([char]27 + ']52;c;Y2FyZ28gdGVzdA==' + [char]7)\r",
+        false => "printf '\\033]52;c;Y2FyZ28gdGVzdA==\\007'\r",
+    };
+    device.ask(Call::Input { terminal: shell.id.clone(), data: Bytes(copy.as_bytes().to_vec()) });
+    let copied = common::until_within(&heard, std::time::Duration::from_secs(30), |update| match update {
+        Update::Copied { terminal, text } if *terminal == shell.id => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(copied, "cargo test");
+    device.ask(Call::CloseTerminal { terminal: shell.id });
 }
 
 #[test]
@@ -131,7 +151,7 @@ fn a_shell_opens_on_a_host_started_as_the_app_starts_it() {
     })
     .unwrap_or_else(|why| panic!("the host refused the shell: {why}"));
     device.ask(Call::Input { terminal: shell.id.clone(), data: Bytes(b"echo gannet-$((6*7))\r".to_vec()) });
-    shown(&device, &heard, &shell.id, "gannet-42");
+    shown(&heard, &shell.id, "gannet-42");
 }
 
 #[test]
@@ -179,7 +199,7 @@ fn what_the_agent_runs_shows_in_a_terminal_of_its_session_that_takes_no_typing_a
         listed(&heard, |shells| shells.iter().any(|shell| shell.agent)).into_iter().find(|shell| shell.agent).unwrap();
     assert_eq!((agent.session.as_ref(), agent.title.as_str()), (Some(&session), "Agent"));
     device.ask(Call::AttachTerminal { terminal: agent.id.clone() });
-    let (shown, _) = shown(&device, &heard, &agent.id, "test tides ... ok");
+    let (shown, _) = shown(&heard, &agent.id, "test tides ... ok");
     assert!(shown.contains("cargo test") && shown.contains("test tides ... ok\r\n"), "{shown:?}");
     device.ask(Call::Input { terminal: agent.id.clone(), data: Bytes(b"ls\r".to_vec()) });
     let refused = common::until(&heard, |update| match update {
