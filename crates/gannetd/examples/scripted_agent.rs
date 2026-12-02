@@ -402,6 +402,28 @@ impl Agent {
             self.waiting = Some(id.clone());
             return;
         }
+        if asked.contains("on its own") && self.tasks {
+            self.says("**Started.** Running on my own.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            let session = self.session.clone();
+            std::thread::spawn(move || {
+                let update = |update: Value| {
+                    send(
+                        &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }),
+                    );
+                };
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                update(json!({
+                    "sessionUpdate": "async_task_spawned", "asyncTaskId": "own-1", "name": "Working on its own",
+                    "taskType": "turn", "description": "Background capture"
+                }));
+                update(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Still capturing on my own." }
+                }));
+            });
+            return;
+        }
         if asked.contains("background") && self.tasks {
             let name = if asked.contains("everything") {
                 "Rebuild host and agent, run unit and project session tests"

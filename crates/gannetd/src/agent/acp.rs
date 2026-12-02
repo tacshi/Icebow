@@ -1108,6 +1108,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             match self.doing {
                 Doing::Prompted { .. } => self.follow.push_back(said),
+                Doing::OnItsOwn { .. } if !self.stopping => return self.steer_on_its_own(said).await,
                 _ => self.queue(said).await?,
             }
             return self.go_on().await;
@@ -1184,7 +1185,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 let said = Said { turn, of: None, text, files, wakes: true };
                 let steering = self.session.as_ref().map(|session| session.wire.steering);
                 match (&mut self.doing, steering) {
-                    (Doing::Prompted { .. }, Some(Steering::Request)) => {
+                    (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request)) if !self.stopping => {
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
                         let params = json!({
@@ -1205,6 +1206,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         *asked = Some(session.wire.say(&session.id, &said).await?);
                         Ok(())
+                    }
+                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !self.stopping => {
+                        self.steer_on_its_own(said).await
+                    }
+                    (Doing::Prompted { asked: None, .. }, _) if !self.stopping => {
+                        self.follow.push_back(said);
+                        self.go_on().await
                     }
                     _ => self.queue(said).await,
                 }
@@ -1238,6 +1246,19 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 session.wire.request(STOP_TASK, params).await.map(drop)
             }
         }
+    }
+
+    async fn steer_on_its_own(&mut self, said: Said) -> Result<()> {
+        let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) else {
+            return self.queue(said).await;
+        };
+        if let Some(before) = speaking.seen.said() {
+            (self.did)(turn, did_of(before));
+        }
+        let session = self.session.as_mut().context("a turn runs in an open agent")?;
+        let asked = session.wire.say(&session.id, &said).await?;
+        self.doing = Doing::Prompted { turn, asked: Some(asked), speaking };
+        Ok(())
     }
 
     async fn queue(&mut self, said: Said) -> Result<()> {

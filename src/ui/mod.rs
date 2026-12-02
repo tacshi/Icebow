@@ -22,8 +22,8 @@ pub(crate) use button::{
 pub(crate) use chip::{Running, place_mark, running_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
-    GitHubTone, gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input,
-    gh_state, gh_status, gh_thread_row,
+    GH_READING, GitHubTone, gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill,
+    gh_search_input, gh_state, gh_status, gh_thread_row,
 };
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
@@ -50,8 +50,8 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
-    grouped_page, habits, kept_field, kept_words, listed, note, pick, row_button, rule, scope_pick, segmented, setting,
-    settings_frame, settings_list, spaced, swatches, ways, workings,
+    grouped_page, habits, kept_field, kept_words, listed, note, pick, row_button, rule, scope_pick, segmented,
+    segmented_words, setting, settings_frame, settings_list, spaced, swatches, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};

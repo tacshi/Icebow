@@ -455,11 +455,13 @@ pub fn result_frame<T, B>(
     tools: impl IntoChild<T>,
     body: impl IntoChild<B>,
 ) -> AnyElement {
-    result_frame_with(glyph, name, of, None::<View>, on_back, tools, body)
+    result_frame_with(glyph, name, of, None::<View>, on_back, tools, Vec::new(), body)
 }
 
 /// A result over the sessions, as `result_frame`, with `middle` in its bar between its name and
-/// its tools on a computer (a phone's sheet has no room there for it).
+/// its tools on a computer, or under the sheet's title bar on a touch device; `bar_tools`, when
+/// given, sit in the sheet's own navigation bar beside Close rather than in an extra strip under it.
+#[allow(clippy::too_many_arguments)]
 pub fn result_frame_with<M, T, B>(
     glyph: impl IntoReactive<Icon>,
     name: impl IntoReactive<SharedString>,
@@ -467,10 +469,11 @@ pub fn result_frame_with<M, T, B>(
     middle: Option<impl IntoChild<M>>,
     on_back: impl Fn() + Copy + 'static,
     tools: impl IntoChild<T>,
+    bar_tools: Vec<BarButton>,
     body: impl IntoChild<B>,
 ) -> AnyElement {
     if !is_desktop() {
-        return result_sheet(name, of, on_back, tools, body, Vec::new()).into_element();
+        return result_sheet_with(name, of, middle, on_back, tools, bar_tools, body, Vec::new()).into_element();
     }
     let opens = motion().entering(motion::result_opens());
     let back = icon_button(Icon::Back, "Back to sessions").on_press(on_back);
@@ -496,21 +499,45 @@ fn result_sheet<T, B>(
     body: impl IntoChild<B>,
     rests: Vec<SheetDetent>,
 ) -> impl IntoElement {
+    result_sheet_with(name, of, None::<View>, on_back, tools, Vec::new(), body, rests)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn result_sheet_with<M, T, B>(
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    mut bar_tools: Vec<BarButton>,
+    body: impl IntoChild<B>,
+    rests: Vec<SheetDetent>,
+) -> impl IntoElement {
     let name = name.into_reactive();
     let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
-    let of = label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground);
-    let head = view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_4()
-        .pt_1()
-        .pb_2()
-        .child(view().flex_1().min_w(px(0.0)).child(of))
-        .child(tools);
-    let content =
-        view().flex_1().min_h(px(0.0)).test_id("result").child(head).child(view().flex_1().min_h(px(0.0)).child(body));
-    let page = stacked("result", Some(PageBar::new(move || name.get()).trail([close])), on_back, content);
+    let has_bar_tools = !bar_tools.is_empty();
+    bar_tools.push(close);
+    let head = (!has_bar_tools).then(|| {
+        let of = label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground);
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .pt_1()
+            .pb_2()
+            .child(view().flex_1().min_w(px(0.0)).child(of))
+            .child(tools)
+    });
+    let middle = middle.map(|middle| view().flex_shrink_0().child(middle));
+    let content = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .test_id("result")
+        .child(head)
+        .child(middle)
+        .child(view().flex_1().min_h(px(0.0)).child(body));
+    let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
     nsh_base::dialog()
         .presentation(ModalPresentation::PageSheet)
         .grabber(rests.len() > 1)

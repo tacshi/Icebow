@@ -398,6 +398,28 @@ pub fn segmented(
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> AnyElement {
+    let ways = ways.into_iter().map(|(key, glyph, says)| (key, Some(glyph), says)).collect();
+    segmented_of(name, ways, chosen, on_choose)
+}
+
+/// A segmented control with text labels alone, when icons beside them would duplicate a neighbouring
+/// control or crowd a narrow pane.
+pub fn segmented_words(
+    name: &'static str,
+    ways: Vec<(&'static str, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
+    let ways = ways.into_iter().map(|(key, says)| (key, None, says)).collect();
+    segmented_of(name, ways, chosen, on_choose)
+}
+
+fn segmented_of(
+    name: &'static str,
+    ways: Vec<(&'static str, Option<Icon>, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
     if grouped() && os() == Os::Ios {
         let keys: Vec<&'static str> = ways.iter().map(|(key, ..)| *key).collect();
         let at = keys.clone();
@@ -408,7 +430,7 @@ pub fn segmented(
             .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose))
             .into_element();
     }
-    let way = move |(key, glyph, says): (&'static str, Icon, &'static str)| {
+    let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
         let on = move || chosen() == key;
         tab()
             .selected(on)
@@ -418,15 +440,17 @@ pub fn segmented(
             .justify_center()
             .gap_1p5()
             .h(px(tokens::control() - 6.0))
-            .px_3()
+            .px_2p5()
             .rounded(|| tokens::corner(Corner::Small))
             .text_color(|| theme().muted_foreground)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
+            .hover(|s| s.text_color(|| theme().foreground))
+            .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
             .focus_visible(focus_ring)
-            .style_when(on, |s| s.bg(|| theme().card).text_color(|| theme().foreground).shadow_sm())
-            .child(icon(glyph, 14.0))
+            .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .child(glyph.map(|glyph| icon(glyph, 14.0)))
             .child(label(says, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
     };
     tabs()
@@ -437,7 +461,7 @@ pub fn segmented(
         .gap_0p5()
         .p(px(3.0))
         .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().muted)
+        .bg(|| tokens::ink(Ink::Segment))
         .child(ways.into_iter().map(way).collect::<Vec<_>>())
         .into_element()
 }
@@ -1166,7 +1190,7 @@ pub fn pick(
     let says = move || all().into_iter().find(|one| one.key == chosen()).map_or_else(chosen, |one| one.name);
     let listed = signal(false);
     let trigger = nsh_base::button()
-        .h(px(Size::Sm.height()))
+        .h(px(tokens::control()))
         .max_w(px(240.0))
         .min_w(px(0.0))
         .flex_row()
