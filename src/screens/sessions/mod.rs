@@ -29,15 +29,15 @@ use crate::{
     timeline::{self, Block, Going, is_picture},
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Shot, Shown,
-        Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
-        away_mark, bar, button, column_list, compact, feed, file_size, following, foot_icon_button, for_form, frame,
-        history, home, leave_room_underneath, list_head, listed as named_row, listing, note, notice, offer_card,
-        offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark,
-        quota_strip, quota_subtitle, quoted, result_frame, row, row_button, search_field, segmented, side_list,
-        side_search, small_icon_button, stack, stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast,
-        todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip,
-        worktree_check,
+        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Quoting,
+        Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
+        add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, following,
+        foot_icon_button, for_form, frame, history, home, leave_room_underneath, list_head, listed as named_row,
+        listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture,
+        pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted, result_frame, row, row_button,
+        search_field, segmented, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion,
+        tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
+        waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -796,6 +796,8 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
         move || why().is_some_and(|why| !why.is_empty()),
         move || note(move || SharedString::from(why().unwrap_or_default())).test_id("stopped"),
     );
+    let quoting = Quoting::new();
+    provide_context(quoting);
     provide_context(Unfolded(host.unfolded(&id())));
     let detail = view()
         .gap_4()
@@ -823,7 +825,8 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
         .child(pr_offer)
         .child(pr_watch_offer)
         .child(queued(host, id, live));
-    following(unfolded(detail), sent, live)
+    let hide_latest = move || quoting.active() || desk.quotes().with(|quotes| !quotes.is_empty());
+    following(unfolded(detail), sent, live, hide_latest)
 }
 
 fn queued(
