@@ -232,7 +232,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     assert!(project.github, "a project with a GitHub origin remote is marked github=true");
 
     assert!(device.does(Call::GitHubList {
-        project: project.id.clone(),
+        project: Some(project.id.clone()),
         kind: GitHubKind::PullRequest,
         state: "open".into(),
         query: String::new(),
@@ -243,6 +243,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     });
     assert_eq!(list.pulls.len(), 1);
     assert_eq!(list.pulls[0].number, 12);
+    assert_eq!(list.pulls[0].project.as_ref(), Some(&project.id), "each one says which project it is in");
     assert!(list.pulls[0].linked_sessions.is_empty());
 
     assert!(device.does(Call::GitHubDetail { project: project.id.clone(), kind: GitHubKind::Issue, number: 18 }));
@@ -279,7 +280,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     assert!(done.pr_watch.as_ref().is_some_and(|w| w.number == 12 && !w.auto_wake));
 
     assert!(device.does(Call::GitHubList {
-        project: project.id.clone(),
+        project: None,
         kind: GitHubKind::PullRequest,
         state: "open".into(),
         query: String::new(),
@@ -289,6 +290,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
         _ => None,
     });
     assert_eq!(list_after.pulls[0].linked_sessions, std::slice::from_ref(&session));
+    assert_eq!(list_after.pulls[0].project.as_ref(), Some(&project.id), "listed across all projects");
 
     assert!(device.does(Call::GitHubWatchPr {
         session: session.clone(),

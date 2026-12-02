@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::SessionId;
+use crate::{ProjectId, SessionId};
 
 fn is_false(flag: &bool) -> bool {
     !*flag
@@ -180,6 +180,9 @@ pub struct PullSummary {
     pub linked_sessions: Vec<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_head_sha: Option<String>,
+    /// The host's project it is in, so a list across all of them knows where each one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 }
 
 /// Compact summary of an issue for browsing in a project's GitHub view.
@@ -204,6 +207,9 @@ pub struct IssueSummary {
     pub labels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_sessions: Vec<SessionId>,
+    /// The host's project it is in, so a list across all of them knows where each one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 }
 
 /// One CI check run or commit status on a pull request.
@@ -322,6 +328,36 @@ pub struct GitHubList {
     pub note: String,
 }
 
+impl GitHubList {
+    /// Takes in what GitHub told of one of its pull requests or issues since it was listed.
+    pub fn freshen(&mut self, detail: &GitHubDetail) {
+        // A summary without its repository is matched by its number alone.
+        let same = |repo: &str, number: u64, of: &str, at: u64| {
+            number == at && (repo.is_empty() || of.is_empty() || repo == of)
+        };
+        match detail {
+            GitHubDetail::Pull(pull) => {
+                let fresh = &pull.summary;
+                let listed = self.pulls.iter_mut().find(|p| same(&p.repo, p.number, &fresh.repo, fresh.number));
+                if let Some(listed) = listed {
+                    let project = listed.project.take();
+                    *listed = fresh.clone();
+                    listed.project = project;
+                }
+            }
+            GitHubDetail::Issue(issue) => {
+                let fresh = &issue.summary;
+                let listed = self.issues.iter_mut().find(|i| same(&i.repo, i.number, &fresh.repo, fresh.number));
+                if let Some(listed) = listed {
+                    let project = listed.project.take();
+                    *listed = fresh.clone();
+                    listed.project = project;
+                }
+            }
+        }
+    }
+}
+
 /// Response from `github.detail`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -418,6 +454,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_list_takes_in_what_github_told_of_one_of_its_pull_requests_since() {
+        let listed = |number, repo: &str| PullSummary {
+            number,
+            repo: repo.into(),
+            state: "open".into(),
+            mergeable: Mergeability::Conflicting,
+            checks: CheckRollup::Failed,
+            ..PullSummary::default()
+        };
+        let mut list =
+            GitHubList { pulls: vec![listed(7, "ada/tides"), listed(12, "ada/tides")], ..GitHubList::default() };
+        let merged = PullSummary {
+            state: "merged".into(),
+            mergeable: Mergeability::Mergeable,
+            checks: CheckRollup::Passed,
+            ..listed(12, "ada/tides")
+        };
+        list.freshen(&GitHubDetail::Pull(Box::new(PullDetail { summary: merged.clone(), ..PullDetail::default() })));
+        assert_eq!(list.pulls[1], merged);
+        assert_eq!(list.pulls[0], listed(7, "ada/tides"), "the others are as they were");
+
+        let elsewhere = PullSummary { state: "closed".into(), ..listed(7, "bob/tides") };
+        list.freshen(&GitHubDetail::Pull(Box::new(PullDetail { summary: elsewhere, ..PullDetail::default() })));
+        assert_eq!(list.pulls[0].state, "open", "#7 of another repository is not this one");
+    }
 
     #[test]
     fn github_links_and_offers_round_trip_and_tolerate_future_variants() {

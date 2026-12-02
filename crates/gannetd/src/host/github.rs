@@ -54,18 +54,32 @@ impl GitHub {
         folders.into_iter().find(|folder| files::is_repository(folder)).context("This session has no git repository.")
     }
 
-    /// Lists open/all PRs or issues for `project`, annotated with linked Gannet sessions and
-    /// last-reviewed head SHAs.
+    /// Lists open/all PRs or issues for `project`, or across every project of the host on GitHub
+    /// (newest first) when none, each annotated with its project, linked Gannet sessions and
+    /// last-reviewed head SHA.
     pub(super) async fn list(
         &self,
-        project: &ProjectId,
+        project: Option<&ProjectId>,
         kind: GitHubKind,
         state: &str,
         query: &str,
     ) -> Result<GitHubList> {
-        let folder = self.project_folder(project)?;
-        let quota = files::github::check_quota(self.shared.home(), &folder).await;
-        let (rate_limited, reset_minutes, note) = match quota {
+        let projects = self.shared.store().projects()?;
+        let wanted: Vec<_> = match project {
+            Some(id) => {
+                let found = projects.into_iter().find(|p| p.id == *id).context("That project is not on this host.")?;
+                if !found.repository {
+                    bail!("{} is not a git repository.", found.name);
+                }
+                vec![found]
+            }
+            None => projects.into_iter().filter(|p| p.repository && p.github).collect(),
+        };
+        let Some(first) = wanted.first() else {
+            return Ok(GitHubList::default());
+        };
+        let quota = files::github::check_quota(self.shared.home(), Path::new(&first.path)).await;
+        let (rate_limited, reset_minutes, mut note) = match quota {
             Some(ref q) if q.starved() => {
                 let mins = q.reset_minutes();
                 let note = match mins {
@@ -76,31 +90,40 @@ impl GitHub {
             }
             _ => (false, None, String::new()),
         };
-        let repo = files::repo_slug(&folder).unwrap_or_default();
-        match kind {
-            GitHubKind::Issue => {
-                let mut issues = files::github::list_issues(&folder, state, query).await?;
-                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::Issue)?;
-                for issue in &mut issues {
-                    if let Some(sessions) = linked.get(&issue.number) {
-                        issue.linked_sessions = sessions.clone();
-                    }
+        let mut asked = tokio::task::JoinSet::new();
+        for (at, p) in wanted.iter().enumerate() {
+            let (shared, id, folder) = (self.shared.clone(), p.id.clone(), PathBuf::from(&p.path));
+            let (state, query) = (state.to_owned(), query.to_owned());
+            asked.spawn(async move { (at, list_in(&shared, &id, &folder, kind, &state, &query).await) });
+        }
+        let mut list = GitHubList { rate_limited, reset_minutes, ..GitHubList::default() };
+        let mut failed = Vec::new();
+        let mut why = None;
+        while let Some(done) = asked.join_next().await {
+            let (at, heard) = done.context("Listing GitHub stopped.")?;
+            match heard {
+                Ok(part) => {
+                    list.pulls.extend(part.pulls);
+                    list.issues.extend(part.issues);
                 }
-                Ok(GitHubList { pulls: Vec::new(), issues, rate_limited, reset_minutes, note })
-            }
-            _ => {
-                let mut pulls = files::github::list_pulls(&folder, state, query).await?;
-                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::PullRequest)?;
-                let reviewed = github_db::reviewed_shas(&self.shared, &repo)?;
-                for pull in &mut pulls {
-                    if let Some(sessions) = linked.get(&pull.number) {
-                        pull.linked_sessions = sessions.clone();
-                    }
-                    pull.reviewed_head_sha = reviewed.get(&pull.number).cloned();
+                Err(e) => {
+                    failed.push(wanted[at].name.clone());
+                    why = Some(e);
                 }
-                Ok(GitHubList { pulls, issues: Vec::new(), rate_limited, reset_minutes, note })
             }
         }
+        if let Some(why) = why {
+            if failed.len() == wanted.len() {
+                return Err(why);
+            }
+            failed.sort();
+            let missing = format!("Could not list {} from GitHub.", failed.join(", "));
+            note = if note.is_empty() { missing } else { format!("{note} {missing}") };
+        }
+        list.pulls.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(b.number.cmp(&a.number)));
+        list.issues.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(b.number.cmp(&a.number)));
+        list.note = note;
+        Ok(list)
     }
 
     /// Fetches full in-app details for one PR or issue in `project`.
@@ -363,4 +386,38 @@ impl GitHub {
             }
         }
     }
+}
+
+/// The pull requests or issues of one project, in `folder`, stamped with it.
+async fn list_in(
+    shared: &Shared,
+    project: &ProjectId,
+    folder: &Path,
+    kind: GitHubKind,
+    state: &str,
+    query: &str,
+) -> Result<GitHubList> {
+    let repo = files::repo_slug(folder).unwrap_or_default();
+    let mut list = GitHubList::default();
+    match kind {
+        GitHubKind::Issue => {
+            list.issues = files::github::list_issues(folder, state, query).await?;
+            let linked = github_db::linked_sessions_map(shared, &repo, GitHubKind::Issue)?;
+            for issue in &mut list.issues {
+                issue.linked_sessions = linked.get(&issue.number).cloned().unwrap_or_default();
+                issue.project = Some(project.clone());
+            }
+        }
+        _ => {
+            list.pulls = files::github::list_pulls(folder, state, query).await?;
+            let linked = github_db::linked_sessions_map(shared, &repo, GitHubKind::PullRequest)?;
+            let reviewed = github_db::reviewed_shas(shared, &repo)?;
+            for pull in &mut list.pulls {
+                pull.linked_sessions = linked.get(&pull.number).cloned().unwrap_or_default();
+                pull.reviewed_head_sha = reviewed.get(&pull.number).cloned();
+                pull.project = Some(project.clone());
+            }
+        }
+    }
+    Ok(list)
 }

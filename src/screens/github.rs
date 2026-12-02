@@ -11,91 +11,135 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
-    host::{GitHubAct, Host},
+    host::{GitHubAct, GitHubCache, Host},
     timeline,
     ui::{
-        Corner, GitHubTone, Icon, STRONG, Size, Type, Variant, button, corner, gh_badge, gh_check_row, gh_item_row,
-        gh_merge_button, gh_meta_pill, gh_search_input, gh_state, gh_status, gh_thread_row, label, note, offer_card,
-        reading, result_frame, segmented, small_icon_button,
+        Corner, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant, button, corner, for_form, gh_badge, gh_check_row,
+        gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input, gh_state, gh_status,
+        gh_thread_row, label, note, offer_card, panes, pick as pick_one, reading, result_frame_with, segmented,
+        small_icon_button,
     },
 };
 
 const READING: f32 = 720.0;
+/// How wide the list is beside the one picked from it.
+const LIST: f32 = 340.0;
+
+/// A pull request or an issue picked from the list, and the project it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Picked {
+    project: ProjectId,
+    kind: GitHubKind,
+    number: u64,
+}
+
+/// What the GitHub view lists, from which project (all of them when none), and the one picked
+/// from it, shown beside it where there is room, else instead of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Browse {
+    project: Option<ProjectId>,
+    kind: GitHubKind,
+    state: String,
+    query: String,
+    picked: Option<Picked>,
+}
+
+impl Browse {
+    fn of(project: Option<ProjectId>, kind: GitHubKind) -> Self {
+        Self { project, kind, state: "open".to_owned(), query: String::new(), picked: None }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GitHubPage {
     Empty,
-    List { project: ProjectId, kind: GitHubKind, state: String, query: String },
-    Detail { project: ProjectId, kind: GitHubKind, number: u64 },
+    Browse(Browse),
 }
 
 pub(super) type Open = Signal<Option<GitHubPage>>;
 
+/// The host's projects on GitHub.
+fn on_github(host: Host) -> Vec<Project> {
+    host.projects().into_iter().filter_map(|(p, _)| p.github.then_some(p)).collect()
+}
+
+/// Opens the GitHub view on the pull requests of every project on GitHub, or of the only one.
 pub(super) fn open_default(host: Host, open: Open) {
-    let projects = untracked(|| host.projects());
-    let picked = untracked(|| host.open_session())
-        .and_then(|s| s.projects.iter().find_map(|name| projects.iter().find(|(p, _)| p.name == *name && p.github)))
-        .or_else(|| projects.iter().find(|(p, chosen)| *chosen && p.github))
-        .or_else(|| projects.iter().find(|(p, _)| p.github))
-        .map(|(p, _)| p.id.clone());
-    match picked {
-        Some(project) => open_list(host, open, project),
-        None => {
-            host.github().update(|g| {
-                g.list = None;
-                g.detail = None;
-                g.loading = false;
-                g.asked = None;
-            });
-            open.set(Some(GitHubPage::Empty));
+    let projects = untracked(|| on_github(host));
+    if projects.is_empty() {
+        host.github().set(GitHubCache::default());
+        open.set(Some(GitHubPage::Empty));
+        return;
+    }
+    let project = (projects.len() == 1).then(|| projects[0].id.clone());
+    host.github().set(GitHubCache::default());
+    browse(host, open, Browse::of(project, GitHubKind::PullRequest));
+}
+
+/// What the GitHub view browses now, asked of GitHub. Another list does not show the last one
+/// while it comes, as if they were what was asked; the same list asked again stays until the new
+/// one is here.
+fn browse(host: Host, open: Open, next: Browse) {
+    let before = untracked(browsed(open));
+    let fresh = before.is_none_or(|b| {
+        b.project != next.project || b.kind != next.kind || b.state != next.state || b.query != next.query
+    });
+    host.github().update(|g| {
+        if fresh {
+            g.list = None;
         }
+        g.list_loading = true;
+    });
+    let call = Call::GitHubList {
+        project: next.project.clone(),
+        kind: next.kind,
+        state: next.state.clone(),
+        query: next.query.clone(),
+    };
+    open.set(Some(GitHubPage::Browse(next)));
+    if !host.ask(call) {
+        host.github().update(|g| g.list_loading = false);
     }
 }
 
-fn open_list(host: Host, open: Open, project: ProjectId) {
+/// What the GitHub view browses, if it is open on a list.
+fn browsed(open: Open) -> impl Fn() -> Option<Browse> + Copy {
+    move || match open.get() {
+        Some(GitHubPage::Browse(b)) => Some(b),
+        _ => None,
+    }
+}
+
+/// Changes what is browsed with `change`, and asks GitHub for the list it makes.
+fn browse_with(host: Host, open: Open, change: impl FnOnce(&mut Browse)) {
+    if let Some(mut next) = untracked(browsed(open)) {
+        change(&mut next);
+        browse(host, open, next);
+    }
+}
+
+/// Picks a pull request or an issue, asked of GitHub, and shows it (beside the list if there is
+/// room), or none, back to the list alone.
+fn pick(host: Host, open: Open, picked: Option<Picked>) {
+    let Some(mut now) = untracked(browsed(open)) else { return };
+    now.picked = picked.clone();
+    open.set(Some(GitHubPage::Browse(now)));
+    let Some(Picked { project, kind, number }) = picked else { return };
     host.github().update(|g| {
-        g.list = None;
         g.detail = None;
-        g.loading = true;
+        g.detail_loading = true;
         g.asked = None;
     });
-    open.set(Some(GitHubPage::List {
-        project: project.clone(),
-        kind: GitHubKind::PullRequest,
-        state: "open".to_owned(),
-        query: String::new(),
-    }));
-    if !host.ask(Call::GitHubList {
-        project,
-        kind: GitHubKind::PullRequest,
-        state: "open".to_owned(),
-        query: String::new(),
-    }) {
-        host.github().update(|g| g.loading = false);
-    }
-}
-
-pub(super) fn refresh_list(host: Host, open: Open, project: ProjectId, kind: GitHubKind, state: String, query: String) {
-    host.github().update(|g| {
-        g.loading = true;
-        g.asked = None;
-    });
-    open.set(Some(GitHubPage::List { project: project.clone(), kind, state: state.clone(), query: query.clone() }));
-    if !host.ask(Call::GitHubList { project, kind, state, query }) {
-        host.github().update(|g| g.loading = false);
-    }
-}
-
-pub(super) fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHubKind, number: u64) {
-    host.github().update(|g| {
-        g.detail = None;
-        g.loading = true;
-        g.asked = None;
-    });
-    open.set(Some(GitHubPage::Detail { project: project.clone(), kind, number }));
     if !host.ask(Call::GitHubDetail { project, kind, number }) {
-        host.github().update(|g| g.loading = false);
+        host.github().update(|g| g.detail_loading = false);
     }
+}
+
+/// Opens the GitHub view on one pull request or issue, beside the list of its project.
+fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHubKind, number: u64) {
+    host.github().set(GitHubCache::default());
+    browse(host, open, Browse::of(Some(project.clone()), kind));
+    pick(host, open, Some(Picked { project, kind, number }));
 }
 
 pub(super) fn open_link(host: Host, open: Open, session: &SessionSummary, link: &GitHubLink) {
@@ -154,9 +198,7 @@ fn session_github_project(projects: &[Project], session: &SessionSummary, repo: 
         .projects
         .iter()
         .find_map(|name| projects.iter().find(|p| p.github && p.name == *name && p.name.eq_ignore_ascii_case(repo)))
-        .or_else(|| {
-            session.projects.iter().find_map(|name| projects.iter().find(|p| p.github && p.name == *name))
-        })
+        .or_else(|| session.projects.iter().find_map(|name| projects.iter().find(|p| p.github && p.name == *name)))
         .map(|p| p.id.clone())
 }
 
@@ -215,7 +257,8 @@ pub(super) fn open_url_in_app(host: Host, open: Open, url: &str) -> bool {
 pub(super) fn close(host: Host, open: Open) {
     open.set(None);
     host.github().update(|g| {
-        g.loading = false;
+        g.list_loading = false;
+        g.detail_loading = false;
         g.asked = None;
     });
 }
@@ -265,10 +308,14 @@ pub(super) fn dismiss_offer(host: Host, session: &SessionId) {
     let _ = host.ask(Call::GitHubDismissOffer { session: session.clone() });
 }
 
+/// Acts on what PR Watch offers: work it hands to the session's agent leaves the offer behind,
+/// while the pull request or its checks opened to look at keep it until it is done.
 pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, offer: &PrOffer) {
     let send_text = |text: String| {
         let saying = Saying { text, session: Some(session.id.clone()), ..Saying::default() };
-        let _ = host.ask(Call::Send(saying));
+        if host.ask(Call::Send(saying)) {
+            dismiss_offer(host, &session.id);
+        }
     };
     match offer {
         PrOffer::FixCi { failed, .. } => {
@@ -471,120 +518,84 @@ fn project_name(host: Host, project: &ProjectId) -> SharedString {
         .unwrap_or_default()
 }
 
-fn list_body(
-    host: Host,
-    open: Open,
-    project: ProjectId,
-    kind: GitHubKind,
-    state: String,
-    initial_query: String,
-) -> View {
-    let query = signal(initial_query);
-    let proj_tab = stored(project.clone());
-    let proj_state = stored(project.clone());
-    let proj_search = stored(project.clone());
-    let state_sig = stored(state.clone());
-    let kind_sig = stored(kind);
+/// The list of pull requests or issues browsed, its filter and state above it. Its rows show which one is
+/// picked; a `chevron` on each says it opens instead of the list (no room beside it).
+fn list_pane(host: Host, open: Open, chevron: bool) -> View {
+    let browsed = browsed(open);
+    let query = signal(untracked(browsed).map(|b| b.query).unwrap_or_default());
+    let kind = computed(move || browsed().map_or(GitHubKind::PullRequest, |b| b.kind));
+    let all = computed(move || browsed().is_some_and(|b| b.project.is_none()));
 
-    let tabs = segmented(
-        "GitHub kind",
-        vec![("pr", Icon::PullRequest, "Pull requests"), ("issue", Icon::Issue, "Issues")],
-        move || if kind_sig.get() == GitHubKind::Issue { "issue" } else { "pr" },
-        move |picked| {
-            let next = if picked == "issue" { GitHubKind::Issue } else { GitHubKind::PullRequest };
-            refresh_list(host, open, proj_tab.get(), next, state_sig.get(), query.get_untracked());
-        },
-    );
     let state_toggle = segmented(
         "Item state",
         vec![("open", Icon::Check, "Open"), ("all", Icon::Search, "All")],
-        move || if state_sig.get() == "all" { "all" } else { "open" },
+        move || if browsed().is_some_and(|b| b.state == "all") { "all" } else { "open" },
         move |picked| {
-            refresh_list(host, open, proj_state.get(), kind_sig.get(), picked.to_owned(), query.get_untracked());
+            browse_with(host, open, |b| {
+                b.state = picked.to_owned();
+                b.query = query.get_untracked();
+            });
         },
     );
     let search = gh_search_input(
         move || query.get(),
-        if kind == GitHubKind::Issue { "Filter issues\u{2026}" } else { "Filter pull requests\u{2026}" },
+        "Filter\u{2026}",
         move |text| query.set(text),
-        move || {
-            refresh_list(host, open, proj_search.get(), kind_sig.get(), state_sig.get(), query.get_untracked());
-        },
+        move || browse_with(host, open, |b| b.query = query.get_untracked()),
     );
-    let current_proj = project.clone();
-    let repos = dynamic(move || {
-        let gh_repos: Vec<gannet_proto::Project> =
-            host.projects().into_iter().filter_map(|(p, _)| p.github.then_some(p)).collect();
-        if gh_repos.len() < 2 {
-            return view().into_element();
-        }
-        let buttons: Vec<AnyElement> = gh_repos
-            .into_iter()
-            .map(|repo| {
-                let active = repo.id == current_proj;
-                let id = repo.id;
-                let variant = if active { Variant::Primary } else { Variant::Default };
-                button(variant, Size::Sm, repo.name).on_press(move || open_list(host, open, id.clone())).into_element()
-            })
-            .collect();
-        view().flex_row().flex_wrap().items_center().gap_1p5().children(buttons).into_element()
-    });
-
     let controls = view()
+        .flex_shrink_0()
+        .px_3()
+        .py_2p5()
         .gap_2()
-        .child(repos)
-        .child(view().flex_row().flex_wrap().items_center().justify_between().gap_2().child(tabs).child(state_toggle))
-        .child(view().flex_row().items_center().gap_2().child(search));
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child((!heads_in_bar()).then(|| heads(host, open)))
+        .child(
+            view().flex_row().items_center().gap_2().child(search).child(view().flex_shrink_0().child(state_toggle)),
+        );
 
-    let proj_rows = stored(project);
+    let listed = computed(move || host.github().with(|g| (g.list.clone(), g.list_loading)));
     let items = dynamic(move || {
-        let cache = host.github().get();
-        if cache.loading && cache.list.is_none() {
-            return view()
-                .py_6()
-                .items_center()
-                .child(label("Loading from GitHub\u{2026}", Type::Meta).text_color(|| theme().muted_foreground))
-                .into_element();
+        let (list, loading) = listed.get();
+        let kind = kind.get();
+        let all = all.get();
+        if loading && list.is_none() {
+            return quiet("Loading from GitHub\u{2026}");
         }
-        let Some(list) = cache.list else {
-            return view()
-                .py_6()
-                .items_center()
-                .child(
-                    label("Could not load GitHub items. Make sure `gh auth login` is signed in.", Type::Meta)
-                        .text_pretty()
-                        .text_color(|| theme().muted_foreground),
-                )
-                .into_element();
+        let Some(list) = list else {
+            return quiet("Could not load GitHub items. Make sure `gh auth login` is signed in.");
         };
         let quota_note = (!list.note.is_empty()).then(|| {
             let text = SharedString::from(list.note.clone());
             note(move || text.clone())
         });
         let now_ms = host.now_ms();
-        let proj = proj_rows.get();
-        if kind_sig.get() == GitHubKind::Issue {
-            if list.issues.is_empty() {
-                return view()
-                    .gap_3()
-                    .child(quota_note)
-                    .child(
-                        view()
-                            .py_6()
-                            .items_center()
-                            .child(label("No matching issues.", Type::Meta).text_color(|| theme().muted_foreground)),
-                    )
-                    .into_element();
-            }
-            let rows: Vec<AnyElement> = list
-                .issues
+        let names: Vec<(ProjectId, String)> =
+            untracked(|| on_github(host)).into_iter().map(|p| (p.id, p.name)).collect();
+        let shown = untracked(browsed).and_then(|b| b.project);
+        let where_of = move |listed: &Option<ProjectId>| listed.clone().or_else(|| shown.clone());
+        let named = move |project: &Option<ProjectId>| {
+            let project = project.as_ref()?;
+            all.then(|| names.iter().find(|(id, _)| id == project).map(|(_, name)| name.clone()))?
+        };
+        let is_picked = move |project: Option<ProjectId>, number: u64| {
+            let picked = computed(move || {
+                browsed()
+                    .and_then(|b| b.picked)
+                    .is_some_and(|p| p.kind == kind && p.number == number && Some(&p.project) == project.as_ref())
+            });
+            move || picked.get()
+        };
+        let rows: Vec<AnyElement> = if kind == GitHubKind::Issue {
+            list.issues
                 .into_iter()
                 .map(|issue| {
                     let number = issue.number;
-                    let proj = proj.clone();
+                    let project = where_of(&issue.project);
                     let age =
                         if issue.updated_ms > 0 { timeline::brief(now_ms, issue.updated_ms) } else { String::new() };
-                    let mut parts = Vec::new();
+                    let mut parts: Vec<String> = named(&project).into_iter().collect();
                     if !issue.author.is_empty() {
                         parts.push(format!("@{}", issue.author));
                     }
@@ -597,115 +608,174 @@ fn list_body(
                     let mut pills: Vec<View> =
                         issue.linked_sessions.iter().map(|s| gh_meta_pill(s.0.clone())).collect();
                     pills.extend(issue.labels.iter().take(2).cloned().map(gh_meta_pill));
-                    let tone = issue_tone(&issue.state);
                     let spoken = SharedString::from(format!("Issue #{}: {}", issue.number, issue.title));
+                    let selected = is_picked(project.clone(), number);
                     gh_item_row(
                         Icon::Issue,
-                        tone,
-                        issue.number,
+                        issue_tone(&issue.state),
+                        number,
                         issue.title.into(),
                         parts.join(" \u{b7} ").into(),
                         pills,
                         spoken,
-                        move || {
-                            open_item(host, open, proj.clone(), GitHubKind::Issue, number);
-                        },
+                        selected,
+                        chevron,
+                        move || picked_row(host, open, project.clone(), GitHubKind::Issue, number),
                     )
                     .into_element()
                 })
-                .collect();
-            return view().gap_1().child(quota_note).children(rows).into_element();
+                .collect()
+        } else {
+            list.pulls
+                .into_iter()
+                .map(|pull| {
+                    let number = pull.number;
+                    let project = where_of(&pull.project);
+                    let (glyph, tone) = pr_glyph_tone(&pull.state, pull.draft);
+                    let age =
+                        if pull.updated_ms > 0 { timeline::brief(now_ms, pull.updated_ms) } else { String::new() };
+                    let mut parts: Vec<String> = named(&project).into_iter().collect();
+                    if !pull.author.is_empty() {
+                        parts.push(format!("@{}", pull.author));
+                    }
+                    if !pull.head_branch.is_empty() {
+                        parts.push(pull.head_branch.clone());
+                    }
+                    if !age.is_empty() {
+                        parts.push(age);
+                    }
+                    let spoken = SharedString::from(format!("Pull request #{}: {}", pull.number, pull.title));
+                    let pills = pull_pills(&pull);
+                    let selected = is_picked(project.clone(), number);
+                    gh_item_row(
+                        glyph,
+                        tone,
+                        number,
+                        pull.title.into(),
+                        parts.join(" \u{b7} ").into(),
+                        pills,
+                        spoken,
+                        selected,
+                        chevron,
+                        move || picked_row(host, open, project.clone(), GitHubKind::PullRequest, number),
+                    )
+                    .into_element()
+                })
+                .collect()
+        };
+        if rows.is_empty() {
+            let none = if kind == GitHubKind::Issue { "No matching issues." } else { "No matching pull requests." };
+            return view().gap_3().child(quota_note).child(quiet(none)).into_element();
         }
-        if list.pulls.is_empty() {
-            return view()
-                .gap_3()
-                .child(quota_note)
-                .child(
-                    view()
-                        .py_6()
-                        .items_center()
-                        .child(label("No matching pull requests.", Type::Meta).text_color(|| theme().muted_foreground)),
-                )
-                .into_element();
-        }
-        let rows: Vec<AnyElement> = list
-            .pulls
-            .into_iter()
-            .map(|pull| {
-                let number = pull.number;
-                let proj = proj.clone();
-                let (glyph, tone) = pr_glyph_tone(&pull.state, pull.draft);
-                let age = if pull.updated_ms > 0 { timeline::brief(now_ms, pull.updated_ms) } else { String::new() };
-                let mut parts = Vec::new();
-                if !pull.author.is_empty() {
-                    parts.push(format!("@{}", pull.author));
-                }
-                if !pull.head_branch.is_empty() {
-                    parts.push(pull.head_branch.clone());
-                }
-                if !age.is_empty() {
-                    parts.push(age);
-                }
-                let mut pills = Vec::new();
-                for s in &pull.linked_sessions {
-                    pills.push(gh_meta_pill(s.0.clone()));
-                }
-                if pull.draft {
-                    pills.push(gh_meta_pill("Draft"));
-                }
-                if pull.fork {
-                    pills.push(gh_meta_pill("Fork"));
-                }
-                if pull.mergeable == Mergeability::Conflicting {
-                    pills.push(gh_badge(Icon::Conflict, "Conflicts", GitHubTone::Danger));
-                }
-                match pull.checks {
-                    CheckRollup::Failed => pills.push(gh_badge(Icon::Conflict, "Checks failed", GitHubTone::Danger)),
-                    CheckRollup::Pending => pills.push(gh_badge(Icon::Arc, "Running", GitHubTone::Warning)),
-                    CheckRollup::AwaitingApproval => {
-                        pills.push(gh_badge(Icon::Eye, "Needs approval", GitHubTone::Warning))
-                    }
-                    CheckRollup::Passed => pills.push(gh_badge(Icon::Check, "Checks passed", GitHubTone::Success)),
-                    CheckRollup::None | CheckRollup::Unknown => {}
-                }
-                match pull.review_decision {
-                    ReviewDecision::Approved => pills.push(gh_badge(Icon::Check, "Approved", GitHubTone::Success)),
-                    ReviewDecision::ChangesRequested => {
-                        pills.push(gh_badge(Icon::Comment, "Changes requested", GitHubTone::Danger))
-                    }
-                    _ => {}
-                }
-                if let Some(ref rev_sha) = pull.reviewed_head_sha {
-                    if rev_sha == &pull.head_sha {
-                        pills.push(gh_meta_pill("Reviewed"));
-                    } else {
-                        pills.push(gh_badge(Icon::Refresh, "New commits", GitHubTone::Accent));
-                    }
-                }
-                let spoken = SharedString::from(format!("Pull request #{}: {}", pull.number, pull.title));
-                gh_item_row(
-                    glyph,
-                    tone,
-                    pull.number,
-                    pull.title.into(),
-                    parts.join(" \u{b7} ").into(),
-                    pills,
-                    spoken,
-                    move || {
-                        open_item(host, open, proj.clone(), GitHubKind::PullRequest, number);
-                    },
-                )
-                .into_element()
-            })
-            .collect();
         view().gap_1().child(quota_note).children(rows).into_element()
     });
 
-    let page = scroll()
+    let rows = scroll()
         .flex_1()
         .min_h(px(0.0))
-        .child(view().w_full().max_w(px(READING)).self_center().px_5().py_4().gap_4().child(controls).child(items));
-    view().flex_1().min_h(px(0.0)).child(page)
+        .child(view().w_full().max_w(px(READING)).self_center().px_2().py_2().child(items));
+    view().flex_1().min_h(px(0.0)).child(controls).child(rows)
+}
+
+/// A row pressed: the pull request or issue it is, in its project, picked; one listed by a host
+/// that does not say which project it is in cannot be.
+fn picked_row(host: Host, open: Open, project: Option<ProjectId>, kind: GitHubKind, number: u64) {
+    if let Some(project) = project {
+        pick(host, open, Some(Picked { project, kind, number }));
+    }
+}
+
+/// What a listed pull request is besides its title: its sessions, a draft or a fork, whether it
+/// conflicts, how its checks and reviews stand.
+fn pull_pills(pull: &PullSummary) -> Vec<View> {
+    let mut pills: Vec<View> = pull.linked_sessions.iter().map(|s| gh_meta_pill(s.0.clone())).collect();
+    if pull.draft {
+        pills.push(gh_meta_pill("Draft"));
+    }
+    if pull.fork {
+        pills.push(gh_meta_pill("Fork"));
+    }
+    if pull.mergeable == Mergeability::Conflicting && pull.state.eq_ignore_ascii_case("open") {
+        pills.push(gh_badge(Icon::Conflict, "Conflicts", GitHubTone::Danger));
+    }
+    match pull.checks {
+        CheckRollup::Failed => pills.push(gh_badge(Icon::Conflict, "Checks failed", GitHubTone::Danger)),
+        CheckRollup::Pending => pills.push(gh_badge(Icon::Arc, "Running", GitHubTone::Warning)),
+        CheckRollup::AwaitingApproval => pills.push(gh_badge(Icon::Eye, "Needs approval", GitHubTone::Warning)),
+        CheckRollup::Passed => pills.push(gh_badge(Icon::Check, "Checks passed", GitHubTone::Success)),
+        CheckRollup::None | CheckRollup::Unknown => {}
+    }
+    match pull.review_decision {
+        ReviewDecision::Approved => pills.push(gh_badge(Icon::Check, "Approved", GitHubTone::Success)),
+        ReviewDecision::ChangesRequested => {
+            pills.push(gh_badge(Icon::Comment, "Changes requested", GitHubTone::Danger))
+        }
+        _ => {}
+    }
+    if let Some(ref rev_sha) = pull.reviewed_head_sha {
+        if rev_sha == &pull.head_sha {
+            pills.push(gh_meta_pill("Reviewed"));
+        } else {
+            pills.push(gh_badge(Icon::Refresh, "New commits", GitHubTone::Accent));
+        }
+    }
+    pills
+}
+
+/// Whether the project and kind listed are chosen in the bar: on a computer with room for the list
+/// beside the one picked; else above the list (a phone's sheet and a narrow window have no room).
+fn heads_in_bar() -> bool {
+    is_desktop() && panes()
+}
+
+/// Which project is listed and whether pull requests or issues.
+fn heads(host: Host, open: Open) -> View {
+    let kind = computed(move || browsed(open)().map_or(GitHubKind::PullRequest, |b| b.kind));
+    let tabs = segmented(
+        "GitHub kind",
+        vec![("pr", Icon::PullRequest, "Pull requests"), ("issue", Icon::Issue, "Issues")],
+        move || if kind.get() == GitHubKind::Issue { "issue" } else { "pr" },
+        move |picked| {
+            let next = if picked == "issue" { GitHubKind::Issue } else { GitHubKind::PullRequest };
+            browse_with(host, open, |b| b.kind = next);
+        },
+    );
+    view().flex_row().items_center().gap_2().child(project_pick(host, open)).child(view().flex_shrink_0().child(tabs))
+}
+
+/// Which of the host's projects on GitHub is listed, all of them first; none while there is
+/// only one.
+fn project_pick(host: Host, open: Open) -> impl IntoElement {
+    let projects = computed(move || {
+        let each =
+            on_github(host).into_iter().map(|p| Pick { key: p.id.0.into(), name: p.name.into(), about: "".into() });
+        let all = Pick { key: "".into(), name: "All projects".into(), about: "".into() };
+        std::iter::once(all).chain(each).collect::<Vec<_>>()
+    });
+    let chosen = move || browsed(open)().and_then(|b| b.project).map_or_else(SharedString::default, |p| p.0.into());
+    let choose = move |key: &SharedString| {
+        let project = (!key.is_empty()).then(|| ProjectId(key.to_string()));
+        browse_with(host, open, |b| {
+            if project.as_ref().is_some_and(|p| b.picked.as_ref().is_some_and(|picked| picked.project != *p)) {
+                b.picked = None;
+            }
+            b.project = project;
+        });
+    };
+    let many = computed(move || projects.with(|all| all.len() > 2));
+    when(move || many.get(), move || pick_one(|| "Project".into(), move || projects.get(), chosen, choose))
+}
+
+/// A word where a list or a pull request would be: on its way, missing, or none.
+fn quiet(says: &'static str) -> AnyElement {
+    view()
+        .flex_1()
+        .py_6()
+        .px_6()
+        .items_center()
+        .justify_center()
+        .child(label(says, Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
+        .into_element()
 }
 
 fn format_state(state: &str, draft: bool) -> String {
@@ -808,6 +878,11 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             .children(rows)
     });
 
+    let head = {
+        let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
+        let title = format!("#{} {}", s.number, s.title).into();
+        gh_detail_head(glyph, tone, title, item_of(host, &project, &s.author), s.url.clone())
+    };
     let offers = if s.state.eq_ignore_ascii_case("merged") {
         merged_offers(host, project, &detail)
     } else {
@@ -834,7 +909,17 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             .child(checks_section)
             .child(threads_section),
     );
-    view().flex_1().min_h(px(0.0)).child(page).child(foot)
+    view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
+}
+
+/// What a pull request or an issue is of, beside its title: its project and who opened it.
+fn item_of(host: Host, project: &ProjectId, author: &str) -> SharedString {
+    let name = untracked(|| project_name(host, project));
+    match (name.is_empty(), author.is_empty()) {
+        (_, true) => name,
+        (true, false) => format!("@{author}").into(),
+        (false, false) => format!("{name} \u{b7} @{author}").into(),
+    }
 }
 
 /// What the foot of a pull request not merged offers: whether it merges without conflicts while
@@ -1071,6 +1156,7 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
     let work_prompt = issue_work_prompt(&detail);
     let plan_prompt = issue_brainstorm_prompt(&detail);
     let proj_work = project.clone();
+    let project_of = project.clone();
     let proj_plan = project;
 
     let work_btn = button(Variant::Primary, Size::Sm, "Work on issue").on_press(move || {
@@ -1101,6 +1187,9 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
             .child(plan_btn),
     );
 
+    let title = format!("#{} {}", s.number, s.title).into();
+    let head =
+        gh_detail_head(Icon::Issue, issue_tone(&s.state), title, item_of(host, &project_of, &s.author), s.url.clone());
     let page = scroll().flex_1().min_h(px(0.0)).child(
         view()
             .w_full()
@@ -1114,7 +1203,7 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
             .child(prose)
             .child(comments_section),
     );
-    view().flex_1().min_h(px(0.0)).child(page).child(foot)
+    view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
 }
 
 pub(super) fn offer_banner(host: Host, gh: Open, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl IntoElement {
@@ -1174,87 +1263,111 @@ pub(super) fn offer_banner(host: Host, gh: Open, of: impl Fn() -> SessionSummary
     )
 }
 
-/// The project GitHub overlay: lists PRs & Issues or displays one in-app with Action Intents. Its
-/// frame is made once, as it opens, and the pages it turns to show inside it: a frame made for each
-/// page would open again, fading in over the sessions under it.
+/// The project GitHub overlay: lists PRs & Issues, of one project or all of them, and shows the
+/// one picked in-app with Action Intents, beside the list where there is room, else instead of it.
+/// Its frame is made once, as it opens, and what it shows changes inside it: a frame made again
+/// would open again, fading in over the sessions under it.
 pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
     when(
         move || open.with(Option::is_some),
         move || {
-            let detail = computed(move || host.github().with(|g| g.detail.clone()));
-            let loading = computed(move || host.github().with(|g| g.loading));
-            let glyph = move || match open.get() {
-                Some(GitHubPage::Detail { kind: GitHubKind::Issue, .. }) => Icon::Issue,
-                _ => Icon::PullRequest,
+            let empty = computed(move || matches!(open.get(), Some(GitHubPage::Empty)));
+            let middle = is_desktop()
+                .then(|| dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open)))));
+            let tools = move || {
+                (!empty.get()).then(|| {
+                    small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || refresh(host, open))
+                })
             };
-            let name = move || match open.get() {
-                Some(GitHubPage::Detail { number, .. }) => detail.with(|shown| match shown {
-                    Some(GitHubDetail::Pull(p)) => format!("#{} {}", p.summary.number, p.summary.title),
-                    Some(GitHubDetail::Issue(i)) => format!("#{} {}", i.summary.number, i.summary.title),
-                    None => format!("#{number}"),
-                }),
-                _ => "GitHub".to_owned(),
-            };
-            let of = move || match open.get() {
-                Some(GitHubPage::List { project, .. } | GitHubPage::Detail { project, .. }) => {
-                    project_name(host, &project)
-                }
-                _ => SharedString::default(),
-            };
-            let tools = dynamic(move || match open.get()? {
-                GitHubPage::List { .. } => Some(
-                    small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
-                        .on_press(move || refresh(host, open))
-                        .into_element(),
-                ),
-                GitHubPage::Detail { .. } => {
-                    let url = detail.with(|shown| shown.as_ref().map(address)).filter(|url| !url.is_empty())?;
-                    let shows = small_icon_button(Icon::External, || "Open on GitHub".into());
-                    Some(shows.on_press(move || drop(open_url(url.clone()))).into_element())
-                }
-                GitHubPage::Empty => None,
-            });
-            let body = dynamic(move || {
-                let shown = match open.get()? {
-                    GitHubPage::Empty => untracked(no_repositories),
-                    GitHubPage::List { project, kind, state, query } => {
-                        untracked(|| list_body(host, open, project, kind, state, query))
+            let tools = dynamic(tools);
+            let body =
+                dynamic(move || {
+                    if empty.get() {
+                        return untracked(no_repositories).into_element();
                     }
-                    GitHubPage::Detail { project, .. } => match detail.get() {
-                        Some(GitHubDetail::Pull(p)) => untracked(|| pull_detail_view(host, open, project, *p)),
-                        Some(GitHubDetail::Issue(i)) => untracked(|| issue_detail_view(host, open, project, *i)),
-                        None => untracked(|| awaited(loading)),
-                    },
-                };
-                Some(shown)
-            });
-            result_frame(glyph, name, of, move || back(host, open), tools, body)
+                    untracked(|| {
+                        for_form(move || {
+                            if panes() { side_by_side(host, open).into_element() } else { one_at_a_time(host, open) }
+                        })
+                        .into_element()
+                    })
+                });
+            let of = SharedString::default();
+            result_frame_with(Icon::PullRequest, "GitHub", of, middle, move || back(host, open), tools, body)
         },
     )
 }
 
-/// Where a pull request or an issue is on GitHub.
-fn address(detail: &GitHubDetail) -> String {
-    match detail {
-        GitHubDetail::Pull(p) => p.summary.url.clone(),
-        GitHubDetail::Issue(i) => i.summary.url.clone(),
-    }
+/// The list, and beside it the one picked from it.
+fn side_by_side(host: Host, open: Open) -> View {
+    let list = view()
+        .w(px(LIST))
+        .flex_shrink_0()
+        .min_h(px(0.0))
+        .border_r_1()
+        .border_color(|| theme().border)
+        .child(list_pane(host, open, false));
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_row()
+        .child(list)
+        .child(view().flex_1().min_w(px(0.0)).child(detail_pane(host, open)))
 }
 
-/// Asks GitHub again for the list shown.
-fn refresh(host: Host, open: Open) {
-    if let Some(GitHubPage::List { project, kind, state, query }) = open.get_untracked() {
-        refresh_list(host, open, project, kind, state, query);
-    }
-}
-
-/// From a pull request or an issue back to the list it was opened from, if there was one; else
-/// the overlay closes.
-fn back(host: Host, open: Open) {
-    match open.get_untracked() {
-        Some(GitHubPage::Detail { project, kind, .. }) if host.github().with_untracked(|g| g.list.is_some()) => {
-            refresh_list(host, open, project, kind, "open".to_owned(), String::new());
+/// The list, or the one picked from it instead.
+fn one_at_a_time(host: Host, open: Open) -> AnyElement {
+    let shows_one = computed(move || browsed(open)().is_some_and(|b| b.picked.is_some()));
+    dynamic(move || {
+        if shows_one.get() {
+            untracked(|| detail_pane(host, open)).into_element()
+        } else {
+            untracked(|| list_pane(host, open, true)).into_element()
         }
+    })
+    .into_element()
+}
+
+/// The pull request or issue picked, as it comes from GitHub, or what to pick while none is.
+fn detail_pane(host: Host, open: Open) -> impl IntoElement {
+    let picked = computed(move || browsed(open)().map(|b| (b.picked, b.kind)));
+    let detail = computed(move || host.github().with(|g| g.detail.clone()));
+    let loading = computed(move || host.github().with(|g| g.detail_loading));
+    dynamic(move || {
+        let Some((picked, kind)) = picked.get() else { return quiet("") };
+        let Some(Picked { project, .. }) = picked else {
+            let says = if kind == GitHubKind::Issue {
+                "Pick an issue to see it here."
+            } else {
+                "Pick a pull request to see it here."
+            };
+            return quiet(says);
+        };
+        match detail.get() {
+            Some(GitHubDetail::Pull(p)) => untracked(|| pull_detail_view(host, open, project, *p)).into_element(),
+            Some(GitHubDetail::Issue(i)) => untracked(|| issue_detail_view(host, open, project, *i)).into_element(),
+            None => untracked(|| awaited(loading)).into_element(),
+        }
+    })
+}
+
+/// Asks GitHub again for the list shown, and the one picked from it.
+fn refresh(host: Host, open: Open) {
+    let Some(now) = untracked(browsed(open)) else { return };
+    browse(host, open, now.clone());
+    if let Some(Picked { project, kind, number }) = now.picked {
+        host.github().update(|g| g.detail_loading = true);
+        if !host.ask(Call::GitHubDetail { project, kind, number }) {
+            host.github().update(|g| g.detail_loading = false);
+        }
+    }
+}
+
+/// From a pull request or an issue shown instead of the list back to the list; else the overlay
+/// closes.
+fn back(host: Host, open: Open) {
+    match untracked(browsed(open)) {
+        Some(Browse { picked: Some(_), .. }) if !panes() => pick(host, open, None),
         _ => close(host, open),
     }
 }
@@ -1342,12 +1455,7 @@ mod tests {
         );
         assert_eq!(
             parse_github_url("https://github.com/ada/Gannet/issues/18?w=1"),
-            Some(ParsedGitHubUrl {
-                owner: "ada".into(),
-                repo: "Gannet".into(),
-                kind: GitHubKind::Issue,
-                number: 18,
-            })
+            Some(ParsedGitHubUrl { owner: "ada".into(), repo: "Gannet".into(), kind: GitHubKind::Issue, number: 18 })
         );
         assert_eq!(parse_github_url("https://github.com/ada/Gannet/pull/44/files"), None);
         assert_eq!(parse_github_url("https://github.com/ada/Gannet/pull/0"), None);

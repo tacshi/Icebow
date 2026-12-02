@@ -1083,6 +1083,9 @@ pub struct Pick {
     pub about: SharedString,
 }
 
+/// How tall a list of choices grows before it scrolls.
+const PICK_LIST: f32 = 360.0;
+
 pub fn pick(
     name: impl Fn() -> SharedString + Copy + 'static,
     all: impl Fn() -> Vec<Pick> + Copy + 'static,
@@ -1094,8 +1097,8 @@ pub fn pick(
     let trigger = nsh_base::button()
         .h(px(Size::Sm.height()))
         .max_w(px(240.0))
+        .min_w(px(0.0))
         .flex_row()
-        .flex_shrink_0()
         .items_center()
         .gap_1p5()
         .pl_2p5()
@@ -1176,16 +1179,17 @@ pub fn pick(
                         .child(icon(Icon::Check, 16.0)),
                 )
         };
+        // Many choices scroll, rather than run off the window.
+        let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
         view()
             .w(px(tokens::floating(280.0)))
-            .p_1p5()
-            .gap_0p5()
             .rounded(|| tokens::corner(Corner::Large))
             .border_1()
             .border_color(|| theme().border)
             .bg(|| theme().card)
             .shadow_lg()
-            .child(each(all, |one: &Pick| one.key.clone(), row))
+            .overflow_hidden()
+            .child(scroll().max_h(px(PICK_LIST)).child(choices))
     };
     popover()
         .open(move || Some(listed.get()))

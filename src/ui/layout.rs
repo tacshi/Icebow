@@ -414,15 +414,18 @@ fn result_tile(glyph: Reactive<Icon>) -> View {
         .child(icon_of(move || glyph.get(), 15.0))
 }
 
-fn result_bar<L, T>(
+fn result_bar<L, M, T>(
     lead: impl IntoChild<L>,
     glyph: Option<Reactive<Icon>>,
     name: impl IntoReactive<SharedString>,
     of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
     tools: impl IntoChild<T>,
 ) -> View {
-    let named = view()
-        .flex_1()
+    let between = middle.is_some();
+    let middle = middle.map(|middle| view().flex_1().min_w(px(0.0)).items_start().child(middle));
+    let named = if between { view().flex_shrink_0().max_w(px(220.0)) } else { view().flex_1() };
+    let named = named
         .min_w(px(0.0))
         .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
         .child(label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
@@ -438,6 +441,7 @@ fn result_bar<L, T>(
         .child(lead)
         .child(glyph.map(result_tile))
         .child(named)
+        .child(middle)
         .child(tools)
 }
 
@@ -451,12 +455,26 @@ pub fn result_frame<T, B>(
     tools: impl IntoChild<T>,
     body: impl IntoChild<B>,
 ) -> AnyElement {
+    result_frame_with(glyph, name, of, None::<View>, on_back, tools, body)
+}
+
+/// A result over the sessions, as `result_frame`, with `middle` in its bar between its name and
+/// its tools on a computer (a phone's sheet has no room there for it).
+pub fn result_frame_with<M, T, B>(
+    glyph: impl IntoReactive<Icon>,
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+) -> AnyElement {
     if !is_desktop() {
         return result_sheet(name, of, on_back, tools, body, Vec::new()).into_element();
     }
     let opens = motion().entering(motion::result_opens());
     let back = icon_button(Icon::Back, "Back to sessions").on_press(on_back);
-    let bar = result_bar(back, Some(glyph.into_reactive()), name, of, tools);
+    let bar = result_bar(back, Some(glyph.into_reactive()), name, of, middle, tools);
     view()
         .absolute()
         .inset(px(0.0))
@@ -526,7 +544,7 @@ pub fn dialog_frame<B>(
         .bg(|| theme().card)
         .shadow_xl()
         .test_id("dialog")
-        .child(result_bar(None::<View>, None, name, of, close).pl(px(tokens::inset())))
+        .child(result_bar(None::<View>, None, name, of, None::<View>, close).pl(px(tokens::inset())))
         .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name).child(body));
     let backdrop = overlay()
         .inset_0()

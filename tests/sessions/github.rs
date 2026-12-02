@@ -71,20 +71,46 @@ fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item
     on_github(&bench, "harbour-lights", false);
     let faded = fades(&mut app);
     app.press("id:open-github")?;
-    app.press(&format!("{VIEW} >> role:button[tide-tables]"))?;
+    app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    app.wait_for(&format!("{VIEW} >> text:Pick a pull request to see it here."))?;
     let view = app.screen().id(VIEW)?;
     assert!(faded.lock().unwrap().contains(&view), "the GitHub view fades in as it opens");
     faded.lock().unwrap().clear();
     let opened = Opened { view, faded };
-    app.press(&format!("{VIEW} >> role:button[harbour-lights]"))?;
+    app.press(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.press("label:Project: harbour-lights")?;
     opened.shows(&mut app, "text:No matching pull requests.")?;
+    app.press(&format!("{VIEW} >> label:Project: harbour-lights"))?;
+    app.press("label:Project: tide-tables")?;
+    opened.shows(&mut app, "label:Pull request #12: Fix the Tuesday times")?;
     app.press(&format!("{VIEW} >> text:Issues"))?;
     opened.shows(&mut app, "label:Issue #18: Support dark theme")?;
     app.press(&format!("{VIEW} >> label:Issue #18: Support dark theme"))?;
     opened.shows(&mut app, "text:Work on issue")?;
-    app.press("label:Back to sessions")?;
     opened.shows(&mut app, "label:Issue #18: Support dark theme")?;
+    app.press(&format!("{VIEW} >> label:Project: tide-tables"))?;
+    app.press("label:Project: All projects")?;
+    opened.shows(&mut app, "text:Work on issue")?;
+    app.press("label:Back to sessions")?;
+    app.wait_for_gone(VIEW, GONE)
+}
+
+#[test]
+fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_it() -> Result<(), String> {
+    let bench = Bench::new("github-narrow");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    on_github(&bench, "tide-tables", true);
+    app.press("id:open-github")?;
+    app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for_gone(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"), GONE)?;
+    app.press("label:Back to sessions")?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.press("label:Back to sessions")?;
     app.wait_for_gone(VIEW, GONE)
 }
@@ -122,5 +148,48 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
     opened.shows(&mut app, "text:/^#13 Revert/")?;
     opened.shows(&mut app, "text:Merge PR")?;
     assert!(folder.join(".git/fake-reverted").exists(), "a pull request reverting it is opened on GitHub");
+    Ok(())
+}
+
+#[test]
+fn an_offer_to_resolve_a_pull_requests_conflicts_goes_once_the_agent_is_asked_to() -> Result<(), String> {
+    let bench = Bench::new("github-offer");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    on_github(&bench, "tide-tables", true);
+    let folder = bench.home.join("code").join("tide-tables");
+    // The agent's pushes go to a folder here, not to GitHub.
+    let remote = bench.home.join("tide-tables.git");
+    git(&bench.home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+    git(&folder, &["config", "remote.origin.pushurl", remote.to_str().unwrap()]);
+    std::fs::write(folder.join(".git/fake-conflicting"), "").unwrap();
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for(ON_MAIN)?;
+    done_choosing(&mut app)?;
+    say(&mut app, "Look over the tide times")?;
+    let watch = gannet_proto::Call::GitHubWatchPr {
+        session: gannet_proto::SessionId("w1".into()),
+        number: Some(12),
+        auto_wake: Some(false),
+        watch: true,
+    };
+    // Asked as the agent would, once the session is there with its folder.
+    let watched = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        gannet_client::ask_once(&bench.home, watch.clone()).is_ok()
+    });
+    assert!(watched, "the host never watched #12");
+
+    let offered = "text:/^PR #12 has merge conflicts$/";
+    app.wait_for_within(offered, Duration::from_secs(20))?;
+    app.press("text:/^Resolve conflicts$/")?;
+    app.wait_for_gone(offered, GONE)?;
+    app.wait_for("text:/^You said: Merge origin\\/main into this branch/")?;
+    // The agent's push still conflicts: news, and offered again.
+    app.wait_for_within(offered, Duration::from_secs(20))?;
     Ok(())
 }
