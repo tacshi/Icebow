@@ -7,7 +7,7 @@ use super::{
     button::{BarButton, focus_ring, icon_button, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
-    status::Tone,
+    status::{self, Tone},
     text::{STRONG, Type, heading, label},
     tokens::{self, Corner, Ink},
 };
@@ -215,22 +215,72 @@ const FADE: f32 = 28.0;
 const BESIDE: f32 = 272.0;
 const CLEAR: f32 = 12.0;
 
+/// What a bar names at its middle: a title, and optionally the project it belongs to, whose
+/// prefix (`Gannet/`) wears that project's colour.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BarTitle {
+    pub project: Option<SharedString>,
+    pub text: SharedString,
+}
+
+impl BarTitle {
+    pub fn plain(text: impl Into<SharedString>) -> Self {
+        Self { project: None, text: text.into() }
+    }
+
+    pub fn in_project(project: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self { project: Some(project.into()), text: text.into() }
+    }
+
+    pub fn full(&self) -> SharedString {
+        match &self.project {
+            Some(project) => format!("{project}/{}", self.text).into(),
+            None => self.text.clone(),
+        }
+    }
+}
+
+fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'static) -> Text {
+    let paint = status::project_ink();
+    let prefix = text(move || {
+        title.with(|title| match &title.project {
+            Some(project) => SharedString::from(format!("{project}/")),
+            None => SharedString::default(),
+        })
+    })
+    .style_with(move |s| match title.with(|title| title.project.clone()) {
+        Some(project) => s.text_color(paint(&project)),
+        None => s,
+    });
+    let rest = text(move || title.with(|title| title.text.clone()));
+    label("", step)
+        .font_weight(STRONG)
+        .number_of_lines(1)
+        .style_with(move |s| {
+            if quiet() { s.text_color(|| theme().muted_foreground) } else { s.text_color(|| theme().foreground) }
+        })
+        .child(prefix)
+        .child(rest)
+}
+
 pub fn bar<L, T>(
     lead: impl IntoChild<L>,
-    title: impl IntoReactive<SharedString>,
+    title: impl Fn() -> BarTitle + 'static,
     quiet: impl Fn() -> bool + 'static,
     trail: impl IntoChild<T>,
 ) -> impl IntoElement {
     let (lead_ends, trail_starts, room) = (signal(0.0_f32), signal(0.0_f32), signal(0.0_f32));
     let middle = (!tokens::compact()).then(|| {
+        let title = computed(title);
         let clear = move || BESIDE.max(lead_ends.get() + CLEAR).max(room.get() - trail_starts.get() + CLEAR);
         let fits = move || (room.get() - 2.0 * clear()).max(0.0);
-        view().absolute().inset_0().pointer_events(PointerEvents::None).items_center().justify_center().child(
-            label(title, Type::Step).font_weight(STRONG).number_of_lines(1).style_with(move |s| {
-                let s = s.max_w(px(fits()));
-                if quiet() { s.text_color(|| theme().muted_foreground) } else { s.text_color(|| theme().foreground) }
-            }),
-        )
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None)
+            .items_center()
+            .justify_center()
+            .child(bar_label(title, Type::Step, quiet).style_with(move |s| s.max_w(px(fits()))))
     });
     let leading = view()
         .flex_row()
@@ -986,13 +1036,25 @@ fn to_the_end(flowing: bool) -> View {
 /// keyboard leaves it no room.
 pub struct PageBar {
     title: Box<dyn Fn() -> SharedString>,
+    title_view: Option<AnyElement>,
     lead: Option<BarButton>,
     trail: Vec<BarButton>,
 }
 
 impl PageBar {
     pub fn new(title: impl Fn() -> SharedString + 'static) -> Self {
-        Self { title: Box::new(title), lead: None, trail: Vec::new() }
+        Self { title: Box::new(title), title_view: None, lead: None, trail: Vec::new() }
+    }
+
+    pub fn titled(title: impl Fn() -> BarTitle + 'static) -> Self {
+        let title = computed(title);
+        let view = bar_label(title, Type::Title, || false).into_element();
+        Self {
+            title: Box::new(move || title.with(BarTitle::full)),
+            title_view: Some(view),
+            lead: None,
+            trail: Vec::new(),
+        }
     }
 
     pub fn lead(self, button: BarButton) -> Self {
@@ -1005,7 +1067,7 @@ impl PageBar {
     }
 
     fn over(self, page: Screen) -> Screen {
-        let Self { title, lead, trail } = self;
+        let Self { title, title_view, lead, trail } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
         // The bar is Gannet's own background: under it, the system's would
         // show its own white, not the page's.
@@ -1014,6 +1076,10 @@ impl PageBar {
             .title(title)
             .header_style_with(move |s| s.bg(ground))
             .header_shadow_visible(false);
+        let page = match title_view {
+            Some(view) => page.header_title(view),
+            None => page,
+        };
         let page = match lead {
             Some(button) => {
                 let symbol = button.clone();
