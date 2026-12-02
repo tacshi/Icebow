@@ -13,14 +13,14 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-platform-apple"
-version = "0.7.2"
+version = "0.8.0"
 build = "build.rs"
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Code shared by the macOS and iOS backends: sound playback, offscreen canvas bitmaps and their encoding, which images of a decoded file to show, the notification center, the network path monitor, the URL schemes web views serve from the app, web views' script evaluation and the unified log as the release runners' logger."
+description = "Code shared by the macOS and iOS backends: sound playback, the parts of a box the sides of a differing border draw in, offscreen canvas bitmaps and their encoding, which images of a decoded file to show, the notification center, the network path monitor, the URL schemes web views serve from the app, web views' script evaluation, whether a view shows through the ancestors that clip it and the unified log as the release runners' logger."
 homepage = "https://nsh.dev"
 readme = "README.md"
 license = "Apache-2.0"
@@ -46,10 +46,10 @@ version = "0.2"
 version = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.nsh-core]
-version = "0.7.2"
+version = "0.8.0"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.nsh-engine]
-version = "0.7.2"
+version = "0.8.0"
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2]
@@ -167,6 +167,9 @@ features = [
 ]
 default-features = false
 
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.rustc-hash]
+version = "2.1"
+
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.serde_json]
 version = "1"
 
@@ -198,20 +201,15 @@ features = [
     "UIAction",
     "UIBezierPath",
     "UIButton",
+    "UIButtonConfiguration",
     "UIContextMenuConfiguration",
     "UIContextMenuInteraction",
     "UIMenu",
     "UIMenuElement",
     "UIPreviewParameters",
-    "UISegmentedControl",
-    "UISwitch",
-    "UIDatePicker",
     "UISheetPresentationController",
     "UISplitViewController",
     "UIAlertController",
-    "UIActivity",
-    "UIActivityItemProvider",
-    "UIActivityViewController",
     "UIPopoverPresentationController",
     "UIPopoverSupport",
     "UIAccessibilityCustomAction",

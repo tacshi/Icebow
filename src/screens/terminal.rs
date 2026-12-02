@@ -66,7 +66,7 @@ pub(crate) fn toggle_keys(
     if !is_desktop() {
         return;
     }
-    let first = KeyOptions { over_focused: true, when: When::Always, ..KeyOptions::default() };
+    let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
     let toggle = move |_: &str| {
         if !shells().toggle(start()) {
             field.focus();

@@ -28,8 +28,10 @@ gannet-client = { path = "crates/gannet-client" }
 gannet-link = { path = "crates/gannet-link" }
 gannet-proto = { path = "crates/gannet-proto" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
-nsh-core = { version = "0.7.2" }
-nsh-base = { version = "0.7.2" }
+nsh-core = { version = "0.8.0" }
+nsh-base = { version = "0.8.0" }
+nsh-extra = { version = "0.8.0", default-features = false, features = ["share"] }
+nsh-system-controls = { version = "0.2.0" }
 log = "0.4"
 qrcodegen = "1.8.0"
 regex = "1"
@@ -42,13 +44,13 @@ env_logger = "0.11"
 ghostty-vt = { version = "0.9.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.7.2", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
+nsh-platform-linux = { version = "0.8.0", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.7.2", default-features = false, features = ["term", "svg", "websocket", "updater"] }
+nsh-platform-macos = { version = "0.8.0", default-features = false, features = ["term", "svg", "websocket", "updater"] }
 block2 = "0.6"
 dispatch2 = "0.3"
-nsh-platform-apple = { version = "0.7.2" }
+nsh-platform-apple = { version = "0.8.0" }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -63,13 +65,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
+nsh-platform-windows = { version = "0.8.0", default-features = false, features = ["term", "svg", "net", "websocket", "updater"] }
 windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-nsh-platform-ios = { version = "0.7.2", default-features = false }
+nsh-platform-ios = { version = "0.8.0", default-features = false }
 getrandom = "0.3"
-nsh-platform-apple = { version = "0.7.2" }
+nsh-platform-apple = { version = "0.8.0" }
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
@@ -111,9 +113,9 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh = { package = "nsh-platform-android", version = "0.7.2", default-features = false }
+nsh = { package = "nsh-platform-android", version = "0.8.0", default-features = false }
 
 [dev-dependencies]
 gannetd = { path = "crates/gannetd" }
-nsh-engine = { version = "0.7.2", default-features = false }
-nsh-testing = { version = "0.7.2", default-features = false }
+nsh-engine = { version = "0.8.0", default-features = false }
+nsh-testing = { version = "0.8.0", default-features = false }
