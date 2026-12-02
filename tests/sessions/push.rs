@@ -3,8 +3,13 @@
 
 use super::*;
 
+const NEEDS_YOU: &str = "id:inbox >> text:/^Needs you$/";
+
+const LISTED_DONE: &str = "id:inbox >> text:/^Done$/";
+
 #[test]
-fn the_cross_on_the_offer_to_watch_a_pushs_ci_ignores_it_and_nothing_is_watched() -> Result<(), String> {
+fn the_offer_to_watch_a_pushs_ci_waits_under_needs_you_and_its_cross_ignores_it_and_nothing_is_watched()
+-> Result<(), String> {
     let bench = Bench::new("ci-ignored");
     let gh = built("examples/fake_gh");
     let _told = Told::that(&[("GANNET_GH", gh.as_os_str()), ("GANNET_FAKE_CI", "failure".as_ref())]);
@@ -18,8 +23,13 @@ fn the_cross_on_the_offer_to_watch_a_pushs_ci_ignores_it_and_nothing_is_watched(
     done_choosing(&mut app)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Watch the CI of this push\\?$/")?;
+    app.wait_for(&format!("{NEEDS_YOU} >> nth=0"))?;
+    assert_eq!(app.screen().count(NEEDS_YOU)?, 2, "the group's name, and its row's");
+    assert_eq!(app.screen().count(LISTED_DONE)?, 0, "it waits on the person, as one that asks does");
     app.press("label:Ignore")?;
     app.wait_for_gone("text:/^Watch the CI of this push\\?$/", GONE)?;
+    app.wait_for(LISTED_DONE)?;
+    assert_eq!(app.screen().count(NEEDS_YOU)?, 0, "once ignored, nothing waits on the person");
     results(&mut app)?;
     app.wait_for("label:/^Changes, /")?;
     assert_eq!(app.screen().count("label:/^Checks, /")?, 0, "an ignored offer watches nothing");
