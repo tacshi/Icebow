@@ -36,6 +36,93 @@ pub struct AgentOffer {
     /// The ways it signs in, each its own login, run in a terminal of Gannet's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignIn>,
+    /// Current quota windows, reset timers, and reset tickets for this agent, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<AgentQuota>,
+}
+
+/// How much quota an agent has left, its reset timers, and any reset tickets its provider gave.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentQuota {
+    /// When the host last read this agent's quota (Unix ms).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checked_ms: u64,
+    /// Active quota windows (e.g. 5-hour session window, 7-day weekly window, model-specific).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<QuotaWindow>,
+    /// Provider-granted reset tickets / credits that can reset quota early, when the provider reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_tickets: Option<ResetTickets>,
+    /// Optional extra/overage credit balance or unlimited status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<QuotaCredits>,
+    /// Whether ordinary included usage is currently blocked even if percentages look stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spent: bool,
+}
+
+impl AgentQuota {
+    /// The window that most constrains the agent right now: lowest remaining percentage,
+    /// breaking ties by shortest window length, then earliest reset time.
+    pub fn binding_window(&self) -> Option<&QuotaWindow> {
+        self.windows.iter().min_by_key(|window| {
+            let mins = if window.window_mins == 0 { u64::MAX } else { window.window_mins };
+            let resets = if window.resets_at_ms == 0 { u64::MAX } else { window.resets_at_ms };
+            (window.remaining_pct, mins, resets)
+        })
+    }
+
+    /// Whether the agent's included quota is currently exhausted.
+    pub fn is_spent(&self) -> bool {
+        self.spent || self.windows.iter().any(|window| window.remaining_pct == 0)
+    }
+}
+
+/// One rolling or fixed quota window, normalized to remaining percentage (0..=100).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    /// Stable key for UI diffing (e.g. "5h", "7d", "7d_sonnet", "codex:primary").
+    pub id: String,
+    /// Short human label (e.g. "5-hour", "Weekly", "Sonnet weekly").
+    pub label: String,
+    /// Remaining quota percentage, 0 (spent) to 100 (full).
+    pub remaining_pct: u8,
+    /// Window length in minutes, when known (e.g. 300 for 5h, 10080 for 7d).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub window_mins: u64,
+    /// Unix timestamp in milliseconds when this window resets, 0 if unknown or inactive.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resets_at_ms: u64,
+}
+
+/// Provider-granted quota reset tickets (e.g. Codex `rateLimitResetCredits`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ResetTickets {
+    /// Number of reset tickets currently available to use.
+    pub available: u32,
+    /// Earliest expiry among available tickets (Unix ms), 0 if none expire or unknown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_expires_ms: u64,
+    /// Optional individual ticket details when supplied by the provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ResetTicket>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ResetTicket {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuotaCredits {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlimited: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub balance: String,
 }
 
 /// How much of a download has arrived: bytes, and of how many, 0 until its server says.
@@ -175,5 +262,64 @@ mod tests {
         let older: HostSettings = serde_json::from_str(r#"{"name":"Ada's Mac","later":true}"#).unwrap();
         assert_eq!(older.name, "Ada's Mac");
         assert!(older.agents.is_empty() && older.taking.is_none());
+        let offer: AgentOffer = serde_json::from_str(r#"{"id":"codex-acp","name":"Codex","found":true}"#).unwrap();
+        assert!(offer.quota.is_none());
+    }
+
+    #[test]
+    fn binding_window_picks_lowest_remaining_then_shortest_window_then_earliest_reset() {
+        let quota = AgentQuota {
+            windows: vec![
+                QuotaWindow {
+                    id: "7d".into(),
+                    label: "Weekly".into(),
+                    remaining_pct: 64,
+                    window_mins: 10_080,
+                    resets_at_ms: 500_000,
+                },
+                QuotaWindow {
+                    id: "5h".into(),
+                    label: "5-hour".into(),
+                    remaining_pct: 18,
+                    window_mins: 300,
+                    resets_at_ms: 900_000,
+                },
+            ],
+            ..AgentQuota::default()
+        };
+        assert_eq!(quota.binding_window().map(|w| w.id.as_str()), Some("5h"));
+        assert!(!quota.is_spent());
+
+        let tied = AgentQuota {
+            windows: vec![
+                QuotaWindow {
+                    id: "7d".into(),
+                    label: "Weekly".into(),
+                    remaining_pct: 20,
+                    window_mins: 10_080,
+                    resets_at_ms: 100_000,
+                },
+                QuotaWindow {
+                    id: "5h".into(),
+                    label: "5-hour".into(),
+                    remaining_pct: 20,
+                    window_mins: 300,
+                    resets_at_ms: 200_000,
+                },
+            ],
+            ..AgentQuota::default()
+        };
+        assert_eq!(tied.binding_window().map(|w| w.id.as_str()), Some("5h"));
+
+        let spent = AgentQuota {
+            windows: vec![QuotaWindow {
+                id: "5h".into(),
+                label: "5-hour".into(),
+                remaining_pct: 0,
+                ..Default::default()
+            }],
+            ..AgentQuota::default()
+        };
+        assert!(spent.is_spent());
     }
 }

@@ -27,15 +27,15 @@ use crate::{
     timeline::{self, Block, Going, is_picture},
     ui::{
         Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, Shot, Shown, Size, Stop,
-        TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark,
-        bar, button, capsule, capsule_primary, column_list, compact, feed, file_size, following, foot_icon_button,
-        for_form, frame, github_chip, history, home, leave_room_underneath, list_head, listed as named_row, listing,
-        note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures,
-        place_mark, project_mark, quoted, result_frame, row, row_button, search_field, segmented, side_list,
-        side_search, small_icon_button, stack, stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast,
-        todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip,
-        worktree_check,
+        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, QuotaEntry, Shot, Shown,
+        Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
+        away_mark, bar, button, capsule, capsule_primary, column_list, compact, feed, file_size, following,
+        foot_icon_button, for_form, frame, github_chip, history, home, leave_room_underneath, list_head,
+        listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes,
+        path_line, pick, picture, pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted,
+        result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
+        stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button,
+        waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -555,10 +555,38 @@ fn updates_of(settings: &HostSettings) -> Updates {
     if waiting { Updates::Waiting } else { Updates::Unheard }
 }
 
+fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
+    let entries = move || {
+        let Some(settings) = desk.current().settings() else { return Vec::new() };
+        settings
+            .agents
+            .into_iter()
+            .filter(|agent| agent.found)
+            .filter_map(|agent| {
+                let quota = agent.quota?;
+                Some(QuotaEntry {
+                    id: agent.id.into(),
+                    glyph: Icon::of_agent(&agent.name),
+                    name: agent.name.into(),
+                    quota,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    quota_strip(
+        entries,
+        move || desk.current().now_ms(),
+        upward,
+        move || desk.current().checking_agents(),
+        move || desk.current().check_agents(),
+    )
+}
+
 fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
     let lead =
         view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
-    view().flex_1().flex_row().items_center().justify_between().child(lead).child(agents_update(desk))
+    let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
+    view().flex_1().gap_2().child(agents_quota(desk, true)).child(bar)
 }
 
 fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
@@ -1091,7 +1119,10 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>, 
         if now == Showing::Sessions {
             return untracked(|| {
                 let (groups, folds) = inbox(desk);
-                column_list(search_head(desk, finder), groups, folds).into_element()
+                let quota =
+                    when(move || desk.searching().is_none(), move || view().pb_1().child(agents_quota(desk, false)));
+                let head = view().gap_1p5().child(search_head(desk, finder)).child(quota);
+                column_list(head, groups, folds).into_element()
             });
         }
         let host = host.get();
@@ -1528,6 +1559,7 @@ fn agent(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let takers = move || {
         let host = host();
+        let now = host.now_ms();
         // A session that is not working can go on with another agent, told what came before.
         if let Some(open) = host.open_session() {
             if matches!(open.state, SessionState::Running | SessionState::Waiting) {
@@ -1535,7 +1567,8 @@ fn agent(desk: Desk) -> impl IntoElement {
             }
             let taker = |agent: gannet_proto::AgentOffer| {
                 let chosen = agent.name == open.agent;
-                Taker { key: agent.id.into(), name: agent.name.into(), chosen }
+                let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+                Taker { key: agent.id.into(), name: agent.name.into(), chosen, quota: agent.quota, quota_note }
             };
             return host.agents().into_iter().map(taker).collect::<Vec<_>>();
         }
@@ -1544,7 +1577,8 @@ fn agent(desk: Desk) -> impl IntoElement {
         let taker = |agent: gannet_proto::AgentOffer| {
             let is_usual = usual.as_deref() == Some(agent.name.as_str());
             let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
-            Taker { key: agent.id.into(), name: agent.name.into(), chosen }
+            let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+            Taker { key: agent.id.into(), name: agent.name.into(), chosen, quota: agent.quota, quota_note }
         };
         host.agents().into_iter().map(taker).collect::<Vec<_>>()
     };
@@ -1785,7 +1819,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     }
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk);
-        let foot = view().flex_1().gap_2().child(agents_update(desk)).child(bars.side_dock());
+        let foot =
+            view().flex_1().gap_2().child(agents_quota(desk, true)).child(agents_update(desk)).child(bars.side_dock());
         let list = side_list(search_head(desk, finder), groups, folds, foot);
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh));

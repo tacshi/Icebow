@@ -7,6 +7,7 @@ mod layout;
 mod line;
 mod motion;
 mod open;
+mod quota;
 mod session;
 mod settings;
 mod status;
@@ -37,6 +38,7 @@ pub(crate) use line::{
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::glides;
 pub(crate) use open::open_in;
+pub(crate) use quota::{QuotaEntry, quota_details, quota_strip, quota_subtitle};
 pub(crate) use session::{
     Act, Answers, Face, Glanced, SessionRow, Spot, Waiting, asking_card, glance, glanced, offer_card, offering,
     picture, plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,

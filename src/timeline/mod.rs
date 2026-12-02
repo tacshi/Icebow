@@ -354,6 +354,31 @@ pub(crate) fn lasted(ms: u64) -> String {
     }
 }
 
+/// How long until `at_ms` arrives, formatted concisely for reset countdowns: `now`, `<1m`, `42m`,
+/// `2h 14m`, `4d 6h`.
+pub(crate) fn resets_in(now_ms: f64, at_ms: u64) -> String {
+    let left_ms = (at_ms as f64) - now_ms;
+    if left_ms <= 0.0 {
+        return "now".to_owned();
+    }
+    let total_secs = (left_ms / 1000.0).ceil() as u64;
+    if total_secs < 60 {
+        return "<1m".to_owned();
+    }
+    let total_mins = total_secs / 60;
+    if total_mins < 60 {
+        return format!("{total_mins}m");
+    }
+    let total_hours = total_mins / 60;
+    let rem_mins = total_mins % 60;
+    if total_hours < 24 {
+        return if rem_mins == 0 { format!("{total_hours}h") } else { format!("{total_hours}h {rem_mins}m") };
+    }
+    let days = total_hours / 24;
+    let rem_hours = total_hours % 24;
+    if rem_hours == 0 { format!("{days}d") } else { format!("{days}d {rem_hours}h") }
+}
+
 struct Building {
     blocks: Vec<Block>,
     work: Vec<Entry>,
