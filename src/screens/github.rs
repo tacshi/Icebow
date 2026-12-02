@@ -52,7 +52,7 @@ pub(super) fn open_default(host: Host, open: Open) {
     }
 }
 
-pub(super) fn open_list(host: Host, open: Open, project: ProjectId) {
+fn open_list(host: Host, open: Open, project: ProjectId) {
     host.github().update(|g| {
         g.list = None;
         g.detail = None;
