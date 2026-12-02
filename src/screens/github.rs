@@ -1,22 +1,22 @@
 //! Project GitHub browser and in-app Pull Request / Issue detail view with built-in Action Intents
-//! (*Work on issue*, *Brainstorm / Plan*, *Review PR*, *Carry on / Fix*, *Resolve conflicts*, and
-//! `expectedHeadSha`-verified *Merge PR*).
+//! (*Work on issue*, *Brainstorm / Plan*, *Review PR*, *Carry on / Fix*, *Resolve conflicts*,
+//! `expectedHeadSha`-verified *Merge PR*, and, once merged, *Delete branch* and *Revert*).
 
 use gannet_proto::{
-    Base, Branching, Call, CheckItem, CheckRollup, GitHubDetail, GitHubKind, GitHubLink, IssueDetail, IssueSummary,
-    MergeMethod, Mergeability, PrOffer, ProjectId, PullDetail, PullSummary, ReviewDecision, Saying, SessionId,
-    SessionSummary,
+    Base, BranchLeft, Branching, Call, CheckItem, CheckRollup, GitHubDetail, GitHubKind, GitHubLink, IssueDetail,
+    IssueSummary, MergeMethod, Mergeability, PrOffer, ProjectId, PullDetail, PullSummary, ReviewDecision, Saying,
+    SessionId, SessionSummary,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
-    host::Host,
+    host::{GitHubAct, Host},
     timeline,
     ui::{
         Corner, GitHubTone, Icon, STRONG, Size, Type, Variant, button, corner, gh_badge, gh_check_row, gh_item_row,
-        gh_meta_pill, gh_search_input, gh_thread_row, label, note, offer_card, reading, result_frame, segmented,
-        small_icon_button,
+        gh_merge_button, gh_meta_pill, gh_search_input, gh_state, gh_status, gh_thread_row, label, note, offer_card,
+        reading, result_frame, segmented, small_icon_button,
     },
 };
 
@@ -45,6 +45,7 @@ pub(super) fn open_default(host: Host, open: Open) {
                 g.list = None;
                 g.detail = None;
                 g.loading = false;
+                g.asked = None;
             });
             open.set(Some(GitHubPage::Empty));
         }
@@ -56,6 +57,7 @@ pub(super) fn open_list(host: Host, open: Open, project: ProjectId) {
         g.list = None;
         g.detail = None;
         g.loading = true;
+        g.asked = None;
     });
     open.set(Some(GitHubPage::List {
         project: project.clone(),
@@ -74,7 +76,10 @@ pub(super) fn open_list(host: Host, open: Open, project: ProjectId) {
 }
 
 pub(super) fn refresh_list(host: Host, open: Open, project: ProjectId, kind: GitHubKind, state: String, query: String) {
-    host.github().update(|g| g.loading = true);
+    host.github().update(|g| {
+        g.loading = true;
+        g.asked = None;
+    });
     open.set(Some(GitHubPage::List { project: project.clone(), kind, state: state.clone(), query: query.clone() }));
     if !host.ask(Call::GitHubList { project, kind, state, query }) {
         host.github().update(|g| g.loading = false);
@@ -85,6 +90,7 @@ pub(super) fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHub
     host.github().update(|g| {
         g.detail = None;
         g.loading = true;
+        g.asked = None;
     });
     open.set(Some(GitHubPage::Detail { project: project.clone(), kind, number }));
     if !host.ask(Call::GitHubDetail { project, kind, number }) {
@@ -108,7 +114,10 @@ pub(super) fn open_link(host: Host, open: Open, session: &SessionSummary, link: 
 
 pub(super) fn close(host: Host, open: Open) {
     open.set(None);
-    host.github().update(|g| g.loading = false);
+    host.github().update(|g| {
+        g.loading = false;
+        g.asked = None;
+    });
 }
 
 fn start_session(host: Host, open: Open, project: ProjectId, link: GitHubLink, branching: Branching, prompt: String) {
@@ -128,17 +137,19 @@ fn start_session(host: Host, open: Open, project: ProjectId, link: GitHubLink, b
     let _ = host.ask(Call::Send(saying));
 }
 
-fn merge_pr(
-    host: Host,
-    open: Open,
-    project: ProjectId,
-    number: u64,
-    expected_head_sha: String,
-    method: MergeMethod,
-    session: Option<SessionId>,
-) {
-    close(host, open);
-    let _ = host.ask(Call::GitHubMerge { project, number, expected_head_sha, method, session });
+/// Asks GitHub to do `what` with the pull request shown, which stays shown: its buttons wait until
+/// GitHub has done it, and then show it as it is, or the one that reverts it.
+fn act(host: Host, what: GitHubAct, call: Call) {
+    host.github().update(|g| g.asked = Some(what));
+    if !host.ask(call) {
+        host.github().update(|g| g.asked = None);
+        host.say("The host did not hear that.");
+    }
+}
+
+/// What the pull request shown waits for GitHub to do, if anything.
+fn asked(host: Host) -> impl Fn() -> Option<GitHubAct> + Copy {
+    move || host.github().with(|g| g.asked)
 }
 
 pub(super) fn toggle_auto_wake(host: Host, session: &SessionId, auto_wake: bool) {
@@ -320,17 +331,23 @@ fn trimmed_body(body: &str) -> String {
     }
 }
 
-fn pr_glyph_tone(state: &str, draft: bool, mergeable: Mergeability, checks: CheckRollup) -> (Icon, GitHubTone) {
+/// A pull request's glyph in the colour GitHub gives its state: open green, a draft grey, merged
+/// purple, closed red. What fails or conflicts is said beside it.
+fn pr_glyph_tone(state: &str, draft: bool) -> (Icon, GitHubTone) {
     if state.eq_ignore_ascii_case("merged") {
-        return (Icon::Merged, GitHubTone::Accent);
+        (Icon::Merged, GitHubTone::Done)
+    } else if state.eq_ignore_ascii_case("closed") {
+        (Icon::PullRequest, GitHubTone::Danger)
+    } else if draft {
+        (Icon::PullRequest, GitHubTone::Neutral)
+    } else {
+        (Icon::PullRequest, GitHubTone::Success)
     }
-    if mergeable == Mergeability::Conflicting || checks == CheckRollup::Failed {
-        return (Icon::PullRequest, GitHubTone::Danger);
-    }
-    if draft || state.eq_ignore_ascii_case("closed") {
-        return (Icon::PullRequest, GitHubTone::Neutral);
-    }
-    (Icon::PullRequest, GitHubTone::Success)
+}
+
+/// An issue's colour as GitHub gives it: open green, closed purple.
+fn issue_tone(state: &str) -> GitHubTone {
+    if state.eq_ignore_ascii_case("open") { GitHubTone::Success } else { GitHubTone::Done }
 }
 
 fn check_tone(item: &CheckItem) -> (GitHubTone, String) {
@@ -341,7 +358,7 @@ fn check_tone(item: &CheckItem) -> (GitHubTone, String) {
         "failure" | "timed_out" | "startup_failure" | "error" => (GitHubTone::Danger, "Failed".to_owned()),
         "success" => (GitHubTone::Success, "Passed".to_owned()),
         "skipped" | "neutral" | "cancelled" => (GitHubTone::Neutral, item.conclusion.clone()),
-        _ if item.status != "completed" && !item.status.is_empty() => (GitHubTone::Accent, "Running".to_owned()),
+        _ if item.status != "completed" && !item.status.is_empty() => (GitHubTone::Warning, "Running".to_owned()),
         _ => (GitHubTone::Neutral, item.status.clone()),
     }
 }
@@ -480,11 +497,7 @@ fn list_body(
                     let mut pills: Vec<View> =
                         issue.linked_sessions.iter().map(|s| gh_meta_pill(s.0.clone())).collect();
                     pills.extend(issue.labels.iter().take(2).cloned().map(gh_meta_pill));
-                    let tone = if issue.state.eq_ignore_ascii_case("open") {
-                        GitHubTone::Success
-                    } else {
-                        GitHubTone::Neutral
-                    };
+                    let tone = issue_tone(&issue.state);
                     let spoken = SharedString::from(format!("Issue #{}: {}", issue.number, issue.title));
                     gh_item_row(
                         Icon::Issue,
@@ -521,7 +534,7 @@ fn list_body(
             .map(|pull| {
                 let number = pull.number;
                 let proj = proj.clone();
-                let (glyph, tone) = pr_glyph_tone(&pull.state, pull.draft, pull.mergeable, pull.checks);
+                let (glyph, tone) = pr_glyph_tone(&pull.state, pull.draft);
                 let age = if pull.updated_ms > 0 { timeline::brief(now_ms, pull.updated_ms) } else { String::new() };
                 let mut parts = Vec::new();
                 if !pull.author.is_empty() {
@@ -548,7 +561,7 @@ fn list_body(
                 }
                 match pull.checks {
                     CheckRollup::Failed => pills.push(gh_badge(Icon::Conflict, "Checks failed", GitHubTone::Danger)),
-                    CheckRollup::Pending => pills.push(gh_badge(Icon::Arc, "Running", GitHubTone::Accent)),
+                    CheckRollup::Pending => pills.push(gh_badge(Icon::Arc, "Running", GitHubTone::Warning)),
                     CheckRollup::AwaitingApproval => {
                         pills.push(gh_badge(Icon::Eye, "Needs approval", GitHubTone::Warning))
                     }
@@ -609,18 +622,13 @@ fn format_state(state: &str, draft: bool) -> String {
 
 fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDetail) -> View {
     let s = detail.summary.clone();
-    let merging = signal(false);
-    let default_method = detail.allowed_merge_methods.first().copied().unwrap_or(MergeMethod::Squash);
-    let chosen_method = signal(default_method);
 
-    let mut badges = Vec::new();
-    let state_label = format_state(&s.state, s.draft);
-    let (glyph, tone) = pr_glyph_tone(&s.state, s.draft, s.mergeable, s.checks);
-    badges.push(gh_badge(glyph, state_label, tone));
+    let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
+    let mut badges = vec![gh_state(glyph, format_state(&s.state, s.draft), tone)];
     if s.fork {
         badges.push(gh_meta_pill("Fork PR"));
     }
-    if s.mergeable == Mergeability::Conflicting {
+    if s.mergeable == Mergeability::Conflicting && s.state.eq_ignore_ascii_case("open") {
         badges.push(gh_badge(Icon::Conflict, "Merge conflicts", GitHubTone::Danger));
     }
     match s.review_decision {
@@ -700,6 +708,44 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             .children(rows)
     });
 
+    let offers = if s.state.eq_ignore_ascii_case("merged") {
+        merged_offers(host, project, &detail)
+    } else {
+        pull_offers(host, open, project, &detail)
+    };
+    let foot = view()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().background)
+        .child(view().w_full().max_w(px(READING)).self_center().px_5().py_3().child(offers));
+
+    let page = scroll().flex_1().min_h(px(0.0)).child(
+        view()
+            .w_full()
+            .max_w(px(READING))
+            .self_center()
+            .px_5()
+            .py_5()
+            .gap_4()
+            .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
+            .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
+            .child(linked_bar)
+            .child(prose)
+            .child(checks_section)
+            .child(threads_section),
+    );
+    view().flex_1().min_h(px(0.0)).child(page).child(foot)
+}
+
+/// What the foot of a pull request not merged offers: whether it merges without conflicts while
+/// it is open, the sessions to start on it, and merging it, confirmed with the way to merge.
+fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) -> View {
+    let s = &detail.summary;
+    let merging = signal(false);
+    let asked = asked(host);
+    let default_method = detail.allowed_merge_methods.first().copied().unwrap_or(MergeMethod::Squash);
+    let chosen_method = signal(default_method);
+
     let allowed_methods = stored(detail.allowed_merge_methods.clone());
     let merge_proj = stored(project.clone());
     let merge_sha = stored(s.head_sha.clone());
@@ -739,18 +785,20 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
                     });
                 },
             );
-            let confirm = button(Variant::Primary, Size::Sm, "Confirm merge").on_press(move || {
-                merge_pr(
-                    host,
-                    open,
-                    merge_proj.get(),
-                    merge_num,
-                    merge_sha.get(),
-                    chosen_method.get(),
-                    merge_session.get(),
-                );
+            let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
+            let confirm = gh_merge_button(says).disabled(move || asked().is_some()).on_press(move || {
+                let call = Call::GitHubMerge {
+                    project: merge_proj.get(),
+                    number: merge_num,
+                    expected_head_sha: merge_sha.get(),
+                    method: chosen_method.get(),
+                    session: merge_session.get(),
+                };
+                act(host, GitHubAct::Merge, call);
             });
-            let cancel = button(Variant::Default, Size::Sm, "Cancel").on_press(move || merging.set(false));
+            let cancel = button(Variant::Default, Size::Sm, "Cancel")
+                .disabled(move || asked().is_some())
+                .on_press(move || merging.set(false));
             view()
                 .p_3()
                 .gap_2p5()
@@ -765,17 +813,17 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
     );
 
     let is_open = s.state.eq_ignore_ascii_case("open");
-    let link_for_review = pr_link(&s);
-    let link_for_carry = pr_link(&s);
-    let link_for_conflict = pr_link(&s);
+    let link_for_review = pr_link(s);
+    let link_for_carry = pr_link(s);
+    let link_for_conflict = pr_link(s);
     let branching_pr = Branching::PullRequest { number: s.number, branch: s.head_branch.clone(), fork: s.fork };
-    let review_prompt = pr_review_prompt(&detail);
-    let carry_prompt = pr_carry_on_prompt(&detail);
-    let conflict_prompt = pr_conflict_prompt(&detail);
+    let review_prompt = pr_review_prompt(detail);
+    let carry_prompt = pr_carry_on_prompt(detail);
+    let conflict_prompt = pr_conflict_prompt(detail);
 
     let proj_rev = project.clone();
     let proj_carry = project.clone();
-    let proj_conf = project.clone();
+    let proj_conf = project;
     let b_rev = branching_pr.clone();
     let b_carry = branching_pr.clone();
     let b_conf = branching_pr;
@@ -811,32 +859,67 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
         .child(carry_btn)
         .child(conflict_btn)
         .child(merge_btn);
-    let foot = view().border_t_1().border_color(|| theme().border).bg(|| theme().background).child(
-        view().w_full().max_w(px(READING)).self_center().px_5().py_3().gap_2p5().child(merge_confirm).child(actions),
-    );
+    view().gap_2p5().child(is_open.then(|| conflicts(s))).child(merge_confirm).child(actions)
+}
 
-    let page = scroll().flex_1().min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .max_w(px(READING))
-            .self_center()
-            .px_5()
-            .py_5()
-            .gap_4()
-            .child(view().flex_row().flex_wrap().gap_1p5().children(badges))
-            .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
-            .child(linked_bar)
-            .child(prose)
-            .child(checks_section)
-            .child(threads_section),
+/// Whether an open pull request merges into its base without conflicts, as GitHub's merge box
+/// says it.
+fn conflicts(s: &PullSummary) -> View {
+    let base = &s.base_branch;
+    match s.mergeable {
+        Mergeability::Mergeable => {
+            gh_status(Icon::Check, GitHubTone::Success, format!("No conflicts with {base}"), None)
+        }
+        Mergeability::Conflicting => gh_status(
+            Icon::Conflict,
+            GitHubTone::Danger,
+            format!("Conflicts with {base}"),
+            Some("They must be resolved before it can be merged.".into()),
+        ),
+        Mergeability::Unknown => gh_status(
+            Icon::Arc,
+            GitHubTone::Warning,
+            format!("Conflicts with {base} not known yet"),
+            Some("GitHub is still checking. Open it again in a moment.".into()),
+        ),
+    }
+}
+
+/// What the foot of a merged pull request says and offers, as GitHub's does: where it merged and
+/// what is left of its branch, deleting that branch while some is left, and reverting it.
+fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
+    let s = &detail.summary;
+    let (number, branch) = (s.number, &s.head_branch);
+    let then = match detail.branch {
+        BranchLeft::Deletable => Some(format!("Its branch, {branch}, can be deleted.")),
+        BranchLeft::Deleted => Some(format!("Its branch, {branch}, is deleted.")),
+        BranchLeft::Kept => None,
+    };
+    let merged = gh_status(
+        Icon::Merged,
+        GitHubTone::Done,
+        format!("Merged into {}", s.base_branch),
+        then.map(SharedString::from),
     );
-    view().flex_1().min_h(px(0.0)).child(page).child(foot)
+    let asked = asked(host);
+    let deleting = project.clone();
+    let delete = (detail.branch == BranchLeft::Deletable).then(|| {
+        let says =
+            move || if asked() == Some(GitHubAct::DeleteBranch) { "Deleting branch\u{2026}" } else { "Delete branch" };
+        button(Variant::Default, Size::Sm, says).disabled(move || asked().is_some()).on_press(move || {
+            act(host, GitHubAct::DeleteBranch, Call::GitHubDeleteBranch { project: deleting.clone(), number })
+        })
+    });
+    let says = move || if asked() == Some(GitHubAct::Revert) { "Reverting\u{2026}" } else { "Revert" };
+    let revert = button(Variant::Default, Size::Sm, says)
+        .disabled(move || asked().is_some())
+        .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }));
+    view().gap_2p5().child(merged).child(view().flex_row().flex_wrap().gap_2().child(delete).child(revert))
 }
 
 fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDetail) -> View {
     let s = detail.summary.clone();
-    let tone = if s.state.eq_ignore_ascii_case("open") { GitHubTone::Success } else { GitHubTone::Neutral };
-    let mut badges = vec![gh_badge(Icon::Issue, format_state(&s.state, false), tone)];
+    let mut badges = vec![gh_state(Icon::Issue, format_state(&s.state, false), issue_tone(&s.state))];
     badges.extend(s.labels.iter().cloned().map(gh_meta_pill));
 
     let linked_buttons: Vec<AnyElement> = s

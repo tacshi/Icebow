@@ -640,6 +640,11 @@ impl Keeper {
                 {
                     (self.hear)(Update::GitHubDetail(Box::new(detail)));
                 }
+                if let Some(acted) = value.get("acted")
+                    && let Ok(acted) = serde_json::from_value(acted.clone())
+                {
+                    (self.hear)(Update::GitHubActed(Box::new(acted)));
+                }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     (self.hear)(Update::Computers(computers));
                 }

@@ -13,7 +13,7 @@ pub(crate) mod github;
 mod remote;
 mod worktree;
 
-pub(crate) use branch::{Branch, branches, checked_out, on_branch};
+pub(crate) use branch::{Branch, branches, checked_out, delete_left, left_of, on_branch};
 pub(crate) use find::find;
 pub(crate) use github::{BranchPr, is_github_repo, repo_slug};
 pub(crate) use remote::{Pushed, Remotes};

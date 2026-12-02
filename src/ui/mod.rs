@@ -20,7 +20,8 @@ pub(crate) use button::{
 pub(crate) use chip::{Running, github_chip, place_mark, running_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
-    GitHubTone, gh_badge, gh_check_row, gh_item_row, gh_meta_pill, gh_search_input, gh_thread_row,
+    GitHubTone, gh_badge, gh_check_row, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input, gh_state,
+    gh_status, gh_thread_row,
 };
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{

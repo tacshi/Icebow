@@ -71,12 +71,32 @@ fn fake_issues() -> Value {
     }])
 }
 
-fn fake_graphql() -> Value {
+/// The pull request that reverts #12 once a test reverted it, as GitHub would open it.
+const REVERTING: u64 = 13;
+
+/// What GitHub answers a GraphQL query or mutation in `asked`: deleting #12's branch or reverting
+/// #12, each noted in the repository's git folder, or else the details of the pull request asked.
+fn fake_graphql(asked: &[&str]) -> Value {
     let dir = common_dir();
+    let query = asked.iter().find_map(|arg| arg.strip_prefix("query=")).unwrap_or_default();
+    if query.contains("deleteRef") {
+        let _ = std::fs::write(dir.join("fake-branch-deleted"), asked.join(" "));
+        return json!({ "data": { "deleteRef": { "clientMutationId": null } } });
+    }
+    if query.contains("revertPullRequest") {
+        let _ = std::fs::write(dir.join("fake-reverted"), asked.join(" "));
+        let url = format!("https://github.com/ada/storefront/pull/{REVERTING}");
+        let reverting = json!({ "number": REVERTING, "url": url });
+        return json!({ "data": { "revertPullRequest": { "revertPullRequest": reverting } } });
+    }
     if let Ok(raw) = std::fs::read_to_string(dir.join("fake-graphql.json"))
         && let Ok(val) = serde_json::from_str::<Value>(&raw)
     {
         return val;
+    }
+    let number = asked.iter().find_map(|arg| arg.strip_prefix("number=")).and_then(|n| n.parse().ok());
+    if number == Some(REVERTING) {
+        return reverting_pull();
     }
     let head = git(&["rev-parse", "HEAD"]);
     let state =
@@ -90,7 +110,9 @@ fn fake_graphql() -> Value {
         "isRequired": true
     });
     let commits = json!({ "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [check] } } } }] });
+    let deleted = dir.join("fake-branch-deleted").exists();
     let pr = json!({
+        "id": "PR_12",
         "number": 12,
         "title": "Fix the Tuesday times",
         "url": "https://github.com/ada/storefront/pull/12",
@@ -107,12 +129,48 @@ fn fake_graphql() -> Value {
         "deletions": 3,
         "changedFiles": 2,
         "updatedAt": "2026-12-01T10:00:00Z",
+        "viewerCanDeleteHeadRef": !deleted,
+        "headRef": if deleted { Value::Null } else { json!({ "id": "REF_tide_fix" }) },
         "author": { "login": "ada" },
         "labels": { "nodes": [{ "name": "bug" }] },
         "commits": commits,
         "reviewThreads": { "nodes": [] },
         "comments": { "nodes": [] }
     });
+    in_repository(pr)
+}
+
+/// The pull request that reverts #12, open and new.
+fn reverting_pull() -> Value {
+    in_repository(json!({
+        "id": "PR_13",
+        "number": REVERTING,
+        "title": "Revert \"Fix the Tuesday times\"",
+        "url": format!("https://github.com/ada/storefront/pull/{REVERTING}"),
+        "state": "OPEN",
+        "body": "Reverts ada/storefront#12",
+        "isDraft": false,
+        "isCrossRepository": false,
+        "headRefName": "revert-12-tide-fix",
+        "baseRefName": "main",
+        "headRefOid": "f00dfeed1234567",
+        "mergeable": "MERGEABLE",
+        "reviewDecision": null,
+        "additions": 3,
+        "deletions": 14,
+        "changedFiles": 2,
+        "updatedAt": "2026-12-01T11:00:00Z",
+        "viewerCanDeleteHeadRef": false,
+        "headRef": { "id": "REF_revert" },
+        "author": { "login": "ada" },
+        "labels": { "nodes": [] },
+        "commits": { "nodes": [] },
+        "reviewThreads": { "nodes": [] },
+        "comments": { "nodes": [] }
+    }))
+}
+
+fn in_repository(pr: Value) -> Value {
     json!({
         "data": {
             "viewer": { "login": "ada" },
@@ -120,6 +178,7 @@ fn fake_graphql() -> Value {
                 "mergeCommitAllowed": true,
                 "squashMergeAllowed": true,
                 "rebaseMergeAllowed": false,
+                "defaultBranchRef": { "name": "main" },
                 "pullRequest": pr
             }
         }
@@ -155,7 +214,7 @@ fn main() {
             let rem = if std::env::var("GANNET_FAKE_QUOTA").as_deref() == Ok("low") { 100 } else { 4900 };
             json!({ "resources": { "core": { "remaining": rem, "reset": 9_999_999_999_u64 }, "graphql": { "remaining": rem, "reset": 9_999_999_999_u64 } } })
         }
-        ["api", "graphql", ..] => fake_graphql(),
+        ["api", "graphql", ..] => fake_graphql(&asked),
         ["run", "list", "--commit", _, ..] => json!([{
             "databaseId": 77,
             "workflowName": "CI",

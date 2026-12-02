@@ -289,6 +289,17 @@ pub(crate) struct GitHubCache {
     pub list: Option<GitHubList>,
     pub detail: Option<GitHubDetail>,
     pub loading: bool,
+    /// What was asked of GitHub for the pull request shown, until GitHub has done it or refused;
+    /// none once the GitHub view turns to another page, which then takes no answer to it.
+    pub asked: Option<GitHubAct>,
+}
+
+/// What the GitHub view asks GitHub to do with the pull request it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitHubAct {
+    Merge,
+    DeleteBranch,
+    Revert,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -635,6 +646,14 @@ impl Host {
                 g.detail = Some(*detail);
                 g.loading = false;
             }),
+            Update::GitHubActed(detail) => {
+                if self.github.with_untracked(|g| g.asked.is_some()) {
+                    self.github.update(|g| {
+                        g.detail = Some(*detail);
+                        g.asked = None;
+                    });
+                }
+            }
             Update::Found(found) => self.found.set(Some(found)),
             Update::Patched(patched) => self.patched.set(Some(*patched)),
             Update::Opened { session, url, openers, opener } => {
@@ -695,7 +714,10 @@ impl Host {
             Update::Refused(why) => {
                 self.trying.set(false);
                 self.adding.set(false);
-                self.github.update(|g| g.loading = false);
+                self.github.update(|g| {
+                    g.loading = false;
+                    g.asked = None;
+                });
                 self.drafts.hold_for_fork(None);
                 self.simulators.refused(&why);
                 if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting)) {

@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    CheckItem, CheckRollup, GitHubComment, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail,
-    PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    BranchLeft, CheckItem, CheckRollup, GitHubComment, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull,
+    PullDetail, PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -235,20 +235,21 @@ pub(crate) async fn list_issues(folder: &Path, state: &str, query: &str) -> Resu
     Ok(items.iter().filter_map(|v| parse_issue_summary(v, &repo)).collect())
 }
 
-/// Fetches full in-app details for pull request `number`.
-pub(crate) async fn pull_detail(folder: &Path, number: u64) -> Result<PullDetail> {
+/// Pull request `number` as GitHub tells it: its full in-app details and, once it is merged, the
+/// branch it was merged from.
+pub(crate) async fn pull(folder: &Path, number: u64) -> Result<(PullDetail, Option<MergedBranch>)> {
     let slug = repo_slug(folder).unwrap_or_default();
-    if let Some((owner, name)) = slug.split_once('/')
-        && let Ok(told) = graphql_pull_detail(folder, owner, name, number).await
+    if let Ok(told) = graphql_pull_detail(folder, &slug, number).await
         && let Some(detail) = parse_graphql_pull_detail(&told, &slug)
     {
-        return Ok(detail);
+        return Ok((detail, MergedBranch::of(&told["data"]["repository"])));
     }
     let num = number.to_string();
     let fields = "number,title,url,state,author,body,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
                   mergeable,reviewDecision,statusCheckRollup,comments,updatedAt,labels,additions,deletions,changedFiles";
     let told = ask_json(folder, &["pr", "view", &num, "--json", fields]).await?;
-    parse_view_pull_detail(&told, &slug).context("Could not read pull request details.")
+    let detail = parse_view_pull_detail(&told, &slug).context("Could not read pull request details.")?;
+    Ok((detail, None))
 }
 
 /// Fetches full in-app details for issue `number`.
@@ -296,10 +297,12 @@ query($owner: String!, $name: String!, $number: Int!) {
     mergeCommitAllowed
     squashMergeAllowed
     rebaseMergeAllowed
+    defaultBranchRef { name }
     pullRequest(number: $number) {
-      number title url state body isDraft isCrossRepository
+      id number title url state body isDraft isCrossRepository
       headRefName baseRefName headRefOid mergeable reviewDecision
       additions deletions changedFiles updatedAt
+      viewerCanDeleteHeadRef headRef { id }
       author { login }
       labels(first: 20) { nodes { name } }
       commits(last: 1) {
@@ -366,7 +369,19 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 "#;
 
-async fn graphql_pull_detail(folder: &Path, owner: &str, name: &str, number: u64) -> Result<Value> {
+const DELETE_REF_GRAPHQL: &str = "mutation($id: ID!) { deleteRef(input: {refId: $id}) { clientMutationId } }";
+
+const REVERT_GRAPHQL: &str = r#"
+mutation($id: ID!, $title: String!, $body: String!) {
+  revertPullRequest(input: {pullRequestId: $id, title: $title, body: $body}) {
+    revertPullRequest { number url }
+  }
+}
+"#;
+
+/// What GitHub says of pull request `number` of `slug`, its repository, in one GraphQL answer.
+async fn graphql_pull_detail(folder: &Path, slug: &str, number: u64) -> Result<Value> {
+    let (owner, name) = slug.split_once('/').context("This repository is not on GitHub.")?;
     let owner_arg = format!("owner={owner}");
     let name_arg = format!("name={name}");
     let num_arg = format!("number={number}");
@@ -442,6 +457,74 @@ pub(crate) async fn merge_pr(folder: &Path, number: u64, expected_head_sha: &str
     let num = number.to_string();
     run_gh(folder, &["pr", "merge", &num, method.gh_flag(), "--match-head-commit", &live], MUTATES_FOR).await?;
     Ok(())
+}
+
+/// Deletes ref `id` on GitHub: a branch, as a merged pull request's ref names it.
+pub(crate) async fn delete_ref(folder: &Path, id: &str) -> Result<()> {
+    mutate(folder, DELETE_REF_GRAPHQL, &[("id", id)]).await.map(drop)
+}
+
+/// Opens a pull request that reverts merged pull request `number`, and says which it is.
+pub(crate) async fn revert_pr(folder: &Path, number: u64) -> Result<u64> {
+    let slug = repo_slug(folder).unwrap_or_default();
+    let told = graphql_pull_detail(folder, &slug, number).await?;
+    let pr = &told["data"]["repository"]["pullRequest"];
+    if pr["state"].as_str() != Some("MERGED") {
+        bail!("PR #{number} is not merged, so there is nothing to revert.");
+    }
+    let id = pr["id"].as_str().context("GitHub did not say which pull request this is.")?;
+    let title = format!("Revert \"{}\"", pr["title"].as_str().unwrap_or_default());
+    let body = format!("Reverts {slug}#{number}");
+    let told = mutate(folder, REVERT_GRAPHQL, &[("id", id), ("title", &title), ("body", &body)]).await?;
+    let reverting = &told["data"]["revertPullRequest"]["revertPullRequest"];
+    reverting["number"].as_u64().context("GitHub did not say which pull request reverts it.")
+}
+
+/// Asks GitHub to make the change GraphQL `mutation` names, with `vars`, and what it answered.
+async fn mutate(folder: &Path, mutation: &str, vars: &[(&str, &str)]) -> Result<Value> {
+    let query = format!("query={mutation}");
+    let vars: Vec<String> = vars.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    let mut args = vec!["api", "graphql", "-f", query.as_str()];
+    for var in &vars {
+        args.extend(["-f", var.as_str()]);
+    }
+    let told = run_gh(folder, &args, MUTATES_FOR).await?;
+    serde_json::from_slice(&told).context("GitHub (`gh`) returned unexpected output.")
+}
+
+/// The branch a merged pull request was opened from, as GitHub tells it with the pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MergedBranch {
+    pub name: String,
+    /// The commit the pull request merged at.
+    pub head: String,
+    /// Still on GitHub.
+    pub there: bool,
+    /// Its ref on GitHub, while it is there for the viewer to delete.
+    pub deletable_there: Option<String>,
+    /// In a fork: a branch of that name here is another one.
+    pub fork: bool,
+}
+
+impl MergedBranch {
+    /// The branch the pull request in `repository`, part of a GraphQL answer, merged from; none
+    /// when it is not merged, or was opened from the repository's default branch.
+    fn of(repository: &Value) -> Option<MergedBranch> {
+        let pr = &repository["pullRequest"];
+        if pr["state"].as_str() != Some("MERGED") {
+            return None;
+        }
+        let name = pr["headRefName"].as_str().filter(|name| !name.is_empty())?.to_owned();
+        let fork = pr["isCrossRepository"].as_bool().unwrap_or(false);
+        if !fork && repository["defaultBranchRef"]["name"].as_str() == Some(name.as_str()) {
+            return None;
+        }
+        let there = pr["headRef"].is_object();
+        let deletable = there && pr["viewerCanDeleteHeadRef"].as_bool().unwrap_or(false);
+        let deletable_there = pr["headRef"]["id"].as_str().filter(|_| deletable).map(str::to_owned);
+        let head = pr["headRefOid"].as_str().unwrap_or_default().to_owned();
+        Some(MergedBranch { name, head, there, deletable_there, fork })
+    }
 }
 
 /// Submits a review on PR `number`, verifying `expected_head_sha` when approving or requesting changes.
@@ -704,6 +787,7 @@ fn parse_view_pull_detail(v: &Value, repo: &str) -> Option<PullDetail> {
         threads: Vec::new(),
         comments,
         allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+        branch: BranchLeft::Kept,
     })
 }
 
@@ -773,6 +857,7 @@ fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
         threads,
         comments,
         allowed_merge_methods: allowed,
+        branch: BranchLeft::Kept,
     })
 }
 
@@ -901,6 +986,40 @@ mod tests {
         assert_eq!(snap.remarks.len(), 2);
         assert_eq!(snap.remarks[0].path.as_deref(), Some("src/lib.rs"));
         assert_eq!(rollup_checks(&snap.checks), CheckRollup::Failed);
+    }
+
+    #[test]
+    fn a_merged_pull_requests_branch_is_read_with_whether_github_still_has_it_for_the_viewer_to_delete() {
+        let repository = |state: &str, head: &str, fork: bool, head_ref: Value, can: bool| {
+            json!({
+                "defaultBranchRef": { "name": "main" },
+                "pullRequest": {
+                    "state": state,
+                    "headRefName": head,
+                    "headRefOid": "abc123456789",
+                    "isCrossRepository": fork,
+                    "headRef": head_ref,
+                    "viewerCanDeleteHeadRef": can,
+                }
+            })
+        };
+        let there = json!({ "id": "REF_1" });
+        let merged = MergedBranch::of(&repository("MERGED", "tide-fix", false, there.clone(), true)).unwrap();
+        let expected = MergedBranch {
+            name: "tide-fix".into(),
+            head: "abc123456789".into(),
+            there: true,
+            deletable_there: Some("REF_1".into()),
+            fork: false,
+        };
+        assert_eq!(merged, expected);
+        let protected = MergedBranch::of(&repository("MERGED", "tide-fix", false, there.clone(), false)).unwrap();
+        assert_eq!((protected.there, protected.deletable_there), (true, None), "there, but not the viewer's");
+        let gone = MergedBranch::of(&repository("MERGED", "tide-fix", true, Value::Null, false)).unwrap();
+        assert_eq!((gone.there, gone.fork), (false, true));
+        assert_eq!(MergedBranch::of(&repository("OPEN", "tide-fix", false, there.clone(), true)), None);
+        assert_eq!(MergedBranch::of(&repository("CLOSED", "tide-fix", false, there.clone(), true)), None);
+        assert_eq!(MergedBranch::of(&repository("MERGED", "main", false, there, true)), None, "the default branch");
     }
 
     #[test]
