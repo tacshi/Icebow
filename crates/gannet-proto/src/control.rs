@@ -89,6 +89,10 @@ pub enum Call {
     Send(Saying),
     #[serde(rename = "sessions.option")]
     Prefer { session: SessionId, option: String, value: String },
+    /// Goes on with another of the host's agents in a session that is not working: it is told
+    /// what came before.
+    #[serde(rename = "sessions.agent")]
+    SwitchAgent { session: SessionId, agent: String },
     #[serde(rename = "sessions.withdraw")]
     Withdraw { session: SessionId, held: String },
     #[serde(rename = "sessions.release")]

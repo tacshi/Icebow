@@ -189,6 +189,9 @@ pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
         SessionState::Running if ended(session) => "In the background".into(),
         SessionState::Running if session.since_ms == 0 => SharedString::default(),
         SessionState::Running => brief(now_ms, session.since_ms).into(),
+        SessionState::Stopped if session.paused.is_some() => {
+            format!("Waits for {}", session.paused.as_ref().map_or("", |paused| paused.name.as_str())).into()
+        }
         SessionState::Done | SessionState::Stopped => brief(now_ms, session.updated_ms).into(),
     }
 }
@@ -245,6 +248,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         claims: Vec::new(),
         links: Vec::new(),
         pr_watch: None,
+        paused: None,
     }
 }
 
@@ -318,6 +322,14 @@ mod tests {
         }
         let running = SessionSummary { state: SessionState::Running, ..offering[2].clone() };
         assert_eq!(shown_state(&running), SessionState::Running, "while a turn runs, it works");
+    }
+
+    #[test]
+    fn a_session_whose_agent_cannot_work_says_it_waits_for_it() {
+        let paused =
+            gannet_proto::Paused { agent: "claude-agent-acp".into(), name: "Claude Code".into(), ..Default::default() };
+        let waits = SessionSummary { paused: Some(paused), ..gone(&SessionId("w1".into())) };
+        assert_eq!(when_line(&waits, 0.0), "Waits for Claude Code");
     }
 
     #[test]

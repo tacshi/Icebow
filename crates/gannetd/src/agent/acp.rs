@@ -19,6 +19,7 @@ use super::{
     Ask, Browser, Did, Start,
     always::{self, Allowed},
     form,
+    out::{self, Out},
     ran::Ran,
     shape,
     tasks::{Noticed, Tasks},
@@ -78,15 +79,12 @@ fn steering(agent: &Value) -> Steering {
     }
 }
 
-/// ACP's code for an agent that must be signed in before it does what was asked.
-const SIGNED_OUT: i64 = -32000;
-
-/// An agent's answer of an error, in the words the person reads, and whether it asks to be signed
-/// in first.
+/// An agent's answer of an error, in its own words, and what keeps it from working, when that is
+/// what it says.
 #[derive(Debug, Clone)]
 pub(crate) struct Refused {
     said: String,
-    signed_out: bool,
+    out: Option<Out>,
 }
 
 impl std::fmt::Display for Refused {
@@ -98,22 +96,35 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 fn refusal(error: &Value) -> Refused {
-    let said = error["message"].as_str().unwrap_or("it gave no reason");
-    let signed_out = error["code"].as_i64() == Some(SIGNED_OUT);
-    let said = if signed_out {
-        format!(
-            "it is not signed in on this computer (\u{201c}{said}\u{201d}). Sign in to it in Settings, under Agents, \
-             then try again"
-        )
-    } else {
-        said.to_owned()
-    };
-    Refused { said, signed_out }
+    let (out, said) = out::of(error);
+    Refused { said, out }
 }
 
-/// Whether the agent refused because it must be signed in first.
-pub(crate) fn signed_out(why: &anyhow::Error) -> bool {
-    why.chain().any(|cause| cause.downcast_ref::<Refused>().is_some_and(|refused| refused.signed_out))
+/// What keeps the agent from working, when that is why it refused, with the words it gave.
+pub(crate) fn unable(why: &anyhow::Error) -> Option<(Out, String)> {
+    why.chain().find_map(|cause| {
+        let refused = cause.downcast_ref::<Refused>()?;
+        Some((refused.out?, refused.said.clone()))
+    })
+}
+
+const READY: &str = "This is Gannet, checking that you can work. Reply with the one word: ready. Use no tools.";
+
+/// Whether the agent can work: what keeps it from working when something does, as it says when
+/// asked one short thing in a session of its own. A turn that ends any other way says it can.
+pub(crate) async fn works(command: &[String], folder: &Path) -> Result<Option<(Out, String)>> {
+    let mut wire = Wire::start(command, Some(folder), &[])?;
+    let tried = async {
+        wire.greet(hello()).await?;
+        let session = wire.call("session/new", json!({ "cwd": folder, "mcpServers": [] }), OPEN).await?;
+        let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?;
+        let prompt = json!({ "sessionId": id, "prompt": [{ "type": "text", "text": READY }] });
+        wire.call("session/prompt", prompt, OPEN).await
+    };
+    match tried.await {
+        Ok(_) => Ok(None),
+        Err(why) => unable(&why).map(Some).ok_or(why),
+    }
 }
 
 /// A way an agent signs in that ACP calls terminal auth: its own program with `args` added, run
@@ -355,7 +366,7 @@ pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
     let place = json!({ "cwd": folder, "mcpServers": [] });
     let session = match wire.call("session/new", place, OPEN).await {
         Ok(session) => session,
-        Err(why) if signed_out(&why) => {
+        Err(why) if matches!(unable(&why), Some((Out::Refused, _))) => {
             return Ok(Probed { options: Vec::new(), commands: Vec::new(), logins, signed_in: false });
         }
         Err(why) => return Err(why.context("The agent could not open its own session")),
@@ -409,7 +420,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
             let (options, replayed) = (shape::options(&resumed), replay.points(PREDICT));
             return Ok(Opened { wire, id: session.clone(), options, over: None, forks, replayed });
         }
-        over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
+        over = Some("The agent could not pick up its earlier session, so it is starting over".to_owned());
     }
     tell(&mut place, &agent, &start.told);
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
@@ -712,6 +723,9 @@ struct Runner<F> {
     stopping: bool,
     /// Whether the person allowed all the agent asks while it plans, until it is done planning.
     allowed_while_planning: bool,
+    /// What came before in the session, told with what the person says first to an agent that
+    /// opened its session afresh.
+    before: Option<String>,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -802,8 +816,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let turn = self.last;
         (self.did)(turn, Did::AgentSession(opened.id.clone()));
         let kept = opened.over.is_none();
+        let afresh = self.start.agent_session.is_none() || !kept;
+        self.before = self.start.before.take().filter(|_| afresh);
         if let Some(over) = opened.over {
-            (self.did)(turn, Did::Step(over));
+            let told = if self.before.is_some() { ", told what came before" } else { " and remembers nothing of it" };
+            (self.did)(turn, Did::Step(format!("{over}{told}")));
         }
         (self.did)(turn, Did::Forks(opened.forks));
         if !opened.replayed.is_empty() {
@@ -882,13 +899,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.choose().await;
     }
 
-    async fn begin(&mut self, said: Said) -> Result<()> {
+    async fn begin(&mut self, mut said: Said) -> Result<()> {
         self.last = said.turn;
         self.opened().await?;
         self.choose().await;
         if self.choosing.is_some() {
             self.waiting.push_front(said);
             return Ok(());
+        }
+        if let Some(before) = self.before.take() {
+            said.text = format!("{before}\n\n{}", said.text);
         }
         let session = self.session.as_mut().context("an agent session was just opened")?;
         if said.wakes {
@@ -1079,7 +1099,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         match &mut self.doing {
             Doing::Prompted { turn, asked, speaking } if *asked == Some(id) => {
-                let ended = result.map_err(|why| anyhow::anyhow!("The agent could not go on: {why}"))?;
+                let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
                 if ended["stopReason"] == "cancelled" && std::mem::take(&mut self.stopping) {
                     if let Some(plan) = speaking.proposed.take() {
                         (self.did)(*turn, Did::Proposal(plan));
@@ -1283,9 +1303,14 @@ pub(super) async fn run(
         allowed,
         stopping: false,
         allowed_while_planning: false,
+        before: None,
     };
     if let Err(why) = runner.go(&mut asks).await {
-        (runner.did)(runner.last, Did::Failed(format!("{why:#}")));
+        let did = match unable(&why) {
+            Some((out, said)) => Did::Out { out, said },
+            None => Did::Failed(format!("{why:#}")),
+        };
+        (runner.did)(runner.last, did);
     }
 }
 
@@ -1323,12 +1348,11 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_that_must_be_signed_in_first_says_so_through_the_error_its_words_ride_in() {
+    fn what_keeps_an_agent_from_working_is_found_through_the_error_its_words_ride_in() {
         let refused = refusal(&json!({ "code": -32000, "message": "Authentication required" }));
-        assert!(refused.to_string().starts_with("it is not signed in on this computer"));
         let why = anyhow::Error::new(refused).context("The agent could not open its own session");
-        assert!(signed_out(&why));
-        assert!(!signed_out(&anyhow::Error::new(refusal(&json!({ "code": -32603, "message": "Boom" })))));
+        assert_eq!(unable(&why), Some((Out::Refused, "Authentication required".to_owned())));
+        assert_eq!(unable(&anyhow::Error::new(refusal(&json!({ "code": -32603, "message": "Boom" })))), None);
     }
 
     #[test]

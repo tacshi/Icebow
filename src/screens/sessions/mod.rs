@@ -1496,8 +1496,16 @@ fn agent(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let takers = move || {
         let host = host();
-        if host.open_session().is_some() {
-            return Vec::new();
+        // A session that is not working can go on with another agent, told what came before.
+        if let Some(open) = host.open_session() {
+            if matches!(open.state, SessionState::Running | SessionState::Waiting) {
+                return Vec::new();
+            }
+            let taker = |agent: gannet_proto::AgentOffer| {
+                let chosen = agent.name == open.agent;
+                Taker { key: agent.id.into(), name: agent.name.into(), chosen }
+            };
+            return host.agents().into_iter().map(taker).collect::<Vec<_>>();
         }
         let usual = host.settings().and_then(|settings| settings.taking);
         let next = host.next_agent();
@@ -1510,6 +1518,9 @@ fn agent(desk: Desk) -> impl IntoElement {
     };
     let take = move |key: &SharedString| {
         let host = host();
+        if host.open_session().is_some() {
+            return host.switch_agent(key);
+        }
         let usual = host.settings().and_then(|settings| settings.taking);
         let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
         host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));

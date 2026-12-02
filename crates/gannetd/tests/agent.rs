@@ -939,7 +939,7 @@ fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
 }
 
 #[test]
-fn an_agent_that_is_not_signed_in_says_so_and_how_to_go_on() {
+fn an_agent_that_turns_the_work_down_says_so_and_the_session_waits_for_it() {
     let (home, _host, device, updates, _storefront) = bench("signed-out");
     assert!(device.add_project(folder(&home, "signed-out", true).to_str().unwrap()));
     let projects = projects_when(&updates, |projects| projects.len() == 2);
@@ -947,7 +947,8 @@ fn an_agent_that_is_not_signed_in_says_so_and_how_to_go_on() {
     device.send("Anything", std::slice::from_ref(&project.id), None, None);
     let session = started(&updates);
     let says = ended(&updates, &session, SessionState::Stopped).says;
-    assert!(says.contains("could not open its own session: it is not signed in on this computer"), "{says}");
+    assert!(says.contains("turned this down (\u{201c}Authentication required\u{201d})"), "{says}");
+    assert!(says.contains("it may be signed out, or its plan may have ended"), "{says}");
 }
 
 #[test]

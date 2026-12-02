@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use tokio::sync::Notify;
+
 use anyhow::{Result, bail};
 use gannet_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, HostId, HostSettings, SessionId, Shell,
@@ -23,7 +25,7 @@ use super::{
     shared::{Change, NAME, Screen, Shared},
 };
 use crate::{
-    agent::{self, Agents, Login, TerminalLogin},
+    agent::{self, Account, Agents, Login, TerminalLogin},
     machine::terminals::{self, Terminals},
     projects,
     store::Store,
@@ -60,6 +62,9 @@ pub(super) struct Setup {
     agents: Arc<Agents>,
     terminals: Arc<Terminals>,
     probes: Mutex<HashMap<String, Probe>>,
+    /// Told each time an agent may have come to work again: a sign-in ended, or the person asked
+    /// the agents again.
+    signed: Notify,
 }
 
 impl Setup {
@@ -70,7 +75,8 @@ impl Setup {
         agents: Arc<Agents>,
         terminals: Arc<Terminals>,
     ) -> Arc<Self> {
-        Arc::new(Self { shared, pairing, given, agents, terminals, probes: Mutex::new(HashMap::new()) })
+        let probes = Mutex::new(HashMap::new());
+        Arc::new(Self { shared, pairing, given, agents, terminals, probes, signed: Notify::new() })
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -113,8 +119,22 @@ impl Setup {
     }
 
     pub(super) fn taking_for(&self, session: &SessionId) -> Option<(String, Vec<String>)> {
-        let kept = self.store().agent_choice(session).ok().flatten();
-        self.taking_by(&kept.unwrap_or_else(|| self.choice()))
+        self.taking_by(&self.choice_for(session))
+    }
+
+    /// Which agent a session takes: the one it was begun or switched to, else this host's.
+    pub(super) fn choice_for(&self, session: &SessionId) -> String {
+        self.store().agent_choice(session).ok().flatten().unwrap_or_else(|| self.choice())
+    }
+
+    /// Who is signed in to the agent a session takes, asked now, when it is one that says.
+    pub(super) async fn account(&self, choice: &str) -> Option<Account> {
+        self.agents.account(choice).await
+    }
+
+    /// Waits until an agent may have come to work again.
+    pub(super) async fn signed_in_again(&self) {
+        self.signed.notified().await;
     }
 
     pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
@@ -305,6 +325,7 @@ impl Setup {
 
     /// Asks the agents again whether they are signed in, and those that said no what they offer.
     pub(super) fn check_agents(self: &Arc<Self>) {
+        self.signed.notify_waiters();
         self.check(true);
         self.probe_agents();
     }
@@ -392,6 +413,7 @@ impl Setup {
             let Ok(_) = ran.await else { return };
             let Some(host) = host.upgrade() else { return };
             host.check(true);
+            host.signed.notify_waiters();
             if let Some((name, server)) = host.agents.start(&id) {
                 host.probe(name, server);
             }

@@ -135,6 +135,29 @@ pub struct SessionSummary {
     pub links: Vec<crate::GitHubLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_watch: Option<crate::PrWatchState>,
+    /// Its agent could not work, as it said when its turn stopped: the session goes on by itself
+    /// once the agent can work again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
+}
+
+/// Why a session waits for its agent, and until when if the agent said.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Paused {
+    /// The agent's id, as Settings knows it: `claude-agent-acp`.
+    pub agent: String,
+    /// Its name: Claude Code.
+    pub name: String,
+    pub why: String,
+    #[serde(default)]
+    pub since_ms: u64,
+    /// When the agent said it can work again, for a limit that resets: 0 when it did not say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub until_ms: u64,
+}
+
+fn is_zero(ms: &u64) -> bool {
+    *ms == 0
 }
 
 /// Something only one session on a computer uses at a time, held by a session while its turn

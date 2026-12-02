@@ -5,6 +5,7 @@ mod browser;
 mod form;
 mod install;
 mod known;
+mod out;
 mod ran;
 mod shape;
 mod stand_in;
@@ -16,13 +17,14 @@ use std::{path::PathBuf, time::Duration};
 use gannet_proto::{AgentCommand, AgentOption, Point, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-pub(crate) use account::{Login, own_login};
+pub(crate) use account::{Account, Login, own_login};
 pub(crate) use acp::{Probed, TerminalLogin};
 pub(crate) use browser::Browser;
 pub use install::Listing;
 pub(crate) use known::Agents;
 pub use known::KnownAgent;
 pub(crate) use known::command_line;
+pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
@@ -49,6 +51,11 @@ pub(crate) async fn fork(
     acp::fork(command, folder, session, cursor).await
 }
 
+/// Whether the agent can work now: what keeps it from working when something does.
+pub(crate) async fn works(command: &[String], folder: &std::path::Path) -> anyhow::Result<Option<(Out, String)>> {
+    acp::works(command, folder).await
+}
+
 pub(crate) async fn probe(command: &[String], folder: &std::path::Path) -> anyhow::Result<Probed> {
     acp::probe(command, folder).await
 }
@@ -69,6 +76,9 @@ pub(crate) struct Start {
     pub browser: Option<Browser>,
     /// What Gannet tells the agent after its own system prompt.
     pub told: String,
+    /// What came before in the session, for an agent that opens a session of its own afresh in it:
+    /// told before what the person says first.
+    pub before: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,5 +174,10 @@ pub(crate) enum Did {
         outcome: Result<(), String>,
     },
     Stopped,
+    /// The agent cannot work on this computer, as it said in `said`: the session waits for it.
+    Out {
+        out: Out,
+        said: String,
+    },
     Failed(String),
 }

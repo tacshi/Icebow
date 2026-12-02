@@ -801,3 +801,81 @@ fn a_host_says_what_its_system_allows_its_agents_as_a_program_it_starts_finds_it
     assert!(own.does(Call::Allow { permission: "screen".into() }));
     until(&updates, |update| matches!(update, Update::Refused(_)).then_some(()));
 }
+
+#[test]
+fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itself_once_it_can() {
+    let home = home("waits");
+    let signed = home.join("signed-in");
+    let known = |id: &str, name: &str, signs_in: bool| {
+        let mut command = scripted_agent();
+        if signs_in {
+            command.extend(["--sign-in-at".to_owned(), signed.to_string_lossy().into_owned()]);
+        }
+        KnownAgent { id: id.into(), name: name.into(), command, found: true, listed: None }
+    };
+    let _host = gannetd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("ink-acp", "Ink", false), known("quill-acp", "Quill", true)],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(set("agent", "quill-acp")));
+    let waits = |asked: &str| {
+        own.send(asked, &[], None, None);
+        let paused = sessions_when(&updates, |sessions| {
+            sessions
+                .iter()
+                .any(|known| known.title == asked && known.paused.is_some() && known.state == SessionState::Stopped)
+        });
+        paused.into_iter().find(|known| known.title == asked).unwrap()
+    };
+    let first = waits("Fix the login page");
+    assert_eq!(first.state, SessionState::Stopped);
+    let paused = first.paused.clone().unwrap();
+    assert_eq!((paused.agent.as_str(), paused.name.as_str()), ("quill-acp", "Quill"));
+    assert!(
+        first.says.starts_with("Quill turned this down (\u{201c}Authentication required\u{201d})"),
+        "{}",
+        first.says
+    );
+    assert!(first.says.contains("goes on by itself once Quill can work again"), "{}", first.says);
+
+    assert!(own.does(Call::SwitchAgent { session: first.id.clone(), agent: "Ink".into() }));
+    let switched = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == first.id && known.agent == "Ink" && known.paused.is_none())
+    });
+    assert!(switched.iter().any(|known| known.id == first.id));
+    own.send("Go on", &[], Some(&first.id), None);
+    let told = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("Go on") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(!told.is_empty());
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == first.id && known.state == SessionState::Done && known.agent == "Ink")
+    });
+
+    let second = waits("Tidy the README");
+    let size = gannet_proto::Cells { cols: 80, rows: 24 };
+    assert!(own.does(Call::SignIn { agent: "quill-acp".into(), way: "scripted-login".into(), size, tag: None }));
+    let resumed = until_within_done(&updates, &second.id);
+    assert_eq!(resumed.agent, "Quill");
+    assert!(resumed.paused.is_none(), "it waits no more");
+}
+
+/// The session `id` once it is done again, waiting for a minute at most.
+fn until_within_done(updates: &std::sync::mpsc::Receiver<Update>, id: &gannet_proto::SessionId) -> SessionSummary {
+    common::until_within(updates, Duration::from_secs(60), |update| match update {
+        Update::Sessions(sessions) => {
+            sessions.iter().find(|known| known.id == *id && known.state == SessionState::Done).cloned()
+        }
+        _ => None,
+    })
+}

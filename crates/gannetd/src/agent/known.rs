@@ -158,6 +158,17 @@ impl Agents {
         self.known.iter().map(offer).collect()
     }
 
+    /// Who the agent `id` says is signed in, asked now, for an agent here that says.
+    pub(crate) async fn account(&self, id: &str) -> Option<Account> {
+        let (_, server) = self.start(id)?;
+        let account = account::ask(id, &server).await;
+        match &account {
+            Some(said) => self.now().accounts.insert(id.to_owned(), said.clone()),
+            None => self.now().accounts.remove(id),
+        };
+        account
+    }
+
     /// When the agents last said whether they are signed in.
     pub(crate) fn checked_ms(&self) -> u64 {
         self.now().checked_ms
