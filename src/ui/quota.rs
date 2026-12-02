@@ -194,8 +194,8 @@ pub fn quota_glance(quota: &AgentQuota) -> View {
 }
 
 /// One window row in the expanded breakdown: label, live relative reset countdown, `%`, and bar.
-fn window_row(window: &QuotaWindow, spent: bool, now_ms: f64) -> View {
-    let is_spent = spent || window.remaining_pct == 0;
+fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
+    let is_spent = window.remaining_pct == 0;
     let tone = QuotaTone::of_window(window.remaining_pct, is_spent);
     let reset = reset_phrase(now_ms, window.resets_at_ms);
     let pct_text = if is_spent { "Spent".to_owned() } else { format!("{}%", window.remaining_pct) };
@@ -319,7 +319,7 @@ fn credits_row(credits: &QuotaCredits) -> View {
 
 /// Full per-agent quota breakdown (reused inside Settings → Agents expanded body).
 pub fn quota_details(quota: &AgentQuota, now_ms: f64) -> View {
-    let windows: Vec<View> = quota.windows.iter().map(|window| window_row(window, quota.spent, now_ms)).collect();
+    let windows: Vec<View> = quota.windows.iter().map(|window| window_row(window, now_ms)).collect();
     let tickets = quota.reset_tickets.as_ref().map(|tickets| tickets_row(tickets, now_ms, true));
     let credits = quota.credits.as_ref().map(credits_row);
     let updated = (quota.checked_ms > 0).then(|| {
@@ -491,11 +491,8 @@ pub fn quota_strip(
                                     );
                                 let body = match &entry.quota {
                                     Some(quota) => {
-                                        let windows: Vec<View> = quota
-                                            .windows
-                                            .iter()
-                                            .map(|window| window_row(window, quota.spent, now))
-                                            .collect();
+                                        let windows: Vec<View> =
+                                            quota.windows.iter().map(|window| window_row(window, now)).collect();
                                         let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, false));
                                         let credits = quota.credits.as_ref().map(credits_row);
                                         view().gap_1p5().child(windows).child(tickets).child(credits)
