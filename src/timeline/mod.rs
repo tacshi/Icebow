@@ -234,6 +234,57 @@ impl Work {
     }
 }
 
+/// What Glance's tile of a session shows of its work, read from the end of its steps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Glimpse {
+    /// The step its turn is on, while it works.
+    pub doing: Option<SharedString>,
+    /// The last thing its agent said, as one plain line.
+    pub said: Option<SharedString>,
+    /// The to-dos of its last turn done, and all of them, when it keeps a list.
+    pub todos: Option<(usize, usize)>,
+    /// The steps its last turn took.
+    pub steps: u32,
+}
+
+/// The glimpse of a session from its `steps`: while its turn is `live`, the step it is on is what
+/// its agent says it is `busy` with, else its last step while nothing came after it.
+pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse {
+    let turn = steps.iter().rposition(|step| step.by == By::Person).map_or(steps, |at| &steps[at + 1..]);
+    let going = || match turn.last() {
+        Some(step) if step.by == By::Agent => Some(step.text.clone().into()),
+        _ => None,
+    };
+    let doing = if live { busy.map(|busy| busy.to_owned().into()).or_else(going) } else { None };
+    let said = steps
+        .iter()
+        .rev()
+        .filter(|step| matches!(step.by, By::AgentSaid | By::Answer))
+        .map(|step| plain(&step.text))
+        .find(|said| !said.is_empty());
+    let todos = turn.iter().rev().find(|step| step.by == By::Todos).map(|step| {
+        let done = step.todos.iter().filter(|todo| todo.state == gannet_proto::TodoState::Done).count();
+        (done, step.todos.len())
+    });
+    let steps = turn.iter().filter(|step| matches!(step.by, By::Agent | By::Moment)).count();
+    Glimpse {
+        doing,
+        said: said.map(Into::into),
+        todos: todos.filter(|(_, all)| *all > 0),
+        steps: u32::try_from(steps).unwrap_or(u32::MAX),
+    }
+}
+
+/// An agent's words as one plain line: without code fences, headings, bullets, bold and code marks.
+fn plain(text: &str) -> String {
+    let lines = text.lines().map(str::trim).filter(|line| !line.starts_with("```")).map(|line| {
+        let line = line.trim_start_matches('#').trim_start();
+        line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line)
+    });
+    let joined = lines.collect::<Vec<_>>().join(" ").replace("**", "").replace('`', "");
+    joined.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(crate) fn ago(now_ms: f64, then_ms: u64) -> String {
     let minutes = ((now_ms - then_ms as f64) / 60_000.0).max(0.0) as u64;
     match minutes {
@@ -493,6 +544,49 @@ mod tests {
         assert_eq!(ago(now, before(23.0 * 60.0 + 59.0)), "23 h ago");
         assert_eq!(ago(now, before(24.0 * 60.0)), "1 d ago");
         assert_eq!(ago(now, before(9.0 * 24.0 * 60.0)), "9 d ago");
+    }
+
+    #[test]
+    fn a_glimpse_says_the_step_a_turn_is_on_what_was_said_last_and_how_far_its_to_dos_are() {
+        let todo = |text: &str, state| Todo { text: text.into(), state };
+        let listed = Step {
+            todos: vec![todo("Read", TodoState::Done), todo("Fix", TodoState::Done), todo("Test", TodoState::Going)],
+            ..step(By::Todos, "", 0)
+        };
+        let steps = [
+            step(By::Person, "Fix the tides", 0),
+            step(By::Agent, "Read tides.csv", 0),
+            step(By::Answer, "The **Tuesday** times were off.", 0),
+            step(By::Person, "Now test it", 0),
+            listed,
+            step(By::Agent, "Edit tides.csv", 0),
+            step(By::AgentSaid, "Fixed `tue`; running\n\n- the tests", 0),
+            step(By::Moment, "Compacted", 0),
+            step(By::Agent, "cargo test", 0),
+        ];
+        let live = glimpse(&steps, true, None);
+        assert_eq!(live.doing.as_deref(), Some("cargo test"));
+        assert_eq!(live.said.as_deref(), Some("Fixed tue; running the tests"));
+        assert_eq!(live.todos, Some((2, 3)));
+        assert_eq!(live.steps, 3, "the steps of the last turn only");
+        let busy = glimpse(&steps, true, Some("Drawing\u{2026}"));
+        assert_eq!(busy.doing.as_deref(), Some("Drawing\u{2026}"), "what the agent says it is busy with comes first");
+        assert_eq!(glimpse(&steps, false, Some("Drawing")).doing, None, "an ended turn is on no step");
+        let talking = glimpse(&steps[..7], true, None);
+        assert_eq!(talking.doing, None, "a turn whose agent spoke after its last step is on none");
+        let first = glimpse(&steps[..3], false, None);
+        assert_eq!(first.said.as_deref(), Some("The Tuesday times were off."));
+        assert_eq!(first.todos, None, "a turn with no list has no to-dos");
+        assert_eq!(glimpse(&[], true, None), Glimpse::default());
+    }
+
+    #[test]
+    fn an_agents_words_read_as_one_plain_line() {
+        assert_eq!(
+            plain("## Done\n\nRan `cargo test`:\n\n```\nok\n```\n* all **green**"),
+            "Done Ran cargo test: ok all green"
+        );
+        assert_eq!(plain("  \n "), "");
     }
 
     #[test]

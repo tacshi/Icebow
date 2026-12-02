@@ -1,0 +1,332 @@
+//! Glance's frame: the pane, and over it a grid of tiles that it shrinks into as Glance opens and
+//! grows back out of as it closes, the nearest tiles rising first. What the tiles are, and which,
+//! is the screen's.
+
+use std::{cell::Cell, hash::Hash};
+
+use nsh_core::{element::IntoChild, keymap::When, prelude::*};
+
+use crate::ui::{
+    layout::notice,
+    motion::{self, Frame},
+};
+
+/// How tall a tile is, the same for all so that they line up in rows.
+pub(super) const GLANCED: f32 = 212.0;
+
+const PAD: f32 = 20.0;
+const GAP: f32 = 14.0;
+const NARROWEST: f32 = 248.0;
+
+/// How tiles lie in a room so wide: how many to a row, and how wide each is, as the layout's grid
+/// of [`COLUMNS`] lays them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Grid {
+    across: usize,
+    width: f32,
+}
+
+impl Grid {
+    fn of(room: f32) -> Self {
+        let room = (room - 2.0 * PAD).max(0.0);
+        let across = (((room + GAP) / (NARROWEST + GAP)).floor() as usize).max(1);
+        let width = ((room - GAP * (across - 1) as f32) / across as f32).max(0.0);
+        Self { across, width }
+    }
+
+    /// Where tile `at` lies, with the tiles `scrolled` up.
+    fn frame(self, at: usize, scrolled: f32) -> Frame {
+        let (row, column) = (at / self.across, at % self.across);
+        let x = PAD + column as f32 * (self.width + GAP);
+        let y = PAD + row as f32 * (GLANCED + GAP) - scrolled;
+        Frame { x, y, width: self.width, height: GLANCED }
+    }
+
+    /// How many places apart tiles `at` and `from` are, along rows and down columns.
+    fn apart(self, at: usize, from: usize) -> usize {
+        let place = |at: usize| (at / self.across, at % self.across);
+        let ((row, column), (from_row, from_column)) = (place(at), place(from));
+        row.abs_diff(from_row) + column.abs_diff(from_column)
+    }
+
+    /// The tile an arrow key takes the focus to from tile `at`, of `count`: along its row, or up
+    /// and down its column, staying put at an edge.
+    fn moved(self, at: usize, way: Way, count: usize) -> usize {
+        let last = count.saturating_sub(1);
+        match way {
+            Way::Left if !at.is_multiple_of(self.across) => at - 1,
+            Way::Right if at % self.across + 1 < self.across && at < last => at + 1,
+            Way::Up if at >= self.across => at - self.across,
+            Way::Down if at + self.across <= last => at + self.across,
+            _ => at,
+        }
+    }
+}
+
+/// The way an arrow key moves the focus among the tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The tiles the arrow keys move the keyboard's focus among, by their places, and the one that
+/// holds it.
+#[derive(Clone, Copy)]
+struct Reaches {
+    all: Stored<Vec<(ReadSignal<usize>, ElementRef)>>,
+    focused: Signal<Option<usize>>,
+}
+
+impl Reaches {
+    /// Takes the focus `way` from the tile holding it, else to tile `from`, of `count` in `grid`.
+    fn step(self, way: Way, grid: Grid, count: usize, from: usize) {
+        if count == 0 {
+            return;
+        }
+        let to = self.focused.get_untracked().map_or(from.min(count - 1), |at| grid.moved(at, way, count));
+        let found = self.all.with(|all| all.iter().find(|(at, _)| at.get_untracked() == to).map(|(_, reach)| *reach));
+        if let Some(reach) = found {
+            reach.focus();
+            reach.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    }
+}
+
+/// A tile's place in Glance: whether it is the tile of what the pane showed as Glance opened, and
+/// how the arrow keys reach it.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    came_from: Memo<bool>,
+    reach: ElementRef,
+    at: ReadSignal<usize>,
+    focused: Signal<Option<usize>>,
+}
+
+impl Spot {
+    pub(super) fn came_from(self) -> bool {
+        self.came_from.get()
+    }
+
+    pub(super) fn reach(self) -> ElementRef {
+        self.reach
+    }
+
+    pub(super) fn took_focus(self) {
+        self.focused.set(Some(self.at.get_untracked()));
+    }
+
+    pub(super) fn lost_focus(self) {
+        if self.focused.get_untracked() == Some(self.at.get_untracked()) {
+            self.focused.set(None);
+        }
+    }
+}
+
+/// The columns of the tiles' grid: as many as fit at least [`NARROWEST`] wide, sharing the room
+/// left. Laid out with the pane, they move with it in the same step when the list of sessions comes
+/// or goes, so its glide carries them.
+const COLUMNS: &str = "repeat(auto-fill, minmax(248px, 1fr))";
+
+/// Whether a tile at `frame` shows whole in a pane `tall`.
+fn in_sight(frame: Frame, tall: f32) -> bool {
+    frame.y >= 0.0 && frame.y + frame.height <= tall
+}
+
+/// The pane, and Glance over it while `on` holds: `tiles` in their places, each drawn by `tile` at
+/// its spot, or `none` said when there are none; the arrow keys move among them. `open` is the
+/// tile of what the pane shows: it shrinks into that tile as Glance opens, and grows back out of
+/// the tile of what it shows as Glance closes.
+pub fn glance<K, E>(
+    on: impl Fn() -> bool + 'static,
+    pane: impl IntoElement,
+    tiles: impl Fn() -> Vec<K> + Copy + 'static,
+    open: impl Fn() -> Option<K> + Copy + 'static,
+    tile: impl Fn(K, Spot) -> E + Copy + 'static,
+    none: (&'static str, &'static str),
+) -> View
+where
+    K: Clone + PartialEq + Eq + Hash + 'static,
+    E: IntoElement,
+{
+    let up = computed(on);
+    let room = signal((0.0_f32, 0.0_f32));
+    let (zoom, sinking) = (motion(), motion());
+    let (shown, under, scrolled) = (signal(false), signal(false), signal(0.0_f32));
+    let came_from = signal(None::<K>);
+    let first = stored(0_usize);
+    let reaches = Reaches { all: stored(Vec::new()), focused: signal(None) };
+    let pane_frame = move || {
+        let (width, height) = room.get_untracked();
+        Frame { x: 0.0, y: 0.0, width, height }
+    };
+    let arrive = move || {
+        let all = tiles();
+        let from = open().filter(|key| all.contains(key));
+        let at = from.as_ref().and_then(|key| all.iter().position(|one| one == key));
+        sinking.reset();
+        scrolled.set(0.0);
+        first.replace(all.len());
+        came_from.set(from);
+        shown.set(true);
+        let landing = at.map(|at| Grid::of(pane_frame().width).frame(at, 0.0));
+        let went = match landing.filter(|frame| in_sight(*frame, pane_frame().height)) {
+            Some(frame) => zoom.play(motion::shrinks_into(motion::onto(pane_frame(), frame))),
+            None => zoom.play(motion::sinks_away()),
+        };
+        drop(spawn(async move {
+            if went.await && up.get_untracked() {
+                under.set(true);
+            }
+        }));
+    };
+    let leave = move || {
+        let all = tiles();
+        let at = open().and_then(|key| all.iter().position(|one| *one == key));
+        let grid = Grid::of(pane_frame().width);
+        let leaving = at.map(|at| grid.frame(at, scrolled.get_untracked()));
+        under.set(false);
+        let _ = match leaving.filter(|frame| in_sight(*frame, pane_frame().height)) {
+            Some(frame) => zoom.play(motion::grows_from(motion::onto(pane_frame(), frame))),
+            None => zoom.play(motion::comes_up()),
+        };
+        let gone = sinking.play(motion::tiles_sink());
+        drop(spawn(async move {
+            if gone.await && !up.get_untracked() {
+                shown.set(false);
+                came_from.set(None);
+            }
+        }));
+    };
+    let was = Cell::new(false);
+    effect(move || {
+        let coming = up.get();
+        if was.replace(coming) != coming {
+            untracked(|| if coming { arrive() } else { leave() });
+        }
+    });
+    let pane = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .bind_motion(&zoom)
+        .accessibility_elements_hidden(move || up.get())
+        .style_when(move || up.get(), |s| s.pointer_events(PointerEvents::None))
+        .style_when(move || under.get(), |s| s.invisible())
+        .on_layout(move |laid: &Bounds<Points>| room.set((laid.size.width.0, laid.size.height.0)))
+        .child(pane);
+    let row = move |key: ReadSignal<K>, place: ReadSignal<usize>| {
+        let (key, at) = (key.get_untracked(), place.get_untracked());
+        let grid = Grid::of(room.get_untracked().0);
+        let from = came_from.with_untracked(|from| from.clone());
+        let hero = from.as_ref().and_then(|from| tiles().iter().position(|one| one == from));
+        let rises = match hero {
+            _ if at >= first.get() => motion::tile_rises(0),
+            Some(hero) if hero == at => motion::tile_lands(),
+            Some(hero) => motion::tile_rises(grid.apart(at, hero)),
+            None => motion::tile_rises(grid.apart(at, 0)),
+        };
+        let rises = motion().entering(rises);
+        let mine = key.clone();
+        let marked = computed(move || came_from.with(|from| from.as_ref() == Some(&mine)));
+        let reach = element_ref();
+        reaches.all.with(|all| all.push((place, reach)));
+        cleanup(move || {
+            let _ = reaches.all.try_with(|all| all.retain(|(_, one)| *one != reach));
+        });
+        let spot = Spot { came_from: marked, reach, at: place, focused: reaches.focused };
+        view().h(px(GLANCED)).bind_motion(&rises).child(tile(key, spot))
+    };
+    let layer = move || {
+        let keys = KeyOptions { when: When::NotEditing, ..KeyOptions::default() };
+        for (key, way) in [("left", Way::Left), ("right", Way::Right), ("up", Way::Up), ("down", Way::Down)] {
+            on_key_with(key, keys, move |_| {
+                let all = tiles();
+                let from = came_from
+                    .with_untracked(|from| from.as_ref().and_then(|from| all.iter().position(|one| one == from)));
+                reaches.step(way, Grid::of(room.get_untracked().0), all.len(), from.unwrap_or(0));
+            });
+        }
+        let rows = each(tiles, |key: &K| key.clone(), row);
+        let grid = view().grid().grid_template_columns(COLUMNS).p(px(PAD)).gap(px(GAP)).child(rows);
+        let scroll =
+            scroll().flex_1().on_scroll(move |scroll: &ScrollEvent| scrolled.set(scroll.offset.y.0)).child(grid);
+        let (title, words) = none;
+        let empty = when(move || tiles().is_empty(), move || notice(title, words, None::<View>));
+        view().absolute().inset_0().bind_motion(&sinking).test_id("glance").child(scroll).child(empty)
+    };
+    view().flex_1().min_h(px(0.0)).relative().child(pane).child(when(move || shown.get(), layer))
+}
+
+/// What stays at the bottom over the pane (the Line), stepping down out of the way while Glance
+/// shows, where it takes no presses, and coming back as it closes.
+pub fn steps_aside<M>(on: impl Fn() -> bool + 'static, line: impl IntoChild<M>) -> View {
+    let up = computed(on);
+    let slide = motion();
+    let was = Cell::new(false);
+    effect(move || {
+        let aside = up.get();
+        if was.replace(aside) != aside {
+            let moves = if aside { motion::line_steps_aside() } else { motion::line_comes_back() };
+            let _ = untracked(|| slide.play(moves));
+        }
+    });
+    view()
+        .pointer_events(PointerEvents::BoxNone)
+        .bind_motion(&slide)
+        .accessibility_elements_hidden(move || up.get())
+        .style_when(move || up.get(), |s| s.pointer_events(PointerEvents::None))
+        .child(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_fill_rows_as_many_as_fit_at_least_their_narrowest() {
+        assert_eq!(Grid::of(860.0), Grid { across: 3, width: 264.0 });
+        assert_eq!(Grid::of(560.0), Grid { across: 2, width: 253.0 });
+        assert_eq!(Grid::of(300.0).across, 1, "a narrow pane still has one to a row");
+        assert_eq!(Grid::of(2400.0).across, 9);
+        assert_eq!(Grid::of(0.0), Grid { across: 1, width: 0.0 });
+        assert!(COLUMNS.contains(&format!("minmax({NARROWEST}px, 1fr)")), "the grid lays them as this reckons");
+    }
+
+    #[test]
+    fn a_tile_lies_in_its_row_and_column_and_moves_up_as_they_scroll() {
+        let grid = Grid::of(860.0);
+        assert_eq!(grid.frame(0, 0.0), Frame { x: PAD, y: PAD, width: 264.0, height: GLANCED });
+        let fifth = grid.frame(4, 0.0);
+        assert_eq!((fifth.x, fifth.y), (PAD + 264.0 + GAP, PAD + GLANCED + GAP));
+        assert_eq!(grid.frame(4, 100.0).y, fifth.y - 100.0);
+        assert!(in_sight(grid.frame(4, 0.0), 2.0 * (GLANCED + GAP) + PAD));
+        assert!(!in_sight(grid.frame(4, 0.0), GLANCED + PAD), "below the pane's foot");
+        assert!(!in_sight(grid.frame(0, 30.0), 900.0), "scrolled above its top");
+    }
+
+    #[test]
+    fn an_arrow_key_moves_along_a_row_or_up_and_down_a_column_and_stays_put_at_an_edge() {
+        let grid = Grid { across: 3, width: 200.0 };
+        assert_eq!(grid.moved(4, Way::Left, 7), 3);
+        assert_eq!(grid.moved(3, Way::Left, 7), 3, "the start of a row");
+        assert_eq!(grid.moved(4, Way::Right, 7), 5);
+        assert_eq!(grid.moved(5, Way::Right, 7), 5, "the end of a row");
+        assert_eq!(grid.moved(6, Way::Right, 7), 6, "the last tile");
+        assert_eq!(grid.moved(4, Way::Up, 7), 1);
+        assert_eq!(grid.moved(1, Way::Up, 7), 1, "the top row");
+        assert_eq!(grid.moved(2, Way::Down, 7), 5);
+        assert_eq!(grid.moved(5, Way::Down, 7), 5, "nothing under it");
+        assert_eq!(grid.moved(3, Way::Down, 7), 6);
+    }
+
+    #[test]
+    fn tiles_are_as_far_apart_as_their_rows_and_columns() {
+        let grid = Grid { across: 3, width: 200.0 };
+        assert_eq!(grid.apart(2, 2), 0);
+        assert_eq!(grid.apart(1, 2), 1);
+        assert_eq!(grid.apart(5, 2), 1, "the one under it");
+        assert_eq!(grid.apart(3, 2), 3, "the start of the next row");
+    }
+}

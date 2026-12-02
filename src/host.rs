@@ -820,6 +820,22 @@ impl Host {
         })
     }
 
+    /// What Glance's tile of `session` shows of its work, from the steps followed so far.
+    pub(crate) fn glimpse(&self, session: &SessionSummary) -> timeline::Glimpse {
+        let live = session.state == SessionState::Running;
+        let busy = self.fleeting.with(|all| all.get(&session.id).and_then(|now| now.busy.clone()));
+        self.steps.with(|all| {
+            let steps = all.get(&session.id).map(Vec::as_slice).unwrap_or_default();
+            timeline::glimpse(steps, live, busy.as_deref())
+        })
+    }
+
+    /// Follows the steps of `session` as they come, without opening it, as Glance's tiles do. One
+    /// followed stays followed, as one opened does.
+    pub(crate) fn follow(&self, session: &SessionId) {
+        self.ask(Call::Watch { session: session.clone(), cursor: None });
+    }
+
     pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
         self.steps.with(|all| all.get(session).is_some_and(|steps| timeline::shows_pictures(steps)))
     }
@@ -1612,7 +1628,7 @@ impl Host {
         if self.open.with_untracked(|open| open.as_ref() == Some(session)) {
             return self.leave();
         }
-        self.ask(Call::Watch { session: session.clone(), cursor: None });
+        self.follow(session);
         self.open_as(Some(session.clone()));
     }
 

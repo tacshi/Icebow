@@ -38,8 +38,8 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
         }
     };
     let count = move |holds: Holds| move || held(holds)().len();
-    let needs: Holds = |_, listed| shown_state(&listed.session) == SessionState::Waiting;
-    let working: Holds = |_, listed| shown_state(&listed.session) == SessionState::Running && !listed.session.archived;
+    let needs: Holds = |_, listed| needs_you(&listed.session);
+    let working: Holds = |_, listed| at_work(&listed.session);
     let done: Holds = |_, listed| resting(&listed.session) && !listed.session.settled && !listed.session.archived;
     let settled: Holds = |_, listed| resting(&listed.session) && listed.session.settled && !listed.session.archived;
     let archived: Holds = |_, listed| listed.session.archived;
@@ -92,6 +92,16 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     (groups, folds)
 }
 
+/// Whether a session is listed under Needs you.
+pub(super) fn needs_you(session: &SessionSummary) -> bool {
+    shown_state(session) == SessionState::Waiting
+}
+
+/// Whether a session is listed under Working.
+pub(super) fn at_work(session: &SessionSummary) -> bool {
+    shown_state(session) == SessionState::Running && !session.archived
+}
+
 fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
     let key = untracked(|| row_key(host, &id));
     let id = stored(id);
@@ -105,12 +115,22 @@ fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
         desk.toggle(&host, &id());
     };
     let row = SessionRow(face(host, of)).listed(&key, move || host.is_open(&id()), open, move || host.settle(&id()));
+    acted_on(host, id, row)
+}
+
+/// A session's row or tile, `shown`, with what can be done to the session from its menu.
+pub(super) fn acted_on(
+    host: Host,
+    id: impl Fn() -> SessionId + Copy + 'static,
+    shown: impl IntoElement + 'static,
+) -> impl IntoElement {
+    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
     let act = move |key: &'static str| match key {
         SETTLE => host.settle(&id()),
         ARCHIVE => host.archive(&id(), true),
         _ => host.archive(&id(), false),
     };
-    offering(row, move || acts(&of()), act)
+    offering(shown, move || acts(&of()), act)
 }
 
 /// What UI tests and assistive tools know a session's row by: `session-w4`, and one on another
@@ -143,7 +163,7 @@ fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> A
     move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
 }
 
-fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn() -> Face + Copy {
+pub(super) fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn() -> Face + Copy {
     move || {
         let session = of();
         Face {

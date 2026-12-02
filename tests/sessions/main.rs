@@ -11,6 +11,7 @@ use nsh_testing::Headless;
 mod accessible;
 mod asking;
 mod background;
+mod glance;
 mod pairing;
 mod pictures;
 mod pointing;
