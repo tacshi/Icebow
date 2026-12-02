@@ -18,7 +18,7 @@ use inbox::{gone, inbox, shown_state, when_line};
 use super::{
     background, file, github,
     history::{Go, History},
-    looking, notices, requests, review,
+    looking, requests, review,
     settings::{self, Open},
     simulator, terminal, tray,
 };
@@ -36,8 +36,8 @@ use crate::{
         listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture,
         pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted, result_frame, row, row_button,
         search_field, segmented, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion,
-        tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
-        waiting_list, way_button, where_chip, worktree_check,
+        tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
+        where_chip, worktree_check,
     },
 };
 
@@ -1755,11 +1755,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     }
 }
 
-pub(crate) fn sessions() -> impl IntoElement {
-    terminal::emulators();
-    let desk = Desk::start();
-    tell_projects_apart(move || desk.project_names());
-    notices::watch(desk);
+pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
     let gh: github::Open = signal(None);
     provide_context(OpenLink(Rc::new(move |url, modifiers| {
