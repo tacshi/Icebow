@@ -219,22 +219,35 @@ impl GitHub {
         Ok(())
     }
 
-    /// Merges PR `number` in `folder` after verifying `expected_head_sha`, updating linked sessions.
+    /// Merges PR `number` in `folder` after verifying `expected_head_sha`, updating linked sessions
+    /// and returning every session associated with the PR or its head commit.
     pub(super) async fn merge_in(
         &self,
         folder: &Path,
         number: u64,
         expected_head_sha: &str,
         method: MergeMethod,
-    ) -> Result<()> {
-        files::github::merge_pr(folder, number, expected_head_sha, method).await?;
+    ) -> Result<Vec<SessionId>> {
+        let merged_sha = files::github::merge_pr(folder, number, expected_head_sha, method).await?;
         let repo = files::repo_slug(folder).unwrap_or_default();
-        let events =
-            github_db::update_link_state(&self.shared, &repo, GitHubKind::PullRequest, number, "merged", None)?;
+        let (mut sessions, events) = github_db::update_link_state(
+            &self.shared,
+            &repo,
+            GitHubKind::PullRequest,
+            number,
+            "merged",
+            Some(&merged_sha),
+        )?;
         for event in events {
             self.shared.tell(Change::Shell(event));
         }
-        Ok(())
+        let by_head = self.shared.store().sessions_for_head(&merged_sha).unwrap_or_default();
+        for s in by_head {
+            if !sessions.contains(&s) {
+                sessions.push(s);
+            }
+        }
+        Ok(sessions)
     }
 
     /// Deletes the branch merged PR `number` of `project` left, on GitHub and here.
@@ -374,9 +387,16 @@ impl GitHub {
         }
         match approval {
             GitHubApproval::Merge { number, expected_head_sha, method, .. } => {
-                self.merge_in(&folder, number, &expected_head_sha, method).await?;
-                ci.landed(session);
-                let _ = sessions.settle_seen(session);
+                let mut affected = self.merge_in(&folder, number, &expected_head_sha, method).await?;
+                if !affected.contains(session) {
+                    affected.push(session.clone());
+                }
+                for s in &affected {
+                    ci.landed(s);
+                    let _ = sessions.settle_seen(s);
+                }
+                files::sync_trunk(&folder, None, sessions.busy_paths()).await;
+                sessions.in_front();
                 Ok(format!("Merged PR #{number} via {}.", method.label()))
             }
             GitHubApproval::Review { number, expected_head_sha, verdict, body, .. } => {

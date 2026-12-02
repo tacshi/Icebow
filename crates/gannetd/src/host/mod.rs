@@ -210,10 +210,19 @@ impl Host {
             Call::GitHubUnlink { session, kind, number } => self.github.unlink(&session, kind, number).map(done),
             Call::GitHubMerge { project, number, expected_head_sha, method, session } => {
                 let folder = self.github.project_folder(&project)?;
-                self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
-                if let Some(session) = &session {
-                    self.ci.landed(session);
-                    let _ = sessions.settle_seen(session);
+                let mut to_settle = self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
+                if let Some(s) = session
+                    && !to_settle.contains(&s)
+                {
+                    to_settle.push(s);
+                }
+                for s in &to_settle {
+                    self.ci.landed(s);
+                }
+                if !to_settle.is_empty() {
+                    sessions.settle_and_tidy(&to_settle).await;
+                } else {
+                    crate::files::sync_trunk(&folder, None, sessions.busy_paths()).await;
                 }
                 self.in_front();
                 let merged = self.github.after(&project, number, &format!("PR #{number} is merged")).await?;

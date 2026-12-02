@@ -169,6 +169,27 @@ impl BranchPr {
             ask(folder, &["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", fields]).await?;
         Some(read_branch_pr(told.as_array()?.first()))
     }
+
+    /// Deletes the remote branch of a merged pull request opened from `branch`, when it is still
+    /// on GitHub and the viewer can delete it. Returns whether it is now gone on GitHub.
+    pub(crate) async fn delete_merged_ref(folder: &Path, branch: &str) -> bool {
+        let told =
+            ask(folder, &["pr", "list", "--head", branch, "--state", "merged", "--limit", "1", "--json", "number"])
+                .await;
+        let Some(number) = told.as_ref().and_then(|v| v.as_array()?.first()?["number"].as_u64()) else {
+            return false;
+        };
+        let Ok((_, Some(merged))) = pull(folder, number).await else { return false };
+        if merged.fork {
+            return false;
+        }
+        if let Some(id) = &merged.deletable_there
+            && delete_ref(folder, id).await.is_ok()
+        {
+            return true;
+        }
+        !merged.there
+    }
 }
 
 /// The open pull requests of the repository in `folder`, including forks.
@@ -446,8 +467,14 @@ pub(crate) async fn pr_head_sha(folder: &Path, number: u64) -> Result<String> {
     Ok(sha.to_owned())
 }
 
-/// Safely merges PR `number` only if its head commit still matches `expected_head_sha`.
-pub(crate) async fn merge_pr(folder: &Path, number: u64, expected_head_sha: &str, method: MergeMethod) -> Result<()> {
+/// Safely merges PR `number` only if its head commit still matches `expected_head_sha`, returning
+/// the full head SHA that merged.
+pub(crate) async fn merge_pr(
+    folder: &Path,
+    number: u64,
+    expected_head_sha: &str,
+    method: MergeMethod,
+) -> Result<String> {
     let expected = expected_head_sha.trim();
     if expected.is_empty() {
         bail!("Merging a pull request requires expected_head_sha.");
@@ -462,7 +489,7 @@ pub(crate) async fn merge_pr(folder: &Path, number: u64, expected_head_sha: &str
     }
     let num = number.to_string();
     run_gh(folder, &["pr", "merge", &num, method.gh_flag(), "--match-head-commit", &live], MUTATES_FOR).await?;
-    Ok(())
+    Ok(live)
 }
 
 /// Deletes ref `id` on GitHub: a branch, as a merged pull request's ref names it.

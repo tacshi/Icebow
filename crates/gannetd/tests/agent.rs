@@ -1519,3 +1519,67 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     let said: Vec<_> = turns["turns"].as_array().unwrap().iter().map(|turn| turn["said"].as_str().unwrap()).collect();
     assert_eq!(said, ["And note it again", "Please note it"]);
 }
+
+#[test]
+fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes_once_merged_later() {
+    let home = home("worktree-later");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let (remote, repo) = (home.join("upstream.git"), home.join("code/tide-tables"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // 1. Archiving an unsettled worktree session removes its worktree directory.
+    let first = gannet_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(first)));
+    let s1 = started(&updates);
+    ended(&updates, &s1, SessionState::Done);
+    let tree1 = home.join("worktrees").join(&s1.0).join("tide-tables");
+    git(&tree1, &["add", "--all"]);
+    git(&tree1, &["commit", "--quiet", "-m", "note 1"]);
+    assert!(device.does(Call::Archive { session: s1.clone(), archived: true }));
+    common::eventually(|| (!tree1.exists()).then_some(()));
+
+    // 2. Settling a session before its branch merges removes the worktree now and deletes the
+    //    branch later once it lands, fast-forwarding local `main` to `origin/main`.
+    let second = gannet_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(second)));
+    let s2 = started(&updates);
+    ended(&updates, &s2, SessionState::Done);
+    let tree2 = home.join("worktrees").join(&s2.0).join("tide-tables");
+    let branch2 = format!("gannet/{}", s2.0);
+    git(&tree2, &["add", "--all"]);
+    git(&tree2, &["commit", "--quiet", "-m", "note 2"]);
+    let head2 = git(&tree2, &["rev-parse", "HEAD"]);
+
+    assert!(device.settle(&s2));
+    common::eventually(|| (!tree2.exists()).then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &branch2]), branch2, "unmerged branch stays at first");
+
+    // Push `branch2`'s commit to `origin/main` (as when merged upstream while local `main` lags).
+    git(&repo, &["push", "--quiet", "origin", &format!("{head2}:refs/heads/main")]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &head2]);
+    assert!(device.settle(&s2));
+    common::eventually(|| git(&repo, &["branch", "--list", &branch2]).is_empty().then_some(()));
+    common::eventually(|| (git(&repo, &["rev-parse", "HEAD"]) == head2).then_some(()));
+}

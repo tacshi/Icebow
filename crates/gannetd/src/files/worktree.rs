@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use gannet_proto::Base;
 
 use super::{
-    branch::{Branch, checked_out, trunk, trunk_base},
+    branch::{Branch, checked_out, in_a_worktree, in_its_trunk, succeeds, trunk, trunk_base},
     git, out, word,
 };
 
@@ -120,20 +120,78 @@ impl Worktree {
     }
 
     pub(crate) fn remove(&self) -> bool {
-        !self.at.is_dir() || out(git(&self.origin).args(["worktree", "remove", &self.at.to_string_lossy()])).is_ok()
+        if !self.at.is_dir() {
+            let _ = out(git(&self.origin).args(["worktree", "prune"]));
+            if let Some(parent) = self.at.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+            return true;
+        }
+        let removed = out(git(&self.origin).args(["worktree", "remove", &self.at.to_string_lossy()])).is_ok();
+        if removed && let Some(parent) = self.at.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+        removed
     }
 
     /// The branch Gannet made for this worktree once all of its work landed, at the commit it
     /// landed with: none while some of it waits, nor for a branch the person chose.
-    pub(crate) async fn landed_branch(&self) -> Option<Branch> {
+    pub(crate) async fn landed_branch(&self, merged_shas: &[String], ask_github: bool) -> Option<Branch> {
         let worktree = self.clone();
-        let made = tokio::task::spawn_blocking(move || worktree.made_branch()).await.ok().flatten()?;
-        made.landed(&self.origin).await.then_some(made)
+        let shas = merged_shas.to_vec();
+        let (made, known_merged) = tokio::task::spawn_blocking(move || {
+            let Some(made) = worktree.made_branch() else { return (None, false) };
+            let in_links = shas.iter().any(|sha| {
+                !sha.is_empty()
+                    && (made.head == *sha
+                        || succeeds(git(&worktree.origin).args(["merge-base", "--is-ancestor", &made.head, sha])))
+            });
+            (Some(made), in_links)
+        })
+        .await
+        .ok()?;
+        let made = made?;
+        let landed = if known_merged {
+            true
+        } else if ask_github {
+            made.landed(&self.origin).await
+        } else {
+            made.landed_here(&self.origin).await
+        };
+        landed.then_some(made)
     }
 
     /// Deletes the branch Gannet made once it `landed`, unless work came onto it since, and says
-    /// whether it is gone: one the person chose stays, unless they deleted it themselves.
+    /// whether it is gone: one the person chose stays, unless they deleted it themselves. Also
+    /// deletes an orphaned `gannet/<session>` branch when the agent switched this worktree onto
+    /// another branch and `gannet/<session>` holds nothing unmerged.
     pub(crate) fn forget_branch(&self, landed: Option<&Branch>) -> bool {
+        let _ = out(git(&self.origin).args(["worktree", "prune"]));
+        if self.made {
+            if let Some(own) = self.own_session_branch()
+                && own != self.branch
+                && trunk(&self.origin).as_deref() != Some(own.as_str())
+            {
+                let own_ref = format!("refs/heads/{own}");
+                if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
+                    && !in_a_worktree(&self.origin, &own_ref)
+                {
+                    let in_landed = landed.is_some_and(|l| {
+                        own_head == l.head
+                            || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
+                    });
+                    if in_landed || in_its_trunk(&self.origin, &own_head) {
+                        let _ = out(git(&self.origin).args(["branch", "--delete", "--force", &own]));
+                    }
+                }
+            }
+            if trunk(&self.origin).as_deref() == Some(self.branch.as_str()) {
+                if let Some(parent) = self.at.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+                return true;
+            }
+        }
         if landed.is_some_and(|landed| self.made_branch().as_ref() == Some(landed)) {
             let _ = out(git(&self.origin).args(["branch", "--delete", "--force", &self.branch]));
         }
@@ -141,13 +199,23 @@ impl Worktree {
             let _ = std::fs::remove_dir(parent);
         }
         let kept = format!("refs/heads/{}", self.branch);
-        git(&self.origin).args(["show-ref", "--verify", "--quiet", &kept]).status().is_ok_and(|s| s.code() == Some(1))
+        git(&self.origin)
+            .args(["show-ref", "--verify", "--quiet", &kept])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.code() == Some(1))
+    }
+
+    fn own_session_branch(&self) -> Option<String> {
+        let session = self.at.parent()?.file_name()?.to_str()?;
+        session.starts_with('w').then(|| format!("gannet/{session}"))
     }
 
     /// The branch Gannet made for this worktree, at the commit it is on: none for a branch the
-    /// person chose, or one gone.
+    /// person chose, the trunk, or one gone.
     fn made_branch(&self) -> Option<Branch> {
-        if !self.made {
+        if !self.made || trunk(&self.origin).as_deref() == Some(self.branch.as_str()) {
             return None;
         }
         let kept = format!("refs/heads/{}", self.branch);
@@ -289,6 +357,41 @@ mod tests {
         assert!(!worktree.forget_branch(Some(&squashed)), "and so does work that came after what landed");
         let landed = worktree.made_branch().expect("the branch Gannet made");
         assert!(worktree.forget_branch(Some(&landed)), "all of it landed, so it goes, though none of it is in main");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn switching_a_worktree_branch_tidies_the_orphaned_session_branch_and_never_deletes_trunk() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-orphan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        let mut worktree = Worktree::of(&home, "w65", "repo", repo.clone());
+        worktree.make_from(Base::Trunk).unwrap();
+
+        // Agent creates a new feature branch inside the worktree instead of renaming `gannet/w65`.
+        run(&worktree.at, &["switch", "--quiet", "-c", "fast-debug"]);
+        run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "speed up debug"]);
+        worktree.branch = "fast-debug".into();
+
+        // Even if the worktree folder was already removed externally, `remove()` prunes git's lock.
+        std::fs::remove_dir_all(&worktree.at).unwrap();
+        assert!(worktree.remove());
+        let landed = worktree.made_branch().expect("the switched branch");
+        assert!(worktree.forget_branch(Some(&landed)));
+        assert_eq!(word(git(&repo).args(["branch", "--list", "fast-debug"])).unwrap(), "");
+        assert_eq!(word(git(&repo).args(["branch", "--list", "gannet/w65"])).unwrap(), "", "orphaned gannet/w65 goes");
+        assert_eq!(word(git(&repo).args(["branch", "--list", "main"])).unwrap(), "* main", "trunk is never deleted");
         let _ = std::fs::remove_dir_all(home);
     }
 }
