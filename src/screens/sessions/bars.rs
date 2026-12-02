@@ -1,0 +1,194 @@
+//! The system bars and floating bottom docks for sessions on phones and tablets.
+
+use gannet_proto::SessionId;
+use nsh_core::prelude::*;
+
+use super::{
+    super::{
+        github,
+        settings::{self, Open},
+        simulator, terminal, tray,
+    },
+    away, bar_title, beside, new_session, screen_name, shows_screen,
+};
+use crate::{
+    desk::Desk,
+    host::Host,
+    ui::{BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button},
+};
+
+/// What the system's bar over the list and over a session holds (phones and tablets).
+#[derive(Clone, Copy)]
+pub(super) struct Bars {
+    pub desk: Desk,
+    pub field: LineField,
+    pub open: Open,
+    pub gh: github::Open,
+    pub composing: Signal<bool>,
+}
+
+impl Bars {
+    fn new_session(self) -> BarButton {
+        let Self { desk, field, composing, .. } = self;
+        BarButton::new(
+            "new-session",
+            Icon::Compose,
+            "square.and.pencil",
+            || "New session".into(),
+            move || new_session(desk, field, composing),
+        )
+        .shown_when(move || desk.current().has_host())
+    }
+
+    fn screen(self) -> BarButton {
+        let host = move || self.desk.current();
+        BarButton::new(
+            "look-at-screen",
+            Icon::Screen,
+            "display",
+            move || screen_name(host()),
+            move || host().look_at_screen(),
+        )
+        .shown_when(move || shows_screen(host()))
+        .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
+    }
+
+    fn settings(self) -> BarButton {
+        let Self { desk, open, .. } = self;
+        let first = move || open.set(Some(settings::first(desk)));
+        BarButton::new("open-settings", Icon::Settings, "gearshape", || "Settings".into(), first)
+    }
+
+    fn github(self) -> BarButton {
+        let Self { desk, gh, .. } = self;
+        BarButton::new(
+            "open-github",
+            Icon::PullRequest,
+            "arrow.triangle.pull",
+            || "GitHub".into(),
+            move || {
+                github::open_default(desk.current(), gh);
+            },
+        )
+        .shown_when(move || desk.current().has_host())
+    }
+
+    fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
+        let desk = self.desk;
+        move || match away(desk) {
+            _ if !desk.current().has_host() => SharedString::default(),
+            away if !away.is_empty() => away,
+            _ => "Sessions".into(),
+        }
+    }
+
+    /// The list's bar on a phone: just its title; its controls sit in [`Bars::dock`] at the
+    /// bottom where the thumb is.
+    pub(super) fn list(self) -> PageBar {
+        PageBar::new(self.title())
+    }
+
+    /// The list's buttons on a phone, down where the thumb is: utility actions in a floating
+    /// capsule on the leading side and New session as a matching round button on the trailing
+    /// side, while the list shows and the keyboard is down.
+    pub(super) fn dock(self) -> impl IntoElement {
+        let Self { desk, composing, .. } = self;
+        when(
+            move || desk.current().open_session().is_none() && !composing.get() && keyboard_height().0 == 0.0,
+            move || {
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(capsule([self.settings(), self.github(), self.screen()]))
+                    .child(capsule_button(self.new_session()))
+            },
+        )
+    }
+
+    /// The new-session page's bar on a phone.
+    pub(super) fn composing(self) -> PageBar {
+        let desk = self.desk;
+        let title = move || match away(desk) {
+            away if !away.is_empty() => away,
+            _ => "New session".into(),
+        };
+        PageBar::new(title).trail([self.screen()])
+    }
+
+    /// The sessions beside the open one (tablets): just its title at the top; its controls sit at
+    /// the bottom of the sidebar in [`Bars::side_dock`] so the title is never squeezed.
+    pub(super) fn side(self) -> PageBar {
+        PageBar::new(self.title())
+    }
+
+    /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
+    /// glass capsule on the leading side, and New session as a matching round glass button on the
+    /// trailing side.
+    pub(super) fn side_dock(self) -> impl IntoElement {
+        view()
+            .flex_1()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(capsule([self.settings(), self.github()]))
+            .child(capsule_button(self.new_session()))
+    }
+
+    /// The open session beside the sessions (tablets): its title, the button
+    /// that shows or hides the sessions, and while they are hidden what
+    /// their bar holds.
+    pub(super) fn pane(self) -> PageBar {
+        let desk = self.desk;
+        let named = move || {
+            SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
+        };
+        let toggle =
+            BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.toggle_side());
+        let title = move || match away(desk) {
+            away if !away.is_empty() => BarTitle::plain(away),
+            _ => desk.current().open_session().as_ref().map(bar_title).unwrap_or_default(),
+        };
+        let hidden = move || !beside(desk);
+        let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
+        let open = move || {
+            let host = desk.current();
+            host.open_session().map(|session| (host, session.id))
+        };
+        let results = tray::bar_button(open);
+        let [simulator, terminal] = self.tools();
+        let trail = [
+            results,
+            self.screen(),
+            simulator,
+            terminal,
+            self.settings().shown_when(hidden),
+            self.github().shown_when(hidden),
+            new,
+        ];
+        PageBar::titled(title).lead(toggle).trail(trail)
+    }
+
+    /// The tools that open the simulator and the terminal of the computer spoken to, which hang
+    /// their panels from the bar (see [`crate::ui::panels_hang`]).
+    fn tools(self) -> [BarButton; 2] {
+        let host = move || self.desk.current();
+        let simulator = simulator::bar_button(move || host().simulators());
+        [simulator, terminal::bar_button(move || host().shells(), move || host().shell_start())]
+    }
+
+    pub(super) fn session(self, host: Host, id: SessionId) -> PageBar {
+        let desk = self.desk;
+        let id = stored(id);
+        let title = move || match away(desk) {
+            away if !away.is_empty() => away,
+            _ => host.session(&id.get()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
+        };
+        let results = tray::bar_button(move || Some((host, id.get())));
+        PageBar::new(title).trail([results, self.screen(), self.new_session()])
+    }
+}

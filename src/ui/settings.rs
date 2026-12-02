@@ -1,12 +1,6 @@
 use gannet_proto::{AgentQuota, Instruction};
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, tab, tabs, theme};
-use nsh_core::{
-    element::IntoChild,
-    geometry::Axis,
-    keymap::When,
-    platform::Os,
-    prelude::*,
-};
+use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
 use super::{
@@ -446,6 +440,83 @@ pub fn segmented(
         .bg(|| theme().muted)
         .child(ways.into_iter().map(way).collect::<Vec<_>>())
         .into_element()
+}
+
+/// Switches which host a per-computer settings section shows (Agents, Instructions): segmented
+/// tabs when a few computers are paired, or a single picker row without a redundant heading when
+/// many are.
+pub fn scope_pick(
+    name: &'static str,
+    glyph: Icon,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    on_choose: impl Fn(&SharedString) + Copy + 'static,
+) -> View {
+    let limit = if tokens::compact() { 3 } else { 4 };
+    let wide = computed(move || all().len() > limit);
+    let control = dynamic(move || {
+        if wide.get() {
+            let picker = pick(move || SharedString::from(name), all, chosen, on_choose);
+            return card(setting(name, "", picker)).into_element();
+        }
+        if grouped() && os() == Os::Ios {
+            let items = move || all().into_iter().map(|one| SegmentedControlItem::new(one.name)).collect::<Vec<_>>();
+            let index = move || all().iter().position(|one| one.key == chosen()).unwrap_or_default() as u32;
+            return segmented_control()
+                .items(items)
+                .selected_index(index)
+                .on_change(move |at: &u32| {
+                    if let Some(one) = all().get(*at as usize) {
+                        on_choose(&one.key);
+                    }
+                })
+                .into_element();
+        }
+        let scale = motion::press_scale(false);
+        let item = move |one: ReadSignal<Pick>, _| {
+            let key = stored(one.with_untracked(|one| one.key.clone()));
+            let on = move || chosen() == key.get();
+            tab()
+                .selected(on)
+                .on_press(move || on_choose(&key.get()))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1p5()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .h(px(tokens::control() - 6.0))
+                .px_3()
+                .rounded(|| tokens::corner(Corner::Small))
+                .text_color(|| theme().muted_foreground)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.text_color(|| theme().foreground))
+                .active(move |s| s.scale(scale))
+                .focus_visible(focus_ring)
+                .style_when(on, |s| s.bg(|| theme().card).text_color(|| theme().foreground).shadow_sm())
+                .child(view().flex_shrink_0().child(icon(glyph, 14.0)))
+                .child(
+                    label(move || one.with(|one| one.name.clone()), Type::Step)
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1),
+                )
+        };
+        tabs()
+            .orientation(Some(Axis::Horizontal))
+            .accessibility_label(name)
+            .flex_row()
+            .self_start()
+            .max_w(relative(1.0))
+            .gap_0p5()
+            .p(px(3.0))
+            .rounded(|| tokens::corner(Corner::Medium))
+            .bg(|| theme().muted)
+            .child(each(all, |one: &Pick| one.key.clone(), item))
+            .into_element()
+    });
+    if grouped() { view().mt_2().mb_4().child(control) } else { view().mb_5().child(control) }
 }
 
 const SWATCH: f32 = 52.0;

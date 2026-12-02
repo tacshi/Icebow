@@ -8,9 +8,11 @@ use gannet_proto::{
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
 
+mod bars;
 mod glance;
 mod inbox;
 
+use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
 
 use super::{
@@ -26,16 +28,16 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, Going, is_picture},
     ui::{
-        Adding, AgentMenu, Along, BarButton, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
-        FolderBrowser, Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PageBar, Pick, Place,
-        QuotaEntry, Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting,
-        WherePicker, add_menu, along_row, away_mark, bar, button, capsule, capsule_button, column_list, compact, feed,
-        file_size, following, foot_icon_button, for_form, frame, history, home, leave_room_underneath, list_head,
-        listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes,
-        path_line, pick, picture, pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted,
-        result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
-        stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button,
-        waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
+        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Shot, Shown,
+        Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
+        away_mark, bar, button, column_list, compact, feed, file_size, following, foot_icon_button, for_form, frame,
+        history, home, leave_room_underneath, list_head, listed as named_row, listing, note, notice, offer_card,
+        offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark,
+        quota_strip, quota_subtitle, quoted, result_frame, row, row_button, search_field, segmented, side_list,
+        side_search, small_icon_button, stack, stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast,
+        todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip,
+        worktree_check,
     },
 };
 
@@ -114,6 +116,7 @@ struct Ways {
     open: Open,
     gh: github::Open,
     history: History,
+    composing: Signal<bool>,
 }
 
 impl Ways {
@@ -184,16 +187,17 @@ impl Ways {
     }
 
     fn takes_back(&self) -> bool {
-        let (covered, open, searching) = untracked(|| {
+        let (covered, open, composing, searching) = untracked(|| {
             (
                 self.covered(),
                 self.desk.current().open_session().is_some(),
+                self.composing.get(),
                 self.desk.searching().is_some_and(|typed| !typed.is_empty()),
             )
         });
         if covered || (panes() && open) {
             self.leave();
-        } else if searching && !open {
+        } else if searching && !open && !composing {
             self.desk.end_search();
         } else {
             return false;
@@ -245,7 +249,7 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
                     .on_press(move || open_search(desk, finder))
             },
         );
-        view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field)).child(search)
+        view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field, ways.composing)).child(search)
     });
     let screen = when(
         move || shows_screen(host()),
@@ -296,21 +300,26 @@ fn tools(desk: Desk, field: LineField) -> impl IntoElement {
     view().flex_row().items_center().child(simulator).child(terminal)
 }
 
-fn new_session(desk: Desk, field: LineField) {
-    desk.end_glance();
-    desk.current().close_session();
+fn new_session(desk: Desk, field: LineField, composing: Signal<bool>) {
+    batch(|| {
+        desk.end_glance();
+        if !panes() && !is_desktop() {
+            composing.set(true);
+        }
+        desk.current().close_session();
+    });
     field.focus();
 }
 
 /// New session, on a computer: at the top of the list beside the open session, or in the bar of a
 /// window with no room for that list.
-fn new_button(desk: Desk, field: LineField) -> impl IntoElement {
+fn new_button(desk: Desk, field: LineField, composing: Signal<bool>) -> impl IntoElement {
     when(
         move || desk.current().has_host(),
         move || {
             small_icon_button(Icon::Compose, || "New session".into())
                 .test_id("new-session")
-                .on_press(move || new_session(desk, field))
+                .on_press(move || new_session(desk, field, composing))
         },
     )
 }
@@ -333,172 +342,18 @@ fn away(desk: Desk) -> SharedString {
     }
 }
 
-/// What the system's bar over the list and over a session holds (phones).
-#[derive(Clone, Copy)]
-struct Bars {
-    desk: Desk,
-    field: LineField,
-    open: Open,
-    gh: github::Open,
-}
-
-impl Bars {
-    fn new_session(self) -> BarButton {
-        let Self { desk, field, .. } = self;
-        BarButton::new(
-            "new-session",
-            Icon::Compose,
-            "square.and.pencil",
-            || "New session".into(),
-            move || new_session(desk, field),
-        )
-        .shown_when(move || desk.current().has_host())
-    }
-
-    fn screen(self) -> BarButton {
-        let host = move || self.desk.current();
-        BarButton::new(
-            "look-at-screen",
-            Icon::Screen,
-            "display",
-            move || screen_name(host()),
-            move || host().look_at_screen(),
-        )
-        .shown_when(move || shows_screen(host()))
-        .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
-    }
-
-    fn settings(self) -> BarButton {
-        let Self { desk, open, .. } = self;
-        let first = move || open.set(Some(settings::first(desk)));
-        BarButton::new("open-settings", Icon::Settings, "gearshape", || "Settings".into(), first)
-    }
-
-    fn github(self) -> BarButton {
-        let Self { desk, gh, .. } = self;
-        BarButton::new(
-            "open-github",
-            Icon::PullRequest,
-            "arrow.triangle.pull",
-            || "GitHub".into(),
-            move || {
-                github::open_default(desk.current(), gh);
-            },
-        )
-        .shown_when(move || desk.current().has_host())
-    }
-
-    fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
-        let desk = self.desk;
-        move || match away(desk) {
-            _ if !desk.current().has_host() => SharedString::default(),
-            away if !away.is_empty() => away,
-            _ => "Sessions".into(),
-        }
-    }
-
-    /// The list's bar on a phone: just its title; its controls sit in [`Bars::dock`] at the
-    /// bottom where the thumb is.
-    fn list(self) -> PageBar {
-        PageBar::new(self.title())
-    }
-
-    /// The list's buttons on a phone, down where the thumb is: Settings, GitHub and the screen
-    /// in a floating capsule beneath the Line while the list shows and the keyboard is down.
-    /// The Line itself begins a new session.
-    fn dock(self) -> impl IntoElement {
-        let desk = self.desk;
-        when(
-            move || desk.current().open_session().is_none() && keyboard_height().0 == 0.0,
-            move || {
-                view().w_full().items_center().pointer_events(PointerEvents::BoxNone).child(capsule([
-                    self.settings(),
-                    self.github(),
-                    self.screen(),
-                ]))
-            },
-        )
-    }
-
-    /// The sessions beside the open one (tablets): just its title at the top; its controls sit at
-    /// the bottom of the sidebar in [`Bars::side_dock`] so the title is never squeezed.
-    fn side(self) -> PageBar {
-        PageBar::new(self.title())
-    }
-
-    /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
-    /// glass capsule on the leading side, and New session as a matching round glass button on the
-    /// trailing side.
-    fn side_dock(self) -> impl IntoElement {
-        view()
-            .flex_1()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(capsule([self.settings(), self.github()]))
-            .child(capsule_button(self.new_session()))
-    }
-
-    /// The open session beside the sessions (tablets): its title, the button
-    /// that shows or hides the sessions, and while they are hidden what
-    /// their bar holds.
-    fn pane(self) -> PageBar {
-        let desk = self.desk;
-        let named = move || {
-            SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
-        };
-        let toggle =
-            BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.toggle_side());
-        let title = move || match away(desk) {
-            away if !away.is_empty() => BarTitle::plain(away),
-            _ => desk.current().open_session().as_ref().map(bar_title).unwrap_or_default(),
-        };
-        let hidden = move || !beside(desk);
-        let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
-        let open = move || {
-            let host = desk.current();
-            host.open_session().map(|session| (host, session.id))
-        };
-        let results = tray::bar_button(open);
-        let [simulator, terminal] = self.tools();
-        let trail = [
-            results,
-            self.screen(),
-            simulator,
-            terminal,
-            self.settings().shown_when(hidden),
-            self.github().shown_when(hidden),
-            new,
-        ];
-        PageBar::titled(title).lead(toggle).trail(trail)
-    }
-
-    /// The tools that open the simulator and the terminal of the computer spoken to, which hang
-    /// their panels from the bar (see [`panels_hang`]).
-    fn tools(self) -> [BarButton; 2] {
-        let host = move || self.desk.current();
-        let simulator = simulator::bar_button(move || host().simulators());
-        [simulator, terminal::bar_button(move || host().shells(), move || host().shell_start())]
-    }
-
-    fn session(self, host: Host, id: SessionId) -> PageBar {
-        let desk = self.desk;
-        let id = stored(id);
-        let title = move || match away(desk) {
-            away if !away.is_empty() => away,
-            _ => host.session(&id.get()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
-        };
-        let results = tray::bar_button(move || Some((host, id.get())));
-        PageBar::new(title).trail([results, self.screen(), self.new_session()])
-    }
-}
-
 fn back_to_list(host: Host) {
     if !is_desktop() {
         dismiss_keyboard();
     }
     host.close_session();
+}
+
+fn stop_composing(composing: Signal<bool>) {
+    if !is_desktop() {
+        dismiss_keyboard();
+    }
+    composing.set(false);
 }
 
 fn beside(desk: Desk) -> bool {
@@ -1022,10 +877,10 @@ fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
 
 /// Above the sessions beside the open one on a computer: the field that searches them, and New
 /// session.
-fn side_head(desk: Desk, field: LineField, finder: ElementRef) -> impl IntoElement {
+fn side_head(desk: Desk, field: LineField, finder: ElementRef, composing: Signal<bool>) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
     let search = side_search(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
-    list_head(search, new_button(desk, field))
+    list_head(search, new_button(desk, field, composing))
 }
 
 const TRY: [&str; 3] = [
@@ -1034,13 +889,16 @@ const TRY: [&str; 3] = [
     "Summarise the PDFs in my Documents folder",
 ];
 
-fn nothing(desk: Desk, host: Host, field: LineField, showing: Showing) -> AnyElement {
+fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, showing: Showing) -> AnyElement {
     match showing {
         Showing::Sessions | Showing::Reaching => view().flex_1().into_element(),
         Showing::Nothing => {
             let offer = move |says: &'static str| {
                 suggestion(says).self_center().on_press(move || {
                     desk.draft().set(says.to_owned());
+                    if !panes() && !is_desktop() {
+                        composing.set(true);
+                    }
                     field.focus();
                 })
             };
@@ -1108,7 +966,14 @@ fn filling(desk: Desk) -> Showing {
     if desk.has_sessions() { Showing::Sessions } else { showing(desk.current()) }
 }
 
-fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>, gh: github::Open) -> impl IntoElement {
+fn column(
+    desk: Desk,
+    field: LineField,
+    finder: ElementRef,
+    bars: Option<Bars>,
+    gh: github::Open,
+    composing: Signal<bool>,
+) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
@@ -1129,16 +994,29 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>, 
             });
         }
         let host = host.get();
-        untracked(|| nothing(desk, host, field, now))
+        untracked(|| nothing(desk, host, field, composing, now))
+    });
+    let page = computed(move || {
+        let host = host.get();
+        match open.get() {
+            Some(id) => Some((host, Some(id))),
+            None if bars.is_some() && composing.get() => Some((host, None)),
+            None => None,
+        }
     });
     let session = dynamic(move || {
-        let (host, open) = (host.get(), open.get());
-        untracked(|| {
-            open.map(|id| {
+        let target = page.get();
+        untracked(|| match target {
+            Some((host, Some(id))) => {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
                 let bar = bars.map(|bars| bars.session(host, id.clone()));
-                stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh))
-            })
+                Some(stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh)))
+            }
+            Some((_, None)) => {
+                let bar = bars.map(Bars::composing);
+                Some(stacked("new-session", bar, move || stop_composing(composing), start(desk, field)))
+            }
+            None => None,
         })
     });
     stack(stacked("under", bars.map(Bars::list), || {}, list), session)
@@ -1169,7 +1047,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     home("Say what you want", listed)
 }
 
-fn pane(desk: Desk, field: LineField, gh: github::Open) -> impl IntoElement {
+fn pane(desk: Desk, field: LineField, gh: github::Open, composing: Signal<bool>) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
@@ -1179,7 +1057,7 @@ fn pane(desk: Desk, field: LineField, gh: github::Open) -> impl IntoElement {
         untracked(|| match (open, showing) {
             (Some(id), _) => opened(desk, host, id, field, gh).into_element(),
             (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, field).into_element(),
-            (None, other) => nothing(desk, host, field, other),
+            (None, other) => nothing(desk, host, field, composing, other),
         })
     })
 }
@@ -1708,54 +1586,63 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
     };
     let speaks_to = computed(move || desk.current());
-    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh });
-    let line = when(
-        move || host().has_host(),
-        move || {
-            Line {
-                draft: desk.draft(),
-                quotes: desk.quotes(),
-                predicts: move || host().prediction(),
-                asks: move || {
-                    let open = host().open_session();
-                    let planned =
-                        open.as_ref().and_then(|open| open.request.as_ref()).is_some_and(|asks| asks.plan.is_some());
-                    placeholder(desk.quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
-                },
-                field,
-                ready: move || host().can_send(),
-                on_send: move |text: String| desk.send(text),
-                on_talk: None,
-                stop: Some(Stop {
-                    going: Box::new(going),
-                    on_stop: Box::new(move || {
-                        let host = host();
-                        if let Some(session) = host.open_session() {
-                            host.stop(&session.id);
-                        }
-                    }),
-                }),
-                over: Some(view().gap_1().child(editing(desk)).child(goes_along(desk, field)).into_element()),
-                on_files: Some(Box::new(move |given: Given| {
-                    desk.attach(given.found);
-                    desk.paste(given.made, given.too_large);
-                })),
-                on_choose_files: Some(Box::new(move || desk.choose_files())),
-                takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
-                naming: Some(Rc::new(Known { desk, said_in: None })),
+    let composing = ways.composing;
+    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, composing });
+    if !phone {
+        composing.set(false);
+    } else {
+        effect(move || {
+            let host = desk.current();
+            if host.open_session().is_some() || !host.has_host() {
+                composing.set(false);
             }
-            .build(
-                Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
-                Some(agent(desk)),
-                Some(scope(desk)),
-                (!panels_hang()).then(|| tools(desk, field)),
-            )
-        },
-    );
+        });
+    }
+    let show_line = move || host().has_host() && (!phone || host().open_session().is_some() || composing.get());
+    let line = when(show_line, move || {
+        Line {
+            draft: desk.draft(),
+            quotes: desk.quotes(),
+            predicts: move || host().prediction(),
+            asks: move || {
+                let open = host().open_session();
+                let planned =
+                    open.as_ref().and_then(|open| open.request.as_ref()).is_some_and(|asks| asks.plan.is_some());
+                placeholder(desk.quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
+            },
+            field,
+            ready: move || host().can_send(),
+            on_send: move |text: String| desk.send(text),
+            on_talk: None,
+            stop: Some(Stop {
+                going: Box::new(going),
+                on_stop: Box::new(move || {
+                    let host = host();
+                    if let Some(session) = host.open_session() {
+                        host.stop(&session.id);
+                    }
+                }),
+            }),
+            over: Some(view().gap_1().child(editing(desk)).child(goes_along(desk, field)).into_element()),
+            on_files: Some(Box::new(move |given: Given| {
+                desk.attach(given.found);
+                desk.paste(given.made, given.too_large);
+            })),
+            on_choose_files: Some(Box::new(move || desk.choose_files())),
+            takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
+            naming: Some(Rc::new(Known { desk, said_in: None })),
+        }
+        .build(
+            Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
+            Some(agent(desk)),
+            Some(scope(desk)),
+            (!panels_hang()).then(|| tools(desk, field)),
+        )
+    });
     let line = view()
         .gap_2()
         .pointer_events(PointerEvents::BoxNone)
-        .child(dock(desk))
+        .child(when(move || host().open_session().is_some(), move || dock(desk)))
         .child(line)
         .child(phone.then(|| bars.dock()));
     if !(is_desktop() && panes()) {
@@ -1824,23 +1711,39 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             view().flex_1().gap_2().child(agents_quota(desk, true)).child(agents_update(desk)).child(bars.side_dock());
         let list = side_list(quiet_head(desk, finder), groups, folds, foot);
         let side = stacked("side", Some(bars.side()), || {}, list);
-        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh));
+        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, composing));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
         frame(top, side, pane, move || beside(desk), trouble, line, cover)
     } else if panes() {
         let bar = top(desk, field, open, ways, finder);
-        let pane = glance::over(desk, pane(desk, field, ways.gh));
+        let pane = glance::over(desk, pane(desk, field, ways.gh, composing));
         let (groups, folds) = inbox(desk);
-        let side = side_list(side_head(desk, field, finder), groups, folds, side_foot(desk, open, ways.gh));
+        let side = side_list(side_head(desk, field, finder, composing), groups, folds, side_foot(desk, open, ways.gh));
         let line = steps_aside(move || desk.glancing(), line);
         frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
     } else if is_desktop() {
         let bar = top(desk, field, open, ways, finder);
-        frame(Top::Own(bar), column(desk, field, finder, None, ways.gh), None::<View>, || true, trouble, line, cover)
+        frame(
+            Top::Own(bar),
+            column(desk, field, finder, None, ways.gh, composing),
+            None::<View>,
+            || true,
+            trouble,
+            line,
+            cover,
+        )
     } else {
         let top = Top::<View>::System;
-        frame(top, column(desk, field, finder, Some(bars), ways.gh), None::<View>, || true, trouble, line, cover)
+        frame(
+            top,
+            column(desk, field, finder, Some(bars), ways.gh, composing),
+            None::<View>,
+            || true,
+            trouble,
+            line,
+            cover,
+        )
     }
 }
 
@@ -1871,7 +1774,7 @@ pub(crate) fn sessions() -> impl IntoElement {
         }
         !browser && github::open_url_in_app(host, gh, url)
     })));
-    let ways = Ways { desk, open, gh, history: History::start(desk) };
+    let ways = Ways { desk, open, gh, history: History::start(desk), composing: signal(false) };
     if is_desktop() {
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));

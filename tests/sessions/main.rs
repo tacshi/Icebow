@@ -222,7 +222,19 @@ fn close_settings(app: &mut Headless) -> Result<(), String> {
     app.wait_for_gone(CLOSE_SETTINGS, GONE)
 }
 
+/// Opens the composer on a narrow touch screen, where it sits behind the bottom-right button while
+/// the list shows; on wider or desktop screens the Line is already there.
+fn compose(app: &mut Headless) -> Result<(), String> {
+    if app.screen().count(LINE)? == 0 {
+        app.wait_for("id:new-session")?;
+        app.press("id:new-session")?;
+        app.wait_for(LINE)?;
+    }
+    Ok(())
+}
+
 fn say(app: &mut Headless, words: &str) -> Result<(), String> {
+    compose(app)?;
     app.type_text(LINE, words)?;
     app.press("label:Send")
 }
@@ -484,10 +496,42 @@ fn a_narrow_window_sends_and_does_not_offer_to_talk() -> Result<(), String> {
     let _host = bench.host(5);
     let mut app = bench.app(390.0);
     app.wait_for("Nothing here yet")?;
+    compose(&mut app)?;
     app.wait_for("label:Send")?;
     assert_eq!(app.screen().count("label:Talk")?, 0);
     say(&mut app, "From a narrow window")?;
     app.wait_for("text:/^Nothing was done/")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_phone_the_composer_sits_at_the_bottom_right_as_a_button() -> Result<(), String> {
+    let bench = Bench::new("phone-compose");
+    let _host = bench.host(5);
+    let mut phone = bench.touch(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    phone.wait_for("id:new-session")?;
+    assert_eq!(phone.screen().count(LINE)?, 0, "the composer stays behind the bottom-right button on the list");
+    let settings = phone.screen().layout("id:open-settings")?.ok_or("Settings button not laid out")?.bounds;
+    let new_btn = phone.screen().layout("id:new-session")?.ok_or("New session button not laid out")?.bounds;
+    assert!(new_btn.origin.x.0 > settings.origin.x.0, "New session sits on the trailing side beside the capsule");
+    assert!(new_btn.origin.x.0 + new_btn.size.width.0 > PHONE - 40.0, "New session sits at the bottom-right");
+    assert!(new_btn.origin.y.0 > 600.0, "New session sits at the bottom of the screen");
+    phone.press("id:new-session")?;
+    phone.wait_for(LINE)?;
+    assert_eq!(phone.screen().count("id:open-settings")?, 0, "the bottom dock hides while composing");
+    phone.back()?;
+    phone.wait_for_gone(LINE, GONE)?;
+    phone.wait_for("id:new-session")?;
+    phone.press("text:What can you do for me here?")?;
+    phone.wait_for(LINE)?;
+    phone.press("label:Send")?;
+    phone.wait_for("text:/^Nothing was done/")?;
+    phone.wait_for(LINE)?;
+    phone.back()?;
+    phone.wait_for("text:/^Done$/")?;
+    phone.wait_for_gone(LINE, GONE)?;
+    phone.wait_for("id:new-session")?;
     Ok(())
 }
 
@@ -502,12 +546,11 @@ fn a_sessions_bar_starts_a_new_one_and_back_goes_to_the_list() -> Result<(), Str
     app.wait_for("text:/^\u{200b}?Say more/")?;
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
-    app.wait_for("text:/^Done$/")?;
-    assert_eq!(app.screen().count("The first thing")?, 1);
     say(&mut app, "The second thing")?;
     app.wait_for("text:/Gannet heard: “The second thing”/")?;
     app.back()?;
     app.wait_for("text:/^Done$/")?;
+    assert_eq!(app.screen().count(LINE)?, 0);
     assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
     assert_eq!(app.screen().count("The first thing")?, 1);
     Ok(())
@@ -1294,6 +1337,7 @@ fn the_agent_is_chosen_in_the_line_beside_its_plus_and_where_the_work_goes_is_un
 /// where the work goes under the Line.
 fn agent_beside_the_plus(app: &mut Headless) -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
+    compose(app)?;
     app.wait_for(AGENT)?;
     let screen = app.screen();
     let at = |selector: &str| -> Result<Bounds<Points>, String> {
