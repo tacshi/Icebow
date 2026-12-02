@@ -127,3 +127,31 @@ fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() ->
     app.wait_for("id:result >> label:Picture: Pasted image.png")?;
     Ok(())
 }
+
+const THE_SHOT: &str = "label:Look at The shot";
+
+#[test]
+fn a_picture_in_the_agents_words_sits_under_them_large_enough_to_make_out_and_opens_to_be_looked_at()
+-> Result<(), String> {
+    let bench = Bench::new("shown");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "show me the picture")?;
+    app.wait_for(FOLDED)?;
+    app.wait_for(THE_SHOT)?;
+    let words = "text:/^Shown\\.$/";
+    assert!(top_of(&app, THE_SHOT)? >= bottom_of(&app, words)?, "under its words, not in their line");
+    let tall = bottom_of(&app, THE_SHOT)? - top_of(&app, THE_SHOT)?;
+    assert!(tall > 100.0, "as tall as a picture is read at, not as a line: {tall}");
+    app.press(THE_SHOT)?;
+    app.wait_for("text:/^1 of 1$/")?;
+    app.wait_for("label:Picture: The shot")?;
+    app.press("label:Back to sessions")?;
+    app.wait_for_gone("id:pictures", GONE)?;
+    // One that cannot load is its name, with nothing to look at.
+    app.fail_images("*shot.png*")?;
+    app.wait_for("text:/^The shot$/")?;
+    assert!(!app.screen().enabled(THE_SHOT)?);
+    Ok(())
+}

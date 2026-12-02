@@ -5,10 +5,7 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use nsh_base::{
-    TextView, TextViewElement,
-    text_view::{Block, CustomNode, Document, Inline, MarkdownExtension, MarkdownPlugin, MarkdownPlugins},
-};
+use nsh_base::text_view::{Block, CustomNode, Document, Inline, MarkdownExtension, MarkdownPlugin};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -20,41 +17,21 @@ const FIRST: &str = "first";
 /// Marks the chips of what the person said, which stand on its bubble.
 const BUBBLE: &str = "bubble";
 
-/// `shown` showing Markdown `words`, read with `extensions`; with `naming`, each session and file
-/// the words name is a [`SESSION`] or [`FILE`] node for [`Chipped`], its chip standing on `fill`.
-pub(super) fn reading(
-    shown: TextViewElement,
-    words: impl Fn() -> SharedString + 'static,
-    extensions: Vec<MarkdownExtension>,
-    naming: Option<Naming>,
-    fill: Fill,
-) -> TextViewElement {
-    let shown = shown.extensions(extensions.clone());
-    let Some(naming) = naming else {
-        return shown.markdown(move || Some(words()));
-    };
-    let words = computed(words);
-    // Words that name nothing are read as the view reads them, a little more each time a reply
-    // grows; those that may name something are read whole here, to know which time is the first.
-    let may_name = |words: &str| names::may_name(words) || names::may_link(words);
-    let plain = move || words.with(|words| (!may_name(words)).then(|| words.clone()));
-    let chipped = computed(move || {
-        let words = words.get();
-        may_name(&words).then(|| {
-            let mut all = extensions.clone();
-            all.push(MarkdownExtension::pattern(SESSION, names::pattern(&naming.computers())));
-            let mut document = TextView::parse(words.to_string(), None, Some(all));
-            chips(&mut document, &|id: &str, on: Option<&str>| naming.named(id, on).is_some(), fill);
-            document
-        })
-    });
-    shown.markdown(plain).document(move || chipped.get())
+/// Whether `words` may name a session or a file: those are read whole, to know which time a
+/// session is named first.
+pub(super) fn may_name(words: &str) -> bool {
+    names::may_name(words) || names::may_link(words)
+}
+
+/// What reads the names of the sessions on the computers `naming` knows as [`SESSION`] nodes.
+pub(super) fn extension(naming: &Naming) -> MarkdownExtension {
+    MarkdownExtension::pattern(SESSION, names::pattern(&naming.computers()))
 }
 
 /// `document` with the sessions it names that `known` knows, and the files its links name, as
 /// chips standing on `fill`, the first one for each session marked; a name of a session `known`
 /// does not know is words again.
-fn chips(document: &mut Document, known: &dyn Fn(&str, Option<&str>) -> bool, fill: Fill) {
+pub(super) fn chips(document: &mut Document, known: &dyn Fn(&str, Option<&str>) -> bool, fill: Fill) {
     let mut reading = Chips { known, fill, seen: HashSet::new() };
     reading.blocks(&mut document.blocks);
     for footnote in &mut document.footnotes {
@@ -164,11 +141,7 @@ impl Chips<'_> {
 /// The plugin the views below read with to show the sessions and files their words name: each
 /// chip is then the words' own inline view, which sits in its line and copies as its name.
 /// (`renderCustom` would set it in a holder of the text view's, which keeps neither.)
-pub(super) fn shown_as_chips(naming: Naming) -> MarkdownPlugins {
-    use_context::<MarkdownPlugins>().unwrap_or_default().with(Chipped(naming))
-}
-
-struct Chipped(Naming);
+pub(super) struct Chipped(pub(super) Naming);
 
 impl MarkdownPlugin for Chipped {
     fn name(&self) -> &str {
@@ -200,6 +173,7 @@ impl MarkdownPlugin for Chipped {
 
 #[cfg(test)]
 mod tests {
+    use nsh_base::TextView;
     use nsh_core::prelude::SharedString;
 
     use super::*;

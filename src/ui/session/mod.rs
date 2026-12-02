@@ -6,8 +6,10 @@ use nsh_core::{element::IntoChild, prelude::*};
 mod asking;
 mod drawing;
 mod mention;
+mod pictures;
 pub(super) mod todos;
 pub(super) mod turn;
+mod words;
 
 pub use asking::{Answers, plan_name, plan_tile, questions_form};
 
