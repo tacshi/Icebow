@@ -20,6 +20,11 @@ impl Bytes {
     pub fn base64(&self) -> String {
         to_base64(&self.0)
     }
+
+    /// The bytes `text` writes as base64, `None` when it is not base64.
+    pub fn from_base64(text: &str) -> Option<Self> {
+        from_base64(text).map(Self)
+    }
 }
 
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

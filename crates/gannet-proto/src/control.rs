@@ -61,6 +61,12 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "is_false")]
         fresh: bool,
     },
+    /// Text a program in the terminal copied (OSC 52), for the clipboard of the device that typed
+    /// into the terminal last, or opened it.
+    Copied {
+        terminal: TerminalId,
+        text: String,
+    },
     Terminals {
         terminals: Vec<Shell>,
     },

@@ -490,6 +490,7 @@ impl Keeper {
                 Frame::Output { terminal, data, fresh } => {
                     (self.hear)(Update::Output { terminal, data: data.0, fresh })
                 }
+                Frame::Copied { terminal, text } => (self.hear)(Update::Copied { terminal, text }),
                 Frame::Terminals { terminals } => (self.hear)(Update::Terminals(terminals)),
                 Frame::Simulators { simulators } => (self.hear)(Update::Simulators(simulators)),
                 Frame::Bye { reason } => return Err(reason),

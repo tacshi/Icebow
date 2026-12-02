@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use ghostty_vt::{
-    screen::{CellWide, Screen},
+    screen::{Cell, CellContentTag, CellWide, Screen},
     style::{Style, StyleColor, Underline},
     terminal::{Event, Mode, Options, Point, PointCoordinate, Terminal},
 };
@@ -87,7 +87,21 @@ impl Ghostty {
                 }
             }
         };
-        Some((text, style_of(at.style().unwrap_or_default())))
+        let mut style = at.style().unwrap_or_default();
+        if style.bg_color == StyleColor::None {
+            style.bg_color = erased_with(cell);
+        }
+        Some((text, style_of(style)))
+    }
+}
+
+/// The background a cell was erased with. An erased cell holds no style, only the background of the
+/// one it was erased in, as xterm's does: how vim fills each of its lines to the edge.
+fn erased_with(cell: Cell) -> StyleColor {
+    match cell.content_tag() {
+        Ok(CellContentTag::BgColorPalette) => cell.bg_color_palette().map_or(StyleColor::None, StyleColor::Palette),
+        Ok(CellContentTag::BgColorRgb) => cell.bg_color_rgb().map_or(StyleColor::None, StyleColor::Rgb),
+        _ => StyleColor::None,
     }
 }
 
@@ -204,6 +218,20 @@ mod tests {
         assert_eq!(red.style.fg, Some(TerminalColor::Indexed(1)));
         assert_eq!(emulator.cursor().map(|cursor| (cursor.col, cursor.row)), Some((4, 1)));
         assert_eq!(emulator.take_events(), [TerminalEmulatorEvent::Reply(b"\x1b[2;5R".to_vec())]);
+    }
+
+    #[test]
+    fn a_line_erased_in_a_background_keeps_it_to_its_end() {
+        let mut emulator = Ghostty::new(TerminalSize::new(10, 2), 10).unwrap();
+        // vim writes a line's text in its background, then erases the rest of the line in it.
+        emulator.feed(b"\x1b[44mend\x1b[K\x1b[48;2;1;2;3m\r\n\x1b[K\x1b[0m");
+        let on = |color| {
+            let mut style = TerminalStyle::default();
+            style.bg = Some(color);
+            style
+        };
+        assert_eq!(emulator.line(0).runs, [TerminalRun::new("end       ", on(TerminalColor::Indexed(4)))]);
+        assert_eq!(emulator.line(1).runs, [TerminalRun::new(" ".repeat(10), on(TerminalColor::Rgb(1, 2, 3)))]);
     }
 
     #[test]

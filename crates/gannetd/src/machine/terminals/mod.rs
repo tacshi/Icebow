@@ -1,3 +1,4 @@
+mod asks;
 mod job;
 mod printed;
 pub(crate) mod run;
@@ -15,23 +16,27 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use gannet_proto::{Bytes, Cells, Ran, SessionId, Shell, TerminalId};
+use gannet_proto::{Bytes, Cells, DeviceId, Ran, SessionId, Shell, TerminalId};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{broadcast, oneshot};
 
-use self::{job::Tree, printed::printed};
+use self::{asks::Asks, job::Tree, printed::printed};
 
 const KEPT: usize = 256 * 1024;
 const CHUNK: usize = 16 * 1024;
 const MOST: usize = 32;
 const AGENT: &str = "Agent";
 const DRAINS: Duration = Duration::from_secs(2);
-const ASKS_WHERE: &[u8] = b"\x1b[6n";
-const AT_START: &[u8] = b"\x1b[1;1R";
 
 #[derive(Debug, Clone)]
 pub(crate) enum Out {
     Data(Arc<[u8]>),
+    /// Text the program copied, for the device the terminal is used from (`None`: this computer's
+    /// own screen).
+    Copied {
+        text: Arc<str>,
+        to: Option<DeviceId>,
+    },
     Ended,
 }
 
@@ -88,16 +93,42 @@ impl Report {
 }
 
 struct Process {
-    input: Mutex<Box<dyn Write + Send>>,
+    /// What goes to the program: what the person types and what the host answers, written in order
+    /// by a thread of its own ([`type_into`]), so that nothing waits on a program that reads nothing.
+    /// Gone once the process ends, which ends that thread.
+    input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    asks: Mutex<Asks>,
+    /// The device the person typed into the terminal from last, or opened it from (`None`: this
+    /// computer's own screen): what its programs copy goes there.
+    used_from: Mutex<Option<DeviceId>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     tree: Option<Tree>,
 }
 
 impl Process {
-    fn write(&self, data: &[u8]) -> std::io::Result<()> {
-        let mut input = held(&self.input);
-        input.write_all(data).and_then(|()| input.flush())
+    /// Sends `data` to the program: false once it can take nothing more.
+    fn write(&self, data: &[u8]) -> bool {
+        held(&self.input).as_ref().is_some_and(|input| input.send(data.to_vec()).is_ok())
+    }
+
+    /// The program printed `data`: what it asked of its terminal there is answered, and what it
+    /// copied goes out for the device it is used from.
+    fn heard(&self, data: &[u8]) -> Option<Out> {
+        let asked = held(&self.asks).heard(data);
+        if !asked.answers.is_empty() {
+            self.write(&asked.answers);
+        }
+        let text = asked.copied?;
+        Some(Out::Copied { text: Arc::from(text), to: held(&self.used_from).clone() })
+    }
+
+    fn resize(&self, size: Cells) -> Result<()> {
+        held(&self.asks).resize(size);
+        if let Some(master) = held(&self.master).as_ref() {
+            master.resize(size_of(size)).map_err(|why| anyhow!("the terminal could not be resized: {why}"))?;
+        }
+        Ok(())
     }
 
     fn end(&self) {
@@ -105,6 +136,7 @@ impl Process {
         if let Some(tree) = &self.tree {
             tree.end();
         }
+        held(&self.input).take();
         held(&self.master).take();
     }
 }
@@ -129,6 +161,9 @@ impl Pty {
     }
 
     fn show(&self, data: &[u8]) {
+        if let Some(copied) = self.process.as_ref().and_then(|process| process.heard(data)) {
+            let _ = self.out.send(copied);
+        }
         let mut tail = held(&self.tail);
         tail.keep(data);
         let _ = self.out.send(Out::Data(Arc::from(data)));
@@ -262,8 +297,13 @@ impl Terminals {
             pair.slave.spawn_command(command).map_err(|why| anyhow!("{} could not start: {why}", shell.display()))?;
         drop(pair.slave);
         let reader = pair.master.try_clone_reader().map_err(|why| anyhow!("no terminal output: {why}"))?;
-        let input = pair.master.take_writer().map_err(|why| anyhow!("no terminal input: {why}"))?;
+        let writer = pair.master.take_writer().map_err(|why| anyhow!("no terminal input: {why}"))?;
         let id = TerminalId(format!("t{}", self.next.fetch_add(1, Ordering::Relaxed)));
+        let (input, typed) = mpsc::channel();
+        std::thread::Builder::new()
+            .name(format!("terminal {} input", id.0))
+            .spawn(move || type_into(writer, &typed))
+            .context("could not type into the terminal")?;
         let listed = Shell {
             id: id.clone(),
             title: named(&shell),
@@ -276,7 +316,9 @@ impl Terminals {
             command: report.as_ref().map(|report| report.command.clone()),
         };
         let process = Process {
-            input: Mutex::new(input),
+            input: Mutex::new(Some(input)),
+            asks: Mutex::new(Asks::new(size)),
+            used_from: Mutex::new(None),
             master: Mutex::new(Some(pair.master)),
             killer: Mutex::new(child.clone_killer()),
             tree: Tree::of(child.process_id()),
@@ -369,15 +411,26 @@ impl Terminals {
         Ok(Watch { replay: tail.replay(), heard: pty.out.subscribe() })
     }
 
-    pub(crate) fn input(&self, id: &TerminalId, data: &[u8]) -> Result<()> {
+    /// What the person at `from` (`None`: this computer's own screen) typed into terminal `id`.
+    pub(crate) fn input(&self, id: &TerminalId, data: &[u8], from: Option<&DeviceId>) -> Result<()> {
         let pty = self.pty(id)?;
         let Some(process) = &pty.process else {
             return Err(anyhow!("This terminal shows what the agent ran. Type in a shell of your own."));
         };
-        if held(&pty.shell).ended.is_some() {
+        if held(&pty.shell).ended.is_some() || !process.write(data) {
             return Err(anyhow!("That shell has ended."));
         }
-        process.write(data).context("the shell did not take the input")
+        *held(&process.used_from) = from.cloned();
+        Ok(())
+    }
+
+    /// Terminal `id` was opened from `device` (`None`: this computer's own screen): what its
+    /// programs copy goes there until someone types into it.
+    pub(crate) fn opened_from(&self, id: &TerminalId, device: Option<&DeviceId>) -> Result<()> {
+        if let Some(process) = &self.pty(id)?.process {
+            *held(&process.used_from) = device.cloned();
+        }
+        Ok(())
     }
 
     pub(crate) fn resize(&self, id: &TerminalId, size: Cells) -> Result<()> {
@@ -392,11 +445,10 @@ impl Terminals {
             }
             (shell.cols, shell.rows) = (size.cols, size.rows);
         }
-        let Some(process) = &pty.process else { return Ok(()) };
-        if let Some(master) = held(&process.master).as_ref() {
-            master.resize(size_of(size)).map_err(|why| anyhow!("the terminal could not be resized: {why}"))?;
+        match &pty.process {
+            Some(process) => process.resize(size),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     pub(crate) fn close(&self, id: &TerminalId) -> Result<()> {
@@ -420,23 +472,19 @@ impl Drop for Terminals {
 
 fn read(mut reader: Box<dyn Read + Send>, pty: &Pty) {
     let mut chunk = vec![0_u8; CHUNK];
-    let mut opening = cfg!(windows);
     loop {
         match reader.read(&mut chunk) {
             Ok(0) | Err(_) => return,
-            Ok(n) => {
-                let mut data = &chunk[..n];
-                if std::mem::take(&mut opening)
-                    && let Some(rest) = data.strip_prefix(ASKS_WHERE)
-                    && let Some(process) = &pty.process
-                {
-                    let _ = process.write(AT_START);
-                    data = rest;
-                }
-                if !data.is_empty() {
-                    pty.show(data);
-                }
-            }
+            Ok(n) => pty.show(&chunk[..n]),
+        }
+    }
+}
+
+/// Writes what goes to the program as it comes, until the terminal goes or stops taking it.
+fn type_into(mut writer: Box<dyn Write + Send>, typed: &mpsc::Receiver<Vec<u8>>) {
+    while let Ok(data) = typed.recv() {
+        if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
+            return;
         }
     }
 }
@@ -458,23 +506,31 @@ mod tests {
         assert_eq!(long.replay(), b"last line\n");
     }
 
-    fn heard_until(terminals: &Terminals, id: &TerminalId, watch: &mut Watch, wanted: &str) -> String {
+    fn heard_until(watch: &mut Watch, wanted: &str) -> String {
         let mut said = String::from_utf8_lossy(&watch.replay).into_owned();
         let until = Instant::now() + Duration::from_secs(20);
         while !said.contains(wanted) && Instant::now() < until {
             match watch.heard.try_recv() {
-                Ok(Out::Data(data)) => {
-                    let data = String::from_utf8_lossy(&data);
-                    if data.contains("\x1b[6n") {
-                        terminals.input(id, b"\x1b[1;1R").unwrap();
-                    }
-                    said.push_str(&data);
-                }
+                Ok(Out::Data(data)) => said.push_str(&String::from_utf8_lossy(&data)),
+                Ok(Out::Copied { .. }) => {}
                 Ok(Out::Ended) => break,
                 Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         }
         said
+    }
+
+    fn copied_within(watch: &mut Watch) -> Option<(Arc<str>, Option<DeviceId>)> {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            match watch.heard.try_recv() {
+                Ok(Out::Copied { text, to }) => return Some((text, to)),
+                Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(broadcast::error::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(20)),
+                Err(broadcast::error::TryRecvError::Closed) => return None,
+            }
+        }
+        None
     }
 
     fn ran_within(mut ran: oneshot::Receiver<Ran>) -> Ran {
@@ -528,12 +584,46 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn what_a_program_asks_of_its_terminal_is_answered_by_the_host_with_no_device_showing_it() {
+        let terminals = Arc::new(Terminals::default());
+        // It reads the answer raw, as a program asking does, and prints it readably.
+        let asks = "stty raw -echo; printf '\\033[c'; answer=$(head -c 9 | od -An -c | tr -d ' \\n'); \
+                    stty sane; echo \"answer $answer\"";
+        let (_, ran) = terminals.run(&std::env::temp_dir(), None, SIZE, asks).unwrap();
+        let ran = ran_within(ran);
+        assert!(ran.printed.contains("answer 033[?62;22c"), "{:?}", ran.printed);
+    }
+
+    #[test]
+    fn what_a_program_copies_goes_to_the_device_that_opened_its_terminal_or_typed_into_it_last() {
+        let terminals = Arc::new(Terminals::default());
+        let (ipad, mac) = (DeviceId("ipad".into()), DeviceId("mac".into()));
+        // OSC 52 copies: "hi", a moment after a command opened from the iPad starts; "there", typed
+        // from the Mac into a shell opened from the iPad.
+        let copy = |base64: &str| match cfg!(windows) {
+            true => format!("Start-Sleep 1; [Console]::Write([char]27 + ']52;c;{base64}' + [char]7)"),
+            false => format!("sleep 1; printf '\\033]52;c;{base64}\\007'"),
+        };
+        let (command, _) = terminals.run(&std::env::temp_dir(), None, SIZE, &copy("aGk=")).unwrap();
+        terminals.opened_from(&command.id, Some(&ipad)).unwrap();
+        let mut watch = terminals.watch(&command.id).unwrap();
+        assert_eq!(copied_within(&mut watch), Some((Arc::from("hi"), Some(ipad.clone()))));
+        let shell = terminals.open(&std::env::temp_dir(), None, SIZE).unwrap();
+        terminals.opened_from(&shell.id, Some(&ipad)).unwrap();
+        let mut watch = terminals.watch(&shell.id).unwrap();
+        terminals.input(&shell.id, format!("{}\r", copy("dGhlcmU=")).as_bytes(), Some(&mac)).unwrap();
+        assert_eq!(copied_within(&mut watch), Some((Arc::from("there"), Some(mac))));
+        terminals.close(&shell.id).unwrap();
+    }
+
+    #[test]
     fn a_command_closed_before_it_ends_says_it_was_stopped() {
         let terminals = Arc::new(Terminals::default());
         let waits = if cfg!(windows) { "Write-Output waiting; Start-Sleep 60" } else { "echo waiting; sleep 60" };
         let (shell, ran) = terminals.run(&std::env::temp_dir(), Some(SessionId("w7".into())), SIZE, waits).unwrap();
         let mut watch = terminals.watch(&shell.id).unwrap();
-        assert!(heard_until(&terminals, &shell.id, &mut watch, "waiting").contains("waiting"));
+        assert!(heard_until(&mut watch, "waiting").contains("waiting"));
         terminals.close(&shell.id).unwrap();
         let ran = ran_within(ran);
         assert!(ran.stopped);
@@ -547,8 +637,8 @@ mod tests {
         let shell = terminals.open(&folder, None, Cells { cols: 100, rows: 30 }).unwrap();
         assert_eq!(terminals.list(), std::slice::from_ref(&shell));
         let mut watch = terminals.watch(&shell.id).unwrap();
-        terminals.input(&shell.id, b"echo gannet-$((6*7))\r").unwrap();
-        let said = heard_until(&terminals, &shell.id, &mut watch, "gannet-42");
+        terminals.input(&shell.id, b"echo gannet-$((6*7))\r", None).unwrap();
+        let said = heard_until(&mut watch, "gannet-42");
         assert!(said.contains("gannet-42"), "{said}");
         terminals.resize(&shell.id, Cells { cols: 120, rows: 40 }).unwrap();
         assert_eq!((terminals.list()[0].cols, terminals.list()[0].rows), (120, 40));
@@ -556,7 +646,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&replay).contains("gannet-42"));
         terminals.close(&shell.id).unwrap();
         assert!(terminals.list().is_empty());
-        assert!(terminals.input(&shell.id, b"x").is_err());
+        assert!(terminals.input(&shell.id, b"x", None).is_err());
     }
 
     #[test]
@@ -564,7 +654,7 @@ mod tests {
         let terminals = Arc::new(Terminals::default());
         let shell = terminals.open(&std::env::temp_dir(), None, SIZE).unwrap();
         let mut listing = terminals.listen();
-        terminals.input(&shell.id, b"exit\r").unwrap();
+        terminals.input(&shell.id, b"exit\r", None).unwrap();
         let until = Instant::now() + Duration::from_secs(20);
         while !terminals.list().is_empty() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
@@ -575,7 +665,7 @@ mod tests {
             told = Some(shells);
         }
         assert_eq!(told, Some(Vec::new()), "every device hears that it went");
-        assert!(terminals.input(&shell.id, b"x").is_err());
+        assert!(terminals.input(&shell.id, b"x", None).is_err());
     }
 
     #[test]
@@ -591,7 +681,7 @@ mod tests {
         let agent = &shells[0];
         assert!(agent.agent && agent.session.as_ref() == Some(&session) && agent.title == AGENT);
         assert_eq!(terminals.watch(&agent.id).unwrap().replay, b"$ cargo test\r\nok\r\n");
-        assert!(terminals.input(&agent.id, b"x").is_err());
+        assert!(terminals.input(&agent.id, b"x", None).is_err());
         terminals.forget(&session);
         assert!(terminals.list().is_empty());
     }
@@ -606,8 +696,8 @@ mod tests {
         let start = format!(
             "Start-Process -WindowStyle Hidden pwsh -ArgumentList '-NoLogo','-Command','Start-Sleep 120 # {marker}'; echo started\r"
         );
-        terminals.input(&shell.id, start.as_bytes()).unwrap();
-        let said = heard_until(&terminals, &shell.id, &mut watch, "started\r\n");
+        terminals.input(&shell.id, start.as_bytes(), None).unwrap();
+        let said = heard_until(&mut watch, "started\r\n");
         assert!(said.contains("started"), "{said}");
         let running = || {
             let listed = std::process::Command::new("powershell.exe")

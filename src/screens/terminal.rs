@@ -305,9 +305,11 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
 }
 
 /// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
-/// shows the shell, so that the shell starts at the size it is shown at.
+/// shows the shell, so that the shell starts at the size it is shown at. It answers nothing the shell
+/// asks of its terminal: the host does, once, whichever devices show the shell.
 fn screen() -> nsh_base::TerminalElement {
     nsh_base::terminal()
+        .answers(false)
         .scrollback(5000)
         .font_size(px(13.0))
         .line_height(px(17.0))

@@ -71,13 +71,22 @@ pub struct TerminalProps {
     /// less) still gets it. Default false: the program gets every Escape.
     #[prop(default)]
     pub leaves_on_escape: Prop<bool>,
+    /// The emulator answers what the program asks of its terminal (where
+    /// the cursor is, what kind of terminal it is) with `Data` (default
+    /// true). Off where something else answers, as tmux and mosh do for
+    /// the terminals that show their programs: then a program gets one
+    /// answer a question however many views show it, and none again for
+    /// what it asked before a view was shown.
+    #[prop(default = true)]
+    pub answers: Prop<bool>,
 }
 
 /// The events of a [`Terminal`].
 #[derive(Debug, Clone, PartialEq, Event)]
 pub enum TerminalEvent {
     /// Bytes for the program, as text: what the user typed or pasted, and
-    /// the emulator's answers to the program's queries.
+    /// the emulator's answers to the program's queries (unless `answers`
+    /// is off).
     #[args(data)]
     Data(SharedString),
     /// The terminal's size in cells changed (first once it is laid out):
@@ -138,6 +147,8 @@ impl TerminalApi {
 #[derive(Clone)]
 struct Term {
     emu: Rc<RefCell<Box<dyn TerminalEmulator>>>,
+    /// The emulator's answers go to the program ([`TerminalProps::answers`]).
+    answers: Prop<bool>,
     /// The size in cells the emulator has, `None` before the first layout.
     size: Rc<Cell<Option<TerminalSize>>>,
     /// The size the latest layout gave while it waits to be applied, and
@@ -241,7 +252,10 @@ impl Term {
                     self.cx.emit(TerminalEvent::TitleChange(t.into()))
                 }
                 TerminalEmulatorEvent::Bell => self.cx.emit(TerminalEvent::Bell),
-                TerminalEmulatorEvent::Reply(bytes) => self.send(&String::from_utf8_lossy(&bytes)),
+                TerminalEmulatorEvent::Reply(bytes) if self.answers.get_untracked() => {
+                    self.send(&String::from_utf8_lossy(&bytes))
+                }
+                TerminalEmulatorEvent::Reply(_) => {}
             }
         }
     }
@@ -406,6 +420,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     };
     let term = Term {
         emu: Rc::new(RefCell::new(emu)),
+        answers: props.answers,
         size: Rc::new(Cell::new(None)),
         pending: Rc::new(Cell::new(None)),
         rev: signal(0),
@@ -541,6 +556,9 @@ fn row(
     view()
         .h(move || Length::from(props.line_height.get()))
         .justify_center()
+        // A row is one line of text, however its glyphs are drawn: text
+        // that wrapped would grow the row's text over the rows around it.
+        .whitespace_nowrap()
         // The cells' backgrounds fill the whole row, as a terminal's do
         // (a span's background would only cover the glyphs' ink).
         .child(dynamic(move || {
@@ -661,22 +679,37 @@ struct Segment {
 
 /// `line` as segments placed by cell, `cell` points wide. A cell's text
 /// is a character with a width and the zero-width ones after it (as
-/// [`text_width`] counts the line's columns): the cells one wide go in one
-/// segment from where they start (in whatever styles), and each stretch of
-/// wide cells of one advance (as `advance` measures a cell's text) in a
-/// segment of its own, letter-spaced to two cells a character and centered
-/// in them. A cell ending in a zero-width joiner ends its segment, so
-/// characters the font would join into one glyph keep the cells the
-/// emulator gave them.
+/// [`text_width`] counts the line's columns), drawn over that many cells.
+/// The cells the font draws as wide as they are (as `advance` measures a
+/// cell's text; ASCII is the font's own, a cell wide) go in one segment
+/// from where they start (in whatever styles); each stretch of cells of
+/// one other advance (a wide character, a symbol the font lacks drawn by
+/// another font) in a segment of its own, letter-spaced so each character
+/// takes its cells and centered in them, as xterm.js's DOM renderer does.
+/// Nothing drifts off the grid, so a line as long as the row stays in it.
+/// A cell ending in a zero-width joiner ends its segment, so characters
+/// the font would join into one glyph keep the cells the emulator gave
+/// them.
 fn segments(line: &TerminalLine, cell: f32, mut advance: impl FnMut(&str) -> f32) -> Vec<Segment> {
     use unicode_width::UnicodeWidthChar;
-    // A segment's kind: narrow, or wide of one advance (in hundredths of
-    // a point, so equal advances compare equal).
+    // A segment's kind: drawn as wide as its cells, or of one advance
+    // over cells of one width (in hundredths of a point, so equal
+    // advances compare equal).
     #[derive(PartialEq, Clone, Copy)]
     enum Kind {
-        Narrow,
-        Wide(i32),
+        Fits,
+        Off { advance: i32, cells: usize },
     }
+    let mut kind_of = |g: &str, width: usize| {
+        if width == 0 || (width == 1 && g.is_ascii()) {
+            return Kind::Fits;
+        }
+        let drawn = advance(g);
+        match (drawn - cell * width as f32).abs() < FITS {
+            true => Kind::Fits,
+            false => Kind::Off { advance: (drawn * 100.0).round() as i32, cells: width },
+        }
+    };
     let mut out: Vec<(Kind, bool, Segment)> = Vec::new();
     let mut col = 0usize;
     for run in &line.runs {
@@ -695,16 +728,13 @@ fn segments(line: &TerminalLine, cell: f32, mut advance: impl FnMut(&str) -> f32
         }
         for g in cells {
             let width = text_width(g);
-            let kind = match width >= 2 {
-                true => Kind::Wide((advance(g) * 100.0).round() as i32),
-                false => Kind::Narrow,
-            };
+            let kind = kind_of(g, width);
             let open = matches!(out.last(), Some((k, closed, _)) if *k == kind && !closed);
             if !open {
                 let (x, spacing) = match kind {
-                    Kind::Narrow => (cell * col as f32, 0.0),
-                    Kind::Wide(adv) => {
-                        let spacing = 2.0 * cell - adv as f32 / 100.0;
+                    Kind::Fits => (cell * col as f32, 0.0),
+                    Kind::Off { advance, cells } => {
+                        let spacing = cell * cells as f32 - advance as f32 / 100.0;
                         (cell * col as f32 + spacing / 2.0, spacing)
                     }
                 };
@@ -723,27 +753,36 @@ fn segments(line: &TerminalLine, cell: f32, mut advance: impl FnMut(&str) -> f32
                 Some(last) if last.style == run.style => last.text.push_str(g),
                 _ => segment.runs.push(TerminalRun::new(g, run.style)),
             }
-            *closed = kind != Kind::Narrow && g.ends_with('\u{200D}');
+            *closed = kind != Kind::Fits && g.ends_with('\u{200D}');
             col += width;
         }
     }
     out.into_iter().map(|(_, _, segment)| segment).collect()
 }
 
+/// How far, in points, a cell's text may be drawn from its cells' width
+/// and still go with the text around it: past it, a line of such cells
+/// would drift off the grid.
+const FITS: f32 = 0.01;
+
 thread_local! {
     /// Graphemes' advances by font, as the platform's text engine measures
     /// them.
-    static ADVANCES: RefCell<HashMap<(String, String), f32>> = RefCell::new(HashMap::new());
+    static ADVANCES: RefCell<HashMap<String, HashMap<String, f32>>> = RefCell::new(HashMap::new());
 }
 
 /// How wide `font` draws `grapheme`, in points (measured once).
 fn advance(font: &str, grapheme: &str) -> f32 {
-    let key = (font.to_owned(), grapheme.to_owned());
-    if let Some(width) = ADVANCES.with_borrow(|a| a.get(&key).copied()) {
+    let known = ADVANCES.with_borrow(|a| a.get(font).and_then(|by| by.get(grapheme)).copied());
+    if let Some(width) = known {
         return width;
     }
     let width = measure_text(font, grapheme).0;
-    ADVANCES.with_borrow_mut(|a| a.insert(key, width));
+    ADVANCES.with_borrow_mut(|a| {
+        a.entry(font.to_owned())
+            .or_default()
+            .insert(grapheme.to_owned(), width)
+    });
     width
 }
 
@@ -1022,6 +1061,30 @@ mod tests {
         // 中 at 0; the thumb (another advance) at 2, the man and his joiner
         // with it; the woman, after the joiner, at 6.
         assert_eq!(at, [1.5, 16.5, 48.5]);
+    }
+
+    #[test]
+    fn a_symbol_drawn_wider_or_narrower_than_its_cell_is_spaced_onto_it() {
+        let plain = TerminalStyle::default();
+        // A status line's icon, a private-use character the font lacks that
+        // another draws 13 wide; a box-drawing line the font draws as wide
+        // as its cell; ASCII around them.
+        let line = TerminalLine::new(vec![TerminalRun::new("a\u{E0A0}b\u{2500}c", plain)]);
+        let mut measured = Vec::new();
+        let advance = |g: &str| {
+            measured.push(g.to_owned());
+            if g == "\u{E0A0}" { 13.0 } else { 8.0 }
+        };
+        assert_eq!(
+            texts(&segments(&line, 8.0, advance)),
+            [
+                (0.0, 0.0, "a".into()),
+                // Column 1: five points less a character, half of it before.
+                (8.0 - 2.5, -5.0, "\u{E0A0}".into()),
+                (16.0, 0.0, "b\u{2500}c".into()),
+            ]
+        );
+        assert_eq!(measured, ["\u{E0A0}", "\u{2500}"], "ASCII is the font's own");
     }
 
     #[test]
