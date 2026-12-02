@@ -66,6 +66,7 @@ windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "W
 
 [target.'cfg(target_os = "ios")'.dependencies]
 nsh-platform-ios = { version = "0.7.2", default-features = false }
+getrandom = "0.3"
 nsh-platform-apple = { version = "0.7.2" }
 block2 = "0.6"
 dispatch2 = "0.3"

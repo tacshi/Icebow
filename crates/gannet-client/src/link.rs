@@ -72,6 +72,7 @@ pub enum Update {
     Devices(Vec<Device>),
     Invited(gannet_link::Invitation),
     Relays(String),
+    Pushes(bool),
     Settings(Box<HostSettings>),
     Permissions(Permissions),
     Reach { host: HostId, reach: Vec<String>, name: Option<String> },

@@ -43,6 +43,8 @@ struct Shared {
     next_id: AtomicU64,
     watched: Mutex<Vec<SessionId>>,
     following: Mutex<Vec<TerminalId>>,
+    /// The push token this device gave (`Call::Push`), given again on each connection.
+    pushed: Mutex<Option<Call>>,
     asked: Mutex<Vec<Asked>>,
     closed: AtomicBool,
     doors: Doors,
@@ -50,10 +52,19 @@ struct Shared {
     again: AtomicBool,
 }
 
-/// A call the host is to answer on this connection, and whether it carries what the person said.
+/// A call the host is to answer on this connection, and what it is.
 struct Asked {
     id: u64,
-    said: bool,
+    asking: Asking,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    /// It carries what the person said.
+    Said,
+    /// It gives the push token of this device, which a host that does not push refuses.
+    Push,
+    Other,
 }
 
 impl Shared {
@@ -69,14 +80,15 @@ impl Shared {
     }
 
     fn act(&self, call: Call) -> bool {
-        self.awaited(call, false).is_some()
+        let asking = if matches!(call, Call::Push { .. }) { Asking::Push } else { Asking::Other };
+        self.awaited(call, asking).is_some()
     }
 
     /// Asks `call` and keeps its id until the host answers it or the connection goes; none when
     /// there is no connection to ask it on.
-    fn awaited(&self, call: Call, said: bool) -> Option<u64> {
+    fn awaited(&self, call: Call, asking: Asking) -> Option<u64> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.asked().push(Asked { id, said });
+        self.asked().push(Asked { id, asking });
         if self.ask_with_id(id, call) {
             return Some(id);
         }
@@ -97,7 +109,7 @@ impl Shared {
 
     /// What the person said that the host had not answered when the connection went: it never will.
     fn unanswered(&self) -> Vec<Said> {
-        self.asked().drain(..).filter(|asked| asked.said).map(|asked| Said(asked.id)).collect()
+        self.asked().drain(..).filter(|asked| asked.asking == Asking::Said).map(|asked| Said(asked.id)).collect()
     }
 
     fn follow(&self, terminal: &TerminalId, following: bool) {
@@ -158,6 +170,7 @@ impl Client {
             next_id: AtomicU64::new(1),
             watched: Mutex::new(Vec::new()),
             following: Mutex::new(Vec::new()),
+            pushed: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             doors: Doors::default(),
@@ -196,6 +209,10 @@ impl Client {
                 self.shared.follow(terminal, false);
                 self.shared.act(call)
             }
+            Call::Push { .. } => {
+                *self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(call.clone());
+                self.shared.act(call)
+            }
             call => self.shared.act(call),
         }
     }
@@ -204,7 +221,7 @@ impl Client {
     /// with it. What becomes of it is heard as `Update::Taken` or `Update::Unsent` with what this
     /// gives back, or it is none when there is no connection to give it on.
     pub fn say(&self, call: Call) -> Option<Said> {
-        self.shared.awaited(call, true).map(Said)
+        self.shared.awaited(call, Asking::Said).map(Said)
     }
 }
 
@@ -384,6 +401,10 @@ impl Keeper {
         for terminal in following {
             self.shared.act(Call::AttachTerminal { terminal });
         }
+        let pushed = self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        if let Some(pushed) = pushed {
+            self.shared.act(pushed);
+        }
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         for session in watched {
             let cursor = self.timelines.get(&session).and_then(|timeline| timeline.cursor);
@@ -522,7 +543,7 @@ impl Keeper {
         let Some(asked) = self.shared.answered(id) else { return };
         match answer {
             Answer::Ok(value) => {
-                if asked.said {
+                if asked.asking == Asking::Said {
                     (self.hear)(Update::Taken(Said(id)));
                 }
                 if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
@@ -561,6 +582,9 @@ impl Keeper {
                 let long = value["long"].as_str().and_then(|long| Given::parse(long).ok());
                 if let (Some(code), Some(Given::Far(long))) = (code, long) {
                     (self.hear)(Update::Invited(Invitation { code, long }));
+                }
+                if let Some(pushes) = value["pushes"].as_bool() {
+                    (self.hear)(Update::Pushes(pushes));
                 }
                 if let Some(relays) = value["relays"].as_str() {
                     (self.hear)(Update::Relays(relays.to_owned()));
@@ -639,7 +663,8 @@ impl Keeper {
                     (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
                 }
             }
-            Answer::Error(why) if asked.said => (self.hear)(Update::Unsent { said: Said(id), why }),
+            Answer::Error(why) if asked.asking == Asking::Said => (self.hear)(Update::Unsent { said: Said(id), why }),
+            Answer::Error(_) if asked.asking == Asking::Push => (self.hear)(Update::Pushes(false)),
             Answer::Error(why) => (self.hear)(Update::Refused(why)),
         }
     }

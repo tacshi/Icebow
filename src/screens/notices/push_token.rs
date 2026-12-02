@@ -1,0 +1,155 @@
+//! The token Apple's push service reaches this iPhone or iPad by, which it gives each of its hosts
+//! (`Call::Push`) so that they push their news here while Gannet sleeps, with the key they seal what
+//! a notice says with: only Gannet's notice extension (packaging/ios/notices) opens it, here.
+
+#[cfg(target_os = "ios")]
+pub(crate) use self::system::{Token, ask, hear, tokens};
+
+#[cfg(target_os = "ios")]
+mod system {
+    use std::{
+        path::PathBuf,
+        sync::{Once, OnceLock},
+    };
+
+    use dispatch2::DispatchQueue;
+    use nsh_platform_ios::{ApplicationEvent, on_application_event};
+    use objc2::{
+        MainThreadMarker, msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject},
+    };
+    use objc2_foundation::NSString;
+    use objc2_ui_kit::UIApplication;
+    use tokio::sync::watch;
+
+    /// The group whose folder the app shares with its notice extension.
+    const GROUP: &str = "group.app.capyvibe.gannet";
+
+    /// A token, in hex, whether it is one of Apple's sandbox, as a development build's is, and the
+    /// key, in hex, hosts seal what this device's notices say with: none where the app has no
+    /// folder to share it with its notice extension in.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct Token {
+        pub hex: String,
+        pub sandbox: bool,
+        pub key: Option<String>,
+    }
+
+    fn told() -> &'static watch::Sender<Option<Token>> {
+        static TOLD: OnceLock<watch::Sender<Option<Token>>> = OnceLock::new();
+        TOLD.get_or_init(|| watch::channel(None).0)
+    }
+
+    /// Listens for the token. UIKit tells the app only through what listened before it launched,
+    /// so this runs where Gannet's UI set is made, which the runner does first.
+    pub(crate) fn hear() {
+        static HEARING: Once = Once::new();
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        HEARING.call_once(|| {
+            on_application_event(|event| match event {
+                ApplicationEvent::RegisteredForRemoteNotifications { device_token, .. } => {
+                    let hex = hex(device_token);
+                    told().send_replace(Some(Token { hex, sandbox: sandbox(), key: key() }));
+                }
+                ApplicationEvent::FailedToRegisterForRemoteNotifications { error, .. } => {
+                    log::warn!("notices: this device has no push token: {error}");
+                }
+                _ => {}
+            });
+        });
+    }
+
+    /// Asks the system for the token, which comes to what [`hear`] set listening.
+    pub(crate) fn ask() {
+        DispatchQueue::main().exec_async(|| {
+            if let Some(main) = MainThreadMarker::new() {
+                UIApplication::sharedApplication(main).registerForRemoteNotifications();
+            }
+        });
+    }
+
+    /// The token once the system gave it, and any it gives after.
+    pub(crate) fn tokens() -> watch::Receiver<Option<Token>> {
+        told().subscribe()
+    }
+
+    /// The key hosts seal this device's notices with, kept where the notice extension reads it, and
+    /// made the first time.
+    fn key() -> Option<String> {
+        let kept = shared()?.join("notices.key");
+        let key = match std::fs::read(&kept) {
+            Ok(key) if key.len() == 32 => key,
+            _ => {
+                let mut made = vec![0; 32];
+                getrandom::fill(&mut made).ok()?;
+                std::fs::write(&kept, &made).ok()?;
+                made
+            }
+        };
+        Some(hex(&key))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The folder the app shares with its notice extension.
+    fn shared() -> Option<PathBuf> {
+        let manager = AnyClass::get(c"NSFileManager")?;
+        // SAFETY: documented methods of `NSFileManager` and `NSURL`.
+        unsafe {
+            let manager: Retained<AnyObject> = msg_send![manager, defaultManager];
+            let group = NSString::from_str(GROUP);
+            let folder: Option<Retained<AnyObject>> =
+                msg_send![&*manager, containerURLForSecurityApplicationGroupIdentifier: &*group];
+            let path: Option<Retained<NSString>> = msg_send![&*folder?, path];
+            Some(PathBuf::from(path?.to_string()))
+        }
+    }
+
+    /// Whether this build's token is one of Apple's sandbox: in the simulator, and in a build
+    /// signed for development, whose profile grants that environment. One from the App Store has
+    /// no profile.
+    fn sandbox() -> bool {
+        if std::env::var_os("SIMULATOR_UDID").is_some() {
+            return true;
+        }
+        let profile = std::env::current_exe().ok().and_then(|program| {
+            let bundle = program.parent()?.to_path_buf();
+            std::fs::read(bundle.join("embedded.mobileprovision")).ok()
+        });
+        profile.is_some_and(|profile| super::grants_development(&profile))
+    }
+}
+
+/// Whether a provisioning profile, as signed, grants the development environment of Apple's push
+/// service.
+fn grants_development(profile: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(profile);
+    let Some(at) = text.find("<key>aps-environment</key>") else { return false };
+    text[at..].split_once("<string>").is_some_and(|(_, value)| value.starts_with("development<"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_development_profile_grants_the_sandbox_and_a_distribution_one_does_not() {
+        let signed = |environment: &str| {
+            let mut profile = vec![0x30, 0x82, 0xff, 0x00];
+            let plist = format!(
+                "<?xml version=\"1.0\"?><plist><dict><key>Entitlements</key><dict>\n\t\t\
+                 <key>aps-environment</key>\n\t\t<string>{environment}</string>\n\t</dict></dict></plist>"
+            );
+            profile.extend_from_slice(plist.as_bytes());
+            profile
+        };
+        assert!(grants_development(&signed("development")));
+        assert!(!grants_development(&signed("production")));
+        assert!(!grants_development(b"<key>get-task-allow</key><true/>"));
+    }
+}

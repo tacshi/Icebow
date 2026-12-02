@@ -1,0 +1,294 @@
+//! What a change in a session tells the person, in a notice's words. The app shows these notices on
+//! the computer it runs on, and a host pushes the same ones to phones, where Gannet sleeps between
+//! looks; what a pushed notice opens travels with it ([`Opens`]).
+
+use std::{collections::HashMap, hash::Hash};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ChoiceKind, CiState, HostId, PrOffer, Request, SessionId, SessionState, SessionSummary};
+
+/// The category of a notice whose buttons answer its session's request, "Allow once" and "Deny".
+pub const ANSWERED_HERE: &str = "app.capyvibe.gannet.asks";
+
+/// What happened to a session that is worth a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    NeedsYou,
+    Done,
+    CiFailed,
+    /// Its pull request's watch offers something to do about it.
+    Offered,
+}
+
+/// What each session last stood at, so that a change in one is news once, as it comes. `K` is
+/// what names a session where it is kept.
+#[derive(Debug, Clone)]
+pub struct Seen<K> {
+    stood: HashMap<K, Stands>,
+}
+
+impl<K> Default for Seen<K> {
+    fn default() -> Self {
+        Seen { stood: HashMap::new() }
+    }
+}
+
+impl<K: Eq + Hash> Seen<K> {
+    /// The news in `session`, named `key`, since it was last seen, and its notice. The first time
+    /// a session is seen only marks how it stands.
+    pub fn heard(&mut self, key: K, session: &SessionSummary) -> Option<(News, Notice)> {
+        let now = Stands::of(session);
+        let news = self.stood.insert(key, now)?.news(now)?;
+        Some((news, notice(news, session)))
+    }
+
+    /// Forgets a session that is gone.
+    pub fn forget(&mut self, key: &K) {
+        self.stood.remove(key);
+    }
+}
+
+/// How a session stands, as far as news goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stands {
+    state: SessionState,
+    ci_failed: bool,
+    offered: bool,
+}
+
+impl Stands {
+    fn of(session: &SessionSummary) -> Self {
+        let ci_failed = session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
+        let offered = session.pr_watch.as_ref().is_some_and(|watch| watch.pending_offer.is_some());
+        Stands { state: session.state, ci_failed, offered }
+    }
+
+    /// The news in a session that stood as `self` and stands as `now`.
+    fn news(self, now: Stands) -> Option<News> {
+        let turned = match (self.state, now.state) {
+            (SessionState::Running, SessionState::Waiting) => Some(News::NeedsYou),
+            (SessionState::Running | SessionState::Waiting, SessionState::Done) => Some(News::Done),
+            _ => None,
+        };
+        turned
+            .or((!self.ci_failed && now.ci_failed).then_some(News::CiFailed))
+            .or((!self.offered && now.offered).then_some(News::Offered))
+    }
+}
+
+/// A notice: whose it is, in one short line how it stands, and the answers its buttons give when
+/// its session waits on a request that can be allowed or refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub answers: Option<Answers>,
+}
+
+/// The answers to a request a notice's buttons give: its first choice that lets the agent go on, as
+/// the host puts the choices in the order to offer them, and the one that refuses it this once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answers {
+    pub request: String,
+    pub allow: String,
+    pub deny: String,
+}
+
+fn answers(request: &Request) -> Option<Answers> {
+    let first = |kinds: &[ChoiceKind]| request.choices.iter().find(|choice| kinds.contains(&choice.kind));
+    let allow = first(&[ChoiceKind::AllowOnce, ChoiceKind::AllowAlways])?.id.clone();
+    let deny = first(&[ChoiceKind::RejectOnce])?.id.clone();
+    Some(Answers { request: request.id.clone(), allow, deny })
+}
+
+const GLANCE: usize = 80;
+const ASKS: &str = "Waiting for you.";
+
+/// The notice of `news` in `session`.
+fn notice(news: News, session: &SessionSummary) -> Notice {
+    let offer = session.pr_watch.as_ref().and_then(|watch| Some((watch.number, watch.pending_offer.as_ref()?)));
+    let state = match (news, offer) {
+        (News::NeedsYou, _) => "Needs you",
+        (News::Done, _) => "Done",
+        (News::CiFailed, _) | (News::Offered, Some((_, PrOffer::FixCi { .. }))) => "CI failed",
+        (News::Offered, Some((_, PrOffer::ResolveConflicts { .. }))) => "Merge conflicts",
+        (News::Offered, Some((_, PrOffer::AddressComments { .. }))) => "Review comments",
+        (News::Offered, Some((_, PrOffer::ChecksAwaitingApproval { .. }))) => "Checks await approval",
+        (News::Offered, Some((_, PrOffer::ReadyToMerge { .. }))) => "Ready to merge",
+        (News::Offered, _) => "Its pull request",
+    };
+    let why = match (news, &session.ci, &session.request, offer) {
+        (News::CiFailed, Some(ci), _, _) if !ci.failed.is_empty() => ci.failed.join(", "),
+        (News::CiFailed, Some(ci), _, _) => format!("On {}", ci.branch),
+        (News::NeedsYou, _, Some(request), _) => request.title.clone(),
+        (News::Offered, _, _, Some((number, _))) => format!("PR #{number}"),
+        _ => session.says.trim_start_matches(ASKS).trim().to_owned(),
+    };
+    let body = match glance(&why) {
+        why if why.is_empty() => state.to_owned(),
+        why => format!("{state} \u{00b7} {why}"),
+    };
+    let answers = session.request.as_ref().filter(|_| news == News::NeedsYou).and_then(answers);
+    Notice { title: glance(&session.title), body, answers }
+}
+
+/// The notice that the computer called `name` asks to allow something on its screen.
+pub fn asking(name: &str) -> Notice {
+    let says = "Its system asks to allow something. Open Gannet to see its screen and answer from here.";
+    Notice { title: format!("{name} is asking"), body: says.to_owned(), answers: None }
+}
+
+/// `said` in one line of at most about [`GLANCE`] characters, cut at a pause where it can be.
+fn glance(said: &str) -> String {
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    if said.chars().count() <= GLANCE {
+        return said;
+    }
+    let cut: String = said.chars().take(GLANCE).collect();
+    let pause = [", ", "; ", ": ", " \u{2014} ", " ("].iter().filter_map(|pause| cut.rfind(pause)).max();
+    let kept = match pause.filter(|at| *at >= GLANCE / 2) {
+        Some(at) => &cut[..at],
+        None => cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept),
+    };
+    format!("{}\u{2026}", kept.trim_end_matches([',', ';', ':', '.', ' ']))
+}
+
+/// What a pushed notice opens when it is pressed, beside its words: a session of the host it came
+/// from, with the answers its buttons give, or that host's screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "opens", rename_all = "snake_case")]
+pub enum Opens {
+    Session {
+        host: HostId,
+        session: SessionId,
+        #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+        answers: Option<Answers>,
+    },
+    Screen {
+        host: HostId,
+    },
+}
+
+impl Opens {
+    /// What a notice's payload opens, when a host pushed it.
+    pub fn read(payload: &serde_json::Value) -> Option<Self> {
+        Self::deserialize(payload).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn stands(state: SessionState, ci_failed: bool) -> Stands {
+        Stands { state, ci_failed, offered: false }
+    }
+
+    fn session(wire: serde_json::Value) -> SessionSummary {
+        let mut summary = json!({"id": "w1", "title": "Logo roundness and hover buttons", "state": "done", "says": ""});
+        summary.as_object_mut().unwrap().extend(wire.as_object().unwrap().clone());
+        serde_json::from_value(summary).unwrap()
+    }
+
+    #[test]
+    fn a_session_is_news_when_it_comes_to_need_the_person_or_a_turn_ends_well() {
+        let news = |before, now| stands(before, false).news(stands(now, false));
+        assert_eq!(news(SessionState::Running, SessionState::Waiting), Some(News::NeedsYou));
+        assert_eq!(news(SessionState::Running, SessionState::Done), Some(News::Done));
+        assert_eq!(news(SessionState::Waiting, SessionState::Done), Some(News::Done));
+        assert_eq!(news(SessionState::Running, SessionState::Stopped), None);
+        assert_eq!(news(SessionState::Waiting, SessionState::Running), None);
+        assert_eq!(news(SessionState::Done, SessionState::Running), None);
+        assert_eq!(news(SessionState::Done, SessionState::Done), None);
+    }
+
+    #[test]
+    fn a_session_is_news_again_when_the_ci_of_what_it_pushed_fails_or_its_pull_request_offers_something() {
+        let done = stands(SessionState::Done, false);
+        assert_eq!(done.news(stands(SessionState::Done, true)), Some(News::CiFailed));
+        assert_eq!(stands(SessionState::Done, true).news(stands(SessionState::Done, true)), None);
+        assert_eq!(stands(SessionState::Running, false).news(stands(SessionState::Done, true)), Some(News::Done));
+        assert_eq!(done.news(done), None);
+        assert_eq!(done.news(Stands { offered: true, ..done }), Some(News::Offered));
+    }
+
+    #[test]
+    fn a_change_is_news_once_and_a_session_first_seen_is_none() {
+        let mut seen = Seen::default();
+        let (running, done) = (session(json!({"state": "running"})), session(json!({"says": "Fixed it."})));
+        assert_eq!(seen.heard("w1", &done), None, "first seen");
+        assert_eq!(seen.heard("w1", &running), None);
+        let (news, notice) = seen.heard("w1", &done).unwrap();
+        assert_eq!((news, notice.body.as_str()), (News::Done, "Done \u{00b7} Fixed it."));
+        assert_eq!(seen.heard("w1", &done), None, "told once");
+        seen.forget(&"w1");
+        assert_eq!(seen.heard("w1", &running), None, "forgotten, it is seen anew");
+    }
+
+    #[test]
+    fn a_notice_is_headed_by_its_session_and_says_in_one_short_line_how_it_stands() {
+        let said = "Everything you asked for this session is built and tested, except Codex screenshots, \
+            which still don't show (details below). Nothing is committed.";
+        assert_eq!(glance(said), "Everything you asked for this session is built and tested\u{2026}");
+        assert_eq!(glance("Fixed the   flaky test."), "Fixed the flaky test.");
+        assert!(glance(&"word ".repeat(30)).chars().count() <= GLANCE + 1);
+        let done = notice(News::Done, &session(json!({ "says": said })));
+        assert_eq!(done.title, "Logo roundness and hover buttons");
+        assert_eq!(done.body, "Done \u{00b7} Everything you asked for this session is built and tested\u{2026}");
+        let waiting = session(json!({"state": "waiting", "says": "Waiting for you. It wants to install a package."}));
+        assert_eq!(notice(News::NeedsYou, &waiting).body, "Needs you \u{00b7} It wants to install a package.");
+        let failed =
+            session(json!({"ci": {"state": "failed", "branch": "w1", "commit": "abc", "failed": ["test", "lint"]}}));
+        assert_eq!(notice(News::CiFailed, &failed).body, "CI failed \u{00b7} test, lint");
+    }
+
+    #[test]
+    fn a_pull_requests_offer_is_named_for_what_it_offers() {
+        let offered = |offer: serde_json::Value| {
+            notice(News::Offered, &session(json!({"pr_watch": {"number": 24, "pending_offer": offer}}))).body
+        };
+        assert_eq!(offered(json!({"kind": "ready_to_merge", "pr": 24})), "Ready to merge \u{00b7} PR #24");
+        assert_eq!(offered(json!({"kind": "resolve_conflicts", "base": "main"})), "Merge conflicts \u{00b7} PR #24");
+        assert_eq!(offered(json!({"kind": "fix_ci", "failed": ["test"]})), "CI failed \u{00b7} PR #24");
+    }
+
+    #[test]
+    fn a_notice_that_needs_the_person_answers_from_its_buttons_with_the_first_allowing_choice_or_the_refusal() {
+        let choices = json!([
+            {"id": "always", "name": "Always", "kind": "allow_always"},
+            {"id": "once", "name": "Once", "kind": "allow_once"},
+            {"id": "no", "name": "No", "kind": "reject_once"}
+        ]);
+        let request = json!({"id": "r1", "title": "Run make test", "choices": choices});
+        let waiting = session(json!({"state": "waiting", "request": request}));
+        let answers = Answers { request: "r1".into(), allow: "always".into(), deny: "no".into() };
+        assert_eq!(notice(News::NeedsYou, &waiting).answers, Some(answers));
+        assert_eq!(notice(News::Done, &waiting).answers, None, "only a notice that needs the person");
+        let unrefusable = json!({"id": "r1", "title": "Run make test", "choices": [choices[1]]});
+        assert_eq!(notice(News::NeedsYou, &session(json!({"request": unrefusable}))).answers, None);
+    }
+
+    #[test]
+    fn what_a_push_opens_names_its_host_and_its_session_or_screen_and_reads_back() {
+        let host = HostId("h1".into());
+        let opens = Opens::Session { host: host.clone(), session: SessionId("w12".into()), answers: None };
+        let wire = json!({"opens": "session", "host": "h1", "session": "w12"});
+        assert_eq!(serde_json::to_value(&opens).unwrap(), wire);
+        let mut pushed = wire;
+        pushed["aps"] = json!({"alert": {"title": "Fix the test"}});
+        assert_eq!(Opens::read(&pushed), Some(opens));
+        let answers = Answers { request: "r1".into(), allow: "once".into(), deny: "no".into() };
+        let asks = Opens::Session { host: host.clone(), session: SessionId("w12".into()), answers: Some(answers) };
+        let wire = serde_json::to_value(&asks).unwrap();
+        assert_eq!(
+            (wire["request"].as_str(), wire["allow"].as_str(), wire["deny"].as_str()),
+            (Some("r1"), Some("once"), Some("no"))
+        );
+        assert_eq!(Opens::read(&wire), Some(asks));
+        assert_eq!(Opens::read(&json!({"opens": "screen", "host": "h1", "aps": {}})), Some(Opens::Screen { host }));
+        assert_eq!(Opens::read(&json!({"home": "/Users/ada/.gannet", "session": "w1"})), None, "shown here");
+    }
+}

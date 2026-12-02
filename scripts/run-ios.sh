@@ -4,8 +4,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Gannet signed for development, with its alternate icons (scripts/ios-icons.sh),
-installs it on iPhones and iPads and opens it.
+Builds Gannet signed for development, with its alternate icons (scripts/ios-icons.sh) and its
+notice extension (scripts/ios-notices.sh), installs it on iPhones and iPads and opens it.
 
   scripts/run-ios.sh                    lists the paired devices and asks which
   scripts/run-ios.sh --device <device>  a device by name or UDID (repeat for several)
@@ -17,9 +17,11 @@ Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or En
 those connected. Devices that cannot be reached now are listed too, marked [not reachable]:
 they can still be picked.
 
-Signing: GANNET_IOS_SIGN_IDENTITY (an "Apple Development: …" identity) and GANNET_IOS_PROFILE (a
-development .mobileprovision). Without them, the newest development profile on this Mac that
-covers the app, and the identity of its team, are used.
+Signing: GANNET_IOS_SIGN_IDENTITY (an "Apple Development: …" identity), GANNET_IOS_PROFILE (a
+development .mobileprovision) and GANNET_IOS_NOTICES_PROFILE (the notice extension's). Without
+them, the newest development profiles on this Mac that cover the app and the extension, and the
+identity of the app's team, are used. With none for the extension, it is left out, and notices
+pushed to the build show only that a session has news.
 HELP
 }
 
@@ -157,7 +159,7 @@ select_devices() {
 }
 
 find_profile() {
-  python3 - "$APP_ID" <<'PY'
+  python3 - "$1" <<'PY'
 import datetime, glob, os, plistlib, subprocess, sys
 
 app = sys.argv[1]
@@ -193,7 +195,7 @@ resolve_signing() {
   IDENTITY="${GANNET_IOS_SIGN_IDENTITY:-}"
   local team="" found
   if [[ -z "$PROFILE" ]]; then
-    found="$(find_profile)"
+    found="$(find_profile "$APP_ID")"
     [[ -n "$found" ]] || die "no development provisioning profile for $APP_ID is on this Mac.
 Name one in GANNET_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
 and a device chosen)."
@@ -207,8 +209,18 @@ and a device chosen)."
     [[ -n "$IDENTITY" ]] || die "no \"Apple Development\" signing identity is in the keychain.
 Name one in GANNET_IOS_SIGN_IDENTITY."
   fi
+  NOTICES_PROFILE="${GANNET_IOS_NOTICES_PROFILE:-}"
+  if [[ -z "$NOTICES_PROFILE" ]]; then
+    found="$(find_profile "$APP_ID.notices")"
+    NOTICES_PROFILE="${found%%$'\t'*}"
+  fi
   echo "Signing as: $IDENTITY"
   echo "Profile: $(basename "$PROFILE")"
+  if [[ -n "$NOTICES_PROFILE" ]]; then
+    echo "Notice extension's profile: $(basename "$NOTICES_PROFILE")"
+  else
+    echo "No profile for $APP_ID.notices: notices pushed to this build show only that a session has news."
+  fi
 }
 
 discover
@@ -224,6 +236,9 @@ start_log ios-run
 PACKAGE="$OUT/nsh/ios"
 echo "Building $APP_NAME $VERSION for iOS"
 nsh_package ios "$PACKAGE" --sign "$IDENTITY" --profile "$PROFILE"
+if [[ -n "$NOTICES_PROFILE" ]]; then
+  quiet bash "$ROOT/scripts/ios-notices.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY" "$NOTICES_PROFILE"
+fi
 quiet bash "$ROOT/scripts/ios-icons.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY"
 
 FAILED=()

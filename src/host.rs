@@ -327,6 +327,8 @@ pub(crate) struct Host {
     permissions: Signal<Option<Permissions>>,
     looking: Signal<Option<Looking>>,
     asking: Signal<bool>,
+    /// Whether the host pushes its news to this device itself, from the push token it was given.
+    pushes: Signal<bool>,
     host_name: Signal<Option<SharedString>>,
     home: Signal<Option<String>>,
     shows_screen: Signal<bool>,
@@ -397,6 +399,7 @@ impl Host {
             permissions: signal(None),
             looking: signal(None),
             asking: signal(false),
+            pushes: signal(false),
             host_name: signal(None),
             home: signal(None),
             shows_screen: signal(false),
@@ -642,6 +645,7 @@ impl Host {
             }
             Update::Invited(offered) => self.offered(offered),
             Update::Relays(_) => {}
+            Update::Pushes(pushes) => self.pushes.set(pushes),
             Update::Settings(settings) => {
                 self.heard_updating(&settings);
                 self.settings.set(Some(*settings));
@@ -1075,6 +1079,10 @@ impl Host {
 
     pub(crate) fn elsewhere(&self) -> bool {
         self.elsewhere
+    }
+
+    pub(crate) fn pushes(&self) -> bool {
+        self.pushes.get()
     }
 
     pub(crate) fn host_name(&self) -> Option<SharedString> {

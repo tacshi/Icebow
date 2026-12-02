@@ -47,22 +47,51 @@ impl Asking {
     }
 
     fn ask(&mut self, call: Call) -> Result<Value, String> {
+        match self.answer(call) {
+            Delivered::Taken(value) => Ok(value),
+            Delivered::Refused(why) | Delivered::Unreached(why) => Err(why),
+        }
+    }
+
+    fn answer(&mut self, call: Call) -> Delivered {
         self.asked += 1;
-        let asked = serde_json::to_value(Frame::Req { id: self.asked, call }).map_err(|why| why.to_string())?;
-        let gone = |_| "The connection to the host was lost.".to_owned();
-        self.line.write.write_all(&encode(&asked)).map_err(gone)?;
+        let asked = match serde_json::to_value(Frame::Req { id: self.asked, call }) {
+            Ok(asked) => asked,
+            Err(why) => return Delivered::Refused(why.to_string()),
+        };
+        if self.line.write.write_all(&encode(&asked)).is_err() {
+            return Delivered::Unreached("The connection to the host was lost.".to_owned());
+        }
         loop {
-            match next(&mut *self.line.read, &mut self.reader)? {
-                Frame::Res { id, answer } if id == self.asked => {
-                    return match answer {
-                        Answer::Ok(value) => Ok(value),
-                        Answer::Error(why) => Err(why),
-                    };
+            match next(&mut *self.line.read, &mut self.reader) {
+                Ok(Frame::Res { id, answer: Answer::Ok(value) }) if id == self.asked => return Delivered::Taken(value),
+                Ok(Frame::Res { id, answer: Answer::Error(why) }) if id == self.asked => {
+                    return Delivered::Refused(why);
                 }
-                Frame::Bye { reason } => return Err(reason),
-                _ => {}
+                Ok(Frame::Bye { reason }) | Err(reason) => return Delivered::Unreached(reason),
+                Ok(_) => {}
             }
         }
+    }
+}
+
+/// What became of a call given on a connection of its own ([`deliver`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivered {
+    /// The host took it, answering this.
+    Taken(Value),
+    /// The host refused it, saying why.
+    Refused(String),
+    /// The host was not reached, or the connection went before it answered.
+    Unreached(String),
+}
+
+/// Gives `call` to the host on a connection of its own and says what became of it: for what is
+/// given while the app's own connection may be down, as an answer from a notice's button.
+pub fn deliver(host: &Host, call: Call) -> Delivered {
+    match Asking::open(host) {
+        Ok(mut asking) => asking.answer(call),
+        Err(why) => Delivered::Unreached(why),
     }
 }
 
