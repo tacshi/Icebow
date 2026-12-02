@@ -16,7 +16,7 @@ use nsh_core::{
 };
 
 use crate::{
-    drafts::{Drafts, LineOf, Pointed, Unsent},
+    drafts::{Drafts, LineOf, Unsent},
     looking::Looking,
     simulator::Simulators,
     terminal::{Shells, Start},
@@ -179,6 +179,16 @@ pub(crate) struct Pictures {
     pub first: usize,
 }
 
+/// A session the words sent name, to go along with them: the home of the host it is on, how that
+/// host is reached, and what that computer is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pointed {
+    pub home: PathBuf,
+    pub session: SessionId,
+    pub host: gannet_client::Host,
+    pub on: SharedString,
+}
+
 /// What was said and is on its way to the host, kept to be put back in the Line it was said in
 /// if it is not sent, with where the new session it starts was to work.
 struct Outgoing {
@@ -305,6 +315,9 @@ pub(crate) struct Host {
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
     fleeting: Signal<HashMap<SessionId, Fleeting>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
+    /// The stretches of each session's work the person opened to their steps, by their place in
+    /// its conversation.
+    unfolded: Stored<HashMap<SessionId, Signal<Vec<usize>>>>,
     background: Signal<Option<Background>>,
     /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
     tray: Signal<Option<SessionId>>,
@@ -379,6 +392,7 @@ impl Host {
             steps: signal(HashMap::new()),
             fleeting: signal(HashMap::new()),
             sent_along: signal(HashMap::new()),
+            unfolded: stored(HashMap::new()),
             background: signal(None),
             tray: signal(None),
             pictures: shared.pictures,
@@ -484,6 +498,7 @@ impl Host {
         self.steps.set(HashMap::new());
         self.fleeting.set(HashMap::new());
         self.sent_along.set(HashMap::new());
+        self.unfolded.with(HashMap::clear);
         self.background.set(None);
         self.open_as(None);
         self.shown.set(None);
@@ -663,7 +678,9 @@ impl Host {
                 }
             }
             Update::Asking(asking) => self.asking.set(asking),
-            Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } => self.shells.hear(update),
+            Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => {
+                self.shells.hear(update)
+            }
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
             Update::Reach { .. } | Update::Joined { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
@@ -762,6 +779,13 @@ impl Host {
         self.sessions.with(|sessions| !sessions.is_empty())
     }
 
+    /// The names of its projects, and of those its sessions work in.
+    pub(crate) fn project_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.projects.with(|all| all.iter().map(|project| project.name.clone()).collect());
+        self.sessions.with(|all| names.extend(all.iter().flat_map(|session| session.projects.iter().cloned())));
+        names
+    }
+
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let fleeting = self.fleeting.with(|all| all.get(&session.id).cloned()).unwrap_or_default();
         let now = Now {
@@ -798,6 +822,18 @@ impl Host {
 
     pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
         self.steps.with(|all| all.get(session).is_some_and(|steps| timeline::shows_pictures(steps)))
+    }
+
+    /// The stretches of the session's work the person opened to their steps, by their place in
+    /// its conversation: kept while other sessions are shown, so that it shows again as they left
+    /// it.
+    pub(crate) fn unfolded(&self, session: &SessionId) -> Signal<Vec<usize>> {
+        if let Some(kept) = self.unfolded.with(|all| all.get(session).copied()) {
+            return kept;
+        }
+        let made = self.owner.run(|| signal(Vec::new()));
+        self.unfolded.with(|all| all.insert(session.clone(), made));
+        made
     }
 
     pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize) {
@@ -1026,6 +1062,13 @@ impl Host {
         }
     }
 
+    /// Opens `path`, a file the words of `session` name, in the editor this computer opens things in.
+    pub(crate) fn open_file(&self, session: &SessionId, path: &str) {
+        if !self.ask(Call::OpenFile { session: session.clone(), path: path.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn open_changes(&self, session: &SessionId) {
         self.shown.set(Some(Shown { session: session.clone(), address: None, openers: Vec::new(), opener: None }));
         self.patched.set(None);
@@ -1091,6 +1134,22 @@ impl Host {
 
     pub(crate) fn computer_name(&self) -> SharedString {
         if self.elsewhere { self.host_name().unwrap_or_else(|| "Your host".into()) } else { this_computer().into() }
+    }
+
+    /// What words call this computer: its name in Settings (else the device's) when it is this one,
+    /// the name it gave when it was paired when it is another.
+    pub(crate) fn called(&self) -> SharedString {
+        let own = || self.settings().map(|settings| settings.name).filter(|name| !name.is_empty());
+        match self.elsewhere {
+            true => self.host_name().unwrap_or_else(|| "another computer".into()),
+            false => own().unwrap_or_else(device_name).into(),
+        }
+    }
+
+    /// Whether words that name computer `name` name this one, by either of its names.
+    pub(crate) fn answers_to(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        [self.computer_name(), self.called()].iter().any(|own| own.to_lowercase() == name)
     }
 
     pub(crate) fn key(&self) -> SharedString {
@@ -1245,7 +1304,7 @@ impl Host {
     /// Sends what was said about the plan, which sends the agent back to planning with it.
     pub(crate) fn revise(&self) {
         self.reviewing.set(None);
-        self.send(self.drafts.draft().get_untracked());
+        self.send(self.drafts.draft().get_untracked(), Vec::new());
     }
 
     pub(crate) fn look_at_screen(&self) {
@@ -1589,16 +1648,17 @@ impl Host {
         }
     }
 
-    /// Sends `text` with what goes along with it in the Line, which is left empty. If the host does
-    /// not take it, it all goes back in the Line it was said in.
-    pub(crate) fn send(&self, text: String) {
+    /// Sends `text` with what goes along with it in the Line, which is left empty, and what the
+    /// sessions it names (`pointed`) are about. If the host does not take it, it all goes back in
+    /// the Line it was said in.
+    pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>) {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let taken = self.drafts.take(text);
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
         self.branching.set(None);
         let outgoing = Outgoing { line: (home.clone(), open.clone()), said: taken.clone(), branching: chose };
-        let Unsent { draft: text, quotes: about, editing, attached: files, pointed, preferred } = taken;
+        let Unsent { draft: text, quotes: about, editing, attached: files, preferred } = taken;
         let starts = open.is_none();
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let preferred = if starts { preferred } else { Vec::new() };

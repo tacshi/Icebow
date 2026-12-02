@@ -4,7 +4,7 @@ use std::{path::Path, sync::mpsc::Receiver, time::Duration};
 
 use common::{Person, connected, device, elsewhere, home, host_with_agent, invited, sessions_when, until};
 use gannet_client::{By, Update};
-use gannet_proto::{Brought, Call, Mention, SessionId, SessionState, SessionSummary};
+use gannet_proto::{Brought, Call, SessionId, SessionState, SessionSummary};
 use gannetd::Config;
 
 fn done(sessions: &[SessionSummary]) -> bool {
@@ -25,13 +25,15 @@ fn refused(updates: &Receiver<Update>) -> String {
     })
 }
 
-fn mentions(home: &Path, session: &SessionId) -> Vec<Mention> {
+/// Whether the conversation of `session` keeps a list of the sessions pointed at beside what was
+/// said, as it did before the words named them.
+fn lists_mentions(home: &Path, session: &SessionId) -> bool {
     let (reader, updates) = device(home);
     connected(&updates);
     assert!(reader.watch(session));
     until(&updates, |update| match update {
-        Update::Steps { session: of, steps } if of == session => {
-            steps.iter().find(|step| step.by == By::Mentions).map(|step| step.mentions.clone())
+        Update::Steps { session: of, steps } if of == session && !steps.is_empty() => {
+            Some(steps.iter().any(|step| step.by == By::Mentions))
         }
         _ => None,
     })
@@ -172,18 +174,35 @@ fn another_session_pointed_at_is_told_to_the_agent_in_a_few_lines() {
     assert!(own.send("Chart the tides for Whitby", &[], None, None));
     let (first, _) = answer(&updates);
     sessions_when(&updates, done);
-    assert!(own.send_with("Do the same for Staithes", None, &[], &[&first]));
+    assert!(own.send_with(&format!("Do the same for Staithes as {}", first.0), None, &[], &[&first]));
     let (second, said) = answer(&updates);
     assert_ne!(first, second);
-    let told = "The person points at another piece of their work in Gannet, which began with this request: \
-                \u{201c}Chart the tides for Whitby\u{201d}";
-    assert!(said.contains(told), "{said}");
+    let told = format!(
+        "The person points at another piece of their work in Gannet, {}, which began with this request: \
+         \u{201c}Chart the tides for Whitby\u{201d}",
+        first.0
+    );
+    assert!(said.contains(&told), "{said}");
     assert!(said.contains("Its agent\u{2019}s last words were:\n\n**Looked.** This is turn 1"), "{said}");
     sessions_when(&updates, |sessions| done(sessions) && sessions[0].id == second);
-    assert_eq!(mentions(&home, &second), [Mention { title: "Chart the tides for Whitby".into(), on: None }]);
+    assert!(!lists_mentions(&home, &second));
     let unknown = SessionId("w404".into());
     assert!(own.send_with("And like that one", None, &[], &[&unknown]));
     assert_eq!(refused(&updates), "A session that was pointed at is not on this host.");
+}
+
+#[test]
+fn a_session_begun_with_a_file_named_is_titled_by_its_name_and_keeps_the_words_asked() {
+    let home = home("along-titled");
+    let _host = host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let asked = "Check the order in [@tides.csv](tides.csv)";
+    assert!(own.send(asked, &[], None, None));
+    let titled = |sessions: &[SessionSummary]| sessions.first().is_some_and(|session| session.asked.is_some());
+    let sessions = sessions_when(&updates, titled);
+    assert_eq!(sessions[0].title, "Check the order in tides.csv");
+    assert_eq!(sessions[0].asked.as_deref(), Some(asked));
 }
 
 #[test]
@@ -208,8 +227,7 @@ fn a_session_of_another_computer_is_carried_by_the_device_that_sees_both() {
     let there = "That work is on another of their computers, The studio PC: its folders are there, not on this one.";
     assert!(said.contains(there), "{said}");
     sessions_when(&mac_updates, done);
-    let pointed = Mention { title: "Build the Windows version".into(), on: Some("The studio PC".into()) };
-    assert_eq!(mentions(&mac_home, &session), [pointed]);
+    assert!(!lists_mentions(&mac_home, &session));
     let unknown = gannet_client::describe(&gannet_client::Host::Here(pc_home), &SessionId("w404".into())).unwrap_err();
     assert_eq!(unknown, "A session that was pointed at is not on this host.");
 }

@@ -10,7 +10,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platfo
 use super::{
     asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
-    mention::{self, Naming},
+    mention,
 };
 use crate::{
     timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted},
@@ -18,7 +18,7 @@ use crate::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
         icons::{Icon, icon, icon_of},
         layout::kept_in_view,
-        line::{Along, Shown, went_along},
+        line::{Along, Fill, Naming, Shown, went_along},
         motion,
         status::breathing_dot,
         text::{STRONG, Type, label, mono, quoted},
@@ -146,11 +146,11 @@ fn note(
     quotable(told(words, on_run).gap_1p5(), on_ask)
 }
 
-/// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions it
-/// names chips that open them.
+/// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions and
+/// files it names chips that open them.
 fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
     let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
-    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], use_context::<Naming>());
+    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], use_context::<Naming>(), Fill::Page);
     runnable(shown, on_run).render_custom(move |node: &CustomNode| flowchart(node, written))
 }
 
@@ -365,7 +365,11 @@ fn summed(stretch: &Work) -> SharedString {
     }
 }
 
-fn head(stretch: impl Fn() -> Work + Copy + 'static, open: Signal<bool>) -> ButtonElement {
+fn head(
+    stretch: impl Fn() -> Work + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    on_fold: impl Fn() + 'static,
+) -> ButtonElement {
     let says = move || summed(&stretch());
     let folds = move || stretch().steps() > 0;
     nsh_base::button()
@@ -385,20 +389,20 @@ fn head(stretch: impl Fn() -> Work + Copy + 'static, open: Signal<bool>) -> Butt
         .disabled(move || !folds())
         .accessibility_label(move || {
             let says = says();
-            Some(match (folds(), open.get()) {
+            Some(match (folds(), open()) {
                 (false, _) => says,
                 (true, true) => SharedString::from(format!("{says}. Hide the steps")),
                 (true, false) => SharedString::from(format!("{says}. Show the steps")),
             })
         })
-        .on_press(move || open.update(|open| *open = !*open))
+        .on_press(on_fold)
         .child(
             view()
                 .w(px(DOT_SLOT))
                 .items_center()
                 .text_color(|| theme().muted_foreground)
                 .child(when(folds, move || {
-                    icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0)
+                    icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0)
                 })),
         )
         .child(label(says, Type::Step).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground))
@@ -428,21 +432,43 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
 }
 
+/// The stretches of a conversation's work that show their steps, by their place in it, as whoever
+/// keeps the conversation remembers them. Provided over [`history`], they show as the person left
+/// them when the conversation is drawn anew, as when they come back to its session; without it,
+/// each folds again then.
+#[derive(Clone, Copy)]
+pub struct Unfolded(pub Signal<Vec<usize>>);
+
+impl Unfolded {
+    fn open(self, at: usize) -> bool {
+        self.0.with(|open| open.contains(&at))
+    }
+
+    /// Opens the stretch at `at` to its steps, or folds it again.
+    fn fold(self, at: usize) {
+        self.0.update(|open| match open.iter().position(|kept| *kept == at) {
+            Some(kept) => drop(open.remove(kept)),
+            None => open.push(at),
+        });
+    }
+}
+
 fn work(
     stretch: impl Fn() -> Work + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    on_fold: impl Fn() + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
     on_read: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
-    let open = signal(false);
     let live = computed(move || stretch().stands == Stands::Live);
     let live = move || live.get();
-    let shown = move || stretch().shown(open.get());
+    let shown = move || stretch().shown(open());
     let any = computed(move || !shown().is_empty());
     view()
         .gap_1p5()
-        .child(head(stretch, open))
+        .child(head(stretch, open, on_fold))
         .child(when(move || any.get(), move || lines(shown, on_ask, on_look, on_run, on_read)))
         .child(when(live, move || going(stretch)))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
@@ -481,7 +507,8 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
 }
 
 /// A session's conversation: what was said, the work done, the answers. `on_read` opens a plan its
-/// agent asked to have approved, kept where the person answered it.
+/// agent asked to have approved, kept where the person answered it. Its stretches of work show
+/// their steps as the [`Unfolded`] provided over it keeps them, or else for as long as it is shown.
 pub fn history(
     blocks: impl Fn() -> Vec<Block> + Copy + 'static,
     sessions: Option<Naming>,
@@ -502,6 +529,7 @@ pub fn history(
     };
     let held = signal(false);
     provide_context(Held(held));
+    let unfolded = use_context::<Unfolded>().unwrap_or_else(|| Unfolded(signal(Vec::new())));
     if let Some(sessions) = sessions {
         provide_context(mention::shown_as_chips(sessions.clone()));
         provide_context(sessions);
@@ -551,7 +579,9 @@ pub fn history(
                         _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done, busy: None },
                     })
                 };
-                work(shown, on_ask, on_look, on_run, on_read).into_element()
+                let at = block.with_untracked(|((at, _), _)| *at);
+                let (open, fold) = (move || unfolded.open(at), move || unfolded.fold(at));
+                work(shown, open, fold, on_ask, on_look, on_run, on_read).into_element()
             }
         }
     };
@@ -616,12 +646,17 @@ fn said(
         .bg(|| theme().muted)
         .child(each(about, |quote: &Quote| quote.words.clone(), sent_quote))
         .child(quotable(
-            text_view()
-                .markdown(move || Some(kept_lines(&words()).into()))
-                .gap_1p5()
-                .text_size(px(tokens::prose()))
-                .line_height(px(tokens::prose_line()))
-                .text_color(|| theme().foreground),
+            mention::reading(
+                text_view(),
+                move || kept_lines(&words()).into(),
+                Vec::new(),
+                use_context::<Naming>(),
+                Fill::Bubble,
+            )
+            .gap_1p5()
+            .text_size(px(tokens::prose()))
+            .line_height(px(tokens::prose_line()))
+            .text_color(|| theme().foreground),
             on_ask,
         ));
     view()

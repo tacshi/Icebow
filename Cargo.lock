@@ -1575,6 +1575,8 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-ui-kit",
  "qrcodegen",
+ "regex",
+ "serde_json",
  "tokio",
  "windows",
 ]
@@ -1653,6 +1655,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "vt100",
  "vte",
  "webpki-roots 1.0.12",
  "windows-sys 0.61.2",
@@ -6540,6 +6543,17 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vt100"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb05cdd19ae8707bf6a0a269972c07e6358103a7079faec749dec318a5b3dc23"
+dependencies = [
+ "itoa",
+ "unicode-width",
+ "vte",
+]
 
 [[package]]
 name = "vte"

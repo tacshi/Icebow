@@ -32,6 +32,8 @@ nsh-core = { version = "0.7.2" }
 nsh-base = { version = "0.7.2" }
 log = "0.4"
 qrcodegen = "1.8.0"
+regex = "1"
+serde_json = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 env_logger = "0.11"

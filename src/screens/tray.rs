@@ -176,21 +176,22 @@ fn tasks_say(tasks: &[Task]) -> Option<String> {
     }
 }
 
-/// What the chip under the Line says while tasks run: the one by its name, several by how many,
-/// and how long since the first began.
-fn running_says(tasks: &[Task], now_ms: u64) -> Option<String> {
+/// What the chip under the Line says while tasks run: the one by its name, several by how many.
+fn running_says(tasks: &[Task]) -> Option<String> {
     let live: Vec<&Task> = tasks.iter().filter(|task| timeline::live(task)).collect();
-    let what = match live.as_slice() {
+    Some(match live.as_slice() {
         [] => return None,
         [one] if one.name.is_empty() => "Running".to_owned(),
         [one] => one.name.clone(),
         many => format!("{} running", many.len()),
-    };
-    let since = live.iter().map(|task| task.since_ms).filter(|since| *since > 0).min();
-    Some(match since {
-        Some(since) => format!("{what} \u{b7} {}", timeline::lasted(now_ms.saturating_sub(since))),
-        None => what,
     })
+}
+
+/// How long the chip under the Line says they have run: since the first of them began.
+fn running_for(tasks: &[Task], now_ms: u64) -> Option<String> {
+    let live = tasks.iter().filter(|task| timeline::live(task));
+    let since = live.map(|task| task.since_ms).filter(|since| *since > 0).min()?;
+    Some(timeline::lasted(now_ms.saturating_sub(since)))
 }
 
 fn checks_running(ci: &Ci) -> String {
@@ -356,10 +357,9 @@ pub(super) fn running(host: Host, id: SessionId) -> impl IntoElement {
                     now.set(unix_ms());
                 }
             });
-            let says = move || {
-                SharedString::from(tasks.with(|tasks| running_says(tasks, now.get() as u64)).unwrap_or_default())
-            };
-            running_chip(Running::Task, "In the background", says)
+            let says = move || SharedString::from(tasks.with(|tasks| running_says(tasks)).unwrap_or_default());
+            let lasted = move || tasks.with(|tasks| running_for(tasks, now.get() as u64)).map(SharedString::from);
+            running_chip(Running::Task, "In the background", says, lasted)
                 .test_id("in-background")
                 .on_press(move || host.open_background(&id.get()))
         },
@@ -369,7 +369,7 @@ pub(super) fn running(host: Host, id: SessionId) -> impl IntoElement {
         move || ci.with(Option::is_some),
         move || {
             let says = move || SharedString::from(ci.with(|ci| ci.as_ref().map(checks_running)).unwrap_or_default());
-            running_chip(Running::Checks, "Checks", says)
+            running_chip(Running::Checks, "Checks", says, || None)
                 .on_press(move || ci.with_untracked(|ci| open_checks(ci.as_ref())))
         },
     );
@@ -478,11 +478,13 @@ mod tests {
     fn the_chip_under_the_line_names_what_runs_and_for_how_long() {
         let one =
             [task("b1", "npm run dev", TaskState::Running, 1_000), task("b2", "Build", TaskState::Completed, 500)];
-        assert_eq!(running_says(&one, 1_000 + 125_000).as_deref(), Some("npm run dev \u{b7} 2m 5s"));
+        let said = |tasks: &[Task], now_ms| (running_says(tasks), running_for(tasks, now_ms));
+        let both = |what: &str, lasted: Option<&str>| (Some(what.to_owned()), lasted.map(str::to_owned));
+        assert_eq!(said(&one, 1_000 + 125_000), both("npm run dev", Some("2m 5s")));
         let two = [task("b1", "a", TaskState::Running, 4_000), task("b2", "b", TaskState::Paused, 1_000)];
-        assert_eq!(running_says(&two, 61_000).as_deref(), Some("2 running \u{b7} 1m 0s"));
-        assert_eq!(running_says(&[task("b1", "", TaskState::Running, 0)], 9).as_deref(), Some("Running"));
-        assert_eq!(running_says(&[task("b1", "a", TaskState::Failed, 1)], 9), None);
+        assert_eq!(said(&two, 61_000), both("2 running", Some("1m 0s")));
+        assert_eq!(said(&[task("b1", "", TaskState::Running, 0)], 9), both("Running", None));
+        assert_eq!(said(&[task("b1", "a", TaskState::Failed, 1)], 9), (None, None));
     }
 
     #[test]

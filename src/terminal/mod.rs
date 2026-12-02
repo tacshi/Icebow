@@ -143,6 +143,9 @@ impl Shells {
             Update::Output { terminal, data, fresh } => {
                 self.feeds.with(|feeds| feeds.entry(terminal).or_default().take(&data, fresh));
             }
+            // The host sends this device what a program copied when the person typed into its
+            // terminal here last, or opened it here.
+            Update::Copied { text, .. } => drop(set_clipboard(text)),
             _ => {}
         }
     }

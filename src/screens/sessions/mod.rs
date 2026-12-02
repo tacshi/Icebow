@@ -7,6 +7,10 @@ use gannet_proto::{
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
 
+mod inbox;
+
+use inbox::{gone, inbox, shown_state, when_line};
+
 use super::{
     background, github,
     history::{Go, History},
@@ -15,20 +19,20 @@ use super::{
     simulator, terminal, tray,
 };
 use crate::{
-    desk::{self, Desk, Folds, Listed, Offered},
+    desk::{self, Desk, Offered},
     host::{Host, Saved, this_device},
     scanner::scans,
-    timeline::{self, Block, Going, brief, is_picture},
+    timeline::{self, Block, Going, is_picture},
     ui::{
-        Act, Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Face,
-        FolderBrowser, Given, Icon, Line, LineField, Listing, Named, Offer, PageBar, Pick, Place, SessionRow, Sessions,
-        Shot, Shown, Size, Stop, TILE, Taker, Tone, Top, Updates, Variant, Waiting, WherePicker, add_menu, along_row,
-        away_mark, bar, button, column_list, compact, feed, fold, following, foot_icon_button, for_form, frame,
-        github_chip, group, history, home, leave_room_underneath, list_head, listed as named_row, listing, note,
-        notice, offer_card, offer_list, offering, open_in, pairing, panels_hang, panes, path_line, pick, picture,
-        pictures, place_mark, project_mark, quoted, result_frame, row, row_button, search_field, segmented, side_list,
-        side_search, small_icon_button, stack, stacked, suggestion, tile_row, toast, todos_card, unfolded,
-        update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
+        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, Shot, Shown, Size, Stop,
+        TILE, Taker, Top, Unfolded, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
+        button, column_list, compact, feed, following, foot_icon_button, for_form, frame, github_chip, history, home,
+        leave_room_underneath, list_head, listed as named_row, listing, note, notice, offer_card, offer_list, open_in,
+        pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark, quoted,
+        result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
+        stacked, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button, waiting,
+        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -54,27 +58,6 @@ fn showing(host: Host) -> Showing {
         Link::Lost(_) => Showing::Lost,
         Link::Unpaired => Showing::Unpaired,
         Link::Unreachable => Showing::Unreachable,
-    }
-}
-
-/// What a row says of a session's time: how long its turn has run, that it needs the person, or
-/// how long ago it finished.
-fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
-    match session.state {
-        SessionState::Running if session.since_ms == 0 => SharedString::default(),
-        SessionState::Running => brief(now_ms, session.since_ms).into(),
-        SessionState::Waiting => "Needs you".into(),
-        SessionState::Done | SessionState::Stopped if timeline::in_background(session) > 0 => {
-            "In the background".into()
-        }
-        SessionState::Done | SessionState::Stopped => brief(now_ms, session.updated_ms).into(),
-    }
-}
-
-fn shown_state(session: &SessionSummary) -> SessionState {
-    match session.state {
-        SessionState::Done | SessionState::Stopped if timeline::in_background(session) > 0 => SessionState::Running,
-        state => state,
     }
 }
 
@@ -506,38 +489,6 @@ fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
         .child(agents_update(desk))
 }
 
-fn gone(id: &SessionId) -> SessionSummary {
-    SessionSummary {
-        id: id.clone(),
-        title: String::new(),
-        asked: None,
-        projects: Vec::new(),
-        state: SessionState::Stopped,
-        says: String::new(),
-        updated_ms: 0,
-        settled: true,
-        next: None,
-        request: None,
-        changes: None,
-        handed: None,
-        attached: None,
-        chosen: Vec::new(),
-        held: Vec::new(),
-        agent: String::new(),
-        since_ms: 0,
-        turns: 0,
-        archived: false,
-        created_ms: 0,
-        tasks: Vec::new(),
-        ci: None,
-        forks: false,
-        worktree_branch: None,
-        claims: Vec::new(),
-        links: Vec::new(),
-        pr_watch: None,
-    }
-}
-
 fn pushed_line(ci: &gannet_proto::Ci) -> SharedString {
     let short: String = ci.commit.chars().take(7).collect();
     if ci.branch.is_empty() {
@@ -794,43 +745,29 @@ fn changed(host: Host) -> impl IntoElement {
     view().flex_1().min_h(px(0.0)).gap_3().pt_3().px_4().child(controls).child(cut).child(shown)
 }
 
-fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn() -> Face + Copy {
-    move || {
-        let session = of();
-        Face {
-            state: shown_state(&session),
-            folders: session.projects.iter().cloned().map(SharedString::from).collect(),
-            id: session.id.0.clone().into(),
-            title: session.title.clone().into(),
-            computer: host.computer_name(),
-            agent: session.agent.clone().into(),
-            when: when_line(&session, host.now_ms()),
-            settles: acts(&session).iter().any(|act| act.key == SETTLE),
-            recedes: resting(&session) && (session.settled || session.archived),
-            holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
-        }
-    }
-}
-
-/// The sessions the words of a session on `host` name: those on its own computer by their id, those
-/// on another by their id and that computer's name.
+/// What words name, as the desk knows it: the sessions on their own computer by their id, those on
+/// another by their id and that computer's name, and the files of the session they are said in.
 struct Known {
     desk: Desk,
-    host: Host,
+    /// The computer and the session the words are said in; `None` for the Line's, written on the
+    /// computer it speaks to.
+    said_in: Option<(Host, SessionId)>,
 }
 
 impl Known {
     /// The computer called `on`, or the words' own.
     fn on(&self, on: Option<&str>) -> Option<Host> {
-        let Some(on) = on else { return Some(self.host) };
-        let on = on.to_lowercase();
-        self.desk.hosts().into_iter().find(|host| host.computer_name().to_lowercase() == on)
+        match (on, &self.said_in) {
+            (Some(on), _) => self.desk.host_called(on),
+            (None, Some((host, _))) => Some(*host),
+            (None, None) => Some(self.desk.current()),
+        }
     }
 }
 
-impl Sessions for Known {
+impl Mentions for Known {
     fn computers(&self) -> Vec<SharedString> {
-        self.desk.hosts().iter().map(Host::computer_name).collect()
+        self.desk.computers()
     }
 
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
@@ -847,45 +784,16 @@ impl Sessions for Known {
             self.desk.open(host.place().home(), &SessionId(id.to_owned()));
         }
     }
-}
 
-fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
-    let id = stored(id);
-    let id = move || id.get();
-    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
-    // A press outside the Line puts a touch screen's keyboard away, this one too.
-    let open = move || {
-        if !is_desktop() {
-            dismiss_keyboard();
-        }
-        desk.toggle(&host, &id());
-    };
-    let row = SessionRow(face(host, of)).listed(move || host.is_open(&id()), open, move || host.settle(&id()));
-    let act = move |key: &'static str| match key {
-        SETTLE => host.settle(&id()),
-        ARCHIVE => host.archive(&id(), true),
-        _ => host.archive(&id(), false),
-    };
-    offering(row, move || acts(&of()), act)
-}
-
-const SETTLE: &str = "settle";
-const ARCHIVE: &str = "archive";
-const RESTORE: &str = "restore";
-
-fn acts(session: &SessionSummary) -> Vec<Act> {
-    let act = |key, name, symbol| Act { key, name, symbol };
-    let archive = act(ARCHIVE, "Archive", "archivebox");
-    match (session.archived, ended(session), session.settled) {
-        (true, ..) => vec![act(RESTORE, "Bring back", "arrow.uturn.backward")],
-        (false, true, false) => vec![act(SETTLE, "Settle", "checkmark.circle"), archive],
-        (false, true, true) => vec![archive],
-        (false, false, _) => Vec::new(),
+    fn opens_files(&self) -> bool {
+        self.said_in.as_ref().is_some_and(|(host, _)| !host.elsewhere())
     }
-}
 
-fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
-    move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
+    fn open_file(&self, path: &str) {
+        if let Some((host, session)) = &self.said_in {
+            host.open_file(session, path);
+        }
+    }
 }
 
 fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::Open) -> impl IntoElement {
@@ -942,11 +850,12 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
         move || why().is_some_and(|why| !why.is_empty()),
         move || note(move || SharedString::from(why().unwrap_or_default())).test_id("stopped"),
     );
+    provide_context(Unfolded(host.unfolded(&id())));
     let detail = view()
         .gap_4()
         .child(history(
             move || blocks.get(),
-            Some(Rc::new(Known { desk, host })),
+            Some(Rc::new(Known { desk, said_in: Some((host, id())) })),
             move |quote| {
                 host.ask_about(&id(), quote);
                 field.focus();
@@ -999,84 +908,6 @@ fn queued(
             waiting_list(heading, held, move |key: &SharedString| host.withdraw(&id(), key), send)
         },
     )
-}
-
-type Holds = fn(Desk, &Listed) -> bool;
-
-fn ended(session: &SessionSummary) -> bool {
-    matches!(session.state, SessionState::Done | SessionState::Stopped)
-}
-
-fn resting(session: &SessionSummary) -> bool {
-    ended(session) && timeline::in_background(session) == 0
-}
-
-fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
-    let all_sessions = computed(move || desk.sessions());
-    let held = move |holds: Holds| {
-        move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
-    };
-    let rows = move |holds: Holds| each(held(holds), Listed::key, listed_row(desk));
-    let begun = move |holds: Holds| {
-        move || {
-            let mut all = held(holds)();
-            all.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
-            all
-        }
-    };
-    let count = move |holds: Holds| move || held(holds)().len();
-    let needs: Holds = |_, listed| listed.session.state == SessionState::Waiting;
-    let working: Holds = |_, listed| shown_state(&listed.session) == SessionState::Running && !listed.session.archived;
-    let done: Holds = |_, listed| resting(&listed.session) && !listed.session.settled && !listed.session.archived;
-    let settled: Holds = |_, listed| resting(&listed.session) && listed.session.settled && !listed.session.archived;
-    let archived: Holds = |_, listed| listed.session.archived;
-    let settled_shown: Holds = |desk, listed| {
-        let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
-        resting(&listed.session) && listed.session.settled && !listed.session.archived && open
-    };
-    let archived_shown: Holds = |desk, listed| {
-        listed.session.archived && (desk.unfolded(Folds::Archived) || listed.host.is_open(&listed.session.id))
-    };
-    let groups = view()
-        .gap_3()
-        .child(when(
-            move || count(needs)() > 0,
-            move || group("Needs you", Tone::Attention, count(needs), None, rows(needs)),
-        ))
-        .child(when(
-            move || count(working)() > 0,
-            move || {
-                group("Working", Tone::Live, count(working), None, each(begun(working), Listed::key, listed_row(desk)))
-            },
-        ))
-        .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
-    let folds = view()
-        .gap_3()
-        .child(when(
-            move || count(settled)() > 0,
-            move || {
-                let open = move || desk.unfolded(Folds::Settled);
-                fold("Settled", count(settled), open, move || desk.fold(Folds::Settled), rows(settled_shown))
-            },
-        ))
-        .child(when(
-            move || count(archived)() > 0,
-            move || {
-                let open = move || desk.unfolded(Folds::Archived);
-                fold("Archived", count(archived), open, move || desk.fold(Folds::Archived), rows(archived_shown))
-            },
-        ));
-    let found = computed(move || desk.found());
-    let looking = move || found.with(Option::is_some);
-    let matches = move || found.with(|found| found.as_ref().map_or(0, Vec::len));
-    let results = move || {
-        let rows = each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk));
-        group("Found", Tone::Neutral, matches, Some("No session matches"), rows)
-    };
-    let groups =
-        view().child(view().gap_3().style_when(looking, |s| s.hidden()).child(groups)).child(when(looking, results));
-    let folds = view().style_when(looking, |s| s.hidden()).child(folds);
-    (groups, folds)
 }
 
 /// Above the sessions on a phone, a tablet or in one column: the field, while they are searched.
@@ -1518,13 +1349,11 @@ fn add(desk: Desk, way: Adding) {
     }
 }
 
-fn along(thing: desk::Along, several: bool) -> Along {
+fn along(thing: desk::Along) -> Along {
     let (key, name) = (thing.key().into(), thing.name());
-    let (under, shown) = match thing {
-        desk::Along::Session(at) if several => (format!("Session \u{00b7} {}", at.on).into(), Shown::Session),
-        desk::Along::Session(_) => ("Session".into(), Shown::Session),
-        desk::Along::File(file) if file.is_dir() => ("Folder".into(), Shown::Folder),
-        desk::Along::File(file) => {
+    let (under, shown) = match thing.0 {
+        file if file.is_dir() => ("Folder".into(), Shown::Folder),
+        file => {
             let kind =
                 file.extension().map_or_else(|| "File".to_owned(), |ending| ending.to_string_lossy().to_uppercase());
             let under = match std::fs::metadata(&file) {
@@ -1568,10 +1397,7 @@ fn editing(desk: Desk) -> impl IntoElement {
 }
 
 fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
-    let all = move || {
-        let several = desk.several();
-        desk.along().into_iter().map(|thing| along(thing, several)).collect::<Vec<_>>()
-    };
+    let all = move || desk.along().into_iter().map(along).collect::<Vec<_>>();
     let look = move |key: &SharedString| {
         let pictures: Vec<(SharedString, SharedString, SharedString)> = all()
             .into_iter()
@@ -1745,10 +1571,10 @@ fn dock(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let open = move || host().open_session();
     let todos = move || {
-        let session =
-            open().filter(|session| matches!(shown_state(session), SessionState::Running | SessionState::Waiting));
-        let turn = |session: &SessionSummary| matches!(session.state, SessionState::Running | SessionState::Waiting);
-        session.map(|session| host().todos_of(&session.id, turn(&session))).unwrap_or_default()
+        let Some(session) = open() else { return Vec::new() };
+        let turn = matches!(session.state, SessionState::Running | SessionState::Waiting);
+        let pinned = turn || timeline::in_background(&session) > 0;
+        if pinned { host().todos_of(&session.id, turn) } else { Vec::new() }
     };
     let listed = computed(move || !todos().is_empty());
     let shown = computed(move || open().map(|session| session.id));
@@ -1790,7 +1616,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 },
                 field,
                 ready: move || host().can_send(),
-                on_send: move |text: String| host().send(text),
+                on_send: move |text: String| desk.send(text),
                 on_talk: None,
                 stop: Some(Stop {
                     going: Box::new(going),
@@ -1808,6 +1634,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 })),
                 on_choose_files: Some(Box::new(move || desk.choose_files())),
                 takes_return: Some(Box::new(move || desk.take_offered())),
+                naming: Some(Rc::new(Known { desk, said_in: None })),
             }
             .build(
                 Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
@@ -1898,6 +1725,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 pub(crate) fn sessions() -> impl IntoElement {
     terminal::emulators();
     let desk = Desk::start();
+    tell_projects_apart(move || desk.project_names());
     notices::watch(desk);
     let open: Open = signal(None);
     let gh: github::Open = signal(None);
@@ -1942,29 +1770,6 @@ mod tests {
         assert_eq!(ways_on(false, true), [Adding::Photos, Adding::Files]);
         assert_eq!(ways_on(true, false), [Adding::Files, Adding::Folder]);
         assert_eq!(ways_on(true, true), [Adding::Files], "a folder elsewhere is not this computer's to send");
-    }
-
-    #[test]
-    fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {
-        let now = 1_000_000_000.0;
-        let since = |minutes: f64| (now - minutes * 60_000.0) as u64;
-        let of = |state, since_ms, updated_ms| SessionSummary {
-            state,
-            since_ms,
-            updated_ms,
-            ..gone(&SessionId("w1".into()))
-        };
-        assert_eq!(when_line(&of(SessionState::Running, since(0.5), 0), now), "now");
-        assert_eq!(when_line(&of(SessionState::Running, since(12.0), 0), now), "12m");
-        assert_eq!(when_line(&of(SessionState::Running, since(95.0), 0), now), "1h");
-        assert_eq!(when_line(&of(SessionState::Running, 0, 0), now), "");
-        assert_eq!(when_line(&of(SessionState::Waiting, since(5.0), 0), now), "Needs you");
-        assert_eq!(when_line(&of(SessionState::Done, 0, since(3.0 * 24.0 * 60.0)), now), "3d");
-    }
-
-    #[test]
-    fn a_clock_that_runs_behind_the_hosts_still_says_now() {
-        assert_eq!(brief(1_000.0, 90_000), "now");
     }
 
     #[test]

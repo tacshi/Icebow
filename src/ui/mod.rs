@@ -18,7 +18,7 @@ pub(crate) use button::{
     system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{Running, github_chip, place_mark, running_chip, suggestion, where_chip, worktree_check};
-pub(crate) use devices::{Devices, Paired, device_picture, glance, pairing, screen_picture, secret_field};
+pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
     GitHubTone, gh_badge, gh_check_row, gh_item_row, gh_meta_pill, gh_search_input, gh_thread_row,
 };
@@ -32,20 +32,21 @@ pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
     Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, offer_list, quotes_going,
 };
+pub(crate) use line::{Mentions, Named};
 pub(crate) use open::open_in;
 pub(crate) use session::{
-    Act, Answers, Face, Named, SessionRow, Sessions, Waiting, asking_card, offer_card, offering, picture, plan_name,
-    plan_tile, questions_form, request_card, unfolded, waiting_list,
+    Act, Answers, Face, SessionRow, Waiting, asking_card, offer_card, offering, picture, plan_name, plan_tile,
+    questions_form, request_card, unfolded, waiting_list,
 };
 pub(crate) use session::{
     todos::todos_card,
-    turn::{history, printout, reading},
+    turn::{Unfolded, history, printout, reading},
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
     grouped_page, kept_field, listed, note, part_head, pick, row_button, segmented, setting, settings_frame,
     settings_list, swatches, ways,
 };
-pub(crate) use status::{Tone, away_mark, project_mark};
+pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};
 pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner, grouped_here, panels_hang, take_the_systems_colours};

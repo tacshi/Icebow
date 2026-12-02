@@ -92,6 +92,7 @@ pub enum Update {
     Terminals(Vec<Shell>),
     TerminalOpened { shell: Shell, tag: Option<String> },
     Output { terminal: TerminalId, data: Vec<u8>, fresh: bool },
+    Copied { terminal: TerminalId, text: String },
     Simulators(Vec<Simulator>),
     SimulatorPicture(Box<SimulatorPicture>),
 }

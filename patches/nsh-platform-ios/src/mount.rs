@@ -730,6 +730,9 @@ pub(crate) struct Mounter {
     mac_idiom: bool,
     /// The focused input.
     focused: Option<NodeId>,
+    /// The inputs of the current batch that focus themselves (`autoFocus`),
+    /// focused once it has laid them out ([`Mounter::focus_new_inputs`]).
+    focusing: Vec<NodeId>,
     /// Height of the software keyboard over the surface.
     keyboard: f32,
     /// How the keyboard last moved (`LayoutCurve::Keyboard`).
@@ -915,6 +918,7 @@ impl Mounter {
             mac_idiom: UIDevice::currentDevice(mtm).userInterfaceIdiom()
                 == UIUserInterfaceIdiom::Mac,
             focused: None,
+            focusing: Vec::new(),
             keyboard: 0.0,
             keyboard_motion: KeyboardMotion {
                 start: f64::NEG_INFINITY,
@@ -1008,6 +1012,7 @@ impl Mounter {
         for item in batch.items {
             animation_changed |= self.apply_item(item, &initial_inputs);
         }
+        self.focus_new_inputs();
         if let Some(animation) = self.layout_animation.take() {
             self.animate_appearing(&animation);
         }
@@ -1029,6 +1034,24 @@ impl Mounter {
         // until the keyboard hides, to move back with it.)
         if !self.keyboard_pending && self.keyboard > 0.0 && self.focused.is_some() {
             self.pan_for_keyboard(self.keyboard_motion);
+        }
+    }
+
+    /// Focuses the inputs of the batch that focus themselves, now that its
+    /// frames are in place. A field taking the focus scrolls the scroll
+    /// views around it to show it (UIKit), and before the batch's frames,
+    /// the new views around a new field all sit at the origin of the first
+    /// view that was there before: a field made at the end of a long text
+    /// would scroll the page up to the text's start.
+    fn focus_new_inputs(&mut self) {
+        for id in std::mem::take(&mut self.focusing) {
+            if let Some(Slot {
+                native: Native::Input(input),
+                ..
+            }) = self.slot(id)
+            {
+                input.editor_view().becomeFirstResponder();
+            }
         }
     }
 
@@ -1980,13 +2003,19 @@ impl Mounter {
                     }) => Some(Retained::into_super(v.clone())),
                     _ => None,
                 });
-                if let Some(Slot {
-                    native: Native::Input(input),
-                    ..
-                }) = self.slot_mut(id)
-                {
-                    input.configure(*config, &target, mtm);
-                    input.set_accessory(accessory.as_deref(), false);
+                let focuses = match self.slot_mut(id) {
+                    Some(Slot {
+                        native: Native::Input(input),
+                        ..
+                    }) => {
+                        let focuses = input.configure(*config, &target, mtm);
+                        input.set_accessory(accessory.as_deref(), false);
+                        focuses
+                    }
+                    _ => false,
+                };
+                if focuses {
+                    self.focusing.push(id);
                 }
             }
             MountItem::InputValue { id, text, count } => {

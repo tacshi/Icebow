@@ -1,13 +1,14 @@
 use std::{
+    collections::HashMap,
     io,
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use tokio::process::Command;
 
 pub(crate) const ACP_REGISTRY: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
@@ -16,6 +17,43 @@ const READING: Duration = Duration::from_secs(30);
 const INSTALLING: Duration = Duration::from_secs(600);
 
 const RECEIPT: &str = "installed.json";
+
+/// Where Gannet gets its own copies of an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listing {
+    /// The ACP registry at `registry`, which lists the agent's ACP server as `id`.
+    Registry { registry: String, id: String },
+    /// Its makers' own releases, as Google releases `agy`: under `manifests`, a manifest for each
+    /// kind of computer names the latest version, where its program is, and the program's SHA-512.
+    /// The program comes as it is, or in an archive that holds it as `packed`; Gannet's copy runs
+    /// with `args`.
+    Releases { manifests: String, packed: String, args: Vec<String> },
+}
+
+/// What the lists Gannet installs agents from offer, each read once.
+#[derive(Default)]
+pub(crate) struct Lists {
+    registries: HashMap<String, Result<Registry, String>>,
+}
+
+impl Lists {
+    /// What `listing` offers now, or `None` if it no longer lists the agent.
+    pub(crate) async fn offered(&mut self, listing: &Listing) -> Result<Option<Offered>> {
+        match listing {
+            Listing::Registry { registry, id } => {
+                if !self.registries.contains_key(registry) {
+                    let read = Registry::read(registry).await.map_err(|why| format!("{why:#}"));
+                    self.registries.insert(registry.clone(), read);
+                }
+                match &self.registries[registry] {
+                    Ok(read) => Ok(read.offered(id)),
+                    Err(why) => Err(anyhow!("{why}")),
+                }
+            }
+            Listing::Releases { manifests, packed, args } => released(manifests, packed, args).await.map(Some),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Installed {
@@ -33,7 +71,7 @@ impl Installed {
     }
 }
 
-pub(crate) struct Registry {
+struct Registry {
     listed: Value,
     local: bool,
 }
@@ -48,43 +86,46 @@ fn curl_proto(address: &str, allow_file: bool) -> Result<&'static str> {
     }
 }
 
+/// Reads the JSON at `address`, over https, or from a file as tests list agents.
+async fn read_json(address: &str) -> Result<Value> {
+    let proto = curl_proto(address, address.starts_with("file://"))?;
+    let mut curl = Command::new("curl");
+    curl.args([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        proto,
+        "--proto-redir",
+        proto,
+        "--max-time",
+    ])
+    .arg(READING.as_secs().to_string())
+    .arg("--")
+    .arg(address);
+    let said = run(curl, READING, "curl").await?;
+    Ok(serde_json::from_slice(&said)?)
+}
+
 impl Registry {
-    pub(crate) async fn read(address: &str) -> Result<Registry> {
-        let local = address.starts_with("file://");
-        let proto = curl_proto(address, local)?;
-        let mut curl = Command::new("curl");
-        curl.args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            proto,
-            "--proto-redir",
-            proto,
-            "--max-time",
-        ])
-        .arg(READING.as_secs().to_string())
-        .arg("--")
-        .arg(address);
-        let said = run(curl, READING, "curl").await.context("Gannet could not read the list of agents to install")?;
-        let listed = serde_json::from_slice(&said).context("The list of agents to install could not be read")?;
-        Ok(Registry { listed, local })
+    async fn read(address: &str) -> Result<Registry> {
+        let listed = read_json(address).await.context("Gannet could not read the list of agents to install")?;
+        Ok(Registry { listed, local: address.starts_with("file://") })
     }
 
-    pub(crate) fn offered(&self, id: &str) -> Option<Offered> {
+    fn offered(&self, id: &str) -> Option<Offered> {
         let agents = self.listed["agents"].as_array()?;
         let agent = agents.iter().find(|agent| agent["id"].as_str() == Some(id))?;
         let version = agent["version"].as_str()?.to_owned();
         let ways = &agent["distribution"];
         let args = |way: &Value| serde_json::from_value::<Vec<String>>(way["args"].clone()).unwrap_or_default();
         let archive = this_computer().map(|target| &ways["binary"][target]).and_then(|built| {
+            let checksum = Checksum::Sha256(built["sha256"].as_str()?.to_ascii_lowercase());
             Some(Get::Archive {
-                address: built["archive"].as_str()?.to_owned(),
-                sha256: built["sha256"].as_str()?.to_ascii_lowercase(),
+                download: Download { address: built["archive"].as_str()?.to_owned(), checksum, local: self.local },
                 program: built["cmd"].as_str()?.to_owned(),
                 args: args(built),
-                local: self.local,
             })
         });
         let npm = || {
@@ -95,6 +136,21 @@ impl Registry {
     }
 }
 
+/// What its makers release for this computer now, as their manifest for it under `manifests`
+/// says: nothing to get where they build none.
+async fn released(manifests: &str, packed: &str, args: &[String]) -> Result<Offered> {
+    let Some(platform) = go_platform() else { return Ok(Offered { version: String::new(), get: None }) };
+    let address = format!("{}/{platform}.json", manifests.trim_end_matches('/'));
+    let manifest = read_json(&address).await.context("Gannet could not read which release is the latest")?;
+    let said = |key: &str| manifest[key].as_str().filter(|said| !said.is_empty()).map(str::to_owned);
+    let (Some(version), Some(address), Some(sha512)) = (said("version"), said("url"), said("sha512")) else {
+        bail!("Gannet could not read which release is the latest.")
+    };
+    let checksum = Checksum::Sha512(sha512.to_ascii_lowercase());
+    let download = Download { address, checksum, local: manifests.starts_with("file://") };
+    Ok(Offered { version, get: Some(Get::Program { download, packed: packed.to_owned(), args: args.to_vec() }) })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Offered {
     pub version: String,
@@ -103,26 +159,51 @@ pub(crate) struct Offered {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Get {
-    Archive { address: String, sha256: String, program: String, args: Vec<String>, local: bool },
+    /// An archive, kept as it unpacks, with the program at `program` inside it.
+    Archive { download: Download, program: String, args: Vec<String> },
+    /// The program alone: as it is, or taken out of an archive that holds it as `packed`.
+    Program { download: Download, packed: String, args: Vec<String> },
+    /// A package npm installs, with a program of the name Gannet gives it.
     Npm { package: String, args: Vec<String> },
 }
 
+/// A file to download, what it must hash to, and whether it may be on this computer, as the
+/// files a list read from a file names are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Download {
+    address: String,
+    checksum: Checksum,
+    local: bool,
+}
+
+/// What a download must hash to, in hex, as the list that offers it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Checksum {
+    Sha256(String),
+    Sha512(String),
+}
+
 impl Offered {
+    /// Installs it in a folder of its version within `folder`, where a program Gannet names itself
+    /// is called `program`, and says how it runs.
     pub(crate) async fn install(&self, folder: &Path, program: &str, called: &str) -> Result<Installed> {
         let Some(get) = &self.get else { bail!("There is no {called} for this kind of computer to install.") };
         if self.version.is_empty()
             || self.version.starts_with('.')
             || !self.version.chars().all(|c| c.is_ascii_alphanumeric() || ".-+_".contains(c))
         {
-            bail!("The list of agents to install gives {called} a version Gannet cannot use.")
+            bail!("{called} is offered under a version Gannet cannot use.")
         }
         let partial = folder.join(format!(".{}.partial", self.version));
         let place = folder.join(&self.version);
         let _ = tokio::fs::remove_dir_all(&partial).await;
         tokio::fs::create_dir_all(&partial).await.context("Gannet could not make a folder for it")?;
         let fetched = match get {
-            Get::Archive { address, sha256, program, args, local } => {
-                unpack(address, sha256, program, &partial, called, *local).await.map(|program| (program, args.clone()))
+            Get::Archive { download, program, args } => {
+                unpacked(download, program, &partial, called).await.map(|program| (program, args.clone()))
+            }
+            Get::Program { download, packed, args } => {
+                alone(download, packed, program, &partial, called).await.map(|program| (program, args.clone()))
             }
             Get::Npm { package, args } => {
                 npm_install(package, program, &partial, called).await.map(|program| (program, args.clone()))
@@ -192,6 +273,23 @@ fn this_computer() -> Option<&'static str> {
     })
 }
 
+/// This computer as releases built with Go name it, as `agy`'s are: `darwin_arm64`,
+/// `windows_amd64`, and `linux_amd64_musl` on a Linux whose C library is musl.
+fn go_platform() -> Option<String> {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os @ ("linux" | "windows") => os,
+        _ => return None,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        _ => return None,
+    };
+    let musl = os == "linux" && Path::new(&format!("/lib/libc.musl-{}.so.1", std::env::consts::ARCH)).exists();
+    Some(format!("{os}_{arch}{}", if musl { "_musl" } else { "" }))
+}
+
 async fn run(mut command: Command, within: Duration, who: &str) -> Result<Vec<u8>> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let output = match tokio::time::timeout(within, command.output()).await {
@@ -208,69 +306,123 @@ async fn run(mut command: Command, within: Duration, who: &str) -> Result<Vec<u8
     Ok(output.stdout)
 }
 
-async fn unpack(
-    address: &str,
-    sha256: &str,
-    program: &str,
-    into: &Path,
-    called: &str,
-    allow_file: bool,
-) -> Result<PathBuf> {
-    let proto = curl_proto(address, allow_file)?;
+impl Download {
+    /// The end of its address, past its last slash and before any query.
+    fn name(&self) -> &str {
+        let path = self.address.split(['?', '#']).next().unwrap_or(&self.address);
+        path.rsplit('/').next().unwrap_or(path)
+    }
+
+    fn zipped(&self) -> bool {
+        self.name().ends_with(".zip")
+    }
+
+    /// Whether it is an archive, as the end of its address says: a zip or a tarball.
+    fn packed(&self) -> bool {
+        let name = self.name();
+        self.zipped() || name.ends_with(".tar") || name.ends_with(".tgz") || name.contains(".tar.")
+    }
+
+    /// Downloads it to `to`, and keeps it only if it hashes as it should.
+    async fn fetch(&self, to: &Path, called: &str) -> Result<()> {
+        let proto = curl_proto(&self.address, self.local)?;
+        let mut curl = Command::new("curl");
+        curl.args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            proto,
+            "--proto-redir",
+            proto,
+            "--max-time",
+        ])
+        .arg(INSTALLING.as_secs().to_string())
+        .arg("--output")
+        .arg(to)
+        .arg("--")
+        .arg(&self.address);
+        run(curl, INSTALLING, "curl").await.with_context(|| format!("Gannet could not download {called}"))?;
+        let (checksum, file) = (self.checksum.clone(), to.to_owned());
+        if !tokio::task::spawn_blocking(move || checksum.matches(&file)).await?? {
+            let _ = tokio::fs::remove_file(to).await;
+            bail!("What was downloaded is not the {called} that was offered, so it was not installed.")
+        }
+        Ok(())
+    }
+
+    /// Downloads the archive it is into `into`, and unpacks it there.
+    async fn unpack_into(&self, into: &Path, called: &str) -> Result<()> {
+        let archive = into.join(if self.zipped() { "download.zip" } else { "download.tar.gz" });
+        self.fetch(&archive, called).await?;
+        if cfg!(target_os = "linux") && self.zipped() {
+            let mut unzip = Command::new("unzip");
+            unzip.args(["-q", "-o"]).arg(&archive).arg("-d").arg(into);
+            run(unzip, INSTALLING, "unzip").await.with_context(|| format!("Gannet could not unpack {called}"))?;
+        } else {
+            let mut tar = Command::new("tar");
+            tar.arg("-xf").arg(&archive).arg("-C").arg(into);
+            run(tar, INSTALLING, "tar").await.with_context(|| format!("Gannet could not unpack {called}"))?;
+        }
+        let _ = tokio::fs::remove_file(&archive).await;
+        Ok(())
+    }
+}
+
+impl Checksum {
+    /// Whether the file at `path` hashes to it.
+    fn matches(&self, path: &Path) -> io::Result<bool> {
+        fn hex<D: Digest + io::Write>(path: &Path) -> io::Result<String> {
+            let mut hasher = D::new();
+            io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+            Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+        }
+        Ok(match self {
+            Checksum::Sha256(wanted) => hex::<Sha256>(path)? == *wanted,
+            Checksum::Sha512(wanted) => hex::<Sha512>(path)? == *wanted,
+        })
+    }
+}
+
+/// Downloads an archive into `into` and unpacks it there, its program at `program` inside it.
+async fn unpacked(download: &Download, program: &str, into: &Path, called: &str) -> Result<PathBuf> {
     let within =
         inside(program).with_context(|| format!("The list of agents to install names no program of {called}'s"))?;
-    let path_part = address.split(['?', '#']).next().unwrap_or(address);
-    let is_zip = path_part.ends_with(".zip");
-    let archive = into.join(if is_zip { "download.zip" } else { "download.tar.gz" });
-    let mut curl = Command::new("curl");
-    curl.args([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        proto,
-        "--proto-redir",
-        proto,
-        "--max-time",
-    ])
-    .arg(INSTALLING.as_secs().to_string())
-    .arg("--output")
-    .arg(&archive)
-    .arg("--")
-    .arg(address);
-    run(curl, INSTALLING, "curl").await.with_context(|| format!("Gannet could not download {called}"))?;
-    let hashed = {
-        let archive = archive.clone();
-        tokio::task::spawn_blocking(move || -> io::Result<String> {
-            let mut hasher = Sha256::new();
-            io::copy(&mut std::fs::File::open(archive)?, &mut hasher)?;
-            Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
-        })
-        .await??
-    };
-    if hashed != sha256 {
-        bail!("What was downloaded is not the {called} the list of agents names, so it was not installed.")
-    }
-    if cfg!(target_os = "linux") && is_zip {
-        let mut unzip = Command::new("unzip");
-        unzip.args(["-q", "-o"]).arg(&archive).arg("-d").arg(into);
-        run(unzip, INSTALLING, "unzip").await.with_context(|| format!("Gannet could not unpack {called}"))?;
+    download.unpack_into(into, called).await?;
+    in_place(into, &within, called)?;
+    Ok(within)
+}
+
+/// Downloads a program into `into`, named `program` there, out of the archive it comes in if it
+/// comes in one.
+async fn alone(download: &Download, packed: &str, program: &str, into: &Path, called: &str) -> Result<PathBuf> {
+    let within = PathBuf::from(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+    if download.packed() {
+        let packed =
+            inside(packed).with_context(|| format!("Gannet does not know which file is {called}'s program"))?;
+        download.unpack_into(into, called).await?;
+        if packed != within {
+            let missing = || format!("{called} was downloaded, and its program was not in it.");
+            tokio::fs::rename(into.join(packed), into.join(&within)).await.with_context(missing)?;
+        }
     } else {
-        let mut tar = Command::new("tar");
-        tar.arg("-xf").arg(&archive).arg("-C").arg(into);
-        run(tar, INSTALLING, "tar").await.with_context(|| format!("Gannet could not unpack {called}"))?;
+        download.fetch(&into.join(&within), called).await?;
     }
-    let _ = tokio::fs::remove_file(&archive).await;
-    let program = into.join(&within);
+    in_place(into, &within, called)?;
+    Ok(within)
+}
+
+/// Makes sure the program at `within` is a file inside `into`, and lets it run.
+fn in_place(into: &Path, within: &Path, called: &str) -> Result<()> {
     let canonical_into = std::fs::canonicalize(into)?;
-    let canonical_program = std::fs::canonicalize(&program)
+    let canonical_program = std::fs::canonicalize(into.join(within))
         .with_context(|| format!("{called} was downloaded, and its program was not in it."))?;
     if !canonical_program.starts_with(&canonical_into) || !canonical_program.is_file() {
         bail!("{called} was downloaded, and its program was not in it.")
     }
     runnable(&canonical_program)?;
-    Ok(within)
+    Ok(())
 }
 
 async fn npm_install(package: &str, program: &str, into: &Path, called: &str) -> Result<PathBuf> {
@@ -377,17 +529,56 @@ mod tests {
             local: false,
         };
         let both = registry.offered("both").unwrap();
-        let archive = Get::Archive {
+        let download = Download {
             address: "https://example.com/a.zip".into(),
-            sha256: "ab12".into(),
-            program: "./a".into(),
-            args: vec![],
+            checksum: Checksum::Sha256("ab12".into()),
             local: false,
         };
+        let archive = Get::Archive { download, program: "./a".into(), args: vec![] };
         assert_eq!(both, Offered { version: "1.0.0".into(), get: Some(archive) });
         let package = registry.offered("package").unwrap();
         assert_eq!(package.get, Some(Get::Npm { package: "b@2.0.0".into(), args: vec!["--acp".into()] }));
         assert_eq!(registry.offered("unchecked").unwrap().get, None);
         assert_eq!(registry.offered("absent"), None);
+    }
+
+    #[test]
+    fn a_release_built_with_go_is_named_for_this_computer_as_go_names_it() {
+        let platform = go_platform().expect("a computer agy is built for");
+        let named = ["darwin_arm64", "darwin_amd64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"];
+        assert!(named.contains(&platform.trim_end_matches("_musl")), "{platform}");
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            assert_eq!(platform, "windows_amd64");
+        }
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            assert_eq!(platform, "darwin_arm64");
+        }
+    }
+
+    #[test]
+    fn a_download_is_an_archive_as_the_end_of_its_address_says() {
+        let at =
+            |address: &str| Download { address: address.into(), checksum: Checksum::Sha512("".into()), local: false };
+        let releases = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.21-6662629461196800";
+        assert!(!at(&format!("{releases}/windows-x64/cli_windows_x64.exe")).packed());
+        assert!(at(&format!("{releases}/darwin-arm/cli_mac_arm64.tar.gz")).packed());
+        let zip = at("https://example.com/agent.zip?signed=1");
+        assert!(zip.packed() && zip.zipped());
+        assert!(at("https://example.com/agent.tgz").packed() && !at("https://example.com/agent.tgz").zipped());
+        assert!(!at("https://example.com/v1.tar.d/agent").packed());
+    }
+
+    #[test]
+    fn a_download_is_what_was_offered_only_if_it_hashes_to_what_its_list_says() {
+        let file = std::env::temp_dir().join(format!("gannet-checksum-{}", std::process::id()));
+        std::fs::write(&file, "agy").unwrap();
+        let sha256 = "61eb22142a9ded8ad2b2fbee224cf31ea25c7b1af74486583069b6ba610551f1";
+        let sha512 = "7baa44339e51c561007abe3b020b359bc931399c6a54015b79451681e51721b5\
+                      5332027b6771eac4f775e2e75a39cf5fd1ed9549b060659b26e121a6f752f5e9";
+        assert!(Checksum::Sha256(sha256.into()).matches(&file).unwrap());
+        assert!(Checksum::Sha512(sha512.into()).matches(&file).unwrap());
+        assert!(!Checksum::Sha512(sha256.into()).matches(&file).unwrap());
+        assert!(!Checksum::Sha256(sha256.replace('6', "7")).matches(&file).unwrap());
+        let _ = std::fs::remove_file(&file);
     }
 }

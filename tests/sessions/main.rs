@@ -16,6 +16,7 @@ mod pointing;
 mod projects;
 mod push;
 mod settling;
+mod simulator;
 mod terminal;
 
 const GONE: Duration = Duration::from_secs(3);
@@ -248,6 +249,33 @@ impl Drop for Told {
         for name in &self.0 {
             unsafe { std::env::remove_var(name) };
         }
+    }
+}
+
+/// An Android emulator for a host started after it to find, as `examples/fake_adb` serves one, until
+/// it is dropped.
+struct Emulator {
+    serving: std::process::Child,
+    _told: Told,
+}
+
+impl Emulator {
+    fn start() -> Self {
+        let mut serving = std::process::Command::new(built("examples/fake_adb"))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut port, said) = (String::new(), serving.stdout.take().unwrap());
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut port).unwrap();
+        let _told = Told::that(&[("ANDROID_ADB_SERVER_PORT", std::ffi::OsStr::new(port.trim()))]);
+        Self { serving, _told }
+    }
+}
+
+impl Drop for Emulator {
+    fn drop(&mut self) {
+        let _ = self.serving.kill();
+        let _ = self.serving.wait();
     }
 }
 
@@ -1457,11 +1485,11 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.type_text(LINE, "And the notes for @Build")?;
     app.wait_for("label:Point at Build the Windows version and deliver it")?;
     app.press("label:Point at Build the Windows version and deliver it")?;
-    app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
+    let chip = "label:Session w1: Build the Windows version and deliver it";
+    app.wait_for(chip)?;
     app.press("label:Send")?;
     app.wait_for("text:/Gannet heard: “And the notes for/")?;
-    app.wait_for("label:Pointed at: Build the Windows version and deliver it")?;
-    app.wait_for("text:/^Session \u{00b7} The studio PC$/")?;
+    app.wait_for(chip)?;
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     app.press("id:inbox >> Build the Windows version and deliver it")?;
@@ -1726,6 +1754,28 @@ fn the_to_dos_of_a_running_turn_sit_above_the_line_and_stay_in_the_turn_once_it_
     app.wait_for("label:/^To-dos, 2 of 3 done. Show the to-dos$/")?;
     app.wait_for("id:todos >> text:/^To-dos$/")?;
     assert_eq!(app.screen().count("id:todos")?, 1, "the turn keeps its to-dos, the dock lets them go");
+    Ok(())
+}
+
+#[test]
+fn the_steps_a_session_was_left_showing_show_again_when_it_is_opened_again() -> Result<(), String> {
+    let bench = Bench::new("unfolded");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "The first thing")?;
+    app.wait_for(FOLDED)?;
+    app.press(FOLDED)?;
+    app.wait_for("Reading what you asked")?;
+    app.press("label:New session")?;
+    say(&mut app, "The second thing")?;
+    app.wait_for("text:/Gannet heard: “The second thing”/")?;
+    app.wait_for(FOLDED)?;
+    assert_eq!(app.screen().count("Reading what you asked")?, 0, "the other session's steps stay folded");
+    app.press("id:inbox >> The first thing")?;
+    app.wait_for("text:/Gannet heard: “The first thing”/")?;
+    app.wait_for("Reading what you asked")?;
+    app.wait_for("Finding none connected yet")?;
     Ok(())
 }
 

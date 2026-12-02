@@ -262,6 +262,11 @@ impl Host {
                 tokio::task::spawn_blocking(move || results.open_in(&session, &opener, screen)).await??;
                 Ok(Value::Null)
             }
+            Call::OpenFile { session, path } => {
+                let results = results.clone();
+                tokio::task::spawn_blocking(move || results.open_file(&session, &path, screen)).await??;
+                Ok(Value::Null)
+            }
             Call::Settings {} => {
                 setup.look_for_agents();
                 Ok(json!({ "settings": setup.settings() }))

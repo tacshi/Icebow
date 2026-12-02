@@ -17,9 +17,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use account::{Login, own_login};
 pub(crate) use acp::{Probed, TerminalLogin};
+pub use install::Listing;
 pub(crate) use known::Agents;
+pub use known::KnownAgent;
 pub(crate) use known::command_line;
-pub use known::{KnownAgent, Listing};
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;

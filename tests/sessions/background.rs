@@ -3,6 +3,32 @@
 
 use super::*;
 
+/// How long what runs has run, beside its name in the chip.
+const HOW_LONG: &str = "id:in-background >> text:/^· \\d/";
+
+#[test]
+fn on_a_phone_a_long_name_gives_way_inside_its_chip_and_how_long_it_has_run_stays() -> Result<(), String> {
+    let bench = Bench::new("longname");
+    let _host = bench.host_with_agent();
+    let mut phone = bench.touch(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    say(&mut phone, "Test everything in the background and keep it")?;
+    let name = "id:in-background >> text:/^Rebuild host and agent/";
+    phone.wait_for(name)?;
+    let at = |app: &Headless, selector: &str| -> Result<Bounds<Points>, String> {
+        Ok(app.screen().layout(selector)?.ok_or_else(|| format!("{selector} is laid out nowhere"))?.bounds)
+    };
+    let right = |of: &Bounds<Points>| of.origin.x.0 + of.size.width.0;
+    let (chip, said) = (at(&phone, "id:in-background")?, at(&phone, name)?);
+    assert!(right(&chip) <= PHONE, "the chip {chip:?} stays on the phone");
+    assert!(right(&said) <= right(&chip), "the name {said:?} stays inside the chip {chip:?}");
+    phone.wait_for(HOW_LONG)?;
+    let lasted = at(&phone, HOW_LONG)?;
+    assert!(right(&said) <= lasted.origin.x.0, "the name {said:?} gives way to how long {lasted:?}");
+    assert!(right(&lasted) <= right(&chip), "how long {lasted:?} stays inside the chip {chip:?}");
+    Ok(())
+}
+
 #[test]
 fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_and_stopped() -> Result<(), String> {
     let bench = Bench::new("background");
@@ -10,7 +36,8 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Build it in the background and keep it")?;
-    app.wait_for("id:in-background >> text:/^Build the app · /")?;
+    app.wait_for("id:in-background >> text:/^Build the app$/")?;
+    app.wait_for(HOW_LONG)?;
     app.wait_for("id:inbox >> text:/^In the background$/")?;
     app.wait_for(WORKING)?;
     app.press("id:in-background")?;

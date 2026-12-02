@@ -75,19 +75,6 @@ pub fn screen_picture(
         .child(places(pictures))
 }
 
-pub fn glance(
-    name: &'static str,
-    source: impl Fn() -> SharedString + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    nsh_base::button()
-        .flex_1()
-        .min_h(px(0.0))
-        .accessibility_label(move || Some(name.into()))
-        .on_press(on_press)
-        .child(places(pictures_of(source)))
-}
-
 pub fn device_picture(
     source: impl Fn() -> SharedString + Copy + 'static,
     on_touch: impl Fn((f64, f64), (f64, f64)) + Copy + 'static,

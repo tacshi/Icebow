@@ -49,7 +49,9 @@ impl Drop for Following {
 }
 
 impl Following {
-    fn follow(&mut self, terminals: Arc<Terminals>, id: TerminalId) -> Result<()> {
+    /// Follows terminal `id` for the connection from `device` (`None`: this computer's own screen):
+    /// its output, and what its programs copy for that device.
+    fn follow(&mut self, terminals: Arc<Terminals>, id: TerminalId, device: Option<DeviceId>) -> Result<()> {
         let mut watch = terminals.watch(&id)?;
         let output = self.output.clone();
         let task = tokio::spawn({
@@ -59,9 +61,21 @@ impl Following {
                 if output.send(frame(std::mem::take(&mut watch.replay), true)).await.is_err() {
                     return;
                 }
+                let mut held = None;
                 loop {
-                    let mut data = match watch.heard.recv().await {
+                    let heard = match held.take() {
+                        Some(out) => Ok(out),
+                        None => watch.heard.recv().await,
+                    };
+                    let mut data = match heard {
                         Ok(Out::Data(data)) => data.to_vec(),
+                        Ok(Out::Copied { text, to }) => {
+                            let copied = Frame::Copied { terminal: id.clone(), text: text.to_string() };
+                            if to == device && output.send(copied).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                         Ok(Out::Ended) => continue,
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             let Ok(again) = terminals.watch(&id) else { return };
@@ -76,7 +90,11 @@ impl Following {
                     while data.len() < SENT_AT_ONCE {
                         match watch.heard.try_recv() {
                             Ok(Out::Data(more)) => data.extend_from_slice(&more),
-                            _ => break,
+                            Ok(other) => {
+                                held = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
                         }
                     }
                     match output.try_send(frame(data, false)) {
@@ -391,6 +409,7 @@ impl Connection {
                 | Call::TouchSimulator { .. }
                 | Call::Folders { .. }
                 | Call::OpenIn { .. }
+                | Call::OpenFile { .. }
                 | Call::Patch { .. }
         )
     }
@@ -514,28 +533,30 @@ impl Connection {
                 let folder = self.host.shell_folder(session.as_ref(), &projects)?;
                 let terminals = self.terminals.clone();
                 let opened = tokio::task::spawn_blocking(move || terminals.open(&folder, session, size)).await??;
-                self.following.follow(self.terminals.clone(), opened.id.clone())?;
+                self.opened(&opened)?;
                 Ok(json!({ "terminal": opened, "tag": tag }))
             }
             Call::Run { session, command, size, tag } => {
                 let opened = self.host.run(&session, &command, size, self.screen()).await?;
-                self.following.follow(self.terminals.clone(), opened.id.clone())?;
+                self.opened(&opened)?;
                 Ok(json!({ "terminal": opened, "tag": tag }))
             }
             Call::SignIn { agent, way, size, tag } => {
                 let opened = self.host.sign_in(&agent, &way, size).await?;
-                self.following.follow(self.terminals.clone(), opened.id.clone())?;
+                self.opened(&opened)?;
                 Ok(json!({ "terminal": opened, "tag": tag }))
             }
             Call::AttachTerminal { terminal } => {
-                self.following.follow(self.terminals.clone(), terminal)?;
+                self.follow(terminal)?;
                 Ok(Value::Null)
             }
             Call::DetachTerminal { terminal } => {
                 self.following.stop(&terminal);
                 Ok(Value::Null)
             }
-            Call::Input { terminal, data } => self.terminals.input(&terminal, &data.0).map(|()| Value::Null),
+            Call::Input { terminal, data } => {
+                self.terminals.input(&terminal, &data.0, self.device.as_ref()).map(|()| Value::Null)
+            }
             Call::Resize { terminal, size } => self.terminals.resize(&terminal, size).map(|()| Value::Null),
             Call::CloseTerminal { terminal } => {
                 self.following.stop(&terminal);
@@ -543,6 +564,18 @@ impl Connection {
             }
             call => self.host.answer(call, self.device.as_ref()).await,
         }
+    }
+
+    /// Follows terminal `id`: its output, and what its programs copy for this connection's device.
+    fn follow(&mut self, id: TerminalId) -> Result<()> {
+        self.following.follow(self.terminals.clone(), id, self.device.clone())
+    }
+
+    /// A terminal this connection opened: what its programs copy comes here until someone types
+    /// into it, and it is followed.
+    fn opened(&mut self, shell: &Shell) -> Result<()> {
+        self.terminals.opened_from(&shell.id, self.device.as_ref())?;
+        self.follow(shell.id.clone())
     }
 
     async fn listed(&mut self, terminals: Vec<Shell>) -> Result<()> {
@@ -640,5 +673,50 @@ impl Connection {
             self.watching.insert(session, last);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The texts of the copies `following` is sent within `within`.
+    async fn copies(following: &mut Following, within: Duration) -> Vec<String> {
+        let (mut copied, until) = (Vec::new(), tokio::time::Instant::now() + within);
+        while let Ok(Some(frame)) = tokio::time::timeout_at(until, following.next()).await {
+            if let Frame::Copied { text, .. } = frame {
+                copied.push(text);
+            }
+        }
+        copied
+    }
+
+    #[tokio::test]
+    async fn what_a_program_copies_reaches_only_the_device_that_typed_into_its_terminal_last() {
+        let terminals = Arc::new(Terminals::default());
+        let shell = terminals.open(&std::env::temp_dir(), None, gannet_proto::Cells { cols: 100, rows: 30 }).unwrap();
+        let (ipad, mac) = (DeviceId("ipad".into()), DeviceId("mac".into()));
+        let (mut on_ipad, mut on_mac) = (Following::default(), Following::default());
+        on_ipad.follow(terminals.clone(), shell.id.clone(), Some(ipad)).unwrap();
+        on_mac.follow(terminals.clone(), shell.id.clone(), Some(mac.clone())).unwrap();
+        let copy = match cfg!(windows) {
+            true => "[Console]::Write([char]27 + ']52;c;aGk=' + [char]7)\r",
+            false => "printf '\\033]52;c;aGk=\\007'\r",
+        };
+        terminals.input(&shell.id, copy.as_bytes(), Some(&mac)).unwrap();
+        let copied = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match on_mac.next().await {
+                    Some(Frame::Copied { text, .. }) => break text,
+                    Some(_) => {}
+                    None => panic!("the Mac's connection stopped following"),
+                }
+            }
+        });
+        assert_eq!(copied.await.expect("the Mac got the copy"), "hi");
+        assert_eq!(copies(&mut on_ipad, Duration::from_secs(1)).await, Vec::<String>::new(), "the iPad watched only");
+        terminals.close(&shell.id).unwrap();
     }
 }

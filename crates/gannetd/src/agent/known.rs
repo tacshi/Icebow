@@ -10,7 +10,7 @@ use gannet_proto::AgentOffer;
 
 use super::{
     account::{self, Account},
-    install::{ACP_REGISTRY, Installed, Offered, Registry, newer, on_path},
+    install::{ACP_REGISTRY, Installed, Listing, Lists, Offered, newer, on_path},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,32 +22,37 @@ pub struct KnownAgent {
     pub listed: Option<Listing>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listing {
-    pub registry: String,
-    pub id: String,
-}
-
-/// Each agent Gannet knows: its id (also the folder its copies go in), its name, the command that
-/// runs the person's own install, and its id in the ACP registry when Gannet installs copies of it.
-/// Antigravity's registry copy is a server of its own, signed in apart from `agy` and only through
-/// ACP `authenticate`, which Gannet does not call, so Gannet runs the person's own `agy`.
-const KNOWN: [(&str, &str, &[&str], Option<&str>); 3] = [
-    ("claude-agent-acp", "Claude Code", &["claude-agent-acp"], Some("claude-acp")),
-    ("codex-acp", "Codex", &["codex-acp"], Some("codex-acp")),
-    ("agy", "Antigravity", &["agy", "acp"], None),
-];
+/// Where Google's own installer of `agy` reads which release is the latest, for each kind of
+/// computer.
+const AGY_RELEASES: &str = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
 impl KnownAgent {
+    /// Each agent Gannet knows: its id (also the folder its copies go in, and the name Gannet gives
+    /// a program it gets alone), its name, the command that runs the person's own install, and
+    /// where Gannet gets copies of it. Claude Code's and Codex's ACP servers are in the ACP
+    /// registry. Antigravity's there is a server of its own, signed in apart from `agy` and only
+    /// through ACP `authenticate`, which Gannet does not call, so Gannet's copy of Antigravity is
+    /// `agy` itself, from Google's releases as its installer gets it, and shares the person's
+    /// sign-in to `agy`, which is kept with the system's passwords.
     pub fn known() -> Vec<KnownAgent> {
-        let known = |(id, name, command, listed): (&str, &str, &[&str], Option<&str>)| KnownAgent {
+        let registry = |id: &str| Listing::Registry { registry: ACP_REGISTRY.to_owned(), id: id.to_owned() };
+        let agy = Listing::Releases {
+            manifests: AGY_RELEASES.to_owned(),
+            packed: "antigravity".to_owned(),
+            args: vec!["acp".to_owned()],
+        };
+        let known = |id: &str, name: &str, command: &[&str], listed: Listing| KnownAgent {
             id: id.to_owned(),
             name: name.to_owned(),
             command: command.iter().map(|part| (*part).to_owned()).collect(),
             found: command.first().is_some_and(|program| on_path(program).is_some()),
-            listed: listed.map(|listed| Listing { registry: ACP_REGISTRY.to_owned(), id: listed.to_owned() }),
+            listed: Some(listed),
         };
-        KNOWN.into_iter().map(known).collect()
+        vec![
+            known("claude-agent-acp", "Claude Code", &["claude-agent-acp"], registry("claude-acp")),
+            known("codex-acp", "Codex", &["codex-acp"], registry("codex-acp")),
+            known("agy", "Antigravity", &["agy", "acp"], agy),
+        ]
     }
 }
 
@@ -228,8 +233,7 @@ impl Agents {
         }
         let agents = self.clone();
         tokio::spawn(async move {
-            let registry = Registry::read(&listing.registry).await;
-            match registry.map(|registry| registry.offered(&listing.id)) {
+            match Lists::default().offered(&listing).await {
                 Ok(Some(offered)) => agents.put_in(&id, &name, offered).await,
                 Ok(None) => agents.end(&id, Err(anyhow!("The list of agents to install no longer has {name}"))),
                 Err(why) => agents.end(&id, Err(why)),
@@ -281,14 +285,10 @@ impl Agents {
     }
 
     async fn read_offers(&self) {
-        let mut read: HashMap<&str, Option<Registry>> = HashMap::new();
+        let mut lists = Lists::default();
         for agent in &self.known {
             let Some(listing) = &agent.listed else { continue };
-            if !read.contains_key(listing.registry.as_str()) {
-                read.insert(&listing.registry, Registry::read(&listing.registry).await.ok());
-            }
-            let offered = read[listing.registry.as_str()].as_ref().and_then(|registry| registry.offered(&listing.id));
-            if let Some(offered) = offered {
+            if let Ok(Some(offered)) = lists.offered(listing).await {
                 self.now().offered.insert(agent.id.clone(), offered);
             }
         }
@@ -343,21 +343,26 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_gannet_knows_are_claude_code_and_codex_from_the_acp_registry_and_antigravity_as_agy() {
+    fn the_agents_gannet_knows_are_claude_code_and_codex_from_the_acp_registry_and_antigravity_as_agy_from_google() {
         let known = KnownAgent::known();
-        let run: Vec<_> = known
-            .iter()
-            .map(|agent| {
-                (agent.name.as_str(), agent.command.join(" "), agent.listed.as_ref().map(|listed| listed.id.as_str()))
-            })
-            .collect();
+        let run: Vec<_> = known.iter().map(|agent| (agent.name.as_str(), agent.command.join(" "))).collect();
         assert_eq!(
             run,
             [
-                ("Claude Code", "claude-agent-acp".to_owned(), Some("claude-acp")),
-                ("Codex", "codex-acp".to_owned(), Some("codex-acp")),
-                ("Antigravity", "agy acp".to_owned(), None),
+                ("Claude Code", "claude-agent-acp".to_owned()),
+                ("Codex", "codex-acp".to_owned()),
+                ("Antigravity", "agy acp".to_owned())
             ]
+        );
+        let registry = |id: &str| Some(Listing::Registry { registry: ACP_REGISTRY.to_owned(), id: id.to_owned() });
+        assert_eq!(known[0].listed, registry("claude-acp"));
+        assert_eq!(known[1].listed, registry("codex-acp"));
+        let Some(Listing::Releases { manifests, packed, args }) = &known[2].listed else { panic!("{:?}", known[2]) };
+        assert!(manifests.starts_with("https://antigravity-cli-auto-updater-"), "{manifests}");
+        assert_eq!(
+            (packed.as_str(), &args[..]),
+            ("antigravity", &known[2].command[1..]),
+            "a copy runs as `agy acp` does"
         );
     }
 

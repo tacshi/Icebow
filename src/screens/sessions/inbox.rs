@@ -1,0 +1,295 @@
+//! The list of sessions beside or under the open one: the group each is listed in (it needs the
+//! person, it works, it is done, settled or archived), and the row that shows it, with what can be
+//! done to it from there.
+
+use gannet_proto::{CiState, PrOffer, SessionId, SessionState, SessionSummary};
+use nsh_core::prelude::*;
+
+use crate::{
+    desk::{Desk, Folds, Listed},
+    host::Host,
+    timeline::{self, brief},
+    ui::{Act, Face, SessionRow, Tone, fold, group, offering},
+};
+
+type Holds = fn(Desk, &Listed) -> bool;
+
+fn ended(session: &SessionSummary) -> bool {
+    matches!(session.state, SessionState::Done | SessionState::Stopped)
+}
+
+/// Whether a session rests in the list: its turn ended, nothing its agent started runs on, and it
+/// offers the person nothing to answer.
+fn resting(session: &SessionSummary) -> bool {
+    matches!(shown_state(session), SessionState::Done | SessionState::Stopped)
+}
+
+pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
+    let all_sessions = computed(move || desk.sessions());
+    let held = move |holds: Holds| {
+        move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
+    };
+    let rows = move |holds: Holds| each(held(holds), Listed::key, listed_row(desk));
+    let begun = move |holds: Holds| {
+        move || {
+            let mut all = held(holds)();
+            all.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
+            all
+        }
+    };
+    let count = move |holds: Holds| move || held(holds)().len();
+    let needs: Holds = |_, listed| shown_state(&listed.session) == SessionState::Waiting;
+    let working: Holds = |_, listed| shown_state(&listed.session) == SessionState::Running && !listed.session.archived;
+    let done: Holds = |_, listed| resting(&listed.session) && !listed.session.settled && !listed.session.archived;
+    let settled: Holds = |_, listed| resting(&listed.session) && listed.session.settled && !listed.session.archived;
+    let archived: Holds = |_, listed| listed.session.archived;
+    let settled_shown: Holds = |desk, listed| {
+        let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
+        resting(&listed.session) && listed.session.settled && !listed.session.archived && open
+    };
+    let archived_shown: Holds = |desk, listed| {
+        listed.session.archived && (desk.unfolded(Folds::Archived) || listed.host.is_open(&listed.session.id))
+    };
+    let groups = view()
+        .gap_3()
+        .child(when(
+            move || count(needs)() > 0,
+            move || group("Needs you", Tone::Attention, count(needs), None, rows(needs)),
+        ))
+        .child(when(
+            move || count(working)() > 0,
+            move || {
+                group("Working", Tone::Live, count(working), None, each(begun(working), Listed::key, listed_row(desk)))
+            },
+        ))
+        .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
+    let folds = view()
+        .gap_3()
+        .child(when(
+            move || count(settled)() > 0,
+            move || {
+                let open = move || desk.unfolded(Folds::Settled);
+                fold("Settled", count(settled), open, move || desk.fold(Folds::Settled), rows(settled_shown))
+            },
+        ))
+        .child(when(
+            move || count(archived)() > 0,
+            move || {
+                let open = move || desk.unfolded(Folds::Archived);
+                fold("Archived", count(archived), open, move || desk.fold(Folds::Archived), rows(archived_shown))
+            },
+        ));
+    let found = computed(move || desk.found());
+    let looking = move || found.with(Option::is_some);
+    let matches = move || found.with(|found| found.as_ref().map_or(0, Vec::len));
+    let results = move || {
+        let rows = each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk));
+        group("Found", Tone::Neutral, matches, Some("No session matches"), rows)
+    };
+    let groups =
+        view().child(view().gap_3().style_when(looking, |s| s.hidden()).child(groups)).child(when(looking, results));
+    let folds = view().style_when(looking, |s| s.hidden()).child(folds);
+    (groups, folds)
+}
+
+fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
+    let id = stored(id);
+    let id = move || id.get();
+    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
+    // A press outside the Line puts a touch screen's keyboard away, this one too.
+    let open = move || {
+        if !is_desktop() {
+            dismiss_keyboard();
+        }
+        desk.toggle(&host, &id());
+    };
+    let row = SessionRow(face(host, of)).listed(move || host.is_open(&id()), open, move || host.settle(&id()));
+    let act = move |key: &'static str| match key {
+        SETTLE => host.settle(&id()),
+        ARCHIVE => host.archive(&id(), true),
+        _ => host.archive(&id(), false),
+    };
+    offering(row, move || acts(&of()), act)
+}
+
+const SETTLE: &str = "settle";
+const ARCHIVE: &str = "archive";
+const RESTORE: &str = "restore";
+
+fn acts(session: &SessionSummary) -> Vec<Act> {
+    let act = |key, name, symbol| Act { key, name, symbol };
+    let archive = act(ARCHIVE, "Archive", "archivebox");
+    match (session.archived, ended(session), session.settled) {
+        (true, ..) => vec![act(RESTORE, "Bring back", "arrow.uturn.backward")],
+        (false, true, false) => vec![act(SETTLE, "Settle", "checkmark.circle"), archive],
+        (false, true, true) => vec![archive],
+        (false, false, _) => Vec::new(),
+    }
+}
+
+fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
+    move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
+}
+
+fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn() -> Face + Copy {
+    move || {
+        let session = of();
+        Face {
+            state: shown_state(&session),
+            folders: session.projects.iter().cloned().map(SharedString::from).collect(),
+            id: session.id.0.clone().into(),
+            title: session.title.clone().into(),
+            computer: host.computer_name(),
+            agent: session.agent.clone().into(),
+            when: when_line(&session, host.now_ms()),
+            settles: acts(&session).iter().any(|act| act.key == SETTLE),
+            recedes: resting(&session) && (session.settled || session.archived),
+            holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
+        }
+    }
+}
+
+/// What a row says of a session's time: how long its turn has run, that it needs the person, or
+/// how long ago it finished.
+pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
+    match shown_state(session) {
+        SessionState::Waiting => "Needs you".into(),
+        SessionState::Running if ended(session) => "In the background".into(),
+        SessionState::Running if session.since_ms == 0 => SharedString::default(),
+        SessionState::Running => brief(now_ms, session.since_ms).into(),
+        SessionState::Done | SessionState::Stopped => brief(now_ms, session.updated_ms).into(),
+    }
+}
+
+/// How the list shows a session: one whose turn ended and that offers the person something to say
+/// yes or no to waits for them, as one that asks does, until they settle or archive it; one whose
+/// agent left something running in the background still works.
+pub(super) fn shown_state(session: &SessionSummary) -> SessionState {
+    let put_away = session.settled || session.archived;
+    match session.state {
+        SessionState::Done | SessionState::Stopped if offers(session) && !put_away => SessionState::Waiting,
+        SessionState::Done | SessionState::Stopped if timeline::in_background(session) > 0 => SessionState::Running,
+        state => state,
+    }
+}
+
+/// Whether a session offers what waits on the person's yes or no: to watch the CI of its push, to
+/// open a pull request for its branch, or what the watch on its pull request found, such as checks
+/// to fix or a merge to confirm.
+fn offers(session: &SessionSummary) -> bool {
+    let pushed = session.ci.as_ref().is_some_and(|ci| matches!(ci.state, CiState::Offered | CiState::PrOffered));
+    let watched = session.pr_watch.as_ref().and_then(|watch| watch.pending_offer.as_ref());
+    pushed || watched.is_some_and(|offer| !matches!(offer, PrOffer::Unknown))
+}
+
+/// What stands for a session its computer no longer lists, while its row or its open view goes:
+/// stopped and settled, with nothing in it.
+pub(super) fn gone(id: &SessionId) -> SessionSummary {
+    SessionSummary {
+        id: id.clone(),
+        title: String::new(),
+        asked: None,
+        projects: Vec::new(),
+        state: SessionState::Stopped,
+        says: String::new(),
+        updated_ms: 0,
+        settled: true,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        since_ms: 0,
+        turns: 0,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        pr_watch: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {
+        let now = 1_000_000_000.0;
+        let since = |minutes: f64| (now - minutes * 60_000.0) as u64;
+        let of = |state, since_ms, updated_ms| SessionSummary {
+            state,
+            since_ms,
+            updated_ms,
+            ..gone(&SessionId("w1".into()))
+        };
+        assert_eq!(when_line(&of(SessionState::Running, since(0.5), 0), now), "now");
+        assert_eq!(when_line(&of(SessionState::Running, since(12.0), 0), now), "12m");
+        assert_eq!(when_line(&of(SessionState::Running, since(95.0), 0), now), "1h");
+        assert_eq!(when_line(&of(SessionState::Running, 0, 0), now), "");
+        assert_eq!(when_line(&of(SessionState::Waiting, since(5.0), 0), now), "Needs you");
+        assert_eq!(when_line(&of(SessionState::Done, 0, since(3.0 * 24.0 * 60.0)), now), "3d");
+        let task = gannet_proto::Task {
+            id: "t1".into(),
+            name: "dev server".into(),
+            kind: String::new(),
+            state: gannet_proto::TaskState::Running,
+            says: String::new(),
+            since_ms: 0,
+            ended_ms: 0,
+            can_stop: true,
+        };
+        let serving = SessionSummary { tasks: vec![task], ..of(SessionState::Done, 0, since(3.0)) };
+        assert_eq!(when_line(&serving, now), "In the background");
+    }
+
+    #[test]
+    fn a_session_that_offers_what_follows_its_push_needs_you_until_it_is_put_away() {
+        let pushed = |state| gannet_proto::Ci {
+            state,
+            branch: "main".into(),
+            commit: "abc1234".into(),
+            failed: Vec::new(),
+            url: String::new(),
+            since_ms: 0,
+            pr: None,
+        };
+        let watched =
+            |offer| gannet_proto::PrWatchState { number: 7, pending_offer: Some(offer), ..Default::default() };
+        let ended = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
+        let merge = PrOffer::ReadyToMerge { pr: 7, head_sha: "abc1234".into() };
+        let offering = [
+            SessionSummary { ci: Some(pushed(CiState::Offered)), ..ended.clone() },
+            SessionSummary { ci: Some(pushed(CiState::PrOffered)), ..ended.clone() },
+            SessionSummary { pr_watch: Some(watched(merge)), ..ended.clone() },
+        ];
+        for session in &offering {
+            assert_eq!(shown_state(session), SessionState::Waiting, "{:?} waits on the person", session.ci);
+            assert_eq!(when_line(session, 0.0), "Needs you");
+            assert!(!resting(session), "it is not listed under Done");
+        }
+        let resting_still = [
+            SessionSummary { ci: Some(pushed(CiState::Passed)), ..ended.clone() },
+            SessionSummary { pr_watch: Some(watched(PrOffer::Unknown)), ..ended.clone() },
+            SessionSummary { settled: true, ..offering[0].clone() },
+            SessionSummary { archived: true, ..offering[2].clone() },
+        ];
+        for session in &resting_still {
+            assert_eq!(shown_state(session), SessionState::Done, "settled: {}", session.settled);
+        }
+        let running = SessionSummary { state: SessionState::Running, ..offering[2].clone() };
+        assert_eq!(shown_state(&running), SessionState::Running, "while a turn runs, it works");
+    }
+
+    #[test]
+    fn a_clock_that_runs_behind_the_hosts_still_says_now() {
+        assert_eq!(brief(1_000.0, 90_000), "now");
+    }
+}

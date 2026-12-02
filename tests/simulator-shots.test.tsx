@@ -38,9 +38,6 @@ for (const colorScheme of schemes) {
     await app.press("id:simulator-button");
     await app.waitFor("id:simulator");
     await app.waitUntil(() => !app.texts().some((text) => text.includes("Asking for a picture")), { timeout: 20000 });
-    await app.wait(800);
-    await app.screenshot(`out/simulator-${colorScheme}-phone-small.png`);
-    await app.press("label:Show the simulator larger");
     await app.wait(1200);
     await app.screenshot(`out/simulator-${colorScheme}-phone-full.png`);
   });
