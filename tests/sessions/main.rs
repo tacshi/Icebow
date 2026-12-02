@@ -568,13 +568,14 @@ fn search_narrows_the_list_to_the_sessions_with_every_word_typed_until_it_is_sto
     let _host = bench.host(5);
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
-    assert_eq!(app.screen().count(SEARCH)?, 0, "with no session there is nothing to search");
+    app.wait_for(SEARCHED)?;
+    assert_eq!(app.screen().count("id:search-sessions")?, 0, "the search field is always at the top, no button below");
+    assert_eq!(app.screen().count("label:Stop searching")?, 0, "nothing typed, nothing to clear");
     say(&mut app, "Check the tide table")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
     say(&mut app, "Plan the harbour walk")?;
     app.wait_for("text:/Gannet heard: “Plan the harbour walk”/")?;
-    app.press(SEARCH)?;
     app.type_text(SEARCHED, "TIDE")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
     app.wait_for("id:inbox >> Check the tide table")?;
@@ -582,13 +583,11 @@ fn search_narrows_the_list_to_the_sessions_with_every_word_typed_until_it_is_sto
     app.type_text(SEARCHED, " harbour")?;
     app.wait_for("No session matches")?;
     app.press("label:Stop searching")?;
-    app.wait_for_gone(SEARCHED, GONE)?;
+    app.wait_for_gone("label:Stop searching", GONE)?;
     app.wait_for("id:inbox >> Check the tide table")?;
     app.wait_for("id:inbox >> Plan the harbour walk")?;
-    app.press(SEARCH)?;
     app.wait_for(SEARCHED)?;
-    assert_eq!(app.screen().count("text:/^Found$/")?, 0, "a search starts again empty, with the whole list");
-    app.wait_for("id:inbox >> Plan the harbour walk")?;
+    assert_eq!(app.screen().count("text:/^Found$/")?, 0, "stopping clears the search and restores the whole list");
     Ok(())
 }
 
@@ -673,7 +672,7 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
 }
 
 #[test]
-fn on_a_phone_the_lists_bar_searches_it_and_back_ends_the_search() -> Result<(), String> {
+fn on_a_phone_the_lists_top_searches_it_and_back_ends_the_search() -> Result<(), String> {
     let bench = Bench::new("search-phone");
     let _host = bench.host(5);
     let mut phone = bench.app(390.0);
@@ -683,13 +682,15 @@ fn on_a_phone_the_lists_bar_searches_it_and_back_ends_the_search() -> Result<(),
     assert_eq!(phone.screen().count(SEARCH)?, 0, "a session's bar leaves searching to the list's");
     phone.back()?;
     phone.wait_for_gone(FOLDED, GONE)?;
-    phone.press(SEARCH)?;
     phone.wait_for(SEARCHED)?;
+    assert_eq!(phone.screen().count("id:search-sessions")?, 0, "no search button below");
+    assert_eq!(phone.screen().count("label:Stop searching")?, 0, "nothing typed, nothing to clear");
     phone.type_text(SEARCHED, "tide")?;
     phone.wait_for("text:/^Found$/")?;
     phone.back()?;
-    phone.wait_for_gone(SEARCHED, GONE)?;
+    phone.wait_for_gone("label:Stop searching", GONE)?;
     phone.wait_for("text:/^Done$/")?;
+    phone.wait_for(SEARCHED)?;
     Ok(())
 }
 

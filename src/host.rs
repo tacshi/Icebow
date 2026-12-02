@@ -347,6 +347,7 @@ pub(crate) struct Host {
     place: Stored<Place>,
     elsewhere: bool,
     settings: Signal<Option<HostSettings>>,
+    checking_agents: Signal<bool>,
     updating: Signal<Option<(Vec<AgentOffer>, bool)>>,
     permissions: Signal<Option<Permissions>>,
     looking: Signal<Option<Looking>>,
@@ -420,6 +421,7 @@ impl Host {
             place: stored(place),
             elsewhere,
             settings: signal(None),
+            checking_agents: signal(false),
             updating: signal(None),
             permissions: signal(None),
             looking: signal(None),
@@ -535,6 +537,7 @@ impl Host {
                 if back {
                     self.shells.connected();
                     self.simulators.connected();
+                    self.look_settings();
                 }
                 let known = link != Link::Connecting;
                 let let_go = link == Link::Unpaired;
@@ -681,6 +684,7 @@ impl Host {
             Update::Relays(_) => {}
             Update::Pushes(pushes) => self.pushes.set(pushes),
             Update::Settings(settings) => {
+                self.checking_agents.set(false);
                 self.heard_updating(&settings);
                 self.settings.set(Some(*settings));
             }
@@ -950,11 +954,17 @@ impl Host {
         }
     }
 
-    /// Asks the agents again whether they are signed in.
+    /// Asks the agents again whether they are signed in and refreshes their quota.
     pub(crate) fn check_agents(&self) {
+        self.checking_agents.set(true);
         if !self.ask(Call::CheckAgents {}) {
+            self.checking_agents.set(false);
             self.say("The host did not hear that.");
         }
+    }
+
+    pub(crate) fn checking_agents(&self) -> bool {
+        self.checking_agents.get()
     }
 
     pub(crate) fn shell_start(&self) -> Start {

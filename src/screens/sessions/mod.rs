@@ -27,14 +27,15 @@ use crate::{
     timeline::{self, Block, Going, is_picture},
     ui::{
         Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, Shot, Shown, Size, Stop,
-        TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark,
-        bar, button, capsule, capsule_primary, column_list, compact, feed, file_size, following, foot_icon_button,
-        for_form, frame, history, home, leave_room_underneath, list_head, listed as named_row, listing, note, notice,
-        offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark,
-        project_mark, quoted, result_frame, row, row_button, search_field, segmented, side_list, side_search,
-        small_icon_button, stack, stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card,
-        unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PageBar, Pick, Place, QuotaEntry,
+        Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
+        add_menu, along_row, away_mark, bar, button, capsule, capsule_button, column_list, compact, feed, file_size,
+        following, foot_icon_button, for_form, frame, history, home, leave_room_underneath, list_head,
+        listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes,
+        path_line, pick, picture, pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted,
+        result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
+        stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button,
+        waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -180,7 +181,11 @@ impl Ways {
 
     fn takes_back(&self) -> bool {
         let (covered, open, searching) = untracked(|| {
-            (self.covered(), self.desk.current().open_session().is_some(), self.desk.searching().is_some())
+            (
+                self.covered(),
+                self.desk.current().open_session().is_some(),
+                self.desk.searching().is_some_and(|typed| !typed.is_empty()),
+            )
         });
         if covered || (panes() && open) {
             self.leave();
@@ -199,14 +204,6 @@ fn open_search(desk: Desk, finder: ElementRef) {
     }
     desk.search();
     finder.focus();
-}
-
-fn toggle_search(desk: Desk, finder: ElementRef) {
-    if untracked(|| desk.searching().is_some()) {
-        desk.end_search();
-    } else {
-        open_search(desk, finder);
-    }
 }
 
 fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef) -> impl IntoElement {
@@ -339,7 +336,6 @@ struct Bars {
     field: LineField,
     open: Open,
     gh: github::Open,
-    finder: ElementRef,
 }
 
 impl Bars {
@@ -388,15 +384,6 @@ impl Bars {
         .shown_when(move || desk.current().has_host())
     }
 
-    fn search(self) -> BarButton {
-        let Self { desk, finder, .. } = self;
-        let named =
-            move || SharedString::from(if desk.searching().is_some() { "Stop searching" } else { "Search sessions" });
-        BarButton::new("search-sessions", Icon::Search, "magnifyingglass", named, move || toggle_search(desk, finder))
-            .shown_when(move || desk.has_sessions())
-            .open_while(move || desk.searching().is_some(), "magnifyingglass")
-    }
-
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
         let desk = self.desk;
         move || match away(desk) {
@@ -412,8 +399,8 @@ impl Bars {
         PageBar::new(self.title())
     }
 
-    /// The list's buttons on a phone, down where the thumb is: Settings, GitHub, the screen and
-    /// Search in a floating capsule beneath the Line while the list shows and the keyboard is down.
+    /// The list's buttons on a phone, down where the thumb is: Settings, GitHub and the screen
+    /// in a floating capsule beneath the Line while the list shows and the keyboard is down.
     /// The Line itself begins a new session.
     fn dock(self) -> impl IntoElement {
         let desk = self.desk;
@@ -424,7 +411,6 @@ impl Bars {
                     self.settings(),
                     self.github(),
                     self.screen(),
-                    self.search(),
                 ]))
             },
         )
@@ -437,8 +423,8 @@ impl Bars {
     }
 
     /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
-    /// glass capsule on the leading side, and New session as a primary round button on the trailing
-    /// side.
+    /// glass capsule on the leading side, and New session as a matching round glass button on the
+    /// trailing side.
     fn side_dock(self) -> impl IntoElement {
         view()
             .flex_1()
@@ -446,8 +432,8 @@ impl Bars {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(capsule([self.settings(), self.github(), self.search()]))
-            .child(capsule_primary(self.new_session()))
+            .child(capsule([self.settings(), self.github()]))
+            .child(capsule_button(self.new_session()))
     }
 
     /// The open session beside the sessions (tablets): its title, the button
@@ -554,10 +540,38 @@ fn updates_of(settings: &HostSettings) -> Updates {
     if waiting { Updates::Waiting } else { Updates::Unheard }
 }
 
+fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
+    let entries = move || {
+        let Some(settings) = desk.current().settings() else { return Vec::new() };
+        settings
+            .agents
+            .into_iter()
+            .filter(|agent| agent.found)
+            .filter_map(|agent| {
+                let quota = agent.quota?;
+                Some(QuotaEntry {
+                    id: agent.id.into(),
+                    glyph: Icon::of_agent(&agent.name),
+                    name: agent.name.into(),
+                    quota,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    quota_strip(
+        entries,
+        move || desk.current().now_ms(),
+        upward,
+        move || desk.current().checking_agents(),
+        move || desk.current().check_agents(),
+    )
+}
+
 fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
     let lead =
         view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
-    view().flex_1().flex_row().items_center().justify_between().child(lead).child(agents_update(desk))
+    let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
+    view().flex_1().gap_2().child(agents_quota(desk, true)).child(bar)
 }
 
 fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
@@ -981,7 +995,7 @@ fn queued(
     )
 }
 
-/// Above the sessions on a phone, a tablet or in one column: the field, while they are searched.
+/// Above the sessions in one column on a computer: the field, while they are searched.
 fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     when(
         move || desk.searching().is_some(),
@@ -991,6 +1005,13 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
             view().mt_1().mb_1p5().child(field)
         },
     )
+}
+
+/// Above the sessions on a phone or a tablet: the quiet search field, always at the top.
+fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+    let typed = move || desk.searching().unwrap_or_default();
+    let search = side_search(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
+    view().mt_1().mb_1p5().child(search)
 }
 
 /// Above the sessions beside the open one on a computer: the field that searches them, and New
@@ -1090,7 +1111,15 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>, 
         if now == Showing::Sessions {
             return untracked(|| {
                 let (groups, folds) = inbox(desk);
-                column_list(search_head(desk, finder), groups, folds).into_element()
+                let search = if bars.is_some() {
+                    quiet_head(desk, finder).into_element()
+                } else {
+                    search_head(desk, finder).into_element()
+                };
+                let quota =
+                    when(move || desk.searching().is_none(), move || view().pb_1().child(agents_quota(desk, false)));
+                let head = view().gap_1p5().child(search).child(quota);
+                column_list(head, groups, folds).into_element()
             });
         }
         let host = host.get();
@@ -1510,6 +1539,7 @@ fn agent(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let takers = move || {
         let host = host();
+        let now = host.now_ms();
         // A session that is not working can go on with another agent, told what came before.
         if let Some(open) = host.open_session() {
             if matches!(open.state, SessionState::Running | SessionState::Waiting) {
@@ -1517,7 +1547,8 @@ fn agent(desk: Desk) -> impl IntoElement {
             }
             let taker = |agent: gannet_proto::AgentOffer| {
                 let chosen = agent.name == open.agent;
-                Taker { key: agent.id.into(), name: agent.name.into(), chosen }
+                let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+                Taker { key: agent.id.into(), name: agent.name.into(), chosen, quota: agent.quota, quota_note }
             };
             return host.agents().into_iter().map(taker).collect::<Vec<_>>();
         }
@@ -1526,7 +1557,8 @@ fn agent(desk: Desk) -> impl IntoElement {
         let taker = |agent: gannet_proto::AgentOffer| {
             let is_usual = usual.as_deref() == Some(agent.name.as_str());
             let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
-            Taker { key: agent.id.into(), name: agent.name.into(), chosen }
+            let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+            Taker { key: agent.id.into(), name: agent.name.into(), chosen, quota: agent.quota, quota_note }
         };
         host.agents().into_iter().map(taker).collect::<Vec<_>>()
     };
@@ -1656,7 +1688,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
     };
     let speaks_to = computed(move || desk.current());
-    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, finder });
+    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh });
     let line = when(
         move || host().has_host(),
         move || {
@@ -1767,8 +1799,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     }
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk);
-        let foot = view().flex_1().gap_2().child(agents_update(desk)).child(bars.side_dock());
-        let list = side_list(search_head(desk, finder), groups, folds, foot);
+        let foot =
+            view().flex_1().gap_2().child(agents_quota(desk, true)).child(agents_update(desk)).child(bars.side_dock());
+        let list = side_list(quiet_head(desk, finder), groups, folds, foot);
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
@@ -1797,6 +1830,14 @@ pub(crate) fn sessions() -> impl IntoElement {
     notices::watch(desk);
     let open: Open = signal(None);
     let gh: github::Open = signal(None);
+    provide_context(OpenLink(Rc::new(move |url, modifiers| {
+        let browser = if matches!(os(), nsh_core::platform::Os::Ios | nsh_core::platform::Os::MacOs) {
+            modifiers.cmd
+        } else {
+            modifiers.ctrl || modifiers.cmd
+        };
+        !browser && github::open_url_in_app(desk.current(), gh, url)
+    })));
     let ways = Ways { desk, open, gh, history: History::start(desk) };
     if is_desktop() {
         let first = KeyOptions { over_focused: true, ..KeyOptions::default() };

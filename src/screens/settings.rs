@@ -17,8 +17,8 @@ use crate::{
         AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
         Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, file_size, glyph_tile, group_of,
         grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes, pick,
-        row_button, rule, segmented, setting, settings_frame, settings_list, spaced, stack, stacked, swatches,
-        tile_row, ways, workings,
+        quota_details, row_button, rule, segmented, setting, settings_frame, settings_list, spaced, stack, stacked,
+        swatches, tile_row, ways, workings,
     },
 };
 
@@ -170,6 +170,7 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
             _ if !agent.latest.is_empty() => "Update".into(),
             _ => SharedString::default(),
         },
+        quota: agent.quota.clone(),
     });
     let custom = AgentRow {
         key: AGENT_CUSTOM.into(),
@@ -183,6 +184,7 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
         },
         usual: usual == AGENT_CUSTOM,
         act: SharedString::default(),
+        quota: None,
     };
     known.chain(std::iter::once(custom)).collect()
 }
@@ -340,7 +342,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
     let checked = move || {
         let at = settings().checked_ms;
         let ago = if at == 0 { "not yet".to_owned() } else { timeline::ago(host.now_ms(), at).to_lowercase() };
-        SharedString::from(format!("Sign-ins checked {ago}"))
+        SharedString::from(format!("Checked {ago}"))
     };
     let head = view()
         .flex_row()
@@ -488,6 +490,30 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             })
         },
     );
+    let quota = when(
+        move || !custom && startable(),
+        move || {
+            let block = dynamic(move || {
+                let agent = offer().unwrap_or_default();
+                let now = host.now_ms();
+                untracked(move || match &agent.quota {
+                    Some(quota) => quota_details(quota, now).into_element(),
+                    None if agent.signed_in == Some(false) => {
+                        note("Quota shows here once it is signed in.").into_element()
+                    }
+                    None => note(SharedString::from(format!(
+                        "{} does not share live quota here yet.",
+                        if agent.name.is_empty() { "This agent" } else { &agent.name }
+                    )))
+                    .into_element(),
+                })
+            });
+            view()
+                .gap_1p5()
+                .child(label("Quota", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+                .child(block)
+        },
+    );
     let own = view()
         .gap_1()
         .child(label("Its own settings", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
@@ -498,6 +524,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         .child(command)
         .child(start)
         .child(signing)
+        .child(quota)
         .child(when(move || startable() || usual(), move || own.clone()))
 }
 

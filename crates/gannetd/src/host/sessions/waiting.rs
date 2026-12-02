@@ -88,7 +88,10 @@ impl Sessions {
             };
             let why = worded(out, &said, &name, account.as_ref());
             let until_ms = match out {
-                Out::Spent { until_ms } => until_ms,
+                Out::Spent { until_ms } => {
+                    host.setup.mark_agent_spent(&choice, until_ms);
+                    until_ms
+                }
                 Out::Refused => 0,
             };
             let paused =

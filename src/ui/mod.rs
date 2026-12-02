@@ -7,6 +7,7 @@ mod layout;
 mod line;
 mod motion;
 mod open;
+mod quota;
 mod session;
 mod settings;
 mod status;
@@ -14,7 +15,7 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_primary, foot_icon_button,
+    BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button, foot_icon_button,
     glyph_tile, icon_button, small_icon_button, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
     way_button,
 };
@@ -37,13 +38,14 @@ pub(crate) use line::{
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::glides;
 pub(crate) use open::open_in;
+pub(crate) use quota::{QuotaEntry, quota_details, quota_strip, quota_subtitle};
 pub(crate) use session::{
     Act, Answers, Face, Glanced, SessionRow, Spot, Waiting, asking_card, glance, glanced, offer_card, offering,
     picture, plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{
     todos::todos_card,
-    turn::{Unfolded, history, printout, reading},
+    turn::{OpenLink, Unfolded, history, printout, reading},
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,

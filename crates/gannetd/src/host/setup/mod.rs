@@ -335,6 +335,35 @@ impl Setup {
         self.agents.check(again, move || host.tell(Change::Settings));
     }
 
+    /// Resolves a session's agent choice (`auto` or a known agent id) to its concrete known id.
+    fn known_id(&self, choice: &str) -> Option<String> {
+        if self.agents.knows(choice) {
+            return Some(choice.to_owned());
+        }
+        if choice == AGENT_AUTO {
+            let (name, _) = self.taking_by(choice)?;
+            return self.agents.offers().into_iter().find(|offer| offer.found && offer.name == name).map(|o| o.id);
+        }
+        None
+    }
+
+    /// Records that the agent behind `choice` just hit a usage limit and broadcasts updated settings.
+    pub(super) fn mark_agent_spent(&self, choice: &str, until_ms: u64) {
+        if let Some(id) = self.known_id(choice)
+            && self.agents.mark_spent(&id, until_ms)
+        {
+            self.tell(Change::Settings);
+        }
+    }
+
+    /// Triggers a debounced quota refresh for the agent behind `choice` (e.g. after a turn ends).
+    pub(super) fn refresh_agent_quota(self: &Arc<Self>, choice: &str) {
+        if let Some(id) = self.known_id(choice) {
+            let host = self.clone();
+            self.agents.refresh_quota(&id, move || host.tell(Change::Settings));
+        }
+    }
+
     pub(super) fn probe_agents(self: &Arc<Self>) {
         let taking = self.taking();
         let installed = self.agents.offers().into_iter().filter(|offer| offer.found);
