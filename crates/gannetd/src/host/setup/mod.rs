@@ -124,7 +124,8 @@ impl Setup {
 
     /// Which agent a session takes: the one it was begun or switched to, else this host's.
     pub(super) fn choice_for(&self, session: &SessionId) -> String {
-        self.store().agent_choice(session).ok().flatten().unwrap_or_else(|| self.choice())
+        let kept = self.store().agent_choice(session).ok().flatten();
+        kept.unwrap_or_else(|| self.choice())
     }
 
     /// Who is signed in to the agent a session takes, asked now, when it is one that says.
@@ -341,7 +342,8 @@ impl Setup {
         let others: Vec<_> = installed.filter_map(|offer| self.agents.start(&offer.id)).collect();
         let usual = taking.as_ref().map(|(name, _)| name.clone());
         for (name, command) in taking.into_iter().chain(others) {
-            let again = match self.probes().get(&name) {
+            let probe = self.probes().get(&name).cloned();
+            let again = match probe {
                 None => !self.heard(&name),
                 Some(Probe::Failed(_)) => usual.as_ref() == Some(&name) && !self.heard(&name),
                 Some(Probe::SignedOut) => true,
@@ -476,5 +478,36 @@ impl Setup {
             RELAYS => self.set_relays(value),
             _ => bail!("This host has no setting called {key}. It may need updating."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use super::*;
+
+    #[test]
+    fn choice_for_falls_back_to_host_choice_without_deadlocking() {
+        let home = std::env::temp_dir().join(format!("mf-setup-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        shared.store().set(AGENT, "quill-acp").unwrap();
+        let pairing = Pairing::new(shared.clone());
+        let agents = Agents::open(&home, Vec::new());
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+        let (done, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            let chosen = setup.choice_for(&SessionId("w999".into()));
+            let _ = done.send(chosen);
+        });
+        let chosen = heard
+            .recv_timeout(Duration::from_secs(2))
+            .expect("choice_for deadlocked while falling back to host choice");
+        assert_eq!(chosen, "quill-acp");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

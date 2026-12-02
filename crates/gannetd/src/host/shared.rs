@@ -62,6 +62,7 @@ impl Shared {
 
     /// The name this computer goes by: the one given in its settings, or else the machine's.
     pub(super) fn name(&self) -> Option<String> {
-        self.store().setting(NAME).ok().flatten().or_else(gannet_link::machine_name)
+        let kept = self.store().setting(NAME).ok().flatten();
+        kept.or_else(gannet_link::machine_name)
     }
 }

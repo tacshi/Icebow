@@ -86,12 +86,16 @@ impl Sessions {
         }
         drop(self.live().remove(session));
         let offered = self.setup.options_of(&name);
-        for chosen in self.store().preferred(session)? {
+        let preferred = self.store().preferred(session)?;
+        for chosen in preferred {
             let offers = offered.iter().any(|option| {
                 option.id == chosen.id && option.choices.iter().any(|choice| choice.value == chosen.value)
             });
-            if !offers && let Some(event) = self.store().prefer(session, &chosen.id, None)? {
-                self.tell(Change::Shell(event));
+            if !offers {
+                let event = self.store().prefer(session, &chosen.id, None)?;
+                if let Some(event) = event {
+                    self.tell(Change::Shell(event));
+                }
             }
         }
         let gone = Point { cursor: String::new(), fork: false, rewind: false };
@@ -105,7 +109,8 @@ impl Sessions {
             })
             .collect();
         for of in points {
-            if let Some((timed, event)) = self.store().mark_point(session, of, &gone)? {
+            let marked = self.store().mark_point(session, of, &gone)?;
+            if let Some((timed, event)) = marked {
                 self.tell(Change::Item { session: session.clone(), timed });
                 self.tell(Change::Shell(event));
             }
@@ -157,5 +162,78 @@ mod tests {
         let brief = told(conversation, None).unwrap();
         assert!(brief.len() < MOST + 1_000, "{}", brief.len());
         assert!(brief.contains("40 word") && !brief.contains("\n1 word"), "the latest are kept");
+    }
+
+    #[test]
+    fn switch_agent_clears_incompatible_preferred_options_without_deadlocking() {
+        use std::{sync::mpsc, time::Duration};
+
+        use gannet_proto::{AgentOption, OptionChoice, SessionState};
+
+        use crate::{
+            agent::{Agents, KnownAgent},
+            host::{ci_watch::CiWatch, pairing::Pairing, results::Results, setup::Setup, shared::Shared},
+            machine::terminals::Terminals,
+            store::Taken,
+        };
+
+        let home = std::env::temp_dir().join(format!("mf-handover-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+
+        let shared = Shared::open(&home).unwrap();
+        let pairing = Pairing::new(shared.clone());
+        let known = |id: &str, name: &str| KnownAgent {
+            id: id.into(),
+            name: name.into(),
+            command: vec![id.into()],
+            found: true,
+            listed: None,
+        };
+        let agents = Agents::open(&home, vec![known("quill-acp", "Quill"), known("ink-acp", "Ink")]);
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared.clone(), pairing, None, agents, terminals.clone());
+        let results = Results::new(shared.clone(), Vec::new());
+        let ci = CiWatch::new(shared.clone());
+        let sessions =
+            Sessions::open(shared.clone(), setup.clone(), results, ci, Duration::ZERO, None, terminals).unwrap();
+
+        let option = AgentOption {
+            id: "model".into(),
+            name: "Model".into(),
+            about: String::new(),
+            current: "large".into(),
+            chosen: String::new(),
+            choices: vec![OptionChoice { value: "large".into(), name: "Large".into(), about: String::new() }],
+        };
+        setup.keep_options("Quill", &[option]).unwrap();
+
+        let started = shared
+            .store()
+            .start("Switch test", "Starting", &[], Taken { agent: "Quill", choice: "quill-acp", hops: 0 })
+            .unwrap();
+        let gannet_proto::Event::Session { session, .. } = started else { panic!("expected session") };
+        let id = session.id;
+        shared.store().settle(&id, SessionState::Done, "Done.").unwrap();
+        sessions.prefer(&id, "model", "large").unwrap();
+        assert_eq!(shared.store().preferred(&id).unwrap().len(), 1);
+
+        let (done, heard) = mpsc::channel();
+        let switching = sessions.clone();
+        let target = id.clone();
+        std::thread::spawn(move || {
+            let outcome = switching.switch_agent(&target, "Ink");
+            let _ = done.send(outcome);
+        });
+        let outcome = heard
+            .recv_timeout(Duration::from_secs(2))
+            .expect("switch_agent deadlocked while clearing incompatible preferred options");
+        outcome.unwrap();
+
+        let summary = shared.store().summary(&id).unwrap().unwrap();
+        assert_eq!(summary.agent, "Ink");
+        assert!(summary.chosen.is_empty());
+        assert!(shared.store().preferred(&id).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

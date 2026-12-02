@@ -452,7 +452,8 @@ impl Sessions {
         for chosen in &said.chosen {
             self.prefer(&session, &chosen.id, &chosen.value).map_err(fail_back)?;
         }
-        if let Some(event) = self.store().attach(&session, &kept).map_err(fail_back)? {
+        let attached = self.store().attach(&session, &kept);
+        if let Some(event) = attached.map_err(fail_back)? {
             self.tell(Change::Shell(event));
         }
         let names: Vec<String> =
@@ -490,7 +491,8 @@ impl Sessions {
             let sent = kept.clone();
             let item = Item::Said { delivery: None, text: text.to_owned(), about, from: asker, files: sent };
             let of = self.again(&session, item, hops, None)?;
-            let turn = self.store().turn(&session).inspect_err(|why| {
+            let turn = self.store().turn(&session);
+            let turn = turn.inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
             self.ask(&session, &asked, files, Some(of)).inspect_err(|why| {
@@ -498,7 +500,8 @@ impl Sessions {
             })?;
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
-        let turn = self.store().turn(&session).map_err(fail_back)?;
+        let turn = self.store().turn(&session);
+        let turn = turn.map_err(fail_back)?;
         self.ask(&session, &asked, files, of).map_err(fail_back)?;
         Ok(Sent { session, turn: Some(turn), held: None })
     }
@@ -768,7 +771,8 @@ impl Sessions {
     fn again(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&mut QueueClaim<'_>>) -> Result<u64> {
         {
             let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            for worktree in self.store().worktrees(session)? {
+            let worktrees = self.store().worktrees(session)?;
+            for worktree in worktrees {
                 worktree.make()?;
             }
         }
