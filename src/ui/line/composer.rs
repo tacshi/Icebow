@@ -82,6 +82,11 @@ impl LineField {
         }
     }
 
+    /// Whether the Line has the keyboard.
+    pub fn is_focused(&self) -> bool {
+        self.focused.get()
+    }
+
     /// The `@` query immediately before the caret, if any.
     pub fn asked(&self) -> Option<String> {
         self.asked.get()
