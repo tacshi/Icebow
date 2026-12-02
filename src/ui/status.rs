@@ -81,7 +81,8 @@ pub fn away_mark(says: impl Fn() -> SharedString + Copy + 'static) -> View {
         .child(label(says, Type::Step).number_of_lines(1).text_color(|| theme().muted_foreground))
 }
 
-fn spoken(state: SessionState) -> &'static str {
+/// A session's state in words, as its badge says it.
+pub(super) fn spoken(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "Running",
         SessionState::Waiting => "Waiting for you",

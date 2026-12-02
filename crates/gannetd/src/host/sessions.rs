@@ -824,6 +824,7 @@ impl Sessions {
             let store = self.store();
             (store.agent_session(session)?, store.allowed(session)?)
         };
+        let browser = agent::Browser::for_session(session);
         let start = Start {
             folders: self.folders(session)?,
             agent_session,
@@ -832,6 +833,7 @@ impl Sessions {
             attached: attached::folder(self.shared.home()),
             tool,
             allowed,
+            browser: browser.clone(),
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
@@ -845,19 +847,26 @@ impl Sessions {
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
             host.attend(&session, id, command, start, asked).await;
-            let own = {
+            let (own, replaced) = {
                 let mut pending = host.rewinds();
                 let mut live = host.live();
-                let own = live.get(&session).is_some_and(|agent| agent.id == id);
+                let running = live.get(&session).map(|agent| agent.id);
+                let own = running == Some(id);
                 if own {
                     pending.remove(&session);
                     live.remove(&session);
                 }
-                own
+                (own, running.is_some_and(|running| running != id))
             };
             if own {
                 let _ = host.keep_tasks(&session, &[]);
                 host.ci.forget(&session);
+            }
+            // The browsers go with their agent, also when archiving ended the agent, but stay for a
+            // newer agent of the session. They go before the worktrees: on Windows, a browser started
+            // in one keeps it from being removed.
+            if let Some(browser) = browser.filter(|_| !replaced) {
+                browser.close().await;
             }
             host.clear_worktrees(&session);
         });

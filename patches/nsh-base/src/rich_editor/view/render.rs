@@ -113,6 +113,10 @@ pub(crate) fn render(rv: Rv) -> impl IntoElement {
             .child(
                 scroll()
                     .element_ref(&rv.scroll)
+                    // On a computer the sink is the field screen readers use: the scroll view
+                    // and the content box are no elements of theirs, and the text in them reads
+                    // as text.
+                    .when(is_desktop(), |s| s.accessible(false))
                     .flex_auto()
                     // The editor's own taps keep its keyboard (Android's scroll
                     // views dismiss it on a tap otherwise).
@@ -158,7 +162,8 @@ fn content(rv: Rv) -> impl IntoElement {
             // The presses below are the pointer's: a press focuses the
             // sink, which takes the keys and is the editor's one stop of
             // Tab, not this box.
-            .focusable(false),
+            .focusable(false)
+            .when(desktop, |v| v.accessible(false)),
         &rv,
         Part::Content,
     )
@@ -1322,8 +1327,14 @@ fn text_block(rv: Rv, item: ReadSignal<BlockItem>, owner: u64) -> impl IntoEleme
         placeholder_text(&ph_rv, &it)
     });
     let (frame_rv, lines_rv, spans_rv, sel_rv) = (rv.clone(), rv.clone(), rv.clone(), rv);
+    // An empty textblock holds only its filler, a zero-width space that keeps its line, and maybe
+    // the placeholder: on a computer, where the sink is the field and the placeholder its
+    // description, it reads as nothing.
+    let desktop = is_desktop();
+    let empty = move || desktop && content.with(|inline| inline.pieces == [Piece::Filler]);
     // The text's box: its selection boxes, then the text over them.
     let text = text("")
+        .accessibility_elements_hidden(empty)
         // The engine's layout: its lines without the placeholders of
         // spans' padding, so their offsets are the text's, and its own hit
         // testing, caret edges and range boxes.
@@ -1944,7 +1955,7 @@ fn sink(rv: Rv) -> impl IntoElement {
     let menu = rv.clone();
     let moved = rv.clone();
     let value = rv.sink_value;
-    input()
+    let field = input()
         .element_ref(&rv.input)
         .absolute()
         .left(move || Length::from(at.get().x))
@@ -1968,6 +1979,8 @@ fn sink(rv: Rv) -> impl IntoElement {
         .paste_behavior(PasteBehavior::Report)
         .value(move || value.get())
         .label(move || props.accessibility_label.get().unwrap_or_default())
+        // What the placeholder says, while it shows, for screen readers.
+        .optional_accessibility_description(move || props.placeholder.get())
         // The keyboard is the sink's, so the editor's accessory is too;
         // unset, the empty id (as the label's).
         .input_accessory(move || {
@@ -1989,7 +2002,11 @@ fn sink(rv: Rv) -> impl IntoElement {
             menu.edit_action(p)
         })
         .on_focus(move || focus.focus_changed(true))
-        .on_blur(move || blur.focus_changed(false))
+        .on_blur(move || blur.focus_changed(false));
+    match untracked(|| props.input_test_id.get()) {
+        Some(id) => field.test_id(&id),
+        None => field,
+    }
 }
 
 impl Rv {

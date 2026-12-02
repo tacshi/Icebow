@@ -316,7 +316,7 @@ fn shots(
         |(at, picture): &(usize, Picture)| (*at, picture.address.clone()),
         one,
     ));
-    scroll().horizontal().child(row)
+    scroll().horizontal().label("Pictures").child(row)
 }
 
 fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'static) -> ButtonElement {

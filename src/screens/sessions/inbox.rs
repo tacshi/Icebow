@@ -93,6 +93,7 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
 }
 
 fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
+    let key = untracked(|| row_key(host, &id));
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
@@ -103,13 +104,24 @@ fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
         }
         desk.toggle(&host, &id());
     };
-    let row = SessionRow(face(host, of)).listed(move || host.is_open(&id()), open, move || host.settle(&id()));
+    let row = SessionRow(face(host, of)).listed(&key, move || host.is_open(&id()), open, move || host.settle(&id()));
     let act = move |key: &'static str| match key {
         SETTLE => host.settle(&id()),
         ARCHIVE => host.archive(&id(), true),
         _ => host.archive(&id(), false),
     };
     offering(row, move || acts(&of()), act)
+}
+
+/// What UI tests and assistive tools know a session's row by: `session-w4`, and one on another
+/// computer `session-w4-on-the-studio-pc`, as words name sessions (`w4 on The studio PC`).
+fn row_key(host: Host, id: &SessionId) -> String {
+    if !host.elsewhere() {
+        return format!("session-{}", id.0);
+    }
+    let computer = host.computer_name().to_lowercase();
+    let words: Vec<&str> = computer.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    format!("session-{}-on-{}", id.0, words.join("-"))
 }
 
 const SETTLE: &str = "settle";

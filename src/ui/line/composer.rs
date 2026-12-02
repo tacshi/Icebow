@@ -404,6 +404,7 @@ impl Composer {
             .on_composition_change(move |_: &_| look())
             .placeholder(move || blank.get().then(|| SharedString::from(placeholder())))
             .accessibility_label(label)
+            .input_test_id("line")
             .classes(classes)
             .on_change(changed)
             .min_w(px(0.0))

@@ -470,6 +470,9 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         .on_press(move |_: &PressEvent| press_term.sink.focus())
         // A press focuses the sink: Tab goes to the sink, not to the box.
         .focusable(false)
+        // On a computer the sink is the field screen readers use: the box that takes presses is
+        // no button of theirs, which would hold the lines as its name, and the lines read as text.
+        .when(is_desktop(), |v| v.accessible(false))
         // The cells fill the box inside the app's padding.
         .child(
             // One selectable area: a drag selects across the lines.
@@ -602,8 +605,11 @@ fn row(
             let parts = segments(&line, cw, |g| advance(&font, g));
             if parts.is_empty() {
                 // An empty line keeps its empty text: a blank line stays in
-                // a copy.
-                return text("").select_text().into_element();
+                // a copy. Screen readers skip it.
+                return text("")
+                    .select_text()
+                    .accessibility_elements_hidden(true)
+                    .into_element();
             }
             view()
                 .absolute()

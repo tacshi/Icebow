@@ -127,6 +127,13 @@ pub fn settings_frame<B>(
         let one = if wide { one.px_2p5().child(icon(part.glyph, 16.0)) } else { one.px_3() };
         one.child(label(part.name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
     };
+    // The section shown names what scrolls, for screen readers: the button that opens Settings is
+    // called that already.
+    let sections: Vec<Part> = parts.clone();
+    let section = move || {
+        let shown = sections.iter().find(|part| part.key == shown()).map_or("Settings", |part| part.name);
+        SharedString::from(shown)
+    };
     let names = tabs()
         .orientation(Some(if wide { Axis::Vertical } else { Axis::Horizontal }))
         .accessibility_label("Sections of Settings")
@@ -137,6 +144,7 @@ pub fn settings_frame<B>(
         .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
         .keyboard_taps(KeyboardTaps::Handled)
         .test_id("settings-body")
+        .label(section)
         .child(view().px(px(tokens::inset())).pt_4().pb_8().child(view().w_full().max_w(px(MEASURE)).child(body)));
     let under = if wide {
         let side =
@@ -918,6 +926,7 @@ where
                 let folders = move || listing().map(|listing| listing.folders).unwrap_or_default();
                 scroll()
                     .max_h(px(320.0))
+                    .label("Folders")
                     .child(view().gap_0p5().child(each(folders, |folder: &Folder| folder.path.clone(), folder)))
                     .into_element()
             }

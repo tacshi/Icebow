@@ -8,6 +8,7 @@ use gannetd::{Config, Program, Running};
 use nsh_engine::{Bounds, EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
+mod accessible;
 mod asking;
 mod background;
 mod pairing;

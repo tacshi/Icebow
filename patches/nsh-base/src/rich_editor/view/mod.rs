@@ -106,6 +106,9 @@ pub struct RichEditorProps {
     pub styles: Prop<RichEditorStyles>,
     /// What screen readers call the editor.
     pub accessibility_label: Prop<Option<SharedString>>,
+    /// The `testID` of the native input that takes the editor's keys: the element UI tests and
+    /// assistive tools find as the editor's field, which `accessibility_label` names.
+    pub input_test_id: Prop<Option<SharedString>>,
     /// Shows the input accessory with this `nativeID` over the keyboard
     /// while the editor has the focus (`input_accessory_view`, TS
     /// `InputAccessoryView` of `nsh/mobile`; iOS), as `Input`'s

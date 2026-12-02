@@ -17,7 +17,7 @@ use super::{
     button::{focus_ring, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
-    status::session_badge,
+    status::{session_badge, spoken},
     text::{STRONG, Type, code_tile, label},
     tokens::{self, Corner, Ink},
 };
@@ -53,11 +53,21 @@ fn project_line(folders: &[SharedString]) -> SharedString {
     }
 }
 
+/// What a row says to a screen reader: its title, its project and id, and its state, as the row
+/// shows them, rather than every word on it run together.
+fn row_name(face: &Face) -> SharedString {
+    let project = format!("{} {}", project_line(&face.folders), face.id);
+    let parts = [face.title.as_str(), project.trim(), spoken(face.state)];
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
+}
+
 pub struct SessionRow<Of>(pub Of);
 
 impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
+    /// The row, known to UI tests and assistive tools as `key`, and selected while `open`.
     pub fn listed(
         self,
+        key: &str,
         open: impl Fn() -> bool + Copy + 'static,
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
@@ -118,6 +128,9 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .style_when(open, |s| s.bg(|| theme().muted))
             .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
             .focus_visible(|s| focus_ring(s).opacity(1.0))
+            .test_id(key)
+            .accessibility_label(move || Some(face.with(row_name)))
+            .selected(open)
             .on_press(on_press)
             .child(top)
             .child(name)

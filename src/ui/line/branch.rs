@@ -107,7 +107,10 @@ where
                 .on_press(move || within.set(false))
                 .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Back, 14.0)))
                 .child(label(CARRY_ON, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground));
-            let all = scroll().max_h(px(CARRIED_MOST)).child(view().gap_0p5().child(each(others, key, choice)));
+            let all = scroll()
+                .max_h(px(CARRIED_MOST))
+                .label(CARRY_ON)
+                .child(view().gap_0p5().child(each(others, key, choice)));
             view().gap_0p5().child(back).child(all)
         };
         let list = move || {
