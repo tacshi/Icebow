@@ -280,6 +280,12 @@ impl Host {
                 tokio::task::spawn_blocking(move || results.open_file(&session, &path, screen)).await??;
                 Ok(Value::Null)
             }
+            Call::ReadFile { session, path } => {
+                let results = results.clone();
+                let of = session.clone();
+                let file = tokio::task::spawn_blocking(move || results.read_file(&of, &path, screen)).await??;
+                Ok(json!({ "file": file, "of": session }))
+            }
             Call::Settings {} => {
                 setup.look_for_agents();
                 Ok(json!({ "settings": setup.settings() }))

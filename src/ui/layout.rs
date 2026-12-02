@@ -4,7 +4,7 @@ use nsh_core::{
 };
 
 use super::{
-    button::{BarButton, focus_ring, icon_button, small_icon_button},
+    button::{BarButton, focus_ring, icon_button, icon_button_of, small_icon_button, small_icon_button_of},
     icons::{Icon, icon, icon_of},
     motion,
     status::{self, Tone},
@@ -755,6 +755,7 @@ fn on_picture(at: Point<Points>, shown: (f32, f32), room: (f32, f32)) -> bool {
 pub fn pictures(
     all: impl Fn() -> Vec<Shot> + Copy + 'static,
     first: usize,
+    on_copy: impl Fn(Shot, std::rc::Rc<dyn Fn()>) + Copy + 'static,
     on_back: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let over = is_desktop();
@@ -843,13 +844,46 @@ pub fn pictures(
             .child(step(Icon::ChevronRight, "Next picture", |at| Some(at + 1)))
     });
     let options = || KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() };
+    let copied = signal(false);
+    let copy_gen = stored(0_u64);
+    effect(move || {
+        let _ = at.get();
+        copy_gen.with(|g| *g += 1);
+        copied.set(false);
+    });
+    let copy_current = move || {
+        let Some(shot) = untracked(all).get(at.get_untracked()).cloned() else { return };
+        let generation = copy_gen.with(|g| {
+            *g += 1;
+            *g
+        });
+        let done: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+            if copy_gen.try_with(|g| *g == generation) == Some(true) {
+                let _ = copied.try_set(true);
+                spawn(async move {
+                    timer(std::time::Duration::from_millis(1500)).await;
+                    if copy_gen.try_with(|g| *g == generation) == Some(true) {
+                        let _ = copied.try_set(false);
+                    }
+                });
+            }
+        });
+        on_copy(shot, done);
+    };
     on_key_with("left", options(), move |_| go(at.get_untracked().saturating_sub(1)));
     on_key_with("right", options(), move |_| go(at.get_untracked() + 1));
+    if over {
+        on_key_with("mod+c", options(), move |_| copy_current());
+    }
+    let copy_glyph = move || if copied.get() { Icon::Check } else { Icon::Copy };
+    let copy_label = move || -> SharedString { if copied.get() { "Copied".into() } else { "Copy picture".into() } };
     let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
     let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
     if !over {
         let body = view().flex_1().relative().child(strip).child(chevrons);
-        return result_frame(Icon::File, name, of, on_back, None::<View>, body);
+        let tools = (!cfg!(target_os = "android"))
+            .then(|| small_icon_button_of(copy_glyph, copy_label).test_id("copy-picture").on_press(copy_current));
+        return result_frame(Icon::File, name, of, on_back, tools, body);
     }
     let caption = view()
         .self_center()
@@ -878,8 +912,13 @@ pub fn pictures(
         .pointer_events(PointerEvents::BoxNone)
         .child(strip)
         .child(caption);
+    let copy = icon_button_of(copy_glyph, copy_label)
+        .bg(|| theme().card)
+        .shadow_lg()
+        .test_id("copy-picture")
+        .on_press(copy_current);
     let close = icon_button(Icon::Close, "Close").bg(|| theme().card).shadow_lg().on_press(on_back);
-    let corner = view().absolute().top_2().right_2().child(close);
+    let corner = view().absolute().top_2().right_2().flex_row().items_center().gap_2().child(copy).child(close);
     let backdrop = overlay()
         .inset_0()
         .focusable(false)

@@ -203,6 +203,10 @@ pub enum Call {
     /// folder), in the editor the host opens things in, on the host's own screen.
     #[serde(rename = "results.openFile")]
     OpenFile { session: SessionId, path: String },
+    /// Reads a file linked in `session` (such as an agent artifact or a file in the session's
+    /// folders) so any device can display it inside Gannet.
+    #[serde(rename = "results.readFile")]
+    ReadFile { session: SessionId, path: String },
     #[serde(rename = "sessions.stop")]
     Stop { session: SessionId },
     #[serde(rename = "sessions.fork")]

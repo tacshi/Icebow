@@ -410,6 +410,7 @@ impl Connection {
                 | Call::Folders { .. }
                 | Call::OpenIn { .. }
                 | Call::OpenFile { .. }
+                | Call::ReadFile { .. }
                 | Call::Patch { .. }
         )
     }

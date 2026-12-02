@@ -14,7 +14,7 @@ mod inbox;
 use inbox::{gone, inbox, shown_state, when_line};
 
 use super::{
-    background, github,
+    background, file, github,
     history::{Go, History},
     looking, notices, requests, review,
     settings::{self, Open},
@@ -125,7 +125,10 @@ impl Ways {
     /// Whether something lies over the pane and the list: Settings, a result, GitHub, pictures.
     fn over(&self) -> bool {
         let host = self.desk.current();
-        let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
+        let over = host.shown().is_some()
+            || host.files().is_some()
+            || host.background().is_some()
+            || host.opened_file().is_some();
         let over = over || host.reviewed().is_some() || host.tray().is_some() || self.gh.with(Option::is_some);
         self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
@@ -160,6 +163,7 @@ impl Ways {
             github::close(host, self.gh);
             host.close_result();
             host.close_plan();
+            host.close_file();
             host.close_files();
             host.close_background();
             host.stop_looking();
@@ -716,7 +720,12 @@ fn looked_at(host: Host) -> impl IntoElement {
                 let shown = host.pictures().map(|shown| shown.all).unwrap_or_default();
                 shown.into_iter().map(|(name, src)| Shot { name, src }).collect::<Vec<_>>()
             };
-            pictures(all, first, move || host.close_pictures())
+            pictures(
+                all,
+                first,
+                move |shot, on_copied| host.copy_picture(shot.src, on_copied),
+                move || host.close_pictures(),
+            )
         },
     )
 }
@@ -1762,6 +1771,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| review::review(host).into_element()))
+        .child(over(|host| file::screen(host).into_element()))
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
         .child(over(|host| looked_at(host).into_element()))
@@ -1833,7 +1843,19 @@ pub(crate) fn sessions() -> impl IntoElement {
         } else {
             modifiers.ctrl || modifiers.cmd
         };
-        !browser && github::open_url_in_app(desk.current(), gh, url)
+        let host = desk.current();
+        if file::is_file_link(url) {
+            if let Some(session) = host.open_session() {
+                if browser && !host.elsewhere() {
+                    host.open_file(&session.id, url);
+                } else {
+                    host.read_file(&session.id, url);
+                }
+                return true;
+            }
+            return false;
+        }
+        !browser && github::open_url_in_app(host, gh, url)
     })));
     let ways = Ways { desk, open, gh, history: History::start(desk) };
     if is_desktop() {

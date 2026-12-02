@@ -634,6 +634,18 @@ pub fn reading(
     answer(words, on_ask, on_run)
 }
 
+/// A document (such as an agent artifact or linked markdown file) to read on its own, with its
+/// embedded pictures set apart and opened by `on_look` when pressed.
+pub fn reading_document(
+    words: impl Fn() -> SharedString + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + 'static,
+) -> View {
+    words::provide(None, Rc::new(on_look));
+    reading(words, on_ask, on_run)
+}
+
 pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
     scroll()
         .max_h(px(320.0))

@@ -65,9 +65,13 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     app.press("label:Look at Pasted image 2.png")?;
     app.wait_for("id:pictures")?;
     app.wait_for("text:/^2 of 2$/")?;
+    app.wait_for("id:copy-picture")?;
+    app.press("id:copy-picture")?;
+    app.wait_for("label:Copied")?;
     app.wait_for_gone("label:Next picture", GONE)?;
     app.press("label:Previous picture")?;
     app.wait_for("text:/^1 of 2$/")?;
+    app.wait_for("label:Copy picture")?;
     app.wait_for_gone("label:Previous picture", GONE)?;
     app.press_key("right")?;
     app.wait_for("text:/^2 of 2$/")?;
@@ -91,6 +95,9 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     phone.wait_for("label:Attached: Pasted image.png")?;
     phone.press("label:Look at Pasted image.png")?;
     phone.wait_for("text:/^1 of 1$/")?;
+    phone.wait_for("id:copy-picture")?;
+    phone.press("id:copy-picture")?;
+    phone.wait_for("label:Copied")?;
     assert_eq!(phone.screen().count("label:Next picture")?, 0, "a phone turns its pictures by a swipe");
     phone.press("label:Back to sessions")?;
     phone.wait_for_gone("id:pictures", GONE)?;
@@ -110,6 +117,8 @@ fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() ->
     assert_eq!(app.screen().count("text:/^Read shot\\.png$/")?, 0, "the step folds, the picture stays");
     app.press("label:Look at shot.png")?;
     app.wait_for("text:/^1 of 1$/")?;
+    app.press("id:copy-picture")?;
+    app.wait_for("label:Copied")?;
     assert_eq!(app.screen().count("label:Next picture")?, 0, "one picture has nowhere to turn to");
     app.press("label:Back to sessions")?;
     app.wait_for_gone("id:pictures", GONE)?;
