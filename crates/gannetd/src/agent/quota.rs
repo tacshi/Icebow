@@ -28,6 +28,8 @@ use crate::projects::home_dir;
 
 const ASKED_FOR: Duration = Duration::from_secs(20);
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// OpenAI sells ChatGPT credits at 4¢ each; Codex reports only the count.
+const CODEX_CREDIT_USD: f64 = 0.04;
 /// Matches OpenUsage's Claude CLI user agent so Anthropic's OAuth usage fallback isn't rejected.
 const CLAUDE_FALLBACK_USER_AGENT: &str = "claude-cli/2.1.294 (external, cli)";
 
@@ -272,8 +274,24 @@ fn parse_codex_credits(value: &Value) -> Option<QuotaCredits> {
     if !unlimited && !has_credits {
         return None;
     }
-    let balance = value.get("balance").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+    let balance = value.get("balance").and_then(Value::as_str).unwrap_or_default().trim();
+    let balance = balance.parse::<f64>().map_or_else(|_| balance.to_owned(), codex_credit_dollars);
     Some(QuotaCredits { unlimited, balance })
+}
+
+/// Codex reports its balance as a bare credit count (`"72594.0407795000"`); OpenAI sells them at
+/// 4¢ each, so it reads as dollars (`$2.9K`), as OpenUsage shows it.
+fn codex_credit_dollars(credits: f64) -> String {
+    let dollars = credits.max(0.0).floor() * CODEX_CREDIT_USD;
+    let short = |value: f64, unit: &str| {
+        let text = format!("{value:.1}");
+        format!("${}{unit}", text.strip_suffix(".0").unwrap_or(&text))
+    };
+    match dollars {
+        d if d >= 1_000_000.0 => short(d / 1_000_000.0, "M"),
+        d if d >= 1_000.0 => short(d / 1_000.0, "K"),
+        d => format!("${d:.2}"),
+    }
 }
 
 enum ClaudeCliOutcome {
@@ -1147,6 +1165,26 @@ mod tests {
         let credits = quota.credits.unwrap();
         assert!(!credits.unlimited);
         assert_eq!(credits.balance, "$12.50");
+    }
+
+    #[test]
+    fn codex_spent_session_leaves_weekly_and_reads_credits_as_dollars() {
+        let payload = json!({
+            "ordinaryUsageAllowed": false,
+            "rateLimits": {
+                "limitId": "codex",
+                "primary": { "usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1_796_268_734 },
+                "secondary": { "usedPercent": 21, "windowDurationMins": 10_080, "resetsAt": 1_796_797_177 },
+                "credits": { "hasCredits": true, "unlimited": false, "balance": "72594.0407795000" }
+            }
+        });
+        let quota = parse_codex(&payload, 1_796_254_035_000).unwrap();
+        assert!(quota.is_spent());
+        assert_eq!(quota.windows[0].remaining_pct, 0);
+        assert_eq!(quota.windows[1].remaining_pct, 79);
+        assert_eq!(quota.credits.unwrap().balance, "$2.9K");
+        assert_eq!(codex_credit_dollars(250.0), "$10.00");
+        assert_eq!(codex_credit_dollars(50_000_000.0), "$2M");
     }
 
     #[test]
