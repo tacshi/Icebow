@@ -26,13 +26,13 @@ use crate::{
     scanner::scans,
     timeline::{self, Block, Going, is_picture},
     ui::{
-        Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PageBar, Pick, Place, QuotaEntry,
-        Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
-        add_menu, along_row, away_mark, bar, button, capsule, capsule_button, column_list, compact, feed, file_size,
-        following, foot_icon_button, for_form, frame, github_chip, history, home, leave_room_underneath, list_head,
-        listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes,
-        path_line, pick, picture, pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted,
+        Adding, AgentMenu, Along, BarButton, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
+        FolderBrowser, Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PageBar, Pick, Place,
+        QuotaEntry, Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting,
+        WherePicker, add_menu, along_row, away_mark, bar, button, capsule, capsule_button, column_list, compact, feed,
+        file_size, following, foot_icon_button, for_form, frame, github_chip, history, home, leave_room_underneath,
+        list_head, listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang,
+        panes, path_line, pick, picture, pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted,
         result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
         stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button,
         waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
@@ -70,10 +70,10 @@ fn projects_line(projects: &[String]) -> SharedString {
 
 /// What the bar over the open session calls it on a computer or a tablet: the folder its agent
 /// runs in, then its title (`Leaflet/Bump MyGo`). One in no folder goes by its title alone.
-fn bar_title(session: &SessionSummary) -> SharedString {
+fn bar_title(session: &SessionSummary) -> BarTitle {
     match session.projects.first() {
-        Some(folder) => format!("{folder}/{}", session.title).into(),
-        None => session.title.clone().into(),
+        Some(folder) => BarTitle::in_project(folder.clone(), session.title.clone()),
+        None => BarTitle::plain(session.title.clone()),
     }
 }
 
@@ -209,10 +209,10 @@ fn open_search(desk: Desk, finder: ElementRef) {
 fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef) -> impl IntoElement {
     let host = move || desk.current();
     let title = move || match host().open_session() {
-        _ if desk.glancing() => glance::title(desk),
-        _ if !host().connected() => SharedString::default(),
+        _ if desk.glancing() => BarTitle::plain(glance::title(desk)),
+        _ if !host().connected() => BarTitle::default(),
         Some(session) => bar_title(&session),
-        None => "Gannet".into(),
+        None => BarTitle::plain("Gannet"),
     };
     let toggle = panes().then(|| {
         let name = move || {
@@ -447,7 +447,7 @@ impl Bars {
         let toggle =
             BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.toggle_side());
         let title = move || match away(desk) {
-            away if !away.is_empty() => away,
+            away if !away.is_empty() => BarTitle::plain(away),
             _ => desk.current().open_session().as_ref().map(bar_title).unwrap_or_default(),
         };
         let hidden = move || !beside(desk);
@@ -467,7 +467,7 @@ impl Bars {
             self.github().shown_when(hidden),
             new,
         ];
-        PageBar::new(title).lead(toggle).trail(trail)
+        PageBar::titled(title).lead(toggle).trail(trail)
     }
 
     /// The tools that open the simulator and the terminal of the computer spoken to, which hang
