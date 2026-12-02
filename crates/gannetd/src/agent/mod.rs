@@ -1,6 +1,7 @@
 mod account;
 mod acp;
 mod always;
+mod browser;
 mod form;
 mod install;
 mod known;
@@ -17,6 +18,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use account::{Login, own_login};
 pub(crate) use acp::{Probed, TerminalLogin};
+pub(crate) use browser::Browser;
 pub use install::Listing;
 pub(crate) use known::Agents;
 pub use known::KnownAgent;
@@ -62,6 +64,9 @@ pub(crate) struct Start {
     /// What the person let the agent run without asking, for the rest of the session: the words
     /// each such command starts with.
     pub allowed: Vec<Vec<String>>,
+    /// The session's own browser, when agent-browser is installed: the agent is started with what
+    /// reaches it, and told it has one.
+    pub browser: Option<Browser>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

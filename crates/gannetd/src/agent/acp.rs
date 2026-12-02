@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
+    ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -15,7 +16,7 @@ use tokio::{
 };
 
 use super::{
-    Ask, Did, Start,
+    Ask, Browser, Did, Start,
     always::{self, Allowed},
     form,
     ran::Ran,
@@ -78,6 +79,11 @@ one tap from any device.";
 
 const ALLOWED: &str = "When macOS refuses you the screen, the mouse and keyboard, or a protected folder, gannet's \
 ask_to_allow asks the person for it on the device they hold.";
+
+const BROWSES: &str = "To see a web page as the person would, one you made and serve on this computer or any other, \
+use agent-browser (`agent-browser skills get core` shows how) without its `--session`: every command already reaches \
+this session's own browser, closed once the session goes quiet. Open each screenshot you take, so the person sees it \
+here too.";
 
 const PLAN_TOOLS: [(&str, &str); 2] =
     [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#)];
@@ -230,12 +236,14 @@ impl Drop for Wire {
 }
 
 impl Wire {
-    fn start(command: &[String], folder: Option<&Path>) -> Result<Self> {
+    /// Starts the agent with `env` beside Gannet's own variables.
+    fn start(command: &[String], folder: Option<&Path>, env: &[(&str, OsString)]) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
         let mut child = Command::new(program);
         child
             .args(arguments)
             .envs(PLAN_TOOLS)
+            .envs(env.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -393,7 +401,7 @@ pub(crate) struct Probed {
 }
 
 pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
-    let mut wire = Wire::start(command, Some(folder))?;
+    let mut wire = Wire::start(command, Some(folder), &[])?;
     let agent = wire.greet(hello()).await?;
     let logins = terminal_logins(&agent);
     let place = json!({ "cwd": folder, "mcpServers": [] });
@@ -427,7 +435,8 @@ pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
 }
 
 async fn open(command: &[String], start: &Start) -> Result<Opened> {
-    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path))?;
+    let env = start.browser.as_ref().map(Browser::env).unwrap_or_default();
+    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), env)?;
     let agent = wire.greet(hello()).await?;
     let can = &agent["agentCapabilities"]["sessionCapabilities"];
     let (first, more) = start.folders.split_first().context("a session has a folder to work in")?;
@@ -454,6 +463,17 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         }
         over = Some("The agent could not pick up its earlier session. It is starting over and does not remember what came before".to_owned());
     }
+    tell(&mut place, &agent, &told(start));
+    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
+    let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
+    if let Ok(mode) = std::env::var("GANNET_MODE") {
+        let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
+    }
+    Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
+}
+
+/// Gannet's words to the agent about where it works and what it has there.
+fn told(start: &Start) -> String {
     let mut told = format!("{TOLD} {SHOWS} {WAITS} {TIDIES} {HANDS} {}", start.outbox.display());
     if start.tool.is_some() {
         told = format!("{told} {OTHERS} {} {CLAIMS} {DRAWS} {GITHUB}", start.inbox.display());
@@ -461,13 +481,10 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
             told = format!("{told} {ALLOWED}");
         }
     }
-    tell(&mut place, &agent, &told);
-    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
-    let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
-    if let Ok(mode) = std::env::var("GANNET_MODE") {
-        let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
+    if start.browser.is_some() {
+        told = format!("{told} {BROWSES}");
     }
-    Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
+    told
 }
 
 /// Adds Gannet's words to the end of the agent's system prompt: as the session's `systemPrompt`,
@@ -480,7 +497,7 @@ fn tell(place: &mut Value, agent: &Value, told: &str) {
 }
 
 pub(super) async fn fork(command: &[String], folder: &Path, session: &str, cursor: Option<&str>) -> Result<String> {
-    let mut wire = Wire::start(command, Some(folder))?;
+    let mut wire = Wire::start(command, Some(folder), &[])?;
     wire.greet(hello()).await?;
     let mut asked = json!({ "sessionId": session, "cwd": folder, "mcpServers": [] });
     if let Some(cursor) = cursor {
@@ -1396,5 +1413,26 @@ mod tests {
         tell(&mut place, &antigravity, told);
         assert_eq!(place["_meta"], json!({ "antigravity": { "systemPrompt": { "append": told } } }));
         assert_eq!(place["systemPrompt"], appended);
+    }
+
+    #[test]
+    fn an_agent_hears_of_its_browser_only_when_its_session_has_one() {
+        let mut start = Start {
+            folders: vec!["/code/web".into()],
+            agent_session: None,
+            outbox: "/gannet/handed/w8".into(),
+            inbox: "/gannet/received/w8".into(),
+            attached: "/gannet/attached".into(),
+            tool: Some(vec!["gannetd".into(), "tool".into()]),
+            allowed: Vec::new(),
+            browser: None,
+        };
+        let without = told(&start);
+        assert!(!without.contains("agent-browser"), "{without}");
+        start.browser = Some(Browser::plain("w8"));
+        let with = told(&start);
+        assert_eq!(with, format!("{without} {BROWSES}"));
+        start.tool = None;
+        assert!(told(&start).ends_with(BROWSES));
     }
 }
