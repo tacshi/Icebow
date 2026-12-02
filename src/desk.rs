@@ -268,6 +268,7 @@ pub(crate) struct Desk {
     met: Stored<HashMap<HostId, Instant>>,
     starting: Signal<Starting>,
     prefs: Prefs,
+    asked: Signal<Option<String>>,
     offered: Signal<usize>,
     owner: Owner,
 }
@@ -295,6 +296,7 @@ impl Desk {
             met: stored(HashMap::new()),
             starting: signal(Starting::Idle),
             prefs: Prefs::start(home.clone()),
+            asked: signal(None),
             offered: signal(0),
             owner: Owner::current(),
         };
@@ -303,7 +305,7 @@ impl Desk {
             untracked(|| desk.drafts.speak_to(to));
         });
         effect(move || {
-            let asked = desk.draft().with(|draft| asked_for(draft).map(str::to_owned));
+            let asked = desk.asked.get();
             desk.offered.set(0);
             if let Some(asked) = asked {
                 untracked(|| desk.current().find(&asked));
@@ -543,9 +545,15 @@ impl Desk {
         self.owner.run(|| drop(spawn(chooses)));
     }
 
+    pub(crate) fn set_asked(&self, asked: Option<String>) {
+        if self.asked.get_untracked() != asked {
+            self.asked.set(asked);
+        }
+    }
+
     pub(crate) fn offers(&self) -> Vec<Offered> {
+        let Some(typed) = self.asked.get() else { return Vec::new() };
         let draft = self.draft().get();
-        let Some(typed) = asked_for(&draft) else { return Vec::new() };
         let asked = typed.to_lowercase();
         let pointed = self.pointed_in(&draft, self.current());
         let offered = |listed: &Listed| {
@@ -560,7 +568,7 @@ impl Desk {
         let mut sessions = self.sessions();
         sessions.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
         let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
-        let files = self.current().found(typed).into_iter();
+        let files = self.current().found(&typed).into_iter();
         if asked.is_empty() {
             let files: Vec<Offered> = files.take(OFFERED / 2).map(Offered::File).collect();
             let sessions = sessions.take(OFFERED - files.len()).map(|(_, listed)| Offered::Session(Box::new(listed)));
@@ -581,11 +589,17 @@ impl Desk {
         }
     }
 
+    /// The computer name to qualify `offered` with when it runs on a different computer than the
+    /// Line speaks to.
+    pub(crate) fn session_on(&self, offered: &Listed) -> Option<SharedString> {
+        let elsewhere = offered.host.place().home() != self.current().place().home();
+        elsewhere.then(|| untracked(|| offered.host.called()))
+    }
+
     /// Names session `offered` in the draft by its id, and its computer's name when that is not the
     /// computer the Line speaks to.
     pub(crate) fn point_at(&self, offered: &Listed) {
-        let elsewhere = offered.host.place().home() != self.current().place().home();
-        let on = elsewhere.then(|| untracked(|| offered.host.called()));
+        let on = self.session_on(offered);
         self.write_in(&naming::session_written(&offered.session.id.0, on.as_deref()));
     }
 
@@ -624,7 +638,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn take_offered(&self) -> bool {
+    pub(crate) fn take_offered(&self, take: impl FnOnce(&Offered)) -> bool {
         let at = self.offered.get_untracked();
         let commands = untracked(|| self.commands());
         if let Some(command) = commands.get(at).or(commands.first()) {
@@ -632,7 +646,7 @@ impl Desk {
             return true;
         }
         let offers = untracked(|| self.offers());
-        offers.get(at).or(offers.first()).map(|offered| self.take(offered)).is_some()
+        offers.get(at).or(offers.first()).map(take).is_some()
     }
 
     pub(crate) fn sessions(&self) -> Vec<Listed> {
