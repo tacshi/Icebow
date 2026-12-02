@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use gannet_client::{By, Client, Link, Printed, Said, Step, Update};
+use gannet_client::{Client, Link, Printed, Said, Step, Update};
 use gannet_link::{Given, Invitation};
 use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Chosen, Computer, Device,
@@ -246,11 +246,6 @@ pub(crate) struct Background {
     pub session: SessionId,
     pub task: Option<String>,
     pub printed: Option<Printed>,
-}
-
-/// The first list of to-dos among `steps`.
-fn last_todos<'a>(mut steps: impl Iterator<Item = &'a Step>) -> Vec<gannet_proto::Todo> {
-    steps.find(|step| step.by == By::Todos).map(|step| step.todos.clone()).unwrap_or_default()
 }
 
 /// Opens the way to the host again when Gannet comes back from the background or a sleep, and tells
@@ -841,19 +836,9 @@ impl Host {
             .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
     }
 
-    /// The to-dos pinned over the Line: while a turn goes on, its own list; between turns, while
-    /// something its agent started still runs in the background, the last list, as long as some
-    /// of it is left to do.
+    /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
     pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<gannet_proto::Todo> {
-        self.steps.with(|all| {
-            let steps = all.get(session).map(Vec::as_slice).unwrap_or_default();
-            if turn {
-                return last_todos(steps.iter().rev().take_while(|step| step.by != By::Answer));
-            }
-            let last = last_todos(steps.iter().rev());
-            let left = last.iter().any(|todo| todo.state != gannet_proto::TodoState::Done);
-            if left { last } else { Vec::new() }
-        })
+        self.steps.with(|all| timeline::pinned_todos(all.get(session).map(Vec::as_slice).unwrap_or_default(), turn))
     }
 
     /// What Glance's tile of `session` shows of its work, from the steps followed so far.

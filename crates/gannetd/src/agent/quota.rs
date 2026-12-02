@@ -2,8 +2,8 @@
 //!
 //! - **Codex**: asks Codex's own `codex app-server` over stdio (`account/rateLimits/read`), so
 //!   Gannet never touches OpenAI credentials.
-//! - **Claude Code**: reads `~/.claude/.credentials.json` ephemerally when present and calls
-//!   Anthropic's OAuth usage endpoint; never stores tokens or prompts macOS Keychain.
+//! - **Claude Code**: reads its sign-in ephemerally (`~/.claude/.credentials.json`, or the macOS
+//!   Keychain item Claude Code wrote) and calls Anthropic's OAuth usage endpoint; never stores tokens.
 //! - **Antigravity & others**: records spent state and reset times passively when a turn reports
 //!   a rate-limit error (`Out::Spent`).
 
@@ -235,10 +235,10 @@ fn parse_codex_credits(value: &Value) -> Option<QuotaCredits> {
     Some(QuotaCredits { unlimited, balance })
 }
 
-/// Reads Claude Code's local `~/.claude/.credentials.json` ephemerally and queries Anthropic's
-/// OAuth usage endpoint. Returns `None` if no local credentials file exists (never prompts Keychain).
+/// Reads Claude Code's sign-in ephemerally and queries Anthropic's OAuth usage endpoint. Returns
+/// `None` when Claude Code is not signed in here.
 async fn claude(version: &str) -> Option<AgentQuota> {
-    let token = claude_credentials_token(now_ms())?;
+    let token = claude_credentials_token(now_ms()).await?;
     let agent_ver = if version.trim().is_empty() { "2.0.0" } else { version.trim() };
     let client = reqwest::Client::builder().timeout(ASKED_FOR).build().ok()?;
     let response = client
@@ -257,10 +257,32 @@ async fn claude(version: &str) -> Option<AgentQuota> {
     parse_claude(&body, now_ms())
 }
 
-fn claude_credentials_token(now_ms: u64) -> Option<String> {
+/// Claude Code's sign-in: `~/.claude/.credentials.json` where it keeps a file (Linux, Windows), else
+/// on macOS the Keychain item it writes through `/usr/bin/security`, read back the same way so the
+/// Keychain trusts the reader without asking.
+async fn claude_credentials_token(now_ms: u64) -> Option<String> {
     let path = home_dir()?.join(".claude").join(".credentials.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let json: Value = serde_json::from_str(&text).ok()?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(_) if cfg!(target_os = "macos") => claude_keychain().await?,
+        Err(_) => return None,
+    };
+    claude_token_of(&text, now_ms)
+}
+
+async fn claude_keychain() -> Option<String> {
+    let mut asking = Command::new("/usr/bin/security");
+    asking
+        .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let told = tokio::time::timeout(ASKED_FOR, asking.output()).await.ok()?.ok()?;
+    told.status.success().then(|| String::from_utf8_lossy(&told.stdout).trim().to_owned())
+}
+
+fn claude_token_of(text: &str, now_ms: u64) -> Option<String> {
+    let json: Value = serde_json::from_str(text).ok()?;
     let oauth = json.get("claudeAiOauth")?;
     if let Some(expires) = oauth.get("expiresAt").and_then(Value::as_u64)
         && expires > 0
@@ -436,6 +458,14 @@ mod tests {
         assert!(quota.credits.is_none());
         assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_rfc3339_ms("1970-01-01T01:00:00+01:00"), Some(0));
+    }
+
+    #[test]
+    fn claude_token_skips_expired_sign_ins() {
+        let live = r#"{"claudeAiOauth":{"accessToken":" tok ","expiresAt":2000}}"#;
+        assert_eq!(claude_token_of(live, 1000).as_deref(), Some("tok"));
+        assert_eq!(claude_token_of(live, 3000), None);
+        assert_eq!(claude_token_of("{}", 1000), None);
     }
 
     #[test]

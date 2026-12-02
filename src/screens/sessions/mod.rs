@@ -546,15 +546,12 @@ fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
         settings
             .agents
             .into_iter()
-            .filter(|agent| agent.found)
-            .filter_map(|agent| {
-                let quota = agent.quota?;
-                Some(QuotaEntry {
-                    id: agent.id.into(),
-                    glyph: Icon::of_agent(&agent.name),
-                    name: agent.name.into(),
-                    quota,
-                })
+            .filter(|agent| agent.found && agent.signed_in != Some(false))
+            .map(|agent| QuotaEntry {
+                id: agent.id.into(),
+                glyph: Icon::of_agent(&agent.name),
+                name: agent.name.into(),
+                quota: agent.quota,
             })
             .collect::<Vec<_>>()
     };
