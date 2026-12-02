@@ -1,7 +1,7 @@
 //! Glance: the sessions that need the person or work, as tiles over the pane, each saying what it
-//! is doing, what its agent said last and how far along it is. A tile opens its session; Glance
-//! pressed again, Escape or Back goes back to what the pane showed, which stays under it as it
-//! was. A computer's, while the list of sessions has room beside the pane.
+//! is doing, what its agent said last and how far along it is, until it finishes. A tile opens its
+//! session; Glance pressed again, Escape or Back goes back to what the pane showed, which stays
+//! under it as it was. A computer's, while the list of sessions has room beside the pane.
 
 use std::{cell::Cell, path::PathBuf};
 
@@ -110,14 +110,14 @@ fn wanted(all: &[Seen]) -> Vec<Key> {
     needs.chain(working).map(|(key, _)| key.clone()).collect()
 }
 
-/// The tiles Glance shows after `before`, in their places: each keeps its own while its session is
-/// listed, however it stands now, and sessions that came to need the person or to work since come
-/// after them.
+/// The tiles Glance shows after `before`: each keeps its place while its session works or needs
+/// the person, those whose session finished or went leave it to the ones after them, and sessions
+/// that came to need the person or to work since come last.
 fn placed(before: &[Key], all: &[Seen]) -> Vec<Key> {
-    let listed = |key: &Key| all.iter().any(|(one, _)| one == key);
-    let kept = before.iter().filter(|key| listed(key)).cloned();
-    let new = wanted(all).into_iter().filter(|key| !before.contains(key));
-    kept.chain(new).collect()
+    let now = wanted(all);
+    let kept = before.iter().filter(|key| now.contains(key));
+    let new = now.iter().filter(|key| !before.contains(key));
+    kept.chain(new).cloned().collect()
 }
 
 fn tile(desk: Desk, (home, id): Key, spot: Spot) -> AnyElement {
@@ -200,17 +200,29 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_keeps_its_place_however_its_session_stands_and_new_ones_come_after() {
-        let before = [session("w1", SessionState::Running, 10), session("w2", SessionState::Running, 20)];
-        let shown = wanted(&seen(&before));
-        assert_eq!(ids(&shown), ["w2", "w1"]);
-        let now = [
+    fn a_tile_keeps_its_place_while_its_session_works_or_needs_the_person_and_goes_as_it_finishes() {
+        let before = [
             session("w1", SessionState::Running, 10),
-            session("w2", SessionState::Done, 20),
+            session("w2", SessionState::Running, 20),
             session("w3", SessionState::Running, 30),
         ];
-        assert_eq!(ids(&placed(&shown, &seen(&now))), ["w2", "w1", "w3"], "w2 finished in its place; w3 came after");
-        let left = [session("w2", SessionState::Done, 20)];
+        let shown = wanted(&seen(&before));
+        assert_eq!(ids(&shown), ["w3", "w2", "w1"]);
+        let now = [
+            session("w1", SessionState::Waiting, 10),
+            session("w2", SessionState::Done, 20),
+            session("w3", SessionState::Running, 30),
+            session("w4", SessionState::Running, 40),
+        ];
+        let placed_now = placed(&shown, &seen(&now));
+        assert_eq!(ids(&placed_now), ["w3", "w1", "w4"], "w2 finished and went, w1 waits in its place, w4 came last");
+        let then = [
+            session("w1", SessionState::Stopped, 10),
+            SessionSummary { archived: true, ..session("w3", SessionState::Running, 30) },
+            session("w4", SessionState::Running, 40),
+        ];
+        assert_eq!(ids(&placed(&placed_now, &seen(&then))), ["w4"], "a stopped or archived session goes too");
+        let left = [session("w2", SessionState::Running, 20)];
         assert_eq!(ids(&placed(&shown, &seen(&left))), ["w2"], "a session its computer no longer lists goes");
     }
 

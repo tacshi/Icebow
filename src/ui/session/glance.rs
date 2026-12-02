@@ -86,7 +86,8 @@ impl Reaches {
         if count == 0 {
             return;
         }
-        let to = self.focused.get_untracked().map_or(from.min(count - 1), |at| grid.moved(at, way, count));
+        let last = count - 1;
+        let to = self.focused.get_untracked().map_or(from.min(last), |at| grid.moved(at.min(last), way, count));
         let found = self.all.with(|all| all.iter().find(|(at, _)| at.get_untracked() == to).map(|(_, reach)| *reach));
         if let Some(reach) = found {
             reach.focus();
@@ -156,7 +157,8 @@ where
     let (zoom, sinking) = (motion(), motion());
     let (shown, under, scrolled) = (signal(false), signal(false), signal(0.0_f32));
     let came_from = signal(None::<K>);
-    let first = stored(0_usize);
+    // The tiles Glance opened on: one that comes after rises at once.
+    let opened_on = stored(Vec::new());
     let reaches = Reaches { all: stored(Vec::new()), focused: signal(None) };
     let pane_frame = move || {
         let (width, height) = room.get_untracked();
@@ -168,7 +170,7 @@ where
         let at = from.as_ref().and_then(|key| all.iter().position(|one| one == key));
         sinking.reset();
         scrolled.set(0.0);
-        first.replace(all.len());
+        opened_on.replace(all.clone());
         came_from.set(from);
         shown.set(true);
         let landing = at.map(|at| Grid::of(pane_frame().width).frame(at, 0.0));
@@ -222,7 +224,7 @@ where
         let from = came_from.with_untracked(|from| from.clone());
         let hero = from.as_ref().and_then(|from| tiles().iter().position(|one| one == from));
         let rises = match hero {
-            _ if at >= first.get() => motion::tile_rises(0),
+            _ if !opened_on.with(|all| all.contains(&key)) => motion::tile_rises(0),
             Some(hero) if hero == at => motion::tile_lands(),
             Some(hero) => motion::tile_rises(grid.apart(at, hero)),
             None => motion::tile_rises(grid.apart(at, 0)),
@@ -248,8 +250,17 @@ where
                 reaches.step(way, Grid::of(room.get_untracked().0), all.len(), from.unwrap_or(0));
             });
         }
+        let laid = element_ref();
+        // As tiles go, the ones after them glide into their places.
+        let had = stored(Vec::new());
+        effect(move || {
+            let now = tiles();
+            if had.replace(now.clone()).iter().any(|key| !now.contains(key)) {
+                motion::tiles_close_up(laid);
+            }
+        });
         let rows = each(tiles, |key: &K| key.clone(), row);
-        let grid = view().grid().grid_template_columns(COLUMNS).p(px(PAD)).gap(px(GAP)).child(rows);
+        let grid = view().grid().grid_template_columns(COLUMNS).p(px(PAD)).gap(px(GAP)).element_ref(&laid).child(rows);
         let scroll =
             scroll().flex_1().on_scroll(move |scroll: &ScrollEvent| scrolled.set(scroll.offset.y.0)).child(grid);
         let (title, words) = none;

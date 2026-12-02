@@ -192,12 +192,21 @@ pub fn words_rise() -> MotionSpec {
         .values(MotionChannel::TranslateY, [4.0, 0.0])
 }
 
+const GLIDE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE);
+
 /// The frames the next change of layout moves glide there, easing in and out: for a change the
 /// person made, like the list of sessions coming or going.
 pub fn glides() {
     if !reduce_motion() {
-        let glide = LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE);
-        animate_layout(LayoutAnimation { update: Some(glide), ..LayoutAnimation::default() });
+        animate_layout(LayoutAnimation { update: Some(GLIDE), ..LayoutAnimation::default() });
+    }
+}
+
+/// The tiles of Glance that stay gliding into the places of those that go in the next change of
+/// layout, while what else it changes in the window changes at once.
+pub fn tiles_close_up(tiles: ElementRef) {
+    if !reduce_motion() {
+        tiles.animate_layout(GLIDE);
     }
 }
 

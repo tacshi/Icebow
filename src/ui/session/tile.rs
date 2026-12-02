@@ -33,9 +33,6 @@ pub struct Glanced {
     pub pull: Option<SharedString>,
 }
 
-/// How much of a finished session's tile shows until pointed at, so the ones at work stand out.
-const ENDED: f32 = 0.6;
-
 const SAID_LINE: f32 = 16.0;
 
 /// The tile of a session at its `spot` in Glance, which opens the session when pressed. The tile
@@ -44,7 +41,6 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
     let seen = computed(of);
     let face = computed(move || seen.with(|seen| seen.face.clone()));
     let state = move || face.with(|face| face.state);
-    let ended = move || matches!(state(), SessionState::Done | SessionState::Stopped);
     let title = label(move || face.with(|face| face.title.clone()), Type::Body)
         .font_weight(STRONG)
         .line_height(px(19.0))
@@ -69,7 +65,6 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .style_when(move || state() != SessionState::Waiting, |s| s.group_hover(|s| s.bg(|| theme().muted)))
         .style_when(move || state() == SessionState::Waiting, |s| s.bg(|| tokens::ink(Ink::AttentionWash)))
         .style_when(move || spot.came_from(), |s| s.border_color(|| theme().ring))
-        .style_when(ended, |s| s.opacity(ENDED).group_hover(|s| s.opacity(1.0)))
         .active(|s| s.scale(motion::press_scale(false)))
         .focus_visible(|s| focus_ring(s).opacity(1.0))
         .accessible(true)
