@@ -75,7 +75,7 @@ impl QuotaTone {
 }
 
 /// One agent in the expandable at-a-glance strip; `quota` is `None` until the agent has told
-/// Gannet anything (Antigravity says only when it reaches a limit).
+/// Gannet anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaEntry {
     pub id: SharedString,
