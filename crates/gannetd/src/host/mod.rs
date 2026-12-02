@@ -10,6 +10,7 @@ mod github;
 mod github_db;
 mod landings;
 mod pairing;
+mod pushes;
 mod results;
 mod sessions;
 mod setup;
@@ -34,8 +35,8 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 use self::{
-    ci_watch::CiWatch, claims::Claims, github::GitHub, pairing::Pairing, results::Results, sessions::Sessions,
-    setup::Setup, shared::Shared, simulators::Simulators,
+    ci_watch::CiWatch, claims::Claims, github::GitHub, pairing::Pairing, pushes::Pushes, results::Results,
+    sessions::Sessions, setup::Setup, shared::Shared, simulators::Simulators,
 };
 pub(crate) use self::{
     sessions::MOST_HOPS,
@@ -57,6 +58,7 @@ pub(crate) struct Host {
     github: Arc<GitHub>,
     simulators: Arc<Simulators>,
     claims: Arc<Claims>,
+    pushes: Arc<Pushes>,
     asking: AtomicBool,
 }
 
@@ -87,15 +89,17 @@ impl Host {
         let sessions =
             Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
         let claims = Claims::new(shared.clone(), sessions.clone());
+        let pushes = Pushes::new(shared.clone(), pushes::service());
         let asking = AtomicBool::new(false);
-        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, github, simulators, claims, asking }))
+        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, github, simulators, claims, pushes, asking }))
     }
 
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
-    /// computers of devices removed here, and watching for the system's prompts, for changes that
-    /// landed, for CI and for branches switched in its projects.
+    /// computers of devices removed here, pushing its news to phones, and watching for the system's
+    /// prompts, for changes that landed, for CI and for branches switched in its projects.
     pub(crate) fn begin(self: &Arc<Self>) {
         self.setup.keep_agents_up_to_date();
+        self.pushes.watch();
         self.pairing.disown_later();
         self.watch_prompts();
         self.sessions.watch_landings();
@@ -294,6 +298,10 @@ impl Host {
                 Ok(json!({ "relays": relays }))
             }
             Call::Devices {} => Ok(json!({ "devices": pairing.devices()? })),
+            Call::Push { token, sandbox, key } => {
+                let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };
+                Ok(json!({ "pushes": self.pushes.keep(device, &token, sandbox, key.as_deref())? }))
+            }
             Call::Invite {} => {
                 own_screen(screen, "Devices are added and removed")?;
                 let mut answer = pairing.invite().await?;

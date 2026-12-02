@@ -191,6 +191,17 @@ fn keeps(phone: bool) -> PathBuf {
     }
 }
 
+/// Where this device keeps its hosts, once a desk has started: what runs outside NSH's engine, as
+/// a notice's answer does, cannot ask NSH for its data folder.
+static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The folder this device keeps the host `id` in, once a desk has started.
+pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
+    let home = KEPT.get()?;
+    let kept = std::iter::once(home.clone()).chain(gannet_link::others(home));
+    kept.into_iter().find(|folder| gannet_link::host_of(folder).as_ref() == Some(id))
+}
+
 fn daemon() -> Option<PathBuf> {
     let name = if cfg!(windows) { "gannetd.exe" } else { "gannetd" };
     let there = |program: PathBuf| Some(program).filter(|program| program.is_file());
@@ -261,6 +272,7 @@ impl Desk {
     pub(crate) fn start() -> Self {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let home = keeps(phone);
+        drop(KEPT.set(home.clone()));
         let own = !phone && std::env::var_os("GANNET_REMOTE").is_none();
         let first = if own { Place::Here(home.clone()) } else { Place::Elsewhere { home: home.clone(), code: None } };
         let shared = Shared::new();

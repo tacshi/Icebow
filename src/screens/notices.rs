@@ -1,19 +1,38 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use gannet_proto::{ChoiceKind, CiState, SessionId, SessionState, SessionSummary};
+use gannet_proto::{
+    HostId, SessionId, SessionState,
+    notice::{self, News, Notice, Seen},
+};
 use nsh_core::{
     notifications::{Notification, NotificationPermission},
     platform::Lifecycle,
     prelude::*,
 };
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::desk::{Desk, Listed};
+use crate::{
+    desk::{Desk, Listed},
+    host::Host,
+};
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
+mod answer;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
+#[cfg(any(target_os = "ios", test))]
+mod push_token;
 #[cfg(target_os = "windows")]
 mod toast;
+
+/// Hears what is done with notices, and on a phone the token pushes reach it by, from before the
+/// app launches: what the system tells then reaches only what listened already.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) fn hear() {
+    apple::hear();
+    #[cfg(target_os = "ios")]
+    push_token::hear();
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Answers {
@@ -24,10 +43,30 @@ struct Answers {
     deny: String,
 }
 
+/// The host a notice is of: by its folder here, for one this device showed, or by its id, for one
+/// the host pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Of {
+    Home(PathBuf),
+    Host(HostId),
+}
+
+impl Of {
+    fn host(&self, desk: Desk) -> Option<Host> {
+        desk.hosts().into_iter().find(|host| match self {
+            Of::Home(home) => host.place().home() == home,
+            Of::Host(id) => host.host_id().as_ref() == Some(id),
+        })
+    }
+}
+
+/// What the person did with a notice: opened its session, answered its request, or opened it to
+/// see its host's screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Heard {
-    Open { home: PathBuf, session: SessionId },
-    Choose { home: PathBuf, session: SessionId, request: String, choice: String },
+    Open { of: Of, session: SessionId },
+    Choose { of: Of, session: SessionId, request: String, choice: String },
+    Look { of: Of },
 }
 
 const ALLOW: &str = "Allow once";
@@ -35,12 +74,6 @@ const DENY: &str = "Deny";
 const BETWEEN: char = '\u{1f}';
 
 impl Answers {
-    #[cfg(any(target_os = "macos", target_os = "ios", test))]
-    fn chosen(&self, choice: &str) -> Heard {
-        let (home, session, request) = (self.home.clone(), self.session.clone(), self.request.clone());
-        Heard::Choose { home, session, request, choice: choice.to_owned() }
-    }
-
     #[cfg(any(target_os = "windows", test))]
     fn named(&self, choice: &str) -> String {
         let home = self.home.to_string_lossy();
@@ -55,7 +88,8 @@ fn answer_naming(id: &str) -> Option<Heard> {
     }
     let (choice, request, session, home) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     let session = SessionId(session.to_owned());
-    Some(Heard::Choose { home: PathBuf::from(home), session, request: request.to_owned(), choice: choice.to_owned() })
+    let (of, request, choice) = (Of::Home(PathBuf::from(home)), request.to_owned(), choice.to_owned());
+    Some(Heard::Choose { of, session, request, choice })
 }
 
 fn ask(notice: &Notification, answers: &Answers) -> bool {
@@ -70,108 +104,42 @@ fn ask(notice: &Notification, answers: &Answers) -> bool {
     }
 }
 
-fn listen(heard: UnboundedSender<Heard>) {
+/// Where what the person does with notices comes in, and where to tell more of it.
+fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    apple::listen(heard);
+    return apple::heard();
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    drop(heard);
+    tokio::sync::mpsc::unbounded_channel()
 }
 
-fn answers(listed: &Listed) -> Option<Answers> {
-    let request = listed.session.request.as_ref()?;
-    let choice =
-        |kind: ChoiceKind| request.choices.iter().find(|choice| choice.kind == kind).map(|choice| choice.id.clone());
+fn answers(listed: &Listed, asked: notice::Answers) -> Answers {
     let (home, session) = listed.key();
-    Some(Answers {
-        home,
-        session,
-        request: request.id.clone(),
-        allow: super::requests::lead(request)?.id.clone(),
-        deny: choice(ChoiceKind::RejectOnce)?,
-    })
+    Answers { home, session, request: asked.request, allow: asked.allow, deny: asked.deny }
 }
 
 fn act(desk: Desk, heard: Heard) {
     match heard {
-        Heard::Open { home, session } => desk.open(&home, &session),
-        Heard::Choose { home, session, request, choice } => {
-            if let Some(host) = desk.hosts().into_iter().find(|host| *host.place().home() == home) {
+        Heard::Open { of, session } => {
+            if let Some(host) = of.host(desk) {
+                desk.open(host.place().home(), &session);
+            }
+        }
+        Heard::Choose { of, session, request, choice } => {
+            if let Some(host) = of.host(desk) {
                 host.choose(&session, &request, &choice);
+            }
+        }
+        Heard::Look { of } => {
+            if let Some(host) = of.host(desk) {
+                desk.show(&host);
+                host.look_at_screen();
             }
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum News {
-    NeedsYou,
-    Done,
-    CiFailed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stands {
-    state: SessionState,
-    ci_failed: bool,
-    pr_offer: bool,
-}
-
-impl Stands {
-    fn of(session: &SessionSummary) -> Self {
-        let ci_failed = session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
-        let pr_offer = session.pr_watch.as_ref().is_some_and(|w| w.pending_offer.is_some());
-        Stands { state: session.state, ci_failed, pr_offer }
-    }
-}
-
-fn heard(before: Stands, now: Stands) -> Option<News> {
-    news(before.state, now.state)
-        .or((!before.ci_failed && now.ci_failed).then_some(News::CiFailed))
-        .or((!before.pr_offer && now.pr_offer).then_some(News::CiFailed))
-}
-
-fn news(before: SessionState, now: SessionState) -> Option<News> {
-    match (before, now) {
-        (SessionState::Running, SessionState::Waiting) => Some(News::NeedsYou),
-        (SessionState::Running | SessionState::Waiting, SessionState::Done) => Some(News::Done),
-        _ => None,
-    }
-}
-
-const GLANCE: usize = 80;
-const ASKS: &str = "Waiting for you.";
-
-fn glance(said: &str) -> String {
-    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
-    if said.chars().count() <= GLANCE {
-        return said;
-    }
-    let cut: String = said.chars().take(GLANCE).collect();
-    let pause = [", ", "; ", ": ", " \u{2014} ", " ("].iter().filter_map(|pause| cut.rfind(pause)).max();
-    let kept = match pause.filter(|at| *at >= GLANCE / 2) {
-        Some(at) => &cut[..at],
-        None => cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept),
-    };
-    format!("{}\u{2026}", kept.trim_end_matches([',', ';', ':', '.', ' ']))
-}
-
-fn notice(news: News, session: &SessionSummary, id: String) -> Notification {
-    let state = match news {
-        News::NeedsYou => "Needs you",
-        News::Done => "Done",
-        News::CiFailed => "CI failed",
-    };
-    let why = match (news, &session.ci, &session.request) {
-        (News::CiFailed, Some(ci), _) if !ci.failed.is_empty() => ci.failed.join(", "),
-        (News::CiFailed, Some(ci), _) => format!("On {}", ci.branch),
-        (News::NeedsYou, _, Some(request)) => request.title.clone(),
-        _ => session.says.trim_start_matches(ASKS).trim().to_owned(),
-    };
-    let body = match glance(&why) {
-        why if why.is_empty() => state.to_owned(),
-        why => format!("{state} \u{00b7} {why}"),
-    };
-    Notification::new(id, glance(&session.title), body)
+fn shown(notice: Notice, listed: &Listed) -> Notification {
+    Notification::new(named(listed), notice.title, notice.body)
 }
 
 fn named(listed: &Listed) -> String {
@@ -193,8 +161,8 @@ fn asking_naming(id: &str) -> Option<PathBuf> {
 }
 
 fn asking_notice(name: &str, home: &std::path::Path) -> Notification {
-    let says = "Its system asks to allow something. Open Gannet to see its screen and answer from here.";
-    Notification::new(asking_named(home), format!("{name} is asking"), says)
+    let words = notice::asking(name);
+    Notification::new(asking_named(home), words.title, words.body)
 }
 
 fn show(notice: Notification, answers: Option<Answers>) {
@@ -209,31 +177,75 @@ fn show(notice: Notification, answers: Option<Answers>) {
     });
 }
 
+/// Gives each host elsewhere the token Apple's push service reaches this device by, so that it
+/// pushes its news here while Gannet sleeps. The token is asked for once a host is paired, while
+/// Gannet is in front, after leave to show notices.
+#[cfg(target_os = "ios")]
+fn push_here(desk: Desk) {
+    let token = signal(None::<push_token::Token>);
+    spawn(async move {
+        let mut tokens = push_token::tokens();
+        loop {
+            let now = tokens.borrow_and_update().clone();
+            token.set(now);
+            if tokens.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+    let (asked, given) = (stored(false), stored(std::collections::HashSet::<(PathBuf, String)>::new()));
+    effect(move || {
+        let elsewhere: Vec<Host> = desk.hosts().into_iter().filter(|host| host.elsewhere()).collect();
+        if elsewhere.is_empty() {
+            return;
+        }
+        if lifecycle() == Lifecycle::Active && !asked.replace(true) {
+            spawn(async {
+                if notification_permission().await == NotificationPermission::Default {
+                    request_notification_permission().await;
+                }
+                push_token::ask();
+            });
+        }
+        let Some(token) = token.get() else { return };
+        for host in elsewhere {
+            if given.with(|given| given.insert((host.place().home().clone(), token.hex.clone()))) {
+                let (hex, sandbox, key) = (token.hex.clone(), token.sandbox, token.key.clone());
+                host.ask(gannet_proto::Call::Push { token: hex, sandbox, key });
+            }
+        }
+    });
+}
+
 pub(crate) fn watch(desk: Desk) {
-    let seen = stored(HashMap::<(PathBuf, SessionId), Stands>::new());
+    #[cfg(target_os = "ios")]
+    push_here(desk);
+    let seen = stored(Seen::<(PathBuf, SessionId)>::default());
     let missed = stored(0_u32);
     effect(move || {
         let sessions = desk.sessions();
         let away = lifecycle() != Lifecycle::Active;
-        let heard: Vec<(News, &Listed)> = seen.with(|seen| {
+        let heard: Vec<(News, Notice, &Listed)> = seen.with(|seen| {
             sessions
                 .iter()
                 .filter_map(|listed| {
-                    let now = Stands::of(&listed.session);
-                    let before = seen.insert(listed.key(), now)?;
-                    Some((heard(before, now)?, listed))
+                    let (news, notice) = seen.heard(listed.key(), &listed.session)?;
+                    Some((news, notice, listed))
                 })
                 .collect()
         });
         if !away {
             missed.replace(0);
         }
-        for (news, listed) in heard.into_iter().filter(|_| away) {
-            if matches!(news, News::Done | News::CiFailed) {
+        for (news, notice, listed) in heard.into_iter().filter(|_| away) {
+            if news != News::NeedsYou {
                 missed.with(|missed| *missed += 1);
             }
-            let answers = (news == News::NeedsYou).then(|| answers(listed)).flatten();
-            show(notice(news, &listed.session, named(listed)), answers);
+            if untracked(|| listed.host.pushes()) {
+                continue;
+            }
+            let answers = notice.answers.clone().map(|asked| answers(listed, asked));
+            show(shown(notice, listed), answers);
         }
         let needing = sessions.iter().filter(|listed| listed.session.state == SessionState::Waiting).count() as u32;
         set_badge(needing + missed.get());
@@ -244,14 +256,13 @@ pub(crate) fn watch(desk: Desk) {
         for host in desk.hosts().into_iter().filter(|host| host.elsewhere()) {
             let (home, asking) = (host.place().home().clone(), host.asking());
             let before = asked.with(|asked| asked.insert(home.clone(), asking)).unwrap_or(false);
-            if asking && !before && away {
+            if asking && !before && away && !untracked(|| host.pushes()) {
                 let name = untracked(|| host.host_name()).unwrap_or_else(|| "A computer".into());
                 show(asking_notice(&name, &home), None);
             }
         }
     });
-    let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
-    listen(tell.clone());
+    let (tell, mut heard) = heard();
     spawn(async move {
         while let Some(heard) = heard.recv().await {
             act(desk, heard);
@@ -263,12 +274,9 @@ pub(crate) fn watch(desk: Desk) {
             if let Some(heard) = answer_naming(&pressed) {
                 drop(tell.send(heard));
             } else if let Some((home, session)) = naming(&pressed) {
-                drop(tell.send(Heard::Open { home, session }));
-            } else if let Some(home) = asking_naming(&pressed)
-                && let Some(host) = desk.hosts().into_iter().find(|host| *host.place().home() == home)
-            {
-                desk.show(&host);
-                host.look_at_screen();
+                drop(tell.send(Heard::Open { of: Of::Home(home), session }));
+            } else if let Some(home) = asking_naming(&pressed) {
+                drop(tell.send(Heard::Look { of: Of::Home(home) }));
             }
         }
     });
@@ -287,77 +295,15 @@ mod tests {
             allow: "allow_once".into(),
             deny: "reject".into(),
         };
-        assert_eq!(answer_naming(&answers.named(&answers.allow)), Some(answers.chosen("allow_once")));
-        assert_eq!(answer_naming(&answers.named(&answers.deny)), Some(answers.chosen("reject")));
-        assert_eq!(answer_naming("session:w12:/Users/ada/.gannet"), None);
-    }
-
-    #[test]
-    fn a_session_is_news_when_it_comes_to_need_the_person_or_a_turn_ends_well() {
-        assert_eq!(news(SessionState::Running, SessionState::Waiting), Some(News::NeedsYou));
-        assert_eq!(news(SessionState::Running, SessionState::Done), Some(News::Done));
-        assert_eq!(news(SessionState::Waiting, SessionState::Done), Some(News::Done));
-        assert_eq!(news(SessionState::Running, SessionState::Stopped), None);
-        assert_eq!(news(SessionState::Waiting, SessionState::Running), None);
-        assert_eq!(news(SessionState::Done, SessionState::Running), None);
-        assert_eq!(news(SessionState::Done, SessionState::Done), None);
-    }
-
-    #[test]
-    fn a_session_is_news_again_when_the_ci_of_what_it_pushed_fails() {
-        let stands = |state: SessionState, ci_failed: bool| Stands { state, ci_failed, pr_offer: false };
-        let done = stands(SessionState::Done, false);
-        assert_eq!(heard(done, stands(SessionState::Done, true)), Some(News::CiFailed));
-        assert_eq!(heard(stands(SessionState::Done, true), stands(SessionState::Done, true)), None);
-        assert_eq!(heard(stands(SessionState::Running, false), stands(SessionState::Done, true)), Some(News::Done));
-        assert_eq!(heard(done, done), None);
-    }
-
-    #[test]
-    fn a_notice_is_headed_by_its_session_and_says_in_one_short_line_how_it_stands() {
-        let said = "Everything you asked for this session is built and tested, except Codex screenshots, \
-            which still don't show (details below). Nothing is committed.";
-        assert_eq!(glance(said), "Everything you asked for this session is built and tested\u{2026}");
-        assert_eq!(glance("Fixed the   flaky test."), "Fixed the flaky test.");
-        let unbroken = "word ".repeat(30);
-        assert!(glance(&unbroken).chars().count() <= GLANCE + 1);
-        let session = SessionSummary {
-            id: SessionId("w1".into()),
-            title: "Logo roundness and hover buttons".into(),
-            asked: None,
-            projects: Vec::new(),
-            state: SessionState::Done,
-            says: said.into(),
-            updated_ms: 0,
-            settled: false,
-            next: None,
-            request: None,
-            changes: None,
-            handed: None,
-            attached: None,
-            chosen: Vec::new(),
-            held: Vec::new(),
-            agent: String::new(),
-            since_ms: 0,
-            turns: 1,
-            archived: false,
-            created_ms: 0,
-            tasks: Vec::new(),
-            ci: None,
-            forks: false,
-            worktree_branch: None,
-            claims: Vec::new(),
-            links: Vec::new(),
-            pr_watch: None,
+        let chosen = |choice: &str| Heard::Choose {
+            of: Of::Home(answers.home.clone()),
+            session: answers.session.clone(),
+            request: answers.request.clone(),
+            choice: choice.to_owned(),
         };
-        let done = notice(News::Done, &session, "w1".into());
-        assert_eq!(done.title, "Logo roundness and hover buttons");
-        assert_eq!(done.body, "Done \u{00b7} Everything you asked for this session is built and tested\u{2026}");
-        let waiting = SessionSummary { says: "Waiting for you. It wants to install a package.".into(), ..session };
-        assert_eq!(
-            notice(News::NeedsYou, &waiting, "w1".into()).body,
-            "Needs you \u{00b7} It wants to install a package."
-        );
+        assert_eq!(answer_naming(&answers.named(&answers.allow)), Some(chosen("allow_once")));
+        assert_eq!(answer_naming(&answers.named(&answers.deny)), Some(chosen("reject")));
+        assert_eq!(answer_naming("session:w12:/Users/ada/.gannet"), None);
     }
 
     #[test]

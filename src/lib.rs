@@ -23,6 +23,8 @@ use nsh_core::{
 fn native(registry: &mut Registry) {
     registry.register::<App>();
     registry.assets(assets!());
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    screens::hear_notices();
 }
 
 #[native_components(ios)]

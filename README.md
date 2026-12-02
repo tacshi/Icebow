@@ -80,3 +80,27 @@ The host uses it from its next start, and the devices it pairs are told of it by
 code. `gannet-relay --plain 127.0.0.1:8080` serves plain HTTP instead, behind a proxy that ends
 TLS. Tried on one machine only so far: not yet on a server, and not with a certificate.
 
+## Notices on a phone
+
+A phone hears of its sessions while Gannet sleeps there through Apple's push service. A host hands
+each notice (a session that needs you, ends its turn, has its CI fail or its pull request offer
+something, and its computer asking to allow something) to Gannet's push service, which alone holds
+Gannet's APNs key and passes the notice on to Apple. It is a Cloudflare Worker in `services/push`,
+reached at `https://gannet-push.capyvibe.app`. Neither it nor Apple reads what a notice says: the
+host seals that with a key the phone gave it with its push token, and Gannet's notice extension
+(`packaging/ios/notices`, which `scripts/ios-notices.sh` builds into the app) opens it on the phone.
+What goes in the clear is "A session has news." and the host and session a press opens.
+`GANNET_PUSH=off` keeps a host from pushing, and `GANNET_PUSH=<url>` hands its notices to another
+service.
+
+```sh
+cd services/push
+node --test .                                       # its tests
+npx wrangler deploy
+npx wrangler secret put APNS_KEY < AuthKey_<id>.p8  # once: the key, from Apple's developer site
+```
+
+An iPhone build receives pushes only when signed with a profile for `app.capyvibe.gannet` itself
+that grants Push Notifications and the group `group.app.capyvibe.gannet`, and opens them with one
+for `app.capyvibe.gannet.notices` that grants the group; Xcode makes both for the team. With a
+team's wildcard profile, a phone is told only that a session has news.

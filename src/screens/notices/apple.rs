@@ -1,26 +1,79 @@
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
+
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
-use gannet_proto::SessionId;
+use gannet_proto::{
+    Call, SessionId,
+    notice::{ANSWERED_HERE, Opens},
+};
 use nsh_core::notifications::Notification;
-use nsh_platform_apple::notifications::{ForeignNotification, ForeignNotificationHandler, set_foreign_handler};
+use nsh_platform_apple::notifications::{
+    ForeignNotification, ForeignNotificationHandler, Presentation, set_foreign_handler,
+};
 use objc2::{
-    msg_send,
+    MainThreadMarker, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject},
 };
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{ALLOW, Answers, DENY, Heard};
+use super::{ALLOW, Answers, DENY, Heard, Of};
 
-const ASKS: &str = "app.capyvibe.gannet.asks";
 const ALLOWS: &str = "app.capyvibe.gannet.allow";
 const DENIES: &str = "app.capyvibe.gannet.deny";
 const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
 const KEYS: [&str; 5] = ["home", "session", "request", "allow", "deny"];
 
-struct Hears(UnboundedSender<Heard>);
+/// Where what the person does with a notice goes: to the sessions screen once it is made, and
+/// kept for it until then.
+struct Told {
+    tell: Mutex<UnboundedSender<Heard>>,
+    kept: Mutex<Option<UnboundedReceiver<Heard>>>,
+}
+
+fn told() -> &'static Told {
+    static TOLD: OnceLock<Told> = OnceLock::new();
+    TOLD.get_or_init(|| {
+        let (tell, kept) = unbounded_channel();
+        Told { tell: Mutex::new(tell), kept: Mutex::new(Some(kept)) }
+    })
+}
+
+fn tell(heard: Heard) {
+    drop(told().tell.lock().unwrap_or_else(PoisonError::into_inner).send(heard));
+}
+
+/// Hears what is done with notices from now on. It runs where Gannet's UI set is made, before the
+/// app launches, so a notice that starts the app is heard too, and its answer given with no screen
+/// made.
+pub(super) fn hear() {
+    static HEARING: Once = Once::new();
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    HEARING.call_once(|| {
+        set_foreign_handler(Hears);
+        register_categories();
+    });
+}
+
+/// What the person did with notices, for the sessions screen: what they did before it was made,
+/// then what they do; and where to tell it more.
+pub(super) fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
+    hear();
+    let told = told();
+    let kept = told.kept.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let mut tell = told.tell.lock().unwrap_or_else(PoisonError::into_inner);
+    let heard = kept.unwrap_or_else(|| {
+        let (fresh, heard) = unbounded_channel();
+        *tell = fresh;
+        heard
+    });
+    (tell.clone(), heard)
+}
+
+struct Hears;
 
 fn answers_of(notification: &ForeignNotification) -> Option<Answers> {
     let field = |key: &str| notification.user_info[key].as_str().map(str::to_owned);
@@ -34,28 +87,48 @@ fn answers_of(notification: &ForeignNotification) -> Option<Answers> {
 }
 
 impl ForeignNotificationHandler for Hears {
-    fn pressed(&self, notification: &ForeignNotification) {
-        if let Some(answers) = answers_of(notification) {
-            drop(self.0.send(Heard::Open { home: answers.home, session: answers.session }));
-        }
+    /// A notice a host pushed shows nothing while Gannet is in front, where its news shows already.
+    fn presentation(&self, notification: &ForeignNotification) -> Presentation {
+        let shown = Opens::read(&notification.user_info).is_none();
+        Presentation::default().banner(shown).list(shown).sound(shown).badge(shown)
     }
 
+    fn pressed(&self, notification: &ForeignNotification) {
+        let heard = match (Opens::read(&notification.user_info), answers_of(notification)) {
+            (Some(Opens::Session { host, session, .. }), _) => Heard::Open { of: Of::Host(host), session },
+            (Some(Opens::Screen { host }), _) => Heard::Look { of: Of::Host(host) },
+            (None, Some(answers)) => Heard::Open { of: Of::Home(answers.home), session: answers.session },
+            (None, None) => return,
+        };
+        tell(heard);
+    }
+
+    /// Gives the answer of the button pressed to the host, which a notice it pushed names by its id
+    /// and one this device showed by the folder it keeps the host in. It runs outside NSH's engine.
     fn answered(&self, notification: &ForeignNotification, action: &str) {
-        let Some(answers) = answers_of(notification) else { return };
+        type Home = Box<dyn Fn() -> Option<std::path::PathBuf> + Send>;
+        let asked = match Opens::read(&notification.user_info) {
+            Some(Opens::Session { host, session, answers: Some(answers) }) => {
+                let home: Home = Box::new(move || crate::desk::home_of(&host));
+                Some((home, session, answers.request, answers.allow, answers.deny))
+            }
+            Some(_) => None,
+            None => answers_of(notification).map(|asked| {
+                let home: Home = Box::new(move || Some(asked.home.clone()));
+                (home, asked.session, asked.request, asked.allow, asked.deny)
+            }),
+        };
+        let Some((home, session, request, allow, deny)) = asked else { return };
         let choice = match action {
-            ALLOWS => answers.allow.clone(),
-            DENIES => answers.deny.clone(),
+            ALLOWS => allow,
+            DENIES => deny,
             _ => return,
         };
-        drop(self.0.send(answers.chosen(&choice)));
+        super::answer::give(home, Call::Choose { session, request, choice }, || {
+            let says = "Gannet could not reach your computer. Open it to answer there.";
+            post("unanswered", "Your answer did not get through", says, |_| {});
+        });
     }
-}
-
-pub(super) fn listen(heard: UnboundedSender<Heard>) {
-    DispatchQueue::main().exec_async(move || {
-        set_foreign_handler(Hears(heard));
-        register_categories();
-    });
 }
 
 fn register_categories() {
@@ -77,7 +150,7 @@ fn register_categories() {
         let intents = NSArray::<NSString>::new();
         let asks: Retained<AnyObject> = msg_send![
             category,
-            categoryWithIdentifier: &*text(ASKS),
+            categoryWithIdentifier: &*text(ANSWERED_HERE),
             actions: &*actions,
             intentIdentifiers: &*intents,
             options: 0_usize
@@ -97,6 +170,25 @@ fn text(words: &str) -> Retained<NSString> {
 }
 
 pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
+    let home = answers.home.to_string_lossy();
+    let values = [home.as_ref(), &answers.session.0, &answers.request, &answers.allow, &answers.deny];
+    let (keys, values): (Vec<Retained<NSString>>, Vec<Retained<NSString>>) =
+        KEYS.iter().zip(values).map(|(key, value)| (text(key), text(value))).unzip();
+    let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+    let values: Vec<&AnyObject> = values.iter().map(|value| value.as_ref()).collect();
+    let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
+    post(&notice.id, &notice.title, &notice.body, |content| {
+        // SAFETY: documented properties of `UNMutableNotificationContent`.
+        unsafe {
+            let () = msg_send![content, setCategoryIdentifier: &*text(ANSWERED_HERE)];
+            let () = msg_send![content, setThreadIdentifier: &*text(&answers.session.0)];
+            let () = msg_send![content, setUserInfo: &*info];
+        }
+    })
+}
+
+/// Shows a notice of the app's own, not through NSH, with what `dress` adds to its content.
+fn post(id: &str, title: &str, body: &str, dress: impl FnOnce(&AnyObject)) -> bool {
     let classes = (
         center(),
         AnyClass::get(c"UNMutableNotificationContent"),
@@ -106,27 +198,18 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
     let (Some(center), Some(content), Some(request), Some(sound)) = classes else {
         return false;
     };
-    let home = answers.home.to_string_lossy();
-    let values = [home.as_ref(), &answers.session.0, &answers.request, &answers.allow, &answers.deny];
-    let (keys, values): (Vec<Retained<NSString>>, Vec<Retained<NSString>>) =
-        KEYS.iter().zip(values).map(|(key, value)| (text(key), text(value))).unzip();
-    let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
-    let values: Vec<&AnyObject> = values.iter().map(|value| value.as_ref()).collect();
-    let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
     // SAFETY: documented classes, factory methods and properties of the
     // UserNotifications framework, which the center being there has loaded.
     unsafe {
         let content: Retained<AnyObject> = msg_send![content, new];
-        let () = msg_send![&*content, setTitle: &*text(&notice.title)];
-        let () = msg_send![&*content, setBody: &*text(&notice.body)];
-        let () = msg_send![&*content, setCategoryIdentifier: &*text(ASKS)];
-        let () = msg_send![&*content, setThreadIdentifier: &*text(&answers.session.0)];
-        let () = msg_send![&*content, setUserInfo: &*info];
+        let () = msg_send![&*content, setTitle: &*text(title)];
+        let () = msg_send![&*content, setBody: &*text(body)];
         let sound: Retained<AnyObject> = msg_send![sound, defaultSound];
         let () = msg_send![&*content, setSound: &*sound];
+        dress(&content);
         let trigger: Option<&AnyObject> = None;
         let request: Retained<AnyObject> =
-            msg_send![request, requestWithIdentifier: &*text(&notice.id), content: &*content, trigger: trigger];
+            msg_send![request, requestWithIdentifier: &*text(id), content: &*content, trigger: trigger];
         let done = RcBlock::new(|error: *mut NSError| {
             if let Some(error) = error.as_ref() {
                 log::warn!("notices: a request was not shown: {}", error.localizedDescription());

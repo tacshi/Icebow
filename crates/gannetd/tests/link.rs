@@ -539,3 +539,55 @@ fn a_device_elsewhere_finds_a_folder_of_the_hosts_and_adds_it_as_a_project() {
     });
     assert!(refused.starts_with("There is no folder at"), "{refused}");
 }
+
+#[test]
+fn a_phone_on_the_link_gives_its_push_token_and_hears_that_its_host_pushes_to_it() {
+    let (host_home, phone_home) = (home("link-push"), home("link-push-phone"));
+    let _host = linked_host(&host_home);
+    let (own, own_updates) = device(&host_home);
+    connected(&own_updates);
+    let pushes = |update: &Update| match update {
+        Update::Pushes(pushes) => Some(*pushes),
+        _ => None,
+    };
+    let token = Call::Push { token: "ab".repeat(32), sandbox: true, key: Some("2a".repeat(32)) };
+    assert!(own.does(token.clone()));
+    assert!(!until(&own_updates, pushes), "the host's own screen is not pushed to");
+    assert!(own.does(Call::Invite {}));
+    let code = invited(&own_updates);
+    let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(code));
+    link_when(&phone_updates, Link::Connected);
+    assert!(phone.does(token));
+    assert!(until(&phone_updates, pushes));
+    assert!(phone.does(Call::Push { token: "not a token".into(), sandbox: true, key: None }));
+    let quietly = until(&phone_updates, |update| match update {
+        Update::Pushes(false) => Some(true),
+        Update::Refused(_) => Some(false),
+        _ => None,
+    });
+    assert!(quietly, "what is no token is refused, and the person is not told of it");
+}
+
+#[test]
+fn an_answer_on_a_connection_of_its_own_is_taken_once_and_says_when_no_host_answers() {
+    use gannet_client::Delivered;
+    let (host_home, phone_home) = (home("link-answer"), home("link-answer-phone"));
+    let _host = linked_host_with(&host_home, Some(scripted_agent()));
+    let (own, own_updates) = device(&host_home);
+    connected(&own_updates);
+    assert!(own.does(Call::Invite {}));
+    let code = invited(&own_updates);
+    let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(code));
+    link_when(&phone_updates, Link::Connected);
+    assert!(phone.send("allow this", &[], None, None));
+    let asks = |sessions: &[gannet_proto::SessionSummary]| sessions.iter().any(|session| session.request.is_some());
+    let waiting = sessions_when(&phone_updates, asks).into_iter().find(|session| session.request.is_some()).unwrap();
+    let request = waiting.request.unwrap().id;
+    let linked = gannet_client::Host::Linked { home: phone_home.clone(), code: None, name: "Ada's phone".into() };
+    let choose = Call::Choose { session: waiting.id, request, choice: "yes".into() };
+    assert!(matches!(gannet_client::deliver(&linked, choose.clone()), Delivered::Taken(_)));
+    let again = gannet_client::deliver(&linked, choose);
+    assert_eq!(again, Delivered::Refused("That has already been answered.".into()));
+    let nowhere = gannet_client::Host::Linked { home: home("link-answer-nowhere"), code: None, name: "x".into() };
+    assert!(matches!(gannet_client::deliver(&nowhere, Call::Devices {}), Delivered::Unreached(_)));
+}

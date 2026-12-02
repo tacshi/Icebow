@@ -1,0 +1,14 @@
+// Gannet's push service, on Cloudflare Workers. Its APNs key is a secret, set once:
+//   npx wrangler secret put APNS_KEY < AuthKey_<key id>.p8
+{
+  "name": "gannet-push",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-25",
+  "workers_dev": true,
+  "routes": [{ "pattern": "gannet-push.capyvibe.app", "custom_domain": true }],
+  "observability": { "enabled": true },
+  "vars": {
+    "APNS_KEY_ID": "5UYS92U2DC",
+    "APNS_TEAM_ID": "X5X4TD477G"
+  }
+}

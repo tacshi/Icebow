@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{DeviceId, ProjectId, Seq, SessionId};
 
+pub mod notice;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {

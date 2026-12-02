@@ -439,8 +439,16 @@ define_class!(
             };
             let action = action.to_string();
             match Received::of(&notification) {
+                // The system may suspend the app once it hears the response was handled, so it
+                // hears that once the handler has run: one with more to do keeps the app running
+                // (a background task) while it does.
                 Received::Foreign(foreign) if action != DEFAULT_ACTION && action != DISMISS_ACTION => {
-                    main(move || foreign_answered(foreign, action));
+                    let done = Responded(done.copy());
+                    main(move || {
+                        foreign_answered(foreign, action);
+                        done.call();
+                    });
+                    return;
                 }
                 received => {
                     if let Some(press) = received.respond(&action) {
@@ -452,6 +460,18 @@ define_class!(
         }
     }
 );
+
+/// The completion handler of a notification's response, carried to the main thread.
+struct Responded(RcBlock<dyn Fn()>);
+
+// SAFETY: UserNotifications lets a response's completion handler be called on any thread.
+unsafe impl Send for Responded {}
+
+impl Responded {
+    fn call(self) {
+        self.0.call(());
+    }
+}
 
 /// Applies `command`, reporting through `control`. On the main thread.
 pub fn command(control: &EngineControl, command: &NotificationCommand) {

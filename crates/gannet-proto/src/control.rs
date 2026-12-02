@@ -229,6 +229,17 @@ pub enum Call {
     NameDevice { device: DeviceId, name: String },
     #[serde(rename = "devices.trust")]
     Trust { device: DeviceId, name: String },
+    /// The token Apple's push service reaches this device by, in hex, and whether it is one of its
+    /// sandbox, for a development build: the host pushes its sessions' news to it. With them the key,
+    /// in hex, the host seals what its notices say with, which only this device opens: without one,
+    /// they say only that a session has news. It answers whether this host pushes.
+    #[serde(rename = "devices.push")]
+    Push {
+        token: String,
+        sandbox: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
     #[serde(rename = "host.settings")]
     Settings {},
     #[serde(rename = "host.set")]
