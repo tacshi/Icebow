@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gannet_proto::{Mention, Quote};
 use nsh_base::{
@@ -10,7 +10,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platfo
 use super::{
     asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
-    mention,
+    pictures, words,
 };
 use crate::{
     timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted},
@@ -147,10 +147,10 @@ fn note(
 }
 
 /// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions and
-/// files it names chips that open them.
+/// files it names chips that open them, its pictures set apart.
 fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
     let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
-    let shown = mention::reading(styled(text_view()), words, vec![flowcharts()], use_context::<Naming>(), Fill::Page);
+    let shown = words::reading(styled(text_view()), words, vec![flowcharts()], Fill::Page);
     runnable(shown, on_run).render_custom(move |node: &CustomNode| flowchart(node, written))
 }
 
@@ -491,19 +491,31 @@ fn shape(block: &Block) -> Shape {
     }
 }
 
+/// The pictures of a conversation in their order, by name and address: those sent with what was
+/// said, those its agent looked at, and those words show.
 fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
+    let seen = |picture: &Picture| (picture.name.clone(), picture.address.clone());
     let mut all = Vec::new();
     for block in blocks {
         match block {
-            Block::Said(said) => all.extend(said.pictures.iter().cloned()),
-            Block::Work(work) => all.extend(work.entries.iter().filter_map(|entry| match entry {
-                Entry::Picture(picture) => Some(picture.clone()),
-                _ => None,
-            })),
-            Block::Answer(_) | Block::Visual(_) => {}
+            Block::Said(said) => {
+                all.extend(said.pictures.iter().map(seen));
+                all.extend(pictures::shown_in(&said.text));
+            }
+            Block::Work(work) => {
+                for entry in &work.entries {
+                    match entry {
+                        Entry::Picture(picture) => all.push(seen(picture)),
+                        Entry::Note(words) => all.extend(pictures::shown_in(words)),
+                        _ => {}
+                    }
+                }
+            }
+            Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
+            Block::Visual(_) => {}
         }
     }
-    all.into_iter().map(|picture| (picture.name, picture.address)).collect()
+    all
 }
 
 /// A session's conversation: what was said, the work done, the answers. `on_read` opens a plan its
@@ -530,10 +542,7 @@ pub fn history(
     let held = signal(false);
     provide_context(Held(held));
     let unfolded = use_context::<Unfolded>().unwrap_or_else(|| Unfolded(signal(Vec::new())));
-    if let Some(sessions) = sessions {
-        provide_context(mention::shown_as_chips(sessions.clone()));
-        provide_context(sessions);
-    }
+    words::provide(sessions, Rc::new(on_look));
     provide_context(parts());
     let keyed =
         move || blocks().into_iter().enumerate().map(|(at, block)| ((at, shape(&block)), block)).collect::<Vec<_>>();
@@ -646,17 +655,11 @@ fn said(
         .bg(|| theme().muted)
         .child(each(about, |quote: &Quote| quote.words.clone(), sent_quote))
         .child(quotable(
-            mention::reading(
-                text_view(),
-                move || kept_lines(&words()).into(),
-                Vec::new(),
-                use_context::<Naming>(),
-                Fill::Bubble,
-            )
-            .gap_1p5()
-            .text_size(px(tokens::prose()))
-            .line_height(px(tokens::prose_line()))
-            .text_color(|| theme().foreground),
+            words::reading(text_view(), move || kept_lines(&words()).into(), Vec::new(), Fill::Bubble)
+                .gap_1p5()
+                .text_size(px(tokens::prose()))
+                .line_height(px(tokens::prose_line()))
+                .text_color(|| theme().foreground),
             on_ask,
         ));
     view()
