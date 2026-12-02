@@ -164,18 +164,34 @@ pub fn tell_projects_apart(names: impl Fn() -> Vec<String> + 'static) {
     provide_context(Worn(computed(move || worn(&names()))));
 }
 
+fn hue_degrees(told: Option<Worn>, name: &str) -> f32 {
+    let lower = name.to_lowercase();
+    let hue =
+        told.and_then(|Worn(worn)| worn.with(|worn| worn.get(&lower).copied())).unwrap_or_else(|| own_hue(&lower));
+    f32::from(HUES[hue]) / 360.0
+}
+
+fn project_ink_at(degrees: f32) -> AdaptiveColor {
+    AdaptiveColor { light: hsla(degrees, 0.62, 0.36, 1.0), dark: hsla(degrees, 0.7, 0.74, 1.0) }
+}
+
+/// Looks up the letter colour a project wears in this scope, following changes to the projects told
+/// apart.
+pub(super) fn project_ink() -> impl Fn(&str) -> AdaptiveColor + Copy {
+    let told = use_context::<Worn>();
+    move |name: &str| project_ink_at(hue_degrees(told, name))
+}
+
 /// A project's colours, its letters' and its tile's, in the hue it wears.
 fn tint(name: &str) -> (impl Fn() -> AdaptiveColor + Copy + use<>, impl Fn() -> AdaptiveColor + Copy + use<>) {
     let name = name.to_lowercase();
     let told = use_context::<Worn>();
-    let hue = computed(move || {
-        let given = told.and_then(|Worn(worn)| worn.with(|worn| worn.get(&name).copied()));
-        given.unwrap_or_else(|| own_hue(&name))
-    });
-    let degrees = move || f32::from(HUES[hue.get()]) / 360.0;
-    let ink = move || AdaptiveColor { light: hsla(degrees(), 0.62, 0.36, 1.0), dark: hsla(degrees(), 0.7, 0.74, 1.0) };
-    let wash =
-        move || AdaptiveColor { light: hsla(degrees(), 0.75, 0.55, 0.16), dark: hsla(degrees(), 0.65, 0.6, 0.22) };
+    let degrees = computed(move || hue_degrees(told, &name));
+    let ink = move || project_ink_at(degrees.get());
+    let wash = move || {
+        let degrees = degrees.get();
+        AdaptiveColor { light: hsla(degrees, 0.75, 0.55, 0.16), dark: hsla(degrees, 0.65, 0.6, 0.22) }
+    };
     (ink, wash)
 }
 

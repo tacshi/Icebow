@@ -34,6 +34,12 @@ fn on_a_computer_the_bar_names_the_open_session_by_its_folder_and_its_title() ->
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for("text:storefront/Look around")?;
+    let screen = app.screen();
+    let mark = screen.span_style("text:/^St$/")?.color.0;
+    let prefix = screen.span_style("text:storefront/")?.color.0;
+    let title = screen.span_style("text:storefront/Look around >> text:Look around")?.color.0;
+    assert_eq!(prefix, mark, "the bar prefix wears the project's colour");
+    assert_ne!(prefix, title, "the bar prefix stands apart from the session's title");
     Ok(())
 }
 
