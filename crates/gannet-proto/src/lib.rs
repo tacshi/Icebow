@@ -32,8 +32,8 @@ pub use screen::{Area, Display, Key, Picture, Prompt};
 pub use session::notice;
 pub use session::{
     Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, Handed, Held, Opener, Patched,
-    PatchedProject, PatchedTurn, Project, PullRequest, Question, QuestionAnswer, Request, SessionState, SessionSummary,
-    Task, TaskState,
+    PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request, SessionState,
+    SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, HostSettings, Instruction, OptionChoice, SignIn,

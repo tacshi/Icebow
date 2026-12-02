@@ -104,6 +104,7 @@ mod tests {
             claims: Vec::new(),
             links: Vec::new(),
             pr_watch: None,
+            paused: None,
         }
     }
 

@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     asked TEXT,
     forks INTEGER NOT NULL DEFAULT 0,
     pr_watch TEXT,
-    allowed TEXT
+    allowed TEXT,
+    paused TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -285,7 +286,7 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch
+    pr_watch, paused
     FROM sessions";
 
 fn summed(files: &[HandedFile]) -> Option<Handed> {
@@ -334,6 +335,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         claims: row.get::<_, Option<String>>(24)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         links: row.get::<_, Option<String>>(25)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         pr_watch: row.get::<_, Option<String>>(26)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        paused: row.get::<_, Option<String>>(27)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -535,6 +537,7 @@ impl Store {
                 ("forks", "INTEGER NOT NULL DEFAULT 0"),
                 ("pr_watch", "TEXT"),
                 ("allowed", "TEXT"),
+                ("paused", "TEXT"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
@@ -690,7 +693,7 @@ impl Store {
         let place = tx
             .query_row(
                 "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
-                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, archived = 0, hops = ?5
+                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, archived = 0, hops = ?5, paused = NULL
                  WHERE id = ?1 AND state IN ('done', 'stopped') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops],
                 seq,

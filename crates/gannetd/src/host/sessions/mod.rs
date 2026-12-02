@@ -1,8 +1,11 @@
 //! The sessions on this host: a person's or an agent's request starts or goes on with one, its
 //! agent is started and heard, and each turn is kept, settled, forked or rewound.
 
+mod handover;
+mod waiting;
+
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -132,6 +135,8 @@ pub(super) struct Sessions {
     terminals: Arc<Terminals>,
     rewinds: Mutex<HashMap<SessionId, PendingRewind>>,
     worktrees: Mutex<()>,
+    /// The agents sessions wait for, by name, each tried now and then until it works.
+    waiting: Mutex<HashSet<String>>,
 }
 
 impl Sessions {
@@ -159,6 +164,7 @@ impl Sessions {
             terminals,
             rewinds: Mutex::new(HashMap::new()),
             worktrees: Mutex::new(()),
+            waiting: Mutex::new(HashSet::new()),
         }))
     }
 
@@ -837,6 +843,11 @@ impl Sessions {
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
         let has = Has { tools: tool.is_some(), browser: browser.is_some(), handed: &outbox, received: &inbox };
         let told = self.setup.told(&has);
+        let now = match &ask {
+            Ask::Turn { of, .. } => *of,
+            _ => None,
+        };
+        let before = handover::told(self.store().conversation(session)?, now);
         let start = Start {
             folders: self.folders(session)?,
             agent_session,
@@ -847,6 +858,7 @@ impl Sessions {
             allowed,
             browser: browser.clone(),
             told,
+            before,
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
@@ -920,7 +932,7 @@ impl Sessions {
                         if !current {
                             continue;
                         }
-                        let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_));
+                        let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed(_));
                         let pushes = if ended { self.keep_after(session, turn).await } else { Vec::new() };
                         if ended {
                             self.results.look_handed(session);
@@ -1000,7 +1012,7 @@ impl Sessions {
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
             return;
         }
-        if matches!(did, Did::Finished(_) | Did::Stopped | Did::Failed(_)) {
+        if matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed(_)) {
             self.busy(session, |busy| *busy = Busy::default());
         }
         let outcome = match did {
@@ -1043,6 +1055,9 @@ impl Sessions {
                 let says = if says.is_empty() { "Done." } else { &says };
                 if let Err(why) = self.record(session, Item::Message { text: message.clone(), turn }, None) {
                     eprintln!("gannetd: finished message for {} was not kept: {why:#}", session.0);
+                }
+                if let Some(name) = self.speaking(session) {
+                    self.go_on_with(&name);
                 }
                 self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {
                     Ended::Asks => Ok(()),
@@ -1109,6 +1124,10 @@ impl Sessions {
                 Ok(())
             }
             Did::Stopped => Ok(()),
+            Did::Out { out, said } => {
+                self.out(session, out, said);
+                Ok(())
+            }
             Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).map(drop),
         };
         if let Err(why) = outcome {

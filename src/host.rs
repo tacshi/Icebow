@@ -1798,6 +1798,20 @@ impl Host {
         }
     }
 
+    /// Goes on with the agent `id` in the open session, which is told what came before.
+    pub(crate) fn switch_agent(&self, id: &str) {
+        let Some(session) = self.open.get_untracked() else { return };
+        if self
+            .open_session()
+            .is_some_and(|open| self.agents().iter().any(|agent| agent.id == id && agent.name == open.agent))
+        {
+            return;
+        }
+        if !self.ask(Call::SwitchAgent { session, agent: id.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     fn taker(&self) -> Option<AgentOffer> {
         let settings = self.settings()?;
         let usual = settings.taking;

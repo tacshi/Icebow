@@ -103,6 +103,7 @@ impl Host {
         self.pairing.disown_later();
         self.watch_prompts();
         self.sessions.watch_landings();
+        self.sessions.watch_waiting();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
         self.ci.watch(
@@ -142,6 +143,7 @@ impl Host {
             Call::Send(said) => Ok(sessions.send(&said, screen)?.answer()),
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
+            Call::SwitchAgent { session, agent } => sessions.switch_agent(&session, &agent).map(done),
             Call::Withdraw { session, held } => sessions.withdraw(&session, &held).map(done),
             Call::Release { session } => {
                 if !sessions.release(&session)? {
