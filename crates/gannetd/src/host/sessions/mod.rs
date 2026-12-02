@@ -464,7 +464,9 @@ impl Sessions {
         if !names.is_empty() {
             self.moment(&session, &format!("Attached {}", attached::listed(&names)));
         }
-        let mut asked = attached::asked_about(&about, text);
+        let (told_about, quoted) = self.quoted_pictures(said.session.as_ref(), &about);
+        let files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
+        let mut asked = attached::asked_about(&told_about, text);
         if let Some(ran) = &said.ran {
             asked = format!("{asked}\n\n{}", run::told(ran));
         }
@@ -1086,6 +1088,26 @@ impl Sessions {
         let folder = if own.is_dir() { own } else { self.shared.home().join("general") };
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
         Ok(vec![folder])
+    }
+
+    /// `about` as the agent reads it, each picture quoted pointed at where it is on this computer,
+    /// and those pictures, which go to the agent with what is said.
+    fn quoted_pictures(&self, session: Option<&SessionId>, about: &[Quote]) -> (Vec<Quote>, Vec<PathBuf>) {
+        let mut found = Vec::new();
+        let told = about
+            .iter()
+            .map(|quote| {
+                quote.picture_at(|address| {
+                    let file = HandedFile::from_words(address)?;
+                    let path = self.results.kept_for(session?, &file.at, &file.name)?;
+                    if !found.contains(&path) {
+                        found.push(path.clone());
+                    }
+                    Some(path.to_string_lossy().into_owned())
+                })
+            })
+            .collect();
+        (told, found)
     }
 
     fn ask(self: &Arc<Self>, session: &SessionId, text: &str, files: Vec<PathBuf>, of: Option<u64>) -> Result<()> {

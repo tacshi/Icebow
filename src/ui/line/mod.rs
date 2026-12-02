@@ -47,6 +47,8 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub takes_return: Option<Box<dyn Fn() -> bool>>,
     /// What its words can name: the sessions and files they name show as chips.
     pub naming: Option<Naming>,
+    /// Where a picture quoted in `quotes` loads from, when its address points beside the session.
+    pub picture_at: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
 }
 
 pub struct Stop {
@@ -115,20 +117,78 @@ fn dropped(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
-/// The words quoted to go with the next message, each with what the person said about them, and
-/// a button that leaves it out.
+/// The words and pictures quoted to go with the next message, each with what the person said
+/// about it, and a button that leaves it out. A picture goes with a small thumbnail when it loads.
 pub fn quotes_going(quotes: Signal<Vec<Quote>>) -> impl IntoElement {
+    quotes_going_with(quotes, None)
+}
+
+fn quotes_going_with(
+    quotes: Signal<Vec<Quote>>,
+    picture_at: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
+) -> impl IntoElement {
     let one = move |quote: ReadSignal<Quote>, _| {
         let gone = quote.with_untracked(|quote| quote.words.clone());
+        let picture = quote.with_untracked(|quote| {
+            quote.quoted_picture().map(|(name, address)| (name.to_owned(), address.to_owned()))
+        });
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
-        let said = move || SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words))));
+        let what = match &picture {
+            Some((name, _)) if name.is_empty() => "a picture".to_owned(),
+            Some((name, _)) => format!("the picture {name}"),
+            None => quote.with_untracked(|quote| quote.words.clone()),
+        };
+        let said = move || match quote.with(|quote| quote.quoted_picture().map(|(name, _)| name.to_owned())) {
+            Some(name) if name.is_empty() => SharedString::from("Picture"),
+            Some(name) => SharedString::from(name),
+            None => SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words)))),
+        };
         let reply = move || SharedString::from(quote.with(|quote| flat(&quote.reply)));
         let replied = move || quote.with(|quote| !quote.reply.trim().is_empty());
         let name = move || {
             quote.with(|quote| match quote.reply.trim() {
-                "" => SharedString::from(format!("Quoted: {}", quote.words)),
-                reply => SharedString::from(format!("Quoted: {}, with your reply: {reply}", quote.words)),
+                "" => SharedString::from(format!("Quoted: {what}")),
+                reply => SharedString::from(format!("Quoted: {what}, with your reply: {reply}")),
             })
+        };
+        let failed = signal(false);
+        let mark = match picture {
+            Some((_, address)) => {
+                let picture_at = picture_at.clone();
+                let side = if tokens::fingers() { 24.0 } else { 20.0 };
+                dynamic(move || {
+                    let src = (!failed.get()).then(|| picture_at.as_ref().and_then(|at| at(&address))).flatten();
+                    match src {
+                        Some(src) => view()
+                            .size(px(side))
+                            .flex_shrink_0()
+                            .rounded(|| tokens::corner(Corner::Small))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .child(
+                                image(src)
+                                    .size_full()
+                                    .object_fit(nsh_core::ResizeMode::Cover)
+                                    .fade_duration(motion::INSTANT)
+                                    .on_error(move |_: &str| failed.set(true)),
+                            )
+                            .into_element(),
+                        None => view()
+                            .flex_shrink_0()
+                            .text_color(|| theme().muted_foreground)
+                            .child(icon(Icon::Photo, 13.0))
+                            .into_element(),
+                    }
+                })
+                .into_element()
+            }
+            None => view()
+                .flex_shrink_0()
+                .text_color(|| theme().muted_foreground)
+                .child(icon(Icon::Quote, 13.0))
+                .into_element(),
         };
         view()
             .flex_row()
@@ -140,7 +200,7 @@ pub fn quotes_going(quotes: Signal<Vec<Quote>>) -> impl IntoElement {
             .bg(|| theme().muted)
             .accessible(true)
             .label(name)
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Quote, 13.0)))
+            .child(mark)
             .child(
                 label(said, Type::Step)
                     .number_of_lines(1)
@@ -164,7 +224,7 @@ pub fn quotes_going(quotes: Signal<Vec<Quote>>) -> impl IntoElement {
     };
     when(
         move || quotes.with(|quotes| !quotes.is_empty()),
-        move || view().gap_1().child(each(move || quotes.get(), |quote: &Quote| quote.words.clone(), one)),
+        move || view().gap_1().child(each(move || quotes.get(), |quote: &Quote| quote.words.clone(), one.clone())),
     )
 }
 
@@ -199,6 +259,7 @@ where
             on_choose_files,
             takes_return,
             naming,
+            picture_at,
         } = self;
         if let Some(naming) = &naming {
             provide_context(naming.clone());
@@ -356,7 +417,7 @@ where
                 .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| theme().muted)),
             None => line,
         };
-        let about = quotes_going(quotes);
+        let about = quotes_going_with(quotes, picture_at);
         // On a touch screen a press beside the buttons is still in the Line: it puts the keyboard
         // in the field rather than away, as a press anywhere else does.
         let between = view().flex_1().self_stretch().accessibility_elements_hidden(true);

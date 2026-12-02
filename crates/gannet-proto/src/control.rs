@@ -437,6 +437,33 @@ impl From<&str> for Quote {
     }
 }
 
+impl Quote {
+    /// A quote of a picture: its words show it, by `name`, from `address` (a picture kept beside
+    /// its session is pointed at by [`crate::HandedFile::in_words`]).
+    pub fn picture(name: &str, address: &str) -> Self {
+        let name: String = name.chars().filter(|c| !matches!(c, '[' | ']' | '\n' | '\r')).collect();
+        Self::from(format!("![{}](<{address}>)", name.trim()).as_str())
+    }
+
+    /// The name and address of the picture this quotes, when it quotes one.
+    pub fn quoted_picture(&self) -> Option<(&str, &str)> {
+        let inside = self.words.trim().strip_prefix("![")?.strip_suffix(')')?;
+        let (name, address) = inside.split_once("](")?;
+        let address = address.strip_prefix('<').and_then(|bare| bare.strip_suffix('>')).unwrap_or(address);
+        let plain = |part: &str| !part.contains(['\n', '[', ']']);
+        (plain(name) && plain(address) && !address.is_empty() && !address.contains(['<', '>'])).then_some((name, address))
+    }
+
+    /// This quote with the address of the picture it quotes changed to what `change` says, or as
+    /// it is when it quotes no picture or `change` says nothing.
+    pub fn picture_at(&self, change: impl FnOnce(&str) -> Option<String>) -> Self {
+        match self.quoted_picture().and_then(|(name, address)| Some((name, change(address)?))) {
+            Some((name, address)) => Self { reply: self.reply.clone(), ..Self::picture(name, &address) },
+            None => self.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Replied {
     words: String,
@@ -862,6 +889,21 @@ mod tests {
             older,
             Item::Said { delivery: None, text: "Why?".into(), about: Vec::new(), from: None, files: Vec::new() }
         );
+    }
+
+    #[test]
+    fn a_quoted_picture_is_words_that_show_it() {
+        let quote = Quote::picture("tide [1].png", "gannet:shown/tide%20(1).png");
+        assert_eq!(quote.words, "![tide 1.png](<gannet:shown/tide%20(1).png>)");
+        assert_eq!(quote.quoted_picture(), Some(("tide 1.png", "gannet:shown/tide%20(1).png")));
+        assert_eq!(Quote::from("![x](http://h/x.png)").quoted_picture(), Some(("x", "http://h/x.png")));
+        assert_eq!(Quote::from("see ![x](x.png)").quoted_picture(), None);
+        assert_eq!(Quote::from("at 02:14").quoted_picture(), None);
+        let replied = Quote { reply: "Why red?".into(), ..quote.clone() };
+        let moved = replied.picture_at(|_| Some("/tmp/tide.png".into()));
+        assert_eq!(moved.quoted_picture(), Some(("tide 1.png", "/tmp/tide.png")));
+        assert_eq!(moved.reply, "Why red?");
+        assert_eq!(Quote::from("at 02:14").picture_at(|_| Some("/x".into())), Quote::from("at 02:14"));
     }
 
     #[test]
