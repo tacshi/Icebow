@@ -119,3 +119,13 @@ nsh = { package = "nsh-platform-android", version = "0.8.0", default-features = 
 gannetd = { path = "crates/gannetd" }
 nsh-engine = { version = "0.8.0", default-features = false }
 nsh-testing = { version = "0.8.0", default-features = false }
+
+# Keep workspace crates fast to rebuild incrementally while optimizing
+# third-party crates once (shared across worktrees by huacnlee/cargo) so
+# debug builds stay responsive and link quickly with minimal debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

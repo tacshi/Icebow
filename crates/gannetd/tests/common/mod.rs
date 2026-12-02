@@ -116,10 +116,15 @@ pub fn host(home: &Path, pace_ms: u64) -> Running {
 pub fn scripted_agent() -> Vec<String> {
     let tests = std::env::current_exe().unwrap();
     let program = format!("scripted_agent{}", std::env::consts::EXE_SUFFIX);
-    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/examples").join(&program);
-    let agent = std::iter::once(own)
-        .chain(tests.ancestors().map(|above| above.join("examples").join(&program)))
-        .find(|agent| agent.is_file())
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent);
+    let profile = if tests.to_string_lossy().contains("release") { "release" } else { "debug" };
+    let candidates = workspace
+        .map(|root| root.join("target").join(profile).join("examples").join(&program))
+        .into_iter()
+        .chain(tests.ancestors().map(|above| above.join("examples").join(&program)));
+    let agent = candidates
+        .filter(|agent| agent.is_file())
+        .max_by_key(|agent| std::fs::metadata(agent).and_then(|meta| meta.modified()).ok())
         .expect("the scripted agent is built with the tests");
     vec![agent.to_string_lossy().into_owned()]
 }

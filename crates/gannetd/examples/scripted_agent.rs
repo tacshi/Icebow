@@ -46,6 +46,9 @@ struct Agent {
     looked: Vec<String>,
     /// What Gannet told it as its session began, after its own system prompt.
     prompted: String,
+    /// Whether the main session has been opened, and the separate side session id when one is opened.
+    opened: bool,
+    aside: Option<String>,
 }
 
 const LOGIN: &str = "--login";
@@ -198,10 +201,14 @@ fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value, w
 }
 
 impl Agent {
-    fn update(&self, update: Value) {
+    fn update_for(&self, session: &str, update: Value) {
         send(
-            &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": self.session, "update": update } }),
+            &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }),
         );
+    }
+
+    fn update(&self, update: Value) {
+        self.update_for(&self.session, update);
     }
 
     fn says(&self, text: &str) {
@@ -260,6 +267,21 @@ impl Agent {
 
     fn prompt(&mut self, id: &Value, params: &Value) {
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
+        if let Some(aside) = self.aside.clone()
+            && params["sessionId"].as_str() == Some(aside.as_str())
+        {
+            let reply = if asked.contains("Heard while working: Too soon") {
+                "\"Commit the changes\"\n"
+            } else {
+                "\"Run the tests again\"\n"
+            };
+            self.update_for(
+                &aside,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": reply } }),
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         if self.antigravity
             && let Some(earlier) = self.waiting.take()
         {
@@ -275,7 +297,7 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
-        if asked.contains("most likely to send you next") {
+        if !self.antigravity && asked.contains("most likely to send you next") {
             self.says("\"Run the tests again\"\n");
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
@@ -838,7 +860,8 @@ test tides ... ok
         let (id, params) = (&message["id"], &message["params"]);
         match message["method"].as_str() {
             Some("initialize") => {
-                self.predicts = !params["clientCapabilities"]["session"]["promptSuggestions"].is_null();
+                self.predicts =
+                    !self.antigravity && !params["clientCapabilities"]["session"]["promptSuggestions"].is_null();
                 self.compacts = params["clientCapabilities"]["session"]["compaction"].is_object();
                 let air = &params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"];
                 self.tasks = air.as_array().is_some_and(|all| all.iter().any(|said| said == "asyncTasks"));
@@ -849,6 +872,19 @@ test tides ... ok
                 self.hello(id);
             }
             Some("session/new") => {
+                if self.opened {
+                    let aside = format!("{}-aside", self.session);
+                    self.aside = Some(aside.clone());
+                    let options = config_options(&self.model, "ask");
+                    answer(id, json!({ "sessionId": aside, "configOptions": options }));
+                    self.update_for(&aside, json!({ "sessionUpdate": "session_info_update", "title": "Aside Title" }));
+                    self.update_for(
+                        &aside,
+                        json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+                    );
+                    return;
+                }
+                self.opened = true;
                 self.place(params);
                 if self.folder == "signed-out" || self.signs_in.as_ref().is_some_and(|at| !at.exists()) {
                     let error = json!({ "code": -32000, "message": "Authentication required" });
@@ -884,6 +920,7 @@ test tides ... ok
             Some("session/resume")
                 if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
             {
+                self.opened = true;
                 self.place(params);
                 self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 self.resumed = true;
@@ -892,6 +929,7 @@ test tides ... ok
             Some("session/load")
                 if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
             {
+                self.opened = true;
                 self.place(params);
                 self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 self.resumed = true;
@@ -1039,6 +1077,8 @@ fn main() {
         antigravity: false,
         looked: Vec::new(),
         prompted: String::new(),
+        opened: false,
+        aside: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);

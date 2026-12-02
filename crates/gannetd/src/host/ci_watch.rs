@@ -631,13 +631,14 @@ impl CiWatch {
         let (mut next, events) = evaluate_pr_watch(previous, snap);
         if events.iter().any(|e| matches!(e, PrWatchEvent::Merged)) {
             self.landed(session);
-            let link_events = github_db::update_link_state(
+            let head_opt = (!snap.head_sha.is_empty()).then_some(snap.head_sha.as_str());
+            let (linked_sessions, link_events) = github_db::update_link_state(
                 &self.shared,
                 &previous.repo,
                 GitHubKind::PullRequest,
                 snap.number,
                 "merged",
-                None,
+                head_opt,
             )
             .unwrap_or_default();
             for ev in link_events {
@@ -647,10 +648,16 @@ impl CiWatch {
                 self.tell(Change::Shell(ev));
             }
             on_merged(session.clone());
+            for other in linked_sessions {
+                if other != *session {
+                    self.landed(&other);
+                    on_merged(other);
+                }
+            }
             return;
         }
         if events.iter().any(|e| matches!(e, PrWatchEvent::Closed)) {
-            let link_events = github_db::update_link_state(
+            let (_, link_events) = github_db::update_link_state(
                 &self.shared,
                 &previous.repo,
                 GitHubKind::PullRequest,

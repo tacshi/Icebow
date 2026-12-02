@@ -13,19 +13,20 @@ $Help = @'
 Builds Gannet for this PC, with a PC's icon (src/app_icon/ink-windows.png, rounded out to its
 edges: nsh.json's is square, for a phone's system to round).
 
-  scripts\build-windows.ps1 debug     build\Gannet-<arch>-debug\Gannet.exe, to run on this PC
+  scripts\build-windows.ps1 debug     build\Gannet-<arch>-debug\Gannet.exe, fast unoptimized dev build
   scripts\build-windows.ps1 release   build\Gannet-<version>-windows-<arch>-setup.exe, and the
                                       same programs as a .zip, for nsh's updater
 
-Both are the same programs, which `nsh package` and Cargo build optimized; they differ in how
-they are signed and handed over. Each carries its host, gannetd.exe, beside its own program: the
-app starts it from there whenever it finds none. A debug app that is running is closed while it
-is replaced, and so is a host that runs from it; each starts again from the new build. A
-terminal or session of that host ends with it, so a build run there (from a phone, say) hands
-this last step to `scripts\build-windows.ps1 replace`, started apart from the host, and Gannet
-comes back a few seconds later. What that step did is kept in build\logs\windows-replace.log.
-The installer takes Inno Setup 6 (https://jrsoftware.org/isinfo.php); without it a release is
-only the .zip.
+debug builds unoptimized Gannet.exe and gannetd.exe with Cargo (fast incremental dev rebuilds,
+staging fonts and icon beside them without running `nsh package`). release builds optimized
+programs with `nsh package` and `cargo build --release`, then packages the .zip and installer.
+Each carries its host, gannetd.exe, beside its own program: the app starts it from there whenever
+it finds none. A debug app that is running is closed while it is replaced, and so is a host that
+runs from it; each starts again from the new build. A terminal or session of that host ends with
+it, so a build run there (from a phone, say) hands this last step to `scripts\build-windows.ps1 replace`,
+started apart from the host, and Gannet comes back a few seconds later. What that step did is kept
+in build\logs\windows-replace.log. The installer takes Inno Setup 6
+(https://jrsoftware.org/isinfo.php); without it a release is only the .zip.
 
 Signing: GANNET_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
 certificate store or as a .pfx file (its password in GANNET_WIN_SIGN_PASSWORD), and signtool
@@ -45,7 +46,8 @@ if ($Mode -notin 'debug', 'release', 'replace' -or $args.Count -gt 1) {
     Stop-Build 'usage: scripts\build-windows.ps1 debug|release (see --help)'
 }
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Stop-Build 'a Windows build runs on Windows.' }
-foreach ($needed in 'nsh', 'cargo', 'rustc') {
+$NeededTools = if ($Mode -eq 'release') { @('nsh', 'cargo', 'rustc') } else { @('cargo', 'rustc') }
+foreach ($needed in $NeededTools) {
     if (-not (Get-Command $needed -ErrorAction SilentlyContinue)) {
         Stop-Build "the $needed command is needed. nsh: https://nsh.dev; Cargo and rustc: https://rustup.rs"
     }
@@ -146,12 +148,14 @@ if ($Mode -eq 'replace') {
     exit 0
 }
 
-$Locked = Select-String -LiteralPath (Join-Path $Root 'Cargo.lock') -Pattern '^name = "nsh-core"$' -Context 0, 1
-$Wanted = if ($Locked) { $Locked.Context.PostContext[0] -replace '^version = "(.+)"$', '$1' }
-$Have = ("$(& nsh --version)" -split ' ')[1]
-if ($Wanted -and $Have -ne $Wanted) {
-    Stop-Build ("nsh $Have is installed, and Gannet is built on nsh $Wanted. Install that one, then build again:`n" +
-        "  `$env:NSH_VERSION = 'v$Wanted'; irm https://nsh.dev/install.ps1 | iex")
+if ($Mode -eq 'release') {
+    $Locked = Select-String -LiteralPath (Join-Path $Root 'Cargo.lock') -Pattern '^name = "nsh-core"$' -Context 0, 1
+    $Wanted = if ($Locked) { $Locked.Context.PostContext[0] -replace '^version = "(.+)"$', '$1' }
+    $Have = ("$(& nsh --version)" -split ' ')[1]
+    if ($Wanted -and $Have -ne $Wanted) {
+        Stop-Build ("nsh $Have is installed, and Gannet is built on nsh $Wanted. Install that one, then build again:`n" +
+            "  `$env:NSH_VERSION = 'v$Wanted'; irm https://nsh.dev/install.ps1 | iex")
+    }
 }
 
 $Log = Join-Path $Out "logs\windows-$Mode.log"
@@ -249,19 +253,99 @@ function Add-Signatures([string[]]$Files) {
     if ($Mode -eq 'release') { Invoke-Logged $SignTool (@('verify', '/pa') + $Files) }
 }
 
+function Write-WindowsIcon([string]$PngPath, [string]$IcoPath) {
+    if ((Test-Path -LiteralPath $IcoPath -PathType Leaf) -and
+        (Get-Item -LiteralPath $IcoPath).LastWriteTimeUtc -ge (Get-Item -LiteralPath $PngPath).LastWriteTimeUtc) {
+        return
+    }
+    $script = @'
+param([string]$src, [string]$dst)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$sizes = @(16, 32, 48, 256)
+$orig = [System.Drawing.Image]::FromFile($src)
+try {
+    $frames = foreach ($size in $sizes) {
+        $bmp = New-Object System.Drawing.Bitmap($size, $size)
+        try {
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            try {
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                $g.DrawImage($orig, 0, 0, $size, $size)
+            } finally { $g.Dispose() }
+            $ms = New-Object System.IO.MemoryStream
+            try {
+                $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+                [PSCustomObject]@{ Size = $size; Bytes = $ms.ToArray() }
+            } finally { $ms.Dispose() }
+        } finally { $bmp.Dispose() }
+    }
+} finally { $orig.Dispose() }
+$dir = Split-Path -Parent $dst
+if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+$out = [System.IO.File]::Create($dst)
+try {
+    $bw = New-Object System.IO.BinaryWriter($out)
+    try {
+        $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$frames.Count)
+        $offset = 6 + 16 * $frames.Count
+        foreach ($f in $frames) {
+            $dim = if ($f.Size -ge 256) { [byte]0 } else { [byte]$f.Size }
+            $bw.Write($dim); $bw.Write($dim); $bw.Write([byte]0); $bw.Write([byte]0)
+            $bw.Write([uint16]1); $bw.Write([uint16]32)
+            $bw.Write([uint32]$f.Bytes.Length); $bw.Write([uint32]$offset)
+            $offset += $f.Bytes.Length
+        }
+        foreach ($f in $frames) { $bw.Write($f.Bytes) }
+    } finally { $bw.Dispose() }
+} finally { $out.Dispose() }
+'@
+    if ($PSVersionTable.PSEdition -ne 'Core') {
+        & ([scriptblock]::Create($script)) $PngPath $IcoPath
+        return
+    }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("& { $script } '$($PngPath -replace "'", "''")' '$($IcoPath -replace "'", "''")'"))
+    Invoke-Logged 'powershell.exe' @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
+}
+
 Write-Host "Building $Name $Version for Windows ($Arch, $Mode)"
 if (Test-Path -LiteralPath $Package) { Remove-Item -LiteralPath $Package -Recurse -Force }
-Remove-StaleBuilds
 Push-Location $Root
 try {
-    Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\app_icon\ink-windows.png'))
-    Write-Host 'Building its host, gannetd'
-    Invoke-Logged 'cargo' @('build', '--release', '-p', 'gannetd')
+    if ($Mode -eq 'debug') {
+        Invoke-Logged 'cargo' @('build', '-p', 'gannet', '-p', 'gannetd', '--bin', $Name, '--bin', 'gannetd')
+        New-Item -ItemType Directory -Force -Path $Built | Out-Null
+        $DebugTarget = Join-Path $Target 'debug'
+        Copy-Item -LiteralPath (Join-Path $DebugTarget "$Name.exe") -Destination $Built
+        Copy-Item -LiteralPath (Join-Path $DebugTarget 'gannetd.exe') -Destination $Built
+        $AssetsSource = Join-Path $Root 'assets'
+        if (Test-Path -LiteralPath $AssetsSource -PathType Container) {
+            $AssetsDest = Join-Path $Built 'nsh\assets\@gannet'
+            New-Item -ItemType Directory -Force -Path $AssetsDest | Out-Null
+            Copy-Item -Path (Join-Path $AssetsSource '*') -Destination $AssetsDest -Recurse -Force
+        }
+        $IconPng = Join-Path $Root 'src\app_icon\ink-windows.png'
+        if (Test-Path -LiteralPath $IconPng -PathType Leaf) {
+            $IconCache = Join-Path $Out 'windows-icon.ico'
+            Write-WindowsIcon $IconPng $IconCache
+            $NshDir = Join-Path $Built 'nsh'
+            New-Item -ItemType Directory -Force -Path $NshDir | Out-Null
+            Copy-Item -LiteralPath $IconCache -Destination (Join-Path $NshDir 'icon.ico')
+        }
+    } else {
+        Remove-StaleBuilds
+        Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\app_icon\ink-windows.png'))
+        Write-Host 'Building its host, gannetd'
+        Invoke-Logged 'cargo' @('build', '--release', '-p', 'gannetd')
+        if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
+        Copy-Item -LiteralPath (Join-Path $Target 'release\gannetd.exe') -Destination $Built
+    }
 } finally {
     Pop-Location
 }
-if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
-Copy-Item -LiteralPath (Join-Path $Target 'release\gannetd.exe') -Destination $Built
+if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "build made no $Built\$Name.exe" }
 
 if ($Certificate) {
     Write-Host "Signing with $(Split-Path -Leaf $Certificate)"

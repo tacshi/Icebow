@@ -197,7 +197,7 @@ impl Agents {
         }
         let agents = self.clone();
         tokio::spawn(async move {
-            let here: Vec<(String, Vec<String>, String, bool)> = {
+            let here: Vec<(String, Vec<String>, bool)> = {
                 let now = agents.now();
                 agents
                     .known
@@ -207,25 +207,30 @@ impl Agents {
                         let command = installed
                             .map(|i| i.command.clone())
                             .or_else(|| agent.found.then(|| agent.command.clone()))?;
-                        let version = installed.map(|i| i.version.clone()).unwrap_or_default();
                         let stale_quota =
                             again || now.quota_checked.get(&agent.id).is_none_or(|at| at.elapsed() >= QUOTA_FRESH);
-                        Some((agent.id.clone(), command, version, stale_quota))
+                        Some((agent.id.clone(), command, stale_quota))
                     })
                     .collect()
             };
+            let mut tasks = tokio::task::JoinSet::new();
+            for (id, server, ask_quota) in here {
+                tasks.spawn(async move {
+                    let account = account::ask(&id, &server).await;
+                    let signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
+                    let quota = if ask_quota && !signed_out {
+                        Some(quota::ask(&id, &server).await)
+                    } else if signed_out {
+                        Some(None)
+                    } else {
+                        None
+                    };
+                    (id, account, quota, signed_out)
+                });
+            }
             let mut said = Vec::new();
             let mut quotas = Vec::new();
-            for (id, server, version, ask_quota) in here {
-                let account = account::ask(&id, &server).await;
-                let signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
-                let quota = if ask_quota && !signed_out {
-                    Some(quota::ask(&id, &server, &version).await)
-                } else if signed_out {
-                    Some(None)
-                } else {
-                    None
-                };
+            while let Some(Ok((id, account, quota, signed_out))) = tasks.join_next().await {
                 said.push((id.clone(), account));
                 if let Some(quota) = quota {
                     quotas.push((id, quota, signed_out));
@@ -262,7 +267,7 @@ impl Agents {
     /// Refreshes one agent's quota in the background (debounced to at most once per minute),
     /// calling `news` when a new snapshot arrives.
     pub(crate) fn refresh_quota(self: &Arc<Self>, id: &str, news: impl FnOnce() + Send + 'static) {
-        let Some((id, server, version)) = ({
+        let Some((id, server)) = ({
             let mut now = self.now();
             let agent = self.known.iter().find(|agent| agent.id == id);
             let Some(agent) = agent else { return };
@@ -272,15 +277,14 @@ impl Agents {
             let installed = now.installed.get(&agent.id);
             let command = installed.map(|i| i.command.clone()).or_else(|| agent.found.then(|| agent.command.clone()));
             let Some(command) = command else { return };
-            let version = installed.map(|i| i.version.clone()).unwrap_or_default();
             now.quota_checked.insert(agent.id.clone(), Instant::now());
-            Some((agent.id.clone(), command, version))
+            Some((agent.id.clone(), command))
         }) else {
             return;
         };
         let agents = self.clone();
         tokio::spawn(async move {
-            if let Some(snapshot) = quota::ask(&id, &server, &version).await {
+            if let Some(snapshot) = quota::ask(&id, &server).await {
                 agents.now().quotas.insert(id, snapshot);
                 news();
             }

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -29,6 +30,67 @@ pub(crate) fn checked_out(folder: &Path) -> Option<String> {
 /// The branch a repository has checked out, and none when it is on no branch.
 pub(crate) fn on_branch(folder: &Path) -> Option<String> {
     named(&head(folder)?)
+}
+
+/// Snapshot of a repository's local and remote-tracking branch tips, read in one `git for-each-ref`
+/// call so settled sessions can be checked in memory without spawning git per session.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RepoRefs {
+    pub trunk: Option<String>,
+    pub heads: HashMap<String, String>,
+    pub remotes: HashMap<String, String>,
+}
+
+impl RepoRefs {
+    pub(crate) fn of(folder: &Path) -> Self {
+        let trunk = trunk(folder);
+        let mut heads = HashMap::new();
+        let mut remotes = HashMap::new();
+        let told = out(git(folder).args([
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)",
+            "refs/heads",
+            "refs/remotes/origin",
+        ]))
+        .unwrap_or_default();
+        for line in String::from_utf8_lossy(&told).lines() {
+            let Some((name, sha)) = line.split_once('\0') else { continue };
+            if let Some(branch) = name.strip_prefix("refs/heads/") {
+                heads.insert(branch.to_owned(), sha.to_owned());
+            } else if let Some(branch) = name.strip_prefix("refs/remotes/origin/")
+                && branch != "HEAD"
+            {
+                remotes.insert(branch.to_owned(), sha.to_owned());
+            }
+        }
+        Self { trunk, heads, remotes }
+    }
+
+    /// Whether `branch` (not the trunk) still exists locally or as an `origin/*` ref.
+    pub(crate) fn has_branch(&self, branch: &str) -> bool {
+        !branch.is_empty()
+            && self.trunk.as_deref() != Some(branch)
+            && (self.heads.contains_key(branch) || self.remotes.contains_key(branch))
+    }
+
+    /// Whether any non-trunk local or `origin/*` branch sits at `head_sha`.
+    pub(crate) fn has_sha(&self, head_sha: &str) -> bool {
+        if head_sha.is_empty() {
+            return false;
+        }
+        let not_trunk = |name: &String| self.trunk.as_deref() != Some(name.as_str());
+        self.heads.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
+            || self.remotes.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
+    }
+}
+
+/// Whether `folder` is on its trunk (or detached / with no trunk yet), rather than on a branch of
+/// its own that the person checked out before starting a session.
+pub(crate) fn on_trunk(folder: &Path) -> bool {
+    match (on_branch(folder), trunk(folder)) {
+        (Some(current), Some(trunk)) => current == trunk,
+        _ => true,
+    }
 }
 
 /// What a repository's HEAD says. A worktree's `.git` is a file naming where its HEAD is.
@@ -161,18 +223,145 @@ fn delete_here(folder: &Path, name: &str, merged: &str, gone_there: bool) -> Res
 }
 
 /// Whether a worktree of the repository has `branch`, a full ref, checked out.
-fn in_a_worktree(folder: &Path, branch: &str) -> bool {
-    let told = out(git(folder).args(["for-each-ref", "--format=%(refname)%00%(worktreepath)", branch]));
-    let told = String::from_utf8_lossy(&told.unwrap_or_default()).into_owned();
-    told.lines().any(|line| line.split_once('\0').is_some_and(|(name, at)| name == branch && !at.is_empty()))
+pub(super) fn in_a_worktree(folder: &Path, branch: &str) -> bool {
+    worktree_of(folder, branch).is_some()
 }
 
-fn in_its_trunk(folder: &Path, head: &str) -> bool {
+/// The worktree path (main or linked) that has `branch`, a full ref, checked out.
+fn worktree_of(folder: &Path, branch: &str) -> Option<std::path::PathBuf> {
+    let told = out(git(folder).args(["for-each-ref", "--format=%(refname)%00%(worktreepath)", branch])).ok()?;
+    let told = String::from_utf8_lossy(&told);
+    told.lines().find_map(|line| {
+        let (name, at) = line.split_once('\0')?;
+        (name == branch && !at.is_empty()).then(|| std::path::PathBuf::from(at))
+    })
+}
+
+pub(super) fn in_its_trunk(folder: &Path, head: &str) -> bool {
     trunk(folder).is_some_and(|trunk| in_trunk(folder, head, &trunk))
 }
 
-fn succeeds(git: &mut Command) -> bool {
+pub(super) fn succeeds(git: &mut Command) -> bool {
     git.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|done| done.success())
+}
+
+fn is_clean(folder: &Path) -> bool {
+    out(git(folder).args(["status", "--porcelain", "--untracked-files=no"])).is_ok_and(|s| s.trim_ascii().is_empty())
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn is_busy(folder: &Path, busy: &[std::path::PathBuf]) -> bool {
+    busy.iter().any(|active| same_folder(folder, active))
+}
+
+/// Fetches `origin` (pruning deleted remote branches), returns `folder` to its trunk when it was
+/// left cleanly on `unstrand`, and fast-forwards the local trunk to `origin/<trunk>` when safe.
+pub(crate) async fn sync_trunk(folder: &Path, unstrand: Option<String>, busy: Vec<std::path::PathBuf>) {
+    fetch(folder).await;
+    let folder = folder.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        fast_forward_trunk(&folder, unstrand.as_deref(), &busy);
+    })
+    .await;
+}
+
+/// Returns `folder` to its trunk if it is cleanly stranded on `unstrand`, and fast-forwards the
+/// local trunk to `origin/<trunk>` whenever local trunk is a clean ancestor of the remote's.
+pub(crate) fn fast_forward_trunk(folder: &Path, unstrand: Option<&str>, busy: &[std::path::PathBuf]) {
+    let Some(trunk) = trunk(folder) else { return };
+    let (here, there) = (format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}"));
+    if let Some(stranded) = unstrand.filter(|b| !b.is_empty() && *b != trunk)
+        && on_branch(folder).as_deref() == Some(stranded)
+        && !is_busy(folder, busy)
+        && is_clean(folder)
+        && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &here]))
+        && !in_a_worktree(folder, &here)
+    {
+        let _ = out(git(folder).args(["switch", "--quiet", &trunk]));
+    }
+    if !succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &here]))
+        || !succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &there]))
+    {
+        return;
+    }
+    let head_here = word(git(folder).args(["rev-parse", &here])).unwrap_or_default();
+    let head_there = word(git(folder).args(["rev-parse", &there])).unwrap_or_default();
+    if head_here.is_empty()
+        || head_here == head_there
+        || !succeeds(git(folder).args(["merge-base", "--is-ancestor", &here, &there]))
+    {
+        return;
+    }
+    match worktree_of(folder, &here) {
+        Some(wt) => {
+            if !is_busy(&wt, busy) && is_clean(&wt) {
+                let _ = out(git(&wt).args(["merge", "--ff-only", "--quiet", &there]));
+            }
+        }
+        None => {
+            let _ = out(git(folder).args(["fetch", "--quiet", ".", &format!("{there}:{here}")]));
+        }
+    }
+}
+
+/// Tidies a session-made branch `name` once its work landed (in trunk or at `landed_head`):
+/// removes any clean linked worktree checked out on it, returns `folder` to trunk if cleanly
+/// stranded on it, fast-forwards trunk, and deletes the local branch (plus stale `origin/<name>`
+/// when `remote_gone`). Returns whether `refs/heads/<name>` is now gone.
+pub(crate) fn tidy_landed_branch(
+    folder: &Path,
+    name: &str,
+    landed_head: Option<&str>,
+    remote_gone: bool,
+    busy: &[std::path::PathBuf],
+) -> bool {
+    if name.is_empty() || trunk(folder).as_deref() == Some(name) {
+        return false;
+    }
+    let kept = format!("refs/heads/{name}");
+    let _ = out(git(folder).args(["worktree", "prune"]));
+    if let Ok(head) = word(git(folder).args(["rev-parse", "--verify", "--quiet", &kept])) {
+        let in_merged = landed_head.is_some_and(|merged| {
+            !merged.is_empty()
+                && (head == merged || succeeds(git(folder).args(["merge-base", "--is-ancestor", &head, merged])))
+        });
+        if !in_merged && !in_its_trunk(folder, &head) {
+            return false;
+        }
+        if let Some(wt) = worktree_of(folder, &kept)
+            && wt.join(".git").is_file()
+            && !is_busy(&wt, busy)
+            && out(git(folder).args(["worktree", "remove", &wt.to_string_lossy()])).is_ok()
+            && let Some(parent) = wt.parent()
+        {
+            let _ = std::fs::remove_dir(parent);
+        }
+        fast_forward_trunk(folder, Some(name), busy);
+        if !in_a_worktree(folder, &kept) {
+            let _ = out(git(folder).args(["branch", "--delete", "--force", name]));
+        }
+    } else {
+        fast_forward_trunk(folder, None, busy);
+    }
+    let remembered = format!("refs/remotes/origin/{name}");
+    if remote_gone && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &remembered])) {
+        let _ = out(git(folder).args(["update-ref", "-d", &remembered]));
+    }
+    git(folder)
+        .args(["show-ref", "--verify", "--quiet", &kept])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.code() == Some(1))
 }
 
 pub(super) fn trunk(folder: &Path) -> Option<String> {
@@ -206,10 +395,11 @@ const LOOKS_FOR: Duration = Duration::from_secs(3);
 /// the branch checked out, the trunk, the branches to carry on and the open pull requests. The
 /// remote is fetched first, so a new branch from the trunk starts from what the remote has now; one
 /// that does not answer in time is left as it was.
-pub(crate) async fn branches(project: ProjectId, folder: &Path) -> Result<Branches> {
+pub(crate) async fn branches(project: ProjectId, folder: &Path, busy: Vec<std::path::PathBuf>) -> Result<Branches> {
     let ((), pulls) = tokio::join!(fetch(folder), open_pulls(folder));
     let folder = folder.to_path_buf();
     let looked = tokio::task::spawn_blocking(move || {
+        fast_forward_trunk(&folder, None, &busy);
         let local = listed(&folder, "refs/heads");
         let elsewhere = |known: &KnownBranch| known.name != "HEAD" && !local.iter().any(|here| here.name == known.name);
         let remote = listed(&folder, "refs/remotes/origin").into_iter().filter(elsewhere).collect();
@@ -229,7 +419,11 @@ pub(crate) async fn branches(project: ProjectId, folder: &Path) -> Result<Branch
 
 async fn fetch(folder: &Path) {
     let mut fetch = tokio::process::Command::from(git(folder));
-    fetch.args(["fetch", "--quiet", "origin"]).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    fetch
+        .args(["fetch", "--quiet", "--prune", "origin"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     let _ = tokio::time::timeout(FETCHES_FOR, fetch.status()).await;
 }
 
@@ -391,6 +585,91 @@ mod tests {
         delete_here(&repo, "tide-fix", &merged, true).unwrap();
         assert!(!known("refs/remotes/origin/tide-fix"), "and goes with it");
         assert!(known("refs/heads/main"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn sync_trunk_unstrands_a_landed_branch_and_fast_forwards_local_main_checked_out_or_not() {
+        let (home, repo) = repository("sync-trunk");
+        let (remote, colleague) = (home.join("remote.git"), home.join("colleague"));
+        let run_at = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run_at(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run_at(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run_at(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+        run_at(&home, &["clone", "--quiet", remote.to_str().unwrap(), colleague.to_str().unwrap()]);
+
+        // Simulate an in-place session leaving `repo` on `fix-quota`, whose PR squash-merged on origin.
+        run_at(&repo, &["switch", "--quiet", "-c", "fix-quota"]);
+        std::fs::write(repo.join("notes.txt"), "quota\n").unwrap();
+        run_at(&repo, &["add", "--all"]);
+        run_at(&repo, &["commit", "--quiet", "-m", "fix quota"]);
+        run_at(&repo, &["push", "--quiet", "-u", "origin", "fix-quota"]);
+
+        std::fs::write(colleague.join("notes.txt"), "quota\n").unwrap();
+        run_at(&colleague, &["add", "--all"]);
+        run_at(&colleague, &["commit", "--quiet", "-m", "squash fix quota (#60)"]);
+        run_at(&colleague, &["push", "--quiet", "origin", "main"]);
+        run_at(&colleague, &["push", "--quiet", "origin", "--delete", "fix-quota"]);
+        let latest = word(git(&colleague).args(["rev-parse", "HEAD"])).unwrap();
+
+        sync_trunk(&repo, Some("fix-quota".into()), Vec::new()).await;
+        assert_eq!(on_branch(&repo).as_deref(), Some("main"), "repo returns from landed branch to main");
+        assert_eq!(word(git(&repo).args(["rev-parse", "HEAD"])).unwrap(), latest, "local main is fast-forwarded");
+        assert!(
+            !succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/fix-quota"])),
+            "deleted remote branch is pruned"
+        );
+
+        // Even while `repo` works on an unmerged branch `wip`, `main` fast-forwards in the background.
+        run_at(&repo, &["switch", "--quiet", "-c", "wip"]);
+        run_at(&repo, &["commit", "--quiet", "--allow-empty", "-m", "work in progress"]);
+        std::fs::write(colleague.join("README.md"), "# tide-tables\n\nUpdated.\n").unwrap();
+        run_at(&colleague, &["commit", "--quiet", "-am", "update readme"]);
+        run_at(&colleague, &["push", "--quiet", "origin", "main"]);
+        let newer = word(git(&colleague).args(["rev-parse", "HEAD"])).unwrap();
+
+        sync_trunk(&repo, None, Vec::new()).await;
+        assert_eq!(on_branch(&repo).as_deref(), Some("wip"), "active unmerged branch stays checked out");
+        assert_eq!(
+            word(git(&repo).args(["rev-parse", "refs/heads/main"])).unwrap(),
+            newer,
+            "local main still fast-forwards when not checked out"
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn tidying_a_landed_session_branch_removes_clean_extra_worktrees_and_keeps_dirty_ones() {
+        let (home, repo) = repository("tidy-extra-wt");
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        let extra = home.join("tmp-w57").join("repo");
+        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
+        run(&repo, &["worktree", "add", "--quiet", "-b", "fix-offer", &extra.to_string_lossy(), "main"]);
+        run(&extra, &["commit", "--quiet", "--allow-empty", "-m", "fix offer"]);
+        let head = word(git(&extra).args(["rev-parse", "HEAD"])).unwrap();
+
+        std::fs::write(extra.join("scratch.txt"), "uncommitted\n").unwrap();
+        assert!(!tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "dirty extra worktree is preserved");
+        assert!(extra.is_dir());
+
+        std::fs::remove_file(extra.join("scratch.txt")).unwrap();
+        assert!(tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "clean extra worktree and branch go");
+        assert!(!extra.exists(), "extra worktree directory is removed");
+        assert!(!succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/heads/fix-offer"])));
         let _ = std::fs::remove_dir_all(home);
     }
 }

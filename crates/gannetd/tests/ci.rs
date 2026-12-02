@@ -248,7 +248,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
 
     assert!(device.does(Call::GitHubDetail { project: project.id.clone(), kind: GitHubKind::Issue, number: 18 }));
     let detail = until(&updates, |update| match update {
-        Update::GitHubDetail(detail) => Some(detail.clone()),
+        Update::GitHubActed(detail) => Some(detail.clone()),
         _ => None,
     });
     let GitHubDetail::Issue(issue) = *detail else { panic!("expected issue detail") };
@@ -338,5 +338,81 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
 
     let settled = when(&updates, &session, |s| s.settled && s.links.iter().any(|l| l.state == "merged"));
     assert!(settled.settled);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_deletes_its_branch() {
+    unsafe {
+        std::env::set_var("GANNET_GH", fake_gh());
+    }
+    let home = home("gh-inplace-tidy");
+    let folder = home.join("storefront");
+    std::fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "--quiet"]);
+    std::fs::write(folder.join("tides.csv"), "mon,04:12\n").unwrap();
+    git(&folder, &["add", "--all"]);
+    git(&folder, &["commit", "--quiet", "-m", "first"]);
+    git(&folder, &["remote", "add", "origin", "https://github.com/ada/storefront.git"]);
+
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder.to_str().unwrap()));
+    let project: Project = until(&updates, |update| match update {
+        Update::Projects(projects) => projects.first().cloned(),
+        _ => None,
+    });
+    assert!(device.send("Look around", std::slice::from_ref(&project.id), None, None));
+    let session = until(&updates, |update| match update {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    when(&updates, &session, |s| s.state == SessionState::Done);
+
+    // Simulate the agent switching `folder` onto `tide-fix`, committing, and linking PR #12.
+    git(&folder, &["switch", "--quiet", "-c", "tide-fix"]);
+    std::fs::write(folder.join("tides.csv"), "mon,04:12\ntue,05:10\n").unwrap();
+    git(&folder, &["commit", "--quiet", "-am", "fix tuesday"]);
+    let head_out = Command::new("git").arg("-C").arg(&folder).args(["rev-parse", "HEAD"]).output().unwrap();
+    let head = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
+    std::fs::write(folder.join(".git/fake-open-pr"), "tide-fix").unwrap();
+
+    assert!(device.does(Call::GitHubLink {
+        session: session.clone(),
+        link: GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 12,
+            title: String::new(),
+            url: String::new(),
+            state: String::new(),
+            repo: String::new(),
+            head_sha: Some(head.clone()),
+            draft: false,
+        },
+    }));
+    when(&updates, &session, |s| s.links.iter().any(|l| l.number == 12));
+
+    assert!(device.does(Call::GitHubMerge {
+        project: project.id.clone(),
+        number: 12,
+        expected_head_sha: head,
+        method: MergeMethod::Squash,
+        session: None,
+    }));
+    let detail = until(&updates, |update| match update {
+        Update::GitHubActed(detail) => Some(detail.clone()),
+        _ => None,
+    });
+    let GitHubDetail::Pull(pull) = *detail else { panic!("expected pull detail") };
+    assert_eq!(pull.branch, gannet_proto::BranchLeft::Deleted, "session-made branch is deleted on merge");
+    assert!(folder.join(".git/fake-branch-deleted").exists(), "deleted on GitHub too");
+
+    let settled = when(&updates, &session, |s| s.settled);
+    assert!(settled.settled);
+    let current = Command::new("git").arg("-C").arg(&folder).args(["branch", "--show-current"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&current.stdout).trim(), "main", "repository returns to main");
+    let left = Command::new("git").arg("-C").arg(&folder).args(["branch", "--list", "tide-fix"]).output().unwrap();
+    assert!(left.stdout.trim_ascii().is_empty(), "local feature branch is deleted");
     let _ = std::fs::remove_dir_all(&home);
 }

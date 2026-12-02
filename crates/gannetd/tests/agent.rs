@@ -419,12 +419,48 @@ fn antigravity_hears_what_is_said_while_it_works_as_a_prompt_and_its_words_so_fa
     let (before, said, answer) =
         (at(By::AgentSaid, "Waiting for it"), at(By::Person, "Too soon"), at(By::Answer, "Carried on"));
     assert!(before.is_some() && said.is_some() && said < answer, "{steps:?}");
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
-        let Ok(Update::Sessions(sessions)) = updates.recv_timeout(left) else { continue };
-        let guessed = sessions.iter().find(|known| known.id == session).and_then(|known| known.next.clone());
-        assert_eq!(guessed, None, "Antigravity is not asked to guess the next request in its own conversation");
-    }
+    assert_eq!(offered(&updates, &session), "Commit the changes");
+    device.send("What do you remember?", &[], Some(&session), None);
+    let next = answer_of(&updates, &session, "Remembered:");
+    assert!(
+        !next.contains("most likely to send you next"),
+        "Antigravity is not asked to guess the next request in its own conversation: {next}"
+    );
+    assert!(
+        next.contains("turn 2 of a new session"),
+        "guessing on a side session did not advance the main turn count: {next}"
+    );
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_ne!(done.title, "Aside Title", "updates from the side prediction session must not rename the main session");
+    assert_eq!(offered(&updates, &session), "Run the tests again");
+}
+
+#[test]
+fn antigravity_predicts_aside_while_planning_without_leaving_plan_mode() {
+    let home = home("antigravity-plan-predict");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Look around", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    assert_eq!(offered(&updates, &session), "Run the tests again");
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "plan".into() }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && !known.chosen.is_empty()));
+    device.send("Check the notes", &[], Some(&session), None);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(
+        done.chosen.iter().any(|choice| choice.id == "mode" && choice.value == "plan"),
+        "expected mode=plan, got {:?}",
+        done.chosen
+    );
+    assert_eq!(offered(&updates, &session), "Run the tests again");
+    device.send("What mode are we in?", &[], Some(&session), None);
+    let reply = answer_of(&updates, &session, "mode plan");
+    assert!(reply.contains("mode plan"), "the side session's mode update must not touch plan mode: {reply}");
+    assert!(reply.contains("turn 3 of a new session"), "main session turn count stayed clean: {reply}");
 }
 
 #[test]
@@ -1505,4 +1541,68 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     let turns = json(&get(&address, "/api/turns", &asking));
     let said: Vec<_> = turns["turns"].as_array().unwrap().iter().map(|turn| turn["said"].as_str().unwrap()).collect();
     assert_eq!(said, ["And note it again", "Please note it"]);
+}
+
+#[test]
+fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes_once_merged_later() {
+    let home = home("worktree-later");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let (remote, repo) = (home.join("upstream.git"), home.join("code/tide-tables"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // 1. Archiving an unsettled worktree session removes its worktree directory.
+    let first = gannet_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(first)));
+    let s1 = started(&updates);
+    ended(&updates, &s1, SessionState::Done);
+    let tree1 = home.join("worktrees").join(&s1.0).join("tide-tables");
+    git(&tree1, &["add", "--all"]);
+    git(&tree1, &["commit", "--quiet", "-m", "note 1"]);
+    assert!(device.does(Call::Archive { session: s1.clone(), archived: true }));
+    common::eventually(|| (!tree1.exists()).then_some(()));
+
+    // 2. Settling a session before its branch merges removes the worktree now and deletes the
+    //    branch later once it lands, fast-forwarding local `main` to `origin/main`.
+    let second = gannet_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(second)));
+    let s2 = started(&updates);
+    ended(&updates, &s2, SessionState::Done);
+    let tree2 = home.join("worktrees").join(&s2.0).join("tide-tables");
+    let branch2 = format!("gannet/{}", s2.0);
+    git(&tree2, &["add", "--all"]);
+    git(&tree2, &["commit", "--quiet", "-m", "note 2"]);
+    let head2 = git(&tree2, &["rev-parse", "HEAD"]);
+
+    assert!(device.settle(&s2));
+    common::eventually(|| (!tree2.exists()).then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &branch2]), branch2, "unmerged branch stays at first");
+
+    // Push `branch2`'s commit to `origin/main` (as when merged upstream while local `main` lags).
+    git(&repo, &["push", "--quiet", "origin", &format!("{head2}:refs/heads/main")]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &head2]);
+    assert!(device.settle(&s2));
+    common::eventually(|| git(&repo, &["branch", "--list", &branch2]).is_empty().then_some(()));
+    common::eventually(|| (git(&repo, &["rev-parse", "HEAD"]) == head2).then_some(()));
 }

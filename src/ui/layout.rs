@@ -1006,10 +1006,13 @@ const CLOSER: f32 = 52.0;
 const FOLLOWS: f32 = 40.0;
 const MOVED_BY_PERSON: f64 = 600.0;
 
+/// A conversation that follows its end as new turns arrive, and offers `Latest` when scrolled up
+/// unless `hide_latest` holds (such as while quoting).
 pub fn following<M>(
     content: impl IntoChild<M>,
     sent: impl Fn() -> usize + 'static,
     live: impl Fn() -> bool + Copy + 'static,
+    hide_latest: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let list = element_ref();
     let pinned = signal(true);
@@ -1056,7 +1059,7 @@ pub fn following<M>(
         })
         .child(body);
     let latest = when(
-        move || !pinned.get(),
+        move || !pinned.get() && !hide_latest(),
         move || {
             let arrives = motion().entering(motion::line_arrives());
             nsh_base::button()

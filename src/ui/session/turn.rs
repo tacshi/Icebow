@@ -459,6 +459,56 @@ impl Unfolded {
     }
 }
 
+/// How many passages of a conversation are being quoted right now: words selected to quote, or a
+/// reply card open on them. Provided over [`history`], floating controls such as `Latest` can step
+/// aside while the person is quoting.
+#[derive(Clone, Copy)]
+pub struct Quoting {
+    active: Signal<usize>,
+    kept: Stored<usize>,
+}
+
+impl Default for Quoting {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Quoting {
+    pub fn new() -> Self {
+        Self { active: signal(0), kept: stored(0) }
+    }
+
+    pub fn active(self) -> bool {
+        self.active.get() > 0
+    }
+
+    fn set(self, now: bool) {
+        if let Some(next) = self.kept.try_with(|count| {
+            *count = if now { *count + 1 } else { count.saturating_sub(1) };
+            *count
+        }) {
+            let _ = self.active.try_set(next);
+        }
+    }
+
+    fn track(self, active: impl Fn() -> bool + 'static) {
+        let was = Rc::new(std::cell::Cell::new(false));
+        let held = was.clone();
+        effect(move || {
+            let now = active();
+            if held.replace(now) != now {
+                self.set(now);
+            }
+        });
+        cleanup(move || {
+            if was.replace(false) {
+                self.set(false);
+            }
+        });
+    }
+}
+
 fn work(
     stretch: impl Fn() -> Work + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
@@ -869,6 +919,9 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> 
     let marked = signal(None::<Marked>);
     let settled = signal(true);
     let replying = signal(None::<Replying>);
+    if let Some(quoting) = use_context::<Quoting>() {
+        quoting.track(move || marked.with(Option::is_some) || replying.with(Option::is_some));
+    }
     let typed = signal(String::new());
     let let_go = signal(None::<(f32, f32)>);
     let room = signal((f32::INFINITY, 0.0_f32));
@@ -1128,5 +1181,28 @@ mod tests {
         let open = gathered(work.shown(true));
         assert_eq!(open[2], (2, Line::Pictures(vec![picture("phone.png")])), "a step shown between parts them");
         assert_eq!(open[4], (4, Line::Pictures(vec![picture("tablet.png")])));
+    }
+
+    #[test]
+    fn quoting_stays_active_across_passages_and_clears_when_done() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let quoting = Quoting::new();
+        assert!(!quoting.active());
+
+        let first = signal(false);
+        let second = signal(false);
+        quoting.track(move || first.get());
+        quoting.track(move || second.get());
+        assert!(!quoting.active());
+
+        first.set(true);
+        assert!(quoting.active());
+        second.set(true);
+        assert!(quoting.active());
+        first.set(false);
+        assert!(quoting.active(), "still active while another passage is being quoted");
+        second.set(false);
+        assert!(!quoting.active());
     }
 }

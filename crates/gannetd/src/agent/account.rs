@@ -26,6 +26,7 @@ pub(crate) struct Account {
 
 pub(super) const CLAUDE: &str = "claude-agent-acp";
 pub(super) const CODEX: &str = "codex-acp";
+pub(super) const AGY: &str = "agy";
 const ASKED_FOR: Duration = Duration::from_secs(15);
 
 /// Codex's ACP server offers no sign-in in a terminal; its CLI signs in with a one-time code,
