@@ -74,14 +74,20 @@ impl QuotaTone {
     }
 }
 
-/// One agent's quota entry shown in the expandable at-a-glance strip.
+/// One agent in the expandable at-a-glance strip; `quota` is `None` until the agent has told
+/// Gannet anything (Antigravity says only when it reaches a limit).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaEntry {
     pub id: SharedString,
     pub name: SharedString,
     pub glyph: Icon,
-    pub quota: AgentQuota,
+    pub quota: Option<AgentQuota>,
 }
+
+/// What the strip shows for an agent that has not told Gannet its quota.
+const UNKNOWN: &str = "\u{2014}";
+/// The expanded strip's note for such an agent.
+const UNKNOWN_NOTE: &str = "No live reading. Shown once it reaches a limit.";
 
 /// Short value text for a quota snapshot (`72%`, `Spent`, `Unlimited`).
 pub fn glance_text(quota: &AgentQuota) -> String {
@@ -325,10 +331,11 @@ pub fn quota_details(quota: &AgentQuota, now_ms: f64) -> View {
 
 /// One collapsed glance cell inside the sidebar strip.
 fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
-    let tone = QuotaTone::of_quota(&entry.quota);
-    let pct = SharedString::from(glance_text(&entry.quota));
-    let binding_pct = entry.quota.binding_window().map_or(100, |w| w.remaining_pct);
-    let spent = entry.quota.is_spent();
+    let Some(quota) = &entry.quota else { return unknown_cell(entry) };
+    let tone = QuotaTone::of_quota(quota);
+    let pct = SharedString::from(glance_text(quota));
+    let binding_pct = quota.binding_window().map_or(100, |w| w.remaining_pct);
+    let spent = quota.is_spent();
     if single {
         return view()
             .flex_1()
@@ -368,12 +375,26 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(quota_meter(binding_pct, spent, None))
 }
 
+/// A collapsed cell for an agent with no reading: its glyph, a dash, and an empty track.
+fn unknown_cell(entry: &QuotaEntry) -> View {
+    let head = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 13.0)))
+        .child(label(UNKNOWN, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground));
+    let track = view().w_full().h(px(BAR_H)).rounded_full().bg(|| theme().muted.opacity(0.5));
+    view().flex_1().min_w(px(0.0)).gap_1().child(head).child(track)
+}
+
 /// Spoken accessibility summary for the collapsed quota strip header.
 fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
     let parts: Vec<String> = entries
         .iter()
         .map(|entry| {
-            let text = glance_text(&entry.quota);
+            let Some(quota) = &entry.quota else { return format!("{} not known", entry.name) };
+            let text = glance_text(quota);
             if text.ends_with('%') {
                 format!("{} {} left", entry.name, text)
             } else {
@@ -396,7 +417,7 @@ pub fn quota_strip(
     on_refresh: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let open = signal(false);
-    let visible = move || !entries().is_empty();
+    let visible = move || entries().iter().any(|entry| entry.quota.is_some());
     when(visible, move || {
         let chevron = move || match (upward, open.get()) {
             (_, true) => Icon::ChevronDown,
@@ -468,14 +489,21 @@ pub fn quota_strip(
                                     .child(
                                         label(entry.name.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1),
                                     );
-                                let windows: Vec<View> = entry
-                                    .quota
-                                    .windows
-                                    .iter()
-                                    .map(|window| window_row(window, entry.quota.spent, now))
-                                    .collect();
-                                let tickets = entry.quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, false));
-                                let credits = entry.quota.credits.as_ref().map(credits_row);
+                                let body = match &entry.quota {
+                                    Some(quota) => {
+                                        let windows: Vec<View> = quota
+                                            .windows
+                                            .iter()
+                                            .map(|window| window_row(window, quota.spent, now))
+                                            .collect();
+                                        let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, false));
+                                        let credits = quota.credits.as_ref().map(credits_row);
+                                        view().gap_1p5().child(windows).child(tickets).child(credits)
+                                    }
+                                    None => view().child(
+                                        label(UNKNOWN_NOTE, Type::Micro).text_color(|| theme().muted_foreground),
+                                    ),
+                                };
                                 view()
                                     .gap_1p5()
                                     .style_when(
@@ -483,16 +511,15 @@ pub fn quota_strip(
                                         |s| s.pt_2p5().border_t(px(1.0)).border_color(|| theme().border),
                                     )
                                     .child(agent_head)
-                                    .child(view().gap_1p5().child(windows))
-                                    .child(tickets)
-                                    .child(credits)
+                                    .child(body)
                             })
                             .collect();
                         view().gap_2p5().child(blocks)
                     })
                 });
                 let updated_text = move || {
-                    let latest = entries().iter().map(|e| e.quota.checked_ms).max().unwrap_or(0);
+                    let latest =
+                        entries().iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms).max().unwrap_or(0);
                     if latest == 0 {
                         SharedString::from("Quota")
                     } else {
