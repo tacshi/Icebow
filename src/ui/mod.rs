@@ -15,7 +15,7 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_primary, foot_icon_button,
+    BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button, foot_icon_button,
     glyph_tile, icon_button, small_icon_button, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
     way_button,
 };

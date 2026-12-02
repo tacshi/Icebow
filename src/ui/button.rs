@@ -607,16 +607,11 @@ impl BarButton {
     }
 }
 
-/// Bar buttons Gannet draws, gathered in one floating capsule at the bottom of the list: of glass
-/// on iOS, of the card surface frosted elsewhere.
-pub fn capsule(buttons: impl IntoIterator<Item = BarButton>) -> View {
-    let gathered = view().flex_row().items_center().gap_0p5().p_1().flex_shrink_0().rounded_full();
-    let gathered = buttons.into_iter().fold(gathered, |row, button| row.child(button.in_capsule()));
+fn frosted(pill: View) -> View {
     if os() == nsh_core::platform::Os::Ios {
-        gathered.glass_effect(nsh_core::GlassEffect::Regular)
+        pill.glass_effect(nsh_core::GlassEffect::Regular)
     } else {
-        gathered
-            .border_1()
+        pill.border_1()
             .border_color(|| theme().border)
             .bg(|| theme().card.opacity(0.92))
             .backdrop_blur(px(16.0))
@@ -624,33 +619,40 @@ pub fn capsule(buttons: impl IntoIterator<Item = BarButton>) -> View {
     }
 }
 
-/// A standalone round primary action beside a bottom [`capsule`] (e.g. New session in a sidebar).
-pub fn capsule_primary(button: BarButton) -> impl IntoElement {
+/// Bar buttons Gannet draws, gathered in one floating capsule at the bottom of the list: of glass
+/// on iOS, of the card surface frosted elsewhere.
+pub fn capsule(buttons: impl IntoIterator<Item = BarButton>) -> View {
+    let gathered = view().flex_row().items_center().gap_0p5().p_1().flex_shrink_0().rounded_full();
+    frosted(buttons.into_iter().fold(gathered, |row, button| row.child(button.in_capsule())))
+}
+
+/// A standalone round action beside a bottom [`capsule`] (e.g. New session in a sidebar), of the
+/// same glass or frosted surface.
+pub fn capsule_button(button: BarButton) -> impl IntoElement {
     let shown = copied(button.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
     when(shown, move || {
         let scale = motion::press_scale(true);
         let (name, press) = (copied(button.name.clone()), button.press.clone());
         let side = tokens::control() + 8.0;
-        nsh_base::button()
+        let trigger = nsh_base::button()
             .size(px(side))
             .flex_shrink_0()
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(|| theme().primary)
-            .text_color(|| theme().primary_foreground)
-            .shadow_sm()
+            .text_color(|| theme().foreground)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
-            .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).scale(scale))
+            .hover(|s| s.bg(|| theme().muted))
+            .active(move |s| s.bg(|| theme().border).scale(scale))
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(name()))
             .test_id(button.key)
             .on_press(move || press())
             .child(hint_on(name, Placement::Top))
-            .child(icon(button.icon, 18.0))
+            .child(icon(button.icon, 18.0));
+        frosted(view().flex_shrink_0().rounded_full().child(trigger))
     })
 }
 
