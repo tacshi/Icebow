@@ -1,3 +1,6 @@
+#[cfg(target_os = "ios")]
+mod ios;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -6,7 +9,9 @@ use std::{
 
 use gannet_client::Link;
 use gannet_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, SessionId, SessionSummary};
-use nsh_core::{file_dialog::OpenDialog, picker::PickRequest, prelude::*};
+#[cfg(not(target_os = "ios"))]
+use nsh_core::file_dialog::FileFilter;
+use nsh_core::{file_dialog::OpenDialog, platform::Appearance, prelude::*};
 
 use crate::{
     drafts::Drafts,
@@ -33,37 +38,62 @@ fn numbered(name: String, taken: &[String]) -> String {
     made
 }
 
+fn clean_piece(raw: &str) -> Option<&str> {
+    let piece = raw.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    (!piece.is_empty() && piece != "." && piece != "..").then_some(piece)
+}
+
 fn pasted_name(file: &PastedFile, taken: &[String]) -> String {
     let picture = file.mime.starts_with("image/");
-    let own = Path::new(&file.name).file_name().map(|name| name.to_string_lossy().into_owned());
-    let unnamed = |name: &str| name.rsplit_once('.').map_or(name, |(stem, _)| stem) == "image";
+    let video = file.mime.starts_with("video/");
+    let own = clean_piece(&file.name).map(str::to_owned);
+    let unnamed = |name: &str, default_stem: &str| {
+        name.rsplit_once('.').map_or(name, |(stem, _)| stem).eq_ignore_ascii_case(default_stem)
+    };
+    let generated = picture && own.as_deref().is_some_and(|own| unnamed(own, "image"))
+        || video && own.as_deref().is_some_and(|own| unnamed(own, "video"));
     let name = match own {
-        Some(own) if !own.is_empty() && !(picture && unnamed(&own)) => own,
+        Some(own) if !generated => own,
         own => {
             let ending = own.as_deref().and_then(|own| own.rsplit_once('.')).map(|(_, ending)| format!(".{ending}"));
-            format!("Pasted {}{}", if picture { "image" } else { "file" }, ending.unwrap_or_default())
+            let kind = if picture {
+                "image"
+            } else if video {
+                "video"
+            } else {
+                "file"
+            };
+            format!("Pasted {kind}{}", ending.unwrap_or_default())
         }
     };
     numbered(name, taken)
 }
 
+fn now_nanos() -> u128 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
+}
+
+fn fresh_slot(folder: &Path, stamp: u128, count: &mut usize, name: &str) -> Result<PathBuf, String> {
+    let unkept = |why: std::io::Error| format!("{name} could not be kept to attach it: {why}");
+    std::fs::create_dir_all(folder).map_err(unkept)?;
+    loop {
+        *count += 1;
+        let made = folder.join(format!("{stamp}-{count}"));
+        match std::fs::create_dir(&made) {
+            Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            done => return done.map(|()| made).map_err(unkept),
+        }
+    }
+}
+
 fn keep_pasted(folder: &Path, named: Vec<(String, Vec<u8>)>) -> Result<Vec<PathBuf>, String> {
-    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let stamp = now_nanos();
     let mut count = 0;
     let mut kept = Vec::new();
     for (name, data) in named {
-        let unkept = |why: std::io::Error| format!("{name} could not be kept to attach it: {why}");
-        std::fs::create_dir_all(folder).map_err(unkept)?;
-        let made = loop {
-            count += 1;
-            let made = folder.join(format!("{stamp}-{count}"));
-            match std::fs::create_dir(&made) {
-                Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                done => break done.map(|()| made).map_err(unkept)?,
-            }
-        };
+        let made = fresh_slot(folder, stamp, &mut count, &name)?;
         let file = made.join(&name);
-        std::fs::write(&file, data).map_err(unkept)?;
+        std::fs::write(&file, data).map_err(|why| format!("{name} could not be kept to attach it: {why}"))?;
         kept.push(file);
     }
     Ok(kept)
@@ -81,6 +111,65 @@ fn clear_pasted(folder: &Path) {
         }
     }
 }
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn picked_name(suggested: &str, url_path: &str, fallback: &str) -> String {
+    let from_url = clean_piece(url_path);
+    let ext = from_url
+        .and_then(|name| name.rsplit_once('.'))
+        .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+        .map(|(_, ext)| ext);
+    match clean_piece(suggested) {
+        Some(own) => match ext {
+            Some(ext) => {
+                let has_ext =
+                    own.rsplit_once('.').is_some_and(|(stem, cur)| !stem.is_empty() && cur.eq_ignore_ascii_case(ext));
+                if has_ext { own.to_owned() } else { format!("{own}.{ext}") }
+            }
+            None => own.to_owned(),
+        },
+        None => match (from_url, ext) {
+            (Some(name), _) => name.to_owned(),
+            (None, Some(ext)) => format!("{fallback}.{ext}"),
+            (None, None) => fallback.to_owned(),
+        },
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn finish_staged(staged: Vec<(PathBuf, String)>, mut taken: Vec<String>) -> Result<Vec<PathBuf>, String> {
+    let mut kept = Vec::with_capacity(staged.len());
+    for (slot, raw_name) in staged {
+        let name = numbered(raw_name, &taken);
+        let temp = slot.join(".picked");
+        let dest = slot.join(&name);
+        if let Err(why) = std::fs::rename(&temp, &dest) {
+            let _ = std::fs::remove_dir_all(&slot);
+            return Err(format!("{name} could not be kept to attach it: {why}"));
+        }
+        taken.push(name);
+        kept.push(dest);
+    }
+    Ok(kept)
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn choose_gallery(
+    _folder: PathBuf,
+    _taken: Vec<String>,
+    _look: Appearance,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    const TYPES: [&str; 10] = ["jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov", "m4v", "webm"];
+    let asks = OpenDialog::files()
+        .multiple(true)
+        .title("Attach photos and videos")
+        .button_label("Attach")
+        .filter(FileFilter::new("Photos and videos", TYPES));
+    pick_paths(asks).await.map_err(|why| format!("The photo library could not open: {why}"))
+}
+
+#[cfg(target_os = "ios")]
+use self::ios::choose as choose_gallery;
 
 fn command_asked(draft: &str) -> Option<&str> {
     draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
@@ -533,14 +622,15 @@ impl Desk {
 
     pub(crate) fn choose_photos(&self) {
         let desk = *self;
+        let folder = self.home.with(|home| home.join(PASTED));
+        let taken = self.names_taken();
+        let look = self.prefs.look();
         let chooses = async move {
-            let picked = pick_images(PickRequest::new(true, 0)).await;
-            desk.keep(
-                picked
-                    .into_iter()
-                    .map(|file| PastedFile::new(file.name, file.mime, file.data.bytes().to_vec()))
-                    .collect(),
-            );
+            match choose_gallery(folder, taken, look).await {
+                Ok(Some(files)) => desk.attach(files),
+                Ok(None) => {}
+                Err(why) => desk.current().say(why),
+            }
         };
         self.owner.run(|| drop(spawn(chooses)));
     }
@@ -908,7 +998,10 @@ mod tests {
 
     use gannet_proto::{AgentCommand, Project, ProjectId};
 
-    use super::{asked_for, found_by, found_in, in_order_added, pasted_name, search_words, written_in};
+    use super::{
+        asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, pasted_name, picked_name,
+        search_words, written_in,
+    };
 
     #[test]
     fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
@@ -945,18 +1038,56 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_picture_with_no_name_of_its_own_is_a_pasted_image_numbered_beside_the_others() {
+    fn a_pasted_picture_or_video_with_no_name_of_its_own_is_numbered_beside_the_others() {
         let shot = PastedFile::image(vec![0x89, b'P', b'N', b'G']);
         assert_eq!(pasted_name(&shot, &[]), "Pasted image.png");
         let taken = ["Pasted image.png".to_owned(), "Pasted image 2.png".to_owned()];
         assert_eq!(pasted_name(&shot, &taken[..1]), "Pasted image 2.png");
         assert_eq!(pasted_name(&shot, &taken), "Pasted image 3.png");
+        let clip = PastedFile::new("video.mov", "video/quicktime", Vec::new());
+        assert_eq!(pasted_name(&clip, &[]), "Pasted video.mov");
+        assert_eq!(pasted_name(&clip, &["Pasted video.mov".to_owned()]), "Pasted video 2.mov");
+        let named_clip = PastedFile::new("demo.mp4", "video/mp4", Vec::new());
+        assert_eq!(pasted_name(&named_clip, &[]), "demo.mp4");
         let chart = PastedFile::new("tide chart.png", "image/png", Vec::new());
         assert_eq!(pasted_name(&chart, &[]), "tide chart.png");
         let document = PastedFile::new("tides.pdf", "application/pdf", Vec::new());
         assert_eq!(pasted_name(&document, &["tides.pdf".to_owned()]), "tides 2.pdf");
         let nameless = PastedFile::new("", "application/octet-stream", Vec::new());
         assert_eq!(pasted_name(&nameless, &[]), "Pasted file");
+    }
+
+    #[test]
+    fn a_gallery_pick_keeps_its_suggested_name_and_extension_without_doubling_it() {
+        assert_eq!(picked_name("IMG_0349", "/tmp/item/IMG_0349.MOV", "Video"), "IMG_0349.MOV");
+        assert_eq!(picked_name("clip.mov", "/tmp/item/clip.mov", "Video"), "clip.mov");
+        assert_eq!(picked_name("clip.MOV", "/tmp/item/clip.mov", "Video"), "clip.MOV");
+        assert_eq!(picked_name("screen.recording", "/tmp/item/out.mp4", "Video"), "screen.recording.mp4");
+        assert_eq!(picked_name("", "/tmp/item/RPReplay_Final.mp4", "Video"), "RPReplay_Final.mp4");
+        assert_eq!(picked_name("../clip", "/tmp/item/temp.mov", "Video"), "clip.mov");
+        assert_eq!(picked_name("..", "/tmp/item/temp.mov", "Video"), "temp.mov");
+        assert_eq!(picked_name("", "", "Video"), "Video");
+    }
+
+    #[test]
+    fn staged_gallery_picks_keep_their_order_and_number_duplicates() {
+        let root = std::env::temp_dir().join(format!("mf-gallery-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut count = 0;
+        let first = fresh_slot(&root, 42, &mut count, "IMG_0001.MOV").unwrap();
+        let second = fresh_slot(&root, 42, &mut count, "IMG_0001.MOV").unwrap();
+        std::fs::write(first.join(".picked"), b"one").unwrap();
+        std::fs::write(second.join(".picked"), b"two").unwrap();
+        let kept = finish_staged(
+            vec![(first, "IMG_0001.MOV".into()), (second, "IMG_0001.MOV".into())],
+            vec!["IMG_0001.MOV".into()],
+        )
+        .unwrap();
+        let names: Vec<_> = kept.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["IMG_0001 2.MOV", "IMG_0001 3.MOV"]);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), b"one");
+        assert_eq!(std::fs::read(&kept[1]).unwrap(), b"two");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

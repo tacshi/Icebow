@@ -26,7 +26,7 @@ use crate::{
     desk::{self, Desk, Offered},
     host::{Host, Saved, this_device},
     scanner::scans,
-    timeline::{self, Block, Going, is_picture},
+    timeline::{self, Block, Going, is_picture, is_video},
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
         Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Quoting,
@@ -1326,8 +1326,13 @@ fn along(thing: desk::Along) -> Along {
         return Along::folder(key, name);
     }
     let bytes = std::fs::metadata(&file).ok().map(|about| about.len());
-    let shown =
-        if is_picture(&name) { Shown::Picture(file.to_string_lossy().into_owned().into()) } else { Shown::File };
+    let shown = if is_picture(&name) {
+        Shown::Picture(file.to_string_lossy().into_owned().into())
+    } else if is_video(&name) {
+        Shown::Video
+    } else {
+        Shown::File
+    };
     Along::file(key, name, bytes, shown)
 }
 

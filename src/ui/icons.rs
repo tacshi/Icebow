@@ -47,6 +47,7 @@ pub enum Icon {
     Shield,
     Attach,
     Photo,
+    Video,
     At,
     Quote,
     Expand,
@@ -181,6 +182,9 @@ impl Icon {
             }
             Icon::Photo => {
                 r#"<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>"#
+            }
+            Icon::Video => {
+                r#"<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect width="14" height="12" x="2" y="6" rx="2"/>"#
             }
             Icon::Expand => r#"<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/>"#,
             Icon::Shrink => {

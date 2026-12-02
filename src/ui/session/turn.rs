@@ -17,7 +17,8 @@ use super::{
 };
 use crate::{
     timeline::{
-        Answer, Back, Block, Entry, Folds, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted,
+        Answer, Back, Block, Entry, Folds, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, is_video,
+        lasted,
     },
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
@@ -760,7 +761,10 @@ fn said(
 fn sent_file(file: &HandedFile) -> Along {
     let name = SharedString::from(file.name.clone());
     match file.place.as_str() {
-        "" => Along::file(format!("file {}/{}", file.at, file.name).into(), name, Some(file.bytes), Shown::File),
+        "" => {
+            let shown = if is_video(&name) { Shown::Video } else { Shown::File };
+            Along::file(format!("file {}/{}", file.at, file.name).into(), name, Some(file.bytes), shown)
+        }
         place => Along::folder(format!("folder {place}").into(), name),
     }
 }
