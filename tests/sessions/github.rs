@@ -106,6 +106,7 @@ fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_
     app.wait_for("Nothing here yet")?;
     on_github(&bench, "tide-tables", true);
     app.press("id:open-github")?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
     app.wait_for_gone(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"), GONE)?;
@@ -128,6 +129,7 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
     git(&folder, &["branch", "tide-fix"]);
     let faded = fades(&mut app);
     app.press("id:open-github")?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
     faded.lock().unwrap().clear();
@@ -191,5 +193,51 @@ fn an_offer_to_resolve_a_pull_requests_conflicts_goes_once_the_agent_is_asked_to
     app.wait_for("text:/^You said: Merge origin\\/main into this branch/")?;
     // The agent's push still conflicts: news, and offered again.
     app.wait_for_within(offered, Duration::from_secs(20))?;
+    Ok(())
+}
+
+#[test]
+fn on_a_wide_tablet_sheet_the_github_toolbar_sits_above_the_split_and_list_rows_stay_inside_their_pane()
+-> Result<(), String> {
+    let bench = Bench::new("github-tablet-bounds");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host(5);
+    let mut app = bench.touch(PANES);
+    app.wait_for("Nothing here yet")?;
+    on_github(&bench, "tide-tables", true);
+    on_github(&bench, "harbour-lights", false);
+    app.press("id:open-github")?;
+    app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+
+    let bounds = |app: &Headless, sel: &str| -> Result<Bounds<Points>, String> {
+        Ok(app.screen().layout(sel)?.ok_or_else(|| format!("{sel} is laid out nowhere"))?.bounds)
+    };
+    let sheet = bounds(&app, VIEW)?;
+    let list_right = sheet.origin.x.0 + 340.0;
+
+    let project = bounds(&app, &format!("{VIEW} >> label:Project: All projects"))?;
+    let issues = bounds(&app, &format!("{VIEW} >> text:Issues"))?;
+    let filter = bounds(&app, &format!("{VIEW} >> label:Filter\u{2026}"))?;
+    let all_state = bounds(&app, &format!("{VIEW} >> text:All"))?;
+    let row = bounds(&app, &format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+
+    assert!(
+        project.origin.y.0 + project.size.height.0 <= filter.origin.y.0,
+        "project picker ({project:?}) should sit in the top toolbar above the filter ({filter:?})"
+    );
+    assert!(
+        issues.origin.y.0 + issues.size.height.0 <= filter.origin.y.0,
+        "Pull requests / Issues ({issues:?}) should sit in the top toolbar above the filter ({filter:?})"
+    );
+    assert!(
+        all_state.origin.x.0 + all_state.size.width.0 <= list_right,
+        "Open / All ({all_state:?}) must stay inside the 340px list pane (right edge {list_right})"
+    );
+    assert!(
+        row.origin.x.0 + row.size.width.0 <= list_right,
+        "list row ({row:?}) must stay inside the 340px list pane (right edge {list_right})"
+    );
     Ok(())
 }

@@ -464,6 +464,29 @@ fn antigravity_predicts_aside_while_planning_without_leaving_plan_mode() {
 }
 
 #[test]
+fn a_message_while_antigravity_works_on_its_own_reaches_it_at_once() {
+    let home = home("antigravity-steer-on-its-own");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Run on its own", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    until(&updates, |update| match update {
+        Update::Saying { session: of, text } if *of == session && text.contains("Still capturing on my own") => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(device.send("Stop waiting", &[], Some(&session), None));
+    let heard = answer_of(&updates, &session, "Looked.");
+    assert!(heard.contains("Looked."), "{heard}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty(), "what is said while working on its own is sent right away, not held");
+}
+
+#[test]
 fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole() {
     let (_home, _host, device, updates, storefront) = bench("saying");
     device.send("ponder this", std::slice::from_ref(&storefront.id), None, None);

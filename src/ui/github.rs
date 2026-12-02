@@ -4,12 +4,15 @@ use nsh_base::{ButtonElement, input, theme};
 use nsh_core::{color::rgb, prelude::*};
 
 use super::{
-    button::{Size, focus_ring},
+    button::{Size, focus_ring, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, compact, corner},
+    tokens::{self, Corner, corner},
 };
+
+/// Maximum reading column width for GitHub detail header, body, and footer.
+pub const GH_READING: f32 = 720.0;
 
 /// What a pull request, an issue or a check is, in GitHub's own colours on every device, so a
 /// state reads as it does on GitHub: open and passing green, merged purple, closed and failing
@@ -173,6 +176,7 @@ pub fn gh_item_row(
     tone: GitHubTone,
     number: u64,
     title: SharedString,
+    age: SharedString,
     meta: SharedString,
     pills: Vec<View>,
     spoken: SharedString,
@@ -182,28 +186,45 @@ pub fn gh_item_row(
 ) -> impl IntoElement {
     let num = SharedString::from(format!("#{number}"));
     let min_h = if tokens::fingers() { 44.0 } else { 40.0 };
+    let when_label = (!age.is_empty()).then(|| {
+        label(move || age.clone(), Type::Micro).tabular_nums().text_color(|| theme().muted_foreground).flex_shrink_0()
+    });
     let top = view()
         .flex_row()
         .items_center()
         .gap_1p5()
         .min_w(px(0.0))
-        .child(label(move || num.clone(), Type::Step).text_color(|| theme().muted_foreground).flex_shrink_0())
-        .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(1).flex_1().min_w(px(0.0)));
-    let bottom = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_1p5()
-        .min_w(px(0.0))
-        .child(label(move || meta.clone(), Type::Meta).text_color(|| theme().muted_foreground).number_of_lines(1))
-        .children(pills);
-    let chevron = chevron
-        .then(|| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)));
+        .child(
+            label(move || num.clone(), Type::Step)
+                .tabular_nums()
+                .text_color(|| theme().muted_foreground)
+                .flex_shrink_0(),
+        )
+        .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(1).flex_1().min_w(px(0.0)))
+        .child(when_label);
+    let meta_line = (!meta.is_empty()).then(|| {
+        label(move || meta.clone(), Type::Meta)
+            .text_color(|| theme().muted_foreground)
+            .number_of_lines(1)
+            .w_full()
+            .min_w(px(0.0))
+    });
+    let pills_row = (!pills.is_empty())
+        .then(|| view().flex_row().flex_wrap().items_center().gap_1().pt_0p5().min_w(px(0.0)).children(pills));
+    let chevron = chevron.then(|| {
+        view()
+            .flex_shrink_0()
+            .self_center()
+            .text_color(|| theme().muted_foreground)
+            .child(icon(Icon::ChevronRight, 14.0))
+    });
     nsh_base::button()
         .w_full()
+        .min_w(px(0.0))
         .min_h(px(min_h))
+        .overflow_hidden()
         .flex_row()
-        .items_center()
+        .items_start()
         .gap_2p5()
         .px_2p5()
         .py_2()
@@ -218,8 +239,8 @@ pub fn gh_item_row(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
         .on_press(on_press)
-        .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
-        .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(top).child(bottom))
+        .child(view().flex_shrink_0().pt_0p5().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
+        .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(top).child(meta_line).child(pills_row))
         .child(chevron)
 }
 
@@ -227,29 +248,30 @@ pub fn gh_item_row(
 /// what it is of, and where it is on GitHub.
 pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: SharedString, url: String) -> View {
     let shows = (!url.is_empty()).then(|| {
-        super::button::small_icon_button(Icon::External, || "Open on GitHub".into())
-            .on_press(move || drop(open_url(url.clone())))
+        small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || drop(open_url(url.clone())))
     });
-    view()
+    let row = view()
+        .w_full()
+        .max_w(px(GH_READING))
+        .self_center()
         .flex_row()
-        .flex_shrink_0()
         .items_center()
         .gap_2p5()
-        .px_4()
-        .py_2p5()
-        .border_b_1()
-        .border_color(|| theme().border)
+        .px_5()
+        .py_3()
         .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
+                .gap_0p5()
                 .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(2).text_pretty())
                 .child(
                     label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
                 ),
         )
-        .child(shows)
+        .child(shows);
+    view().flex_shrink_0().border_b_1().border_color(|| theme().border).child(row)
 }
 
 /// One CI check row inside the PR detail view.
@@ -274,7 +296,11 @@ pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) 
         .px_2p5()
         .py_1p5()
         .rounded(|| corner(Corner::Small))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
         .hover(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
         .on_press(move || {
@@ -318,44 +344,65 @@ pub fn gh_thread_row(path: String, line: Option<u32>, author: String, body: Stri
                 .flex_row()
                 .items_center()
                 .gap_1p5()
+                .min_w(px(0.0))
                 .text_color(|| theme().muted_foreground)
                 .child(icon(Icon::Comment, 13.0))
-                .child(label(move || head.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1)),
+                .child(
+                    label(move || head.clone(), Type::Meta)
+                        .font_weight(STRONG)
+                        .number_of_lines(1)
+                        .flex_1()
+                        .min_w(px(0.0)),
+                ),
         )
         .child(label(move || snippet.clone(), Type::Step).text_pretty())
 }
 
 /// Styled search input for the GitHub browser.
 pub fn gh_search_input(
-    value: impl Fn() -> String + 'static,
+    value: impl Fn() -> String + Copy + 'static,
     placeholder: &'static str,
     on_change: impl Fn(String) + 'static,
     on_submit: impl Fn() + 'static,
+    on_clear: impl Fn() + Copy + 'static,
 ) -> View {
+    let clear = when(
+        move || !value().is_empty(),
+        move || small_icon_button(Icon::Close, || "Clear filter".into()).on_press(on_clear),
+    );
     view()
         .flex_1()
         .min_w(px(0.0))
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap_1p5()
         .h(px(tokens::control()))
-        .px_2p5()
+        .pl_2p5()
+        .pr_1()
         .rounded(|| corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
         .bg(|| theme().card)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_within(|s| s.border_color(|| theme().ring))
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
         .child(
             input()
                 .flex_1()
                 .min_w(px(0.0))
+                .h_full()
                 .value(value)
                 .placeholder(placeholder)
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
                 .label(placeholder)
+                .return_key_type(ReturnKeyType::Search)
+                .auto_correct(false)
                 .on_change(move |text: &str| on_change(text.to_owned()))
                 .on_submit(move |_: &str| on_submit())
-                .text_size(px(if compact() { 16.0 } else { 14.0 })),
+                .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 })),
         )
+        .child(clear)
 }

@@ -14,14 +14,14 @@ use crate::{
     host::{GitHubAct, GitHubCache, Host},
     timeline,
     ui::{
-        Corner, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant, button, corner, for_form, gh_badge, gh_check_row,
-        gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input, gh_state, gh_status,
-        gh_thread_row, label, note, offer_card, panes, pick as pick_one, reading, result_frame_with, segmented,
-        small_icon_button,
+        BarButton, Corner, GH_READING, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant, button, corner, for_form,
+        gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input, gh_state,
+        gh_status, gh_thread_row, label, note, offer_card, panes, pick as pick_one, reading, result_frame_with,
+        segmented, segmented_words, small_icon_button,
     },
 };
 
-const READING: f32 = 720.0;
+const READING: f32 = GH_READING;
 /// How wide the list is beside the one picked from it.
 const LIST: f32 = 340.0;
 
@@ -526,9 +526,9 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
     let kind = computed(move || browsed().map_or(GitHubKind::PullRequest, |b| b.kind));
     let all = computed(move || browsed().is_some_and(|b| b.project.is_none()));
 
-    let state_toggle = segmented(
+    let state_toggle = segmented_words(
         "Item state",
-        vec![("open", Icon::Check, "Open"), ("all", Icon::Search, "All")],
+        vec![("open", "Open"), ("all", "All")],
         move || if browsed().is_some_and(|b| b.state == "all") { "all" } else { "open" },
         move |picked| {
             browse_with(host, open, |b| {
@@ -542,6 +542,10 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         "Filter\u{2026}",
         move |text| query.set(text),
         move || browse_with(host, open, |b| b.query = query.get_untracked()),
+        move || {
+            query.set(String::new());
+            browse_with(host, open, |b| b.query.clear());
+        },
     );
     let controls = view()
         .flex_shrink_0()
@@ -599,9 +603,6 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     if !issue.author.is_empty() {
                         parts.push(format!("@{}", issue.author));
                     }
-                    if !age.is_empty() {
-                        parts.push(age);
-                    }
                     if issue.comment_count > 0 {
                         parts.push(format!("{} comments", issue.comment_count));
                     }
@@ -615,6 +616,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                         issue_tone(&issue.state),
                         number,
                         issue.title.into(),
+                        age.into(),
                         parts.join(" \u{b7} ").into(),
                         pills,
                         spoken,
@@ -641,9 +643,6 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     if !pull.head_branch.is_empty() {
                         parts.push(pull.head_branch.clone());
                     }
-                    if !age.is_empty() {
-                        parts.push(age);
-                    }
                     let spoken = SharedString::from(format!("Pull request #{}: {}", pull.number, pull.title));
                     let pills = pull_pills(&pull);
                     let selected = is_picked(project.clone(), number);
@@ -652,6 +651,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                         tone,
                         number,
                         pull.title.into(),
+                        age.into(),
                         parts.join(" \u{b7} ").into(),
                         pills,
                         spoken,
@@ -665,9 +665,9 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         };
         if rows.is_empty() {
             let none = if kind == GitHubKind::Issue { "No matching issues." } else { "No matching pull requests." };
-            return view().gap_3().child(quota_note).child(quiet(none)).into_element();
+            return view().w_full().min_w(px(0.0)).gap_3().child(quota_note).child(quiet(none)).into_element();
         }
-        view().gap_1().child(quota_note).children(rows).into_element()
+        view().w_full().min_w(px(0.0)).gap_1().child(quota_note).children(rows).into_element()
     });
 
     let rows = scroll()
@@ -722,10 +722,11 @@ fn pull_pills(pull: &PullSummary) -> Vec<View> {
     pills
 }
 
-/// Whether the project and kind listed are chosen in the bar: on a computer with room for the list
-/// beside the one picked; else above the list (a phone's sheet and a narrow window have no room).
+/// Whether the project and kind listed sit in the full-width top bar: whenever there is room for
+/// the list beside the one picked (desktop or tablet); on a phone or narrow window they sit above
+/// the list so they go away when an item opens in its place.
 fn heads_in_bar() -> bool {
-    is_desktop() && panes()
+    panes()
 }
 
 /// Which project is listed and whether pull requests or issues.
@@ -740,7 +741,14 @@ fn heads(host: Host, open: Open) -> View {
             browse_with(host, open, |b| b.kind = next);
         },
     );
-    view().flex_row().items_center().gap_2().child(project_pick(host, open)).child(view().flex_shrink_0().child(tabs))
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .min_w(px(0.0))
+        .child(view().min_w(px(0.0)).flex_shrink(1.0).child(project_pick(host, open)))
+        .child(view().flex_shrink_0().child(tabs))
 }
 
 /// Which of the host's projects on GitHub is listed, all of them first; none while there is
@@ -1013,14 +1021,18 @@ fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) 
     let b_carry = branching_pr.clone();
     let b_conf = branching_pr;
 
-    let review_btn = button(Variant::Primary, Size::Sm, "Review PR").on_press(move || {
+    let can_merge = is_open && s.mergeable != Mergeability::Conflicting && !s.head_sha.is_empty();
+    let has_conflicts = is_open && s.mergeable == Mergeability::Conflicting;
+    let review_variant = if can_merge || has_conflicts { Variant::Default } else { Variant::Primary };
+
+    let review_btn = button(review_variant, Size::Sm, "Review PR").on_press(move || {
         start_session(host, open, proj_rev.clone(), link_for_review.clone(), b_rev.clone(), review_prompt.clone());
     });
     let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix").on_press(move || {
         start_session(host, open, proj_carry.clone(), link_for_carry.clone(), b_carry.clone(), carry_prompt.clone());
     });
-    let conflict_btn = (is_open && s.mergeable == Mergeability::Conflicting).then(|| {
-        button(Variant::Default, Size::Sm, "Resolve conflicts").on_press(move || {
+    let conflict_btn = has_conflicts.then(|| {
+        button(Variant::Primary, Size::Sm, "Resolve conflicts").on_press(move || {
             start_session(
                 host,
                 open,
@@ -1031,8 +1043,8 @@ fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) 
             );
         })
     });
-    let merge_btn = (is_open && s.mergeable != Mergeability::Conflicting && !s.head_sha.is_empty()).then(|| {
-        button(Variant::Default, Size::Sm, "Merge PR").on_press(move || merging.update(|open| *open = !*open))
+    let merge_btn = can_merge.then(|| {
+        button(Variant::Primary, Size::Sm, "Merge PR").on_press(move || merging.update(|open| *open = !*open))
     });
 
     let actions = view()
@@ -1272,14 +1284,34 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
         move || open.with(Option::is_some),
         move || {
             let empty = computed(move || matches!(open.get(), Some(GitHubPage::Empty)));
-            let middle = is_desktop()
-                .then(|| dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open)))));
+            let middle = Some(dynamic(move || {
+                (heads_in_bar() && !empty.get()).then(|| {
+                    untracked(|| {
+                        let bar = heads(host, open);
+                        if is_desktop() {
+                            bar
+                        } else {
+                            view().flex_shrink_0().px_3().py_2().border_b_1().border_color(|| theme().border).child(bar)
+                        }
+                    })
+                })
+            }));
             let tools = move || {
                 (!empty.get()).then(|| {
                     small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || refresh(host, open))
                 })
             };
             let tools = dynamic(tools);
+            let bar_tools = vec![
+                BarButton::new(
+                    "refresh-github",
+                    Icon::Refresh,
+                    "arrow.clockwise",
+                    || "Refresh GitHub".into(),
+                    move || refresh(host, open),
+                )
+                .shown_when(move || !empty.get()),
+            ];
             let body =
                 dynamic(move || {
                     if empty.get() {
@@ -1293,7 +1325,7 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                     })
                 });
             let of = SharedString::default();
-            result_frame_with(Icon::PullRequest, "GitHub", of, middle, move || back(host, open), tools, body)
+            result_frame_with(Icon::PullRequest, "GitHub", of, middle, move || back(host, open), tools, bar_tools, body)
         },
     )
 }
@@ -1304,6 +1336,7 @@ fn side_by_side(host: Host, open: Open) -> View {
         .w(px(LIST))
         .flex_shrink_0()
         .min_h(px(0.0))
+        .overflow_hidden()
         .border_r_1()
         .border_color(|| theme().border)
         .child(list_pane(host, open, false));
@@ -1312,7 +1345,7 @@ fn side_by_side(host: Host, open: Open) -> View {
         .min_h(px(0.0))
         .flex_row()
         .child(list)
-        .child(view().flex_1().min_w(px(0.0)).child(detail_pane(host, open)))
+        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).overflow_hidden().child(detail_pane(host, open)))
 }
 
 /// The list, or the one picked from it instead.

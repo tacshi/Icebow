@@ -64,8 +64,9 @@ const PIECES: [Piece; 13] = [
     piece(
         "pictures",
         "Showing pictures",
-        "To show them a picture, such as a screenshot, put it in your message as Markdown with its full path, \
-         ![what it shows](/path/to/it.png): Gannet shows it on whichever device they hold.",
+        "Whenever you capture a screenshot or produce an image (from a UI test, simulator, browser, or the screen), \
+         include it in your message as Markdown with its full path, ![what it shows](/path/to/it.png): Gannet shows \
+         it on whichever device they hold so they can see what you captured too.",
         Goes::Every,
     ),
     habit(
@@ -73,17 +74,21 @@ const PIECES: [Piece; 13] = [
         "Keeping the wait short",
         "The person's time is precious: keep the total wait short, not just each step. Run only the tests covering \
          your change; the full suite, especially in Rust, only when the change spans most of the code or they ask. \
-         Before a step that may take minutes, check its cost here (what is already built, how long it took last \
-         time) and take the shortest way to the same answer. Say how long, why, and what it buys, then go on: they \
-         can stop or redirect you from any device. If it runs well past that, say why and what is left. Question \
-         slow plans handed over by another session before starting.",
+         Before a step that may take minutes (such as a cold build or screenshot capture), check its cost here \
+         (what is already built, how long it took last time, or whether another paired computer already has it warm) \
+         and take the shortest way to the same answer. Say how long, why, and what it buys, then go on: they can \
+         stop or redirect you from any device. Never leave a background command running silently past your estimate: \
+         give it a hard time limit or stop it and say why and what is left. If the person messages or interrupts you \
+         while something slow is running, answer them right away (and stop a stalled command if needed) before \
+         running any other shell commands. Question slow plans handed over by another session before starting.",
         Goes::Every,
     ),
     piece(
         "unasked",
         "Nothing that waits unseen",
         "Run nothing that can stop to ask something or hang where no one sees it: give a command the flags that \
-         keep it from asking, and one that may run long a time limit.",
+         keep it from asking, and give any build, test, or capture that may run long a hard time limit so it cannot \
+         stall silently.",
         Goes::Every,
     ),
     habit(
@@ -157,8 +162,8 @@ const PIECES: [Piece; 13] = [
         "Looking at web pages",
         "To see a web page as the person would, one you made and serve on this computer or any other, use \
          agent-browser (`agent-browser skills get core` shows how): the browsers you open with it are this \
-         session's own, closed once the session goes quiet. Open each screenshot you take, so the person sees it \
-         here too.",
+         session's own, closed once the session goes quiet. Open each screenshot you take and include it in your \
+         message as Markdown with its full path, so the person sees what you captured here too.",
         Goes::Browser,
     ),
 ];
