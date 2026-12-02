@@ -891,17 +891,88 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
         Update::Message { text, .. } if text.contains("Go on") => Some(text.clone()),
         _ => None,
     });
-    assert!(!told.is_empty());
+    assert!(told.contains("Fix the login page"), "the new agent was not told the opening request: {told}");
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == first.id && known.state == SessionState::Done && known.agent == "Ink")
+    });
+
+    let note = home.join("spec.txt");
+    std::fs::write(&note, "display agy file").unwrap();
+    let note = note.to_string_lossy().into_owned();
+    assert!(own.send_with("Support displaying this file of agy", None, &[note.as_str()], &[]));
+    let attached_wait = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.title == "Support displaying this file of agy"
+                && known.paused.is_some()
+                && known.state == SessionState::Stopped
+        })
+    })
+    .into_iter()
+    .find(|known| known.title == "Support displaying this file of agy")
+    .unwrap();
+    assert!(own.does(Call::SwitchAgent { session: attached_wait.id.clone(), agent: "Ink".into() }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == attached_wait.id && known.agent == "Ink" && known.paused.is_none())
+    });
+    assert!(own.send("continue", &[], Some(&attached_wait.id), None));
+    let carried = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("continue") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(
+        carried.contains("Support displaying this file of agy"),
+        "the new agent was not told the first turn: {carried}"
+    );
+    assert!(
+        carried.contains("With spec.txt: display agy file"),
+        "the new agent did not receive the first turn's attachment: {carried}"
+    );
+    sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == attached_wait.id && known.state == SessionState::Done && known.agent == "Ink")
     });
 
     let second = waits("Tidy the README");
     let size = gannet_proto::Cells { cols: 80, rows: 24 };
     assert!(own.does(Call::SignIn { agent: "quill-acp".into(), way: "scripted-login".into(), size, tag: None }));
+    let resumed_text = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if *session == second.id => Some(text.clone()),
+        _ => None,
+    });
+    assert!(resumed_text.contains("Tidy the README"), "auto-resumed agent missed turn 1: {resumed_text}");
     let resumed = until_within_done(&updates, &second.id);
     assert_eq!(resumed.agent, "Quill");
     assert!(resumed.paused.is_none(), "it waits no more");
+
+    // Mid-session switch after a completed turn carries both the opening prompt and the previous
+    // provider's answer, while a brand-new turn 1 gets no handover preamble.
+    assert!(own.send("Draft the changelog", &[], None, None));
+    let first_reply = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if text.contains("Draft the changelog") => {
+            Some((session.clone(), text.clone()))
+        }
+        _ => None,
+    });
+    assert!(!first_reply.1.contains("taking over a session"), "turn 1 should not get handover text: {}", first_reply.1);
+    let mid = first_reply.0;
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == mid && known.state == SessionState::Done && known.agent == "Quill")
+    });
+    assert!(own.does(Call::SwitchAgent { session: mid.clone(), agent: "Ink".into() }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == mid && known.agent == "Ink")
+    });
+    assert!(own.send("continue", &[], Some(&mid), None));
+    let handoff = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if *session == mid && text.contains("continue") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(handoff.contains("Draft the changelog"), "mid-session switch missed turn 1: {handoff}");
+    assert!(handoff.contains("Its agent answered:"), "mid-session switch missed previous answer: {handoff}");
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == mid && known.state == SessionState::Done && known.agent == "Ink")
+    });
 }
 
 /// The session `id` once it is done again, waiting for a minute at most.
