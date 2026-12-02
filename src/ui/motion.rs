@@ -1,4 +1,4 @@
-use nsh_core::prelude::*;
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*};
 
 pub const INSTANT: f32 = 120.0;
 pub const BASE: f32 = 260.0;
@@ -96,4 +96,135 @@ pub fn glyph_swaps() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.6, 1.0])
+}
+
+/// Where a view lies, in points from the top left of what holds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// How a view is moved and scaled to lie over another: its middle on the other's, scaled by
+/// their widths.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Onto {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+/// What lays a view filling `from` over `to`, as the open session goes into its tile of Glance.
+pub fn onto(from: Frame, to: Frame) -> Onto {
+    let middle = |frame: Frame| (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+    let ((from_x, from_y), (to_x, to_y)) = (middle(from), middle(to));
+    let scale = if from.width > 0.0 { to.width / from.width } else { 1.0 };
+    Onto { x: to_x - from_x, y: to_y - from_y, scale }
+}
+
+const DIVE: f32 = 300.0;
+const WAVE: f32 = 30.0;
+const WAVE_FROM: f32 = 60.0;
+const WAVE_ENDS: usize = 8;
+const ASIDE: f32 = 16.0;
+
+/// The open session shrinking into its tile as Glance opens, gone as it lands.
+pub fn shrinks_into(to: Onto) -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::TranslateX, [0.0, to.x])
+        .values(MotionChannel::TranslateY, [0.0, to.y])
+        .values(MotionChannel::Scale, [1.0, to.scale])
+        .values(MotionChannel::Opacity, [1.0, 1.0, 0.0])
+}
+
+/// A session growing out of its tile to fill the pane as Glance closes on it.
+pub fn grows_from(from: Onto) -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(DIVE).easing(OUT))
+        .values(MotionChannel::TranslateX, [from.x, 0.0])
+        .values(MotionChannel::TranslateY, [from.y, 0.0])
+        .values(MotionChannel::Scale, [from.scale, 1.0])
+        .values(MotionChannel::Opacity, [0.0, 1.0, 1.0])
+}
+
+/// The pane going under Glance with no tile to go into.
+pub fn sinks_away() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.98])
+}
+
+/// The pane coming back from under Glance with no tile to grow from.
+pub fn comes_up() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.98, 1.0])
+}
+
+/// A tile of Glance rising as it opens, `after` places from where the wave starts: the nearest
+/// first, the far ones together.
+pub fn tile_rises(after: usize) -> MotionSpec {
+    let delay = WAVE_FROM + WAVE * after.min(WAVE_ENDS) as f32;
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT).delay(delay))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.94, 1.0])
+        .values(MotionChannel::TranslateY, [8.0, 0.0])
+}
+
+/// The tile the open session shrinks into, showing as it lands there.
+pub fn tile_lands() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(INSTANT).easing(OUT).delay(BASE * 0.6))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+}
+
+/// Glance's tiles going as it closes.
+pub fn tiles_sink() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.97])
+}
+
+/// New words taking the place of others: fading in, rising a few points.
+pub fn words_rise() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [4.0, 0.0])
+}
+
+/// The frames the next change of layout moves glide there, easing in and out: for a change the
+/// person made, like the list of sessions coming or going.
+pub fn glides() {
+    if !reduce_motion() {
+        let glide = LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE);
+        animate_layout(LayoutAnimation { update: Some(glide), ..LayoutAnimation::default() });
+    }
+}
+
+/// The Line stepping down out of the way while Glance shows.
+pub fn line_steps_aside() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::TranslateY, [0.0, ASIDE])
+}
+
+/// The Line coming back up as Glance closes.
+pub fn line_comes_back() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [ASIDE, 0.0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_filling_the_pane_lies_over_a_tile_moved_middle_to_middle_and_scaled_by_their_widths() {
+        let pane = Frame { x: 0.0, y: 0.0, width: 800.0, height: 600.0 };
+        let tile = Frame { x: 500.0, y: 40.0, width: 200.0, height: 180.0 };
+        assert_eq!(onto(pane, tile), Onto { x: 200.0, y: -170.0, scale: 0.25 });
+        assert_eq!(onto(pane, pane), Onto { x: 0.0, y: 0.0, scale: 1.0 });
+        assert_eq!(onto(Frame { width: 0.0, ..pane }, tile).scale, 1.0, "nothing laid out yet is not scaled");
+    }
 }

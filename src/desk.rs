@@ -176,12 +176,15 @@ impl Listed {
         (self.host.place().home().clone(), self.session.id.clone())
     }
 
-    /// When the session began, which nothing it does later moves; from a host that does not say,
-    /// when its present turn began.
     pub(crate) fn begun(&self) -> u64 {
-        let session = &self.session;
-        if session.created_ms > 0 { session.created_ms } else { session.since_ms }
+        begun(&self.session)
     }
+}
+
+/// When a session began, which nothing it does later moves; from a host that does not say, when
+/// its present turn began.
+pub(crate) fn begun(session: &SessionSummary) -> u64 {
+    if session.created_ms > 0 { session.created_ms } else { session.since_ms }
 }
 
 fn keeps(phone: bool) -> PathBuf {
@@ -257,6 +260,7 @@ pub(crate) struct Desk {
     drafts: Drafts,
     unfolded: Signal<Vec<Folds>>,
     side: Signal<bool>,
+    glancing: Signal<bool>,
     searched: Signal<Option<String>>,
     home: Stored<PathBuf>,
     own: bool,
@@ -283,6 +287,7 @@ impl Desk {
             drafts: shared.drafts(),
             unfolded: signal(Vec::new()),
             side: signal(true),
+            glancing: signal(false),
             searched: signal(None),
             home: stored(home.clone()),
             own,
@@ -653,8 +658,16 @@ impl Desk {
         }
     }
 
+    /// Opens `session`, or closes it when it is open. While Glance shows, it ends on the session
+    /// chosen, the open one too.
     pub(crate) fn toggle(&self, host: &Host, session: &SessionId) {
         batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+                if untracked(|| self.current() == *host && host.is_open(session)) {
+                    return;
+                }
+            }
             for other in self.hosts.get_untracked() {
                 if other != *host {
                     other.close_session();
@@ -698,6 +711,22 @@ impl Desk {
 
     pub(crate) fn toggle_side(&self) {
         self.side.update(|side| *side = !*side);
+    }
+
+    /// Whether the pane shows the sessions at work as tiles (Glance).
+    pub(crate) fn glancing(&self) -> bool {
+        self.glancing.get()
+    }
+
+    /// Shows the sessions at work as tiles over the pane, or goes back to what it showed.
+    pub(crate) fn glance(&self) {
+        self.glancing.update(|on| *on = !*on);
+    }
+
+    pub(crate) fn end_glance(&self) {
+        if self.glancing.get_untracked() {
+            self.glancing.set(false);
+        }
     }
 
     pub(crate) fn searching(&self) -> Option<String> {

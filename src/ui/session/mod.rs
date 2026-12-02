@@ -5,13 +5,17 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 mod asking;
 mod drawing;
+mod glance;
 mod mention;
 mod pictures;
+mod tile;
 pub(super) mod todos;
 pub(super) mod turn;
 mod words;
 
 pub use asking::{Answers, plan_name, plan_tile, questions_form};
+pub use glance::{Spot, glance, steps_aside};
+pub use tile::{Glanced, glanced};
 
 use super::{
     button::{focus_ring, small_icon_button},
@@ -73,41 +77,12 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         on_settle: impl Fn() + Copy + 'static,
     ) -> View {
         let face = computed(self.0);
-        let state = move || face.with(|face| face.state);
         let settles = move || face.with(|face| face.settles);
         let recedes = move || face.with(|face| face.recedes) && !open();
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
-        let folders = move || face.with(|face| face.folders.clone());
-        let glyph = session_badge(folders, state);
-        let project = label(move || face.with(|face| project_line(&face.folders)), small)
-            .number_of_lines(1_u32)
-            .flex_shrink(1.0)
-            .min_w(px(0.0));
-        let id = label(move || face.with(|face| face.id.clone()), small)
-            .flex_shrink_0()
-            .tabular_nums()
-            .text_color(|| theme().muted_foreground.opacity(0.7));
-        let moved = move || face.with(|face| face.when.clone());
-        let time = label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
-            let s = match state() {
-                SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
-                SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
-                SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
-            };
-            if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
-        });
-        let named = view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id);
-        let top = view()
-            .flex_row()
-            .h(px(head))
-            .items_center()
-            .gap_2()
-            .text_color(|| theme().muted_foreground)
-            .child(glyph)
-            .child(named)
-            .child(time);
+        let top = top_line(face, small, head);
         let name = label(move || face.with(|face| face.title.clone()), step)
             .mt_1()
             .font_weight(STRONG)
@@ -148,6 +123,42 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         });
         view().relative().group().child(row).child(settle)
     }
+}
+
+/// The top line of a session's row or tile: its mark, its project and id, and its time, which
+/// a row that settles gives way to its Settle button when pointed at.
+fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
+    let state = move || face.with(|face| face.state);
+    let settles = move || face.with(|face| face.settles);
+    let folders = move || face.with(|face| face.folders.clone());
+    let glyph = session_badge(folders, state);
+    let project = label(move || face.with(|face| project_line(&face.folders)), small)
+        .number_of_lines(1_u32)
+        .flex_shrink(1.0)
+        .min_w(px(0.0));
+    let id = label(move || face.with(|face| face.id.clone()), small)
+        .flex_shrink_0()
+        .tabular_nums()
+        .text_color(|| theme().muted_foreground.opacity(0.7));
+    let moved = move || face.with(|face| face.when.clone());
+    let time = label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
+        let s = match state() {
+            SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+            SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
+            SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
+        };
+        if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
+    });
+    let named = view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id);
+    view()
+        .flex_row()
+        .h(px(height))
+        .items_center()
+        .gap_2()
+        .text_color(|| theme().muted_foreground)
+        .child(glyph)
+        .child(named)
+        .child(time)
 }
 
 pub fn unfolded<D>(detail: impl IntoChild<D>) -> View {

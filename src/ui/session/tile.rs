@@ -1,0 +1,235 @@
+//! A session as a tile of Glance: its row's top line and its title, then what it is doing or
+//! asks, what its agent said last, how far through its to-dos it is, and where it runs.
+
+use gannet_proto::SessionState;
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::{
+    Face,
+    glance::{GLANCED, Spot},
+    place, project_line, top_line,
+};
+use crate::{
+    timeline::Glimpse,
+    ui::{
+        button::focus_ring,
+        icons::{Icon, icon},
+        motion,
+        status::breathing_dot,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
+};
+
+/// A session as Glance shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Glanced {
+    pub face: Face,
+    pub glimpse: Glimpse,
+    /// What it asks the person, while it needs them.
+    pub asks: Option<SharedString>,
+    /// The pull request it follows, as `PR #31`.
+    pub pull: Option<SharedString>,
+}
+
+/// How much of a finished session's tile shows until pointed at, so the ones at work stand out.
+const ENDED: f32 = 0.6;
+
+const SAID_LINE: f32 = 16.0;
+
+/// The tile of a session at its `spot` in Glance, which opens the session when pressed. The tile
+/// of the session the pane showed, which went into it as Glance opened, is marked.
+pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn() + 'static) -> View {
+    let seen = computed(of);
+    let face = computed(move || seen.with(|seen| seen.face.clone()));
+    let state = move || face.with(|face| face.state);
+    let ended = move || matches!(state(), SessionState::Done | SessionState::Stopped);
+    let title = label(move || face.with(|face| face.title.clone()), Type::Body)
+        .font_weight(STRONG)
+        .line_height(px(19.0))
+        .number_of_lines(2_u32);
+    let (computer, agent) =
+        (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agent.clone()));
+    let holds = move || face.with(|face| face.holds.clone());
+    let tile = view()
+        .role(AccessibilityRole::Button)
+        .focusable(true)
+        .h(px(GLANCED))
+        .p_3()
+        .gap_2()
+        .overflow_hidden()
+        .rounded(|| tokens::corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .style_when(move || state() != SessionState::Waiting, |s| s.group_hover(|s| s.bg(|| theme().muted)))
+        .style_when(move || state() == SessionState::Waiting, |s| s.bg(|| tokens::ink(Ink::AttentionWash)))
+        .style_when(move || spot.came_from(), |s| s.border_color(|| theme().ring))
+        .style_when(ended, |s| s.opacity(ENDED).group_hover(|s| s.opacity(1.0)))
+        .active(|s| s.scale(motion::press_scale(false)))
+        .focus_visible(|s| focus_ring(s).opacity(1.0))
+        .accessible(true)
+        .label(move || spoken(&seen.get()))
+        .element_ref(&spot.reach())
+        .on_focus(move || spot.took_focus())
+        .on_blur(move || spot.lost_focus())
+        .on_press(on_press)
+        .child(top_line(face, Type::Meta, 18.0))
+        .child(title)
+        .child(now(seen, state))
+        .child(view().flex_1().min_h(px(0.0)).child(said(seen)))
+        .child(along(seen))
+        .child(place(computer, holds, agent, Type::Meta));
+    view().group().child(tile)
+}
+
+/// What the session is doing: the step its turn is on, what it asks, or how it ended.
+fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -> View {
+    let words = move || {
+        seen.with(|seen| match seen.face.state {
+            SessionState::Running => seen.glimpse.doing.clone().unwrap_or_else(|| "Working\u{2026}".into()),
+            SessionState::Waiting => seen.asks.clone().unwrap_or_else(|| "Waiting for you".into()),
+            SessionState::Done => "Done".into(),
+            SessionState::Stopped => "Stopped".into(),
+        })
+    };
+    let mark = |stands: SessionState| match stands {
+        SessionState::Running => breathing_dot(Ink::Live).into_element(),
+        SessionState::Waiting => view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)).into_element(),
+        SessionState::Done => {
+            view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element()
+        }
+        SessionState::Stopped => view().size(px(7.0)).rounded(px(1.5)).bg(|| theme().muted_foreground).into_element(),
+    };
+    let shown = computed(state);
+    let mark = dynamic(move || {
+        let stands = shown.get();
+        untracked(|| mark(stands))
+    });
+    let said = rising(computed(words), move |words| {
+        label(words, Type::Step).font_weight(STRONG).number_of_lines(1_u32).style_with(move |s| match state() {
+            SessionState::Waiting => s.text_color(|| tokens::ink(Ink::AttentionText)),
+            SessionState::Running => s.text_color(|| theme().foreground),
+            SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
+        })
+    });
+    let said = view().flex_1().min_w(px(0.0)).child(said);
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(view().w(px(14.0)).items_center().flex_shrink_0().child(mark))
+        .child(said)
+}
+
+/// The last thing its agent said, its latest words up to three lines.
+fn said(seen: Memo<Glanced>) -> impl IntoElement {
+    let words = computed(move || seen.with(|seen| seen.glimpse.said.clone().unwrap_or_default()));
+    when(
+        move || !words.with(|words| words.is_empty()),
+        move || {
+            let shown = move |words: SharedString| {
+                label(words, Type::Meta)
+                    .line_height(px(SAID_LINE))
+                    .number_of_lines(3_u32)
+                    .text_color(|| theme().muted_foreground)
+            };
+            view().border_l(px(2.0)).border_color(|| theme().border).pl_2().child(rising(words, shown))
+        },
+    )
+}
+
+/// `words` as they change, each new one fading in a few points below where it comes to rest.
+fn rising(words: Memo<SharedString>, shown: impl Fn(SharedString) -> Text + Copy + 'static) -> impl IntoElement {
+    dynamic(move || {
+        let now = words.get();
+        untracked(|| {
+            let rises = motion().entering(motion::words_rise());
+            view().bind_motion(&rises).child(shown(now))
+        })
+    })
+}
+
+/// How far along it is: its to-dos done of all, else the steps of its turn; and the pull request
+/// it follows.
+fn along(seen: Memo<Glanced>) -> View {
+    let todos = move || seen.with(|seen| seen.glimpse.todos);
+    let steps = move || seen.with(|seen| seen.glimpse.steps);
+    let pull = move || seen.with(|seen| seen.pull.clone());
+    let fraction = move || todos().map_or(0.0, |(done, all)| done as f32 / all.max(1) as f32);
+    let bar = when(
+        move || todos().is_some(),
+        move || {
+            let filled = view()
+                .h_full()
+                .rounded_full()
+                .bg(|| tokens::ink(Ink::Live))
+                .transition_all()
+                .duration(motion::BASE)
+                .ease_out()
+                .style_with(move |s| s.w(relative(fraction())));
+            let track = view().flex_1().h(px(4.0)).rounded_full().bg(|| theme().muted).child(filled);
+            let counted = move || {
+                let (done, all) = todos().unwrap_or_default();
+                SharedString::from(format!("{done} of {all}"))
+            };
+            view()
+                .flex_row()
+                .flex_1()
+                .items_center()
+                .gap_2()
+                .child(track)
+                .child(label(counted, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground))
+        },
+    );
+    let counted = when(
+        move || todos().is_none() && steps() > 0,
+        move || {
+            let words = move || {
+                let steps = steps();
+                SharedString::from(if steps == 1 { "1 step".to_owned() } else { format!("{steps} steps") })
+            };
+            label(words, Type::Micro).flex_1().text_color(|| theme().muted_foreground)
+        },
+    );
+    let chip = when(
+        move || pull().is_some(),
+        move || {
+            view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
+                label(move || pull().unwrap_or_default(), Type::Micro)
+                    .font_weight(STRONG)
+                    .text_color(|| theme().muted_foreground),
+            )
+        },
+    );
+    let how_far = view().flex_row().flex_1().min_w(px(0.0)).items_center().child(bar).child(counted);
+    view().flex_row().items_center().gap_2().min_h(px(16.0)).child(how_far).child(chip)
+}
+
+/// What a screen reader says of a tile.
+fn spoken(seen: &Glanced) -> SharedString {
+    let Glanced { face, glimpse, asks, pull } = seen;
+    let mut said = vec![format!("{} {}", project_line(&face.folders), face.id)];
+    said.push(face.title.to_string());
+    let stands = match face.state {
+        SessionState::Running => {
+            glimpse.doing.as_ref().map_or("Working".to_owned(), |doing| format!("Working: {doing}"))
+        }
+        SessionState::Waiting => asks.as_ref().map_or("Needs you".to_owned(), |asks| format!("Needs you: {asks}")),
+        SessionState::Done => "Done".to_owned(),
+        SessionState::Stopped => "Stopped".to_owned(),
+    };
+    said.push(stands);
+    if let Some((done, all)) = glimpse.todos {
+        said.push(format!("{done} of {all} to-dos done"));
+    }
+    if let Some(pull) = pull {
+        said.push(pull.to_string());
+    }
+    said.push(format!("on {}", face.computer));
+    SharedString::from(said.join(", "))
+}

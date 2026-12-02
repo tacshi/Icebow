@@ -7,6 +7,7 @@ use gannet_proto::{
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
 
+mod glance;
 mod inbox;
 
 use inbox::{gone, inbox, shown_state, when_line};
@@ -31,8 +32,8 @@ use crate::{
         leave_room_underneath, list_head, listed as named_row, listing, note, notice, offer_card, offer_list, open_in,
         pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark, quoted,
         result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
-        stacked, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button, waiting,
-        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button,
+        waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -114,7 +115,13 @@ struct Ways {
 }
 
 impl Ways {
+    /// Whether something lies over the pane: Glance, or what lies over the list too.
     fn covered(&self) -> bool {
+        self.over() || self.desk.glancing()
+    }
+
+    /// Whether something lies over the pane and the list: Settings, a result, GitHub, pictures.
+    fn over(&self) -> bool {
         let host = self.desk.current();
         let over = host.shown().is_some() || host.files().is_some() || host.background().is_some();
         let over = over || host.reviewed().is_some() || host.tray().is_some() || self.gh.with(Option::is_some);
@@ -142,6 +149,9 @@ impl Ways {
         let host = self.desk.current();
         if untracked(|| host.pictures().is_some()) {
             return host.close_pictures();
+        }
+        if !untracked(|| self.over()) {
+            return self.desk.end_glance();
         }
         batch(|| {
             host.close_tray();
@@ -193,6 +203,7 @@ fn open_search(desk: Desk, finder: ElementRef) {
 fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef) -> impl IntoElement {
     let host = move || desk.current();
     let title = move || match host().open_session() {
+        _ if desk.glancing() => glance::title(desk),
         _ if !host().connected() => SharedString::default(),
         Some(session) => bar_title(&session),
         None => "Gannet".into(),
@@ -201,7 +212,10 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
         let name = move || {
             SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
         };
-        small_icon_button(Icon::Sidebar, name).mr_1().test_id("toggle-sessions").on_press(move || desk.toggle_side())
+        let side = small_icon_button(Icon::Sidebar, name)
+            .test_id("toggle-sessions")
+            .on_press(move || glance::toggle_side(desk));
+        view().flex_row().items_center().gap_0p5().mr_1().child(side).child(glance::button(desk))
     });
     let way = move |go: Go, glyph: Icon, name: &'static str, key: &str| {
         way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go))
@@ -254,7 +268,7 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let tools = panels_hang().then(|| tools(desk, field));
     let results = tray::button(host, ways.gh);
     let trail = view().flex_row().items_center().gap_0p5().child(results).child(screen).child(tools).child(gear);
-    bar(lead, title, move || host().open_session().is_none(), trail)
+    bar(lead, title, move || host().open_session().is_none() && !desk.glancing(), trail)
 }
 
 /// The tools that open the terminal and the simulator of the computer spoken to
@@ -273,6 +287,7 @@ fn tools(desk: Desk, field: LineField) -> impl IntoElement {
 }
 
 fn new_session(desk: Desk, field: LineField) {
+    desk.end_glance();
     desk.current().close_session();
     field.focus();
 }
@@ -1660,6 +1675,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         },
     );
     let line = view().gap_2().pointer_events(PointerEvents::BoxNone).child(dock(desk)).child(line);
+    if !(is_desktop() && panes()) {
+        desk.end_glance();
+    }
     let over = move |part: fn(Host) -> AnyElement| {
         dynamic(move || {
             let host = speaks_to.get();
@@ -1705,6 +1723,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 open_search(desk, finder);
             }
         });
+        if panes() {
+            on_key_with("mod+shift+\\", first, move |_| desk.glance());
+        }
         let was = std::cell::Cell::new(false);
         effect(move || {
             let covered = ways.covered();
@@ -1723,9 +1744,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let top = Top::<View>::System;
         frame(top, side, pane, move || beside(desk), trouble, line, cover)
     } else if panes() {
-        let (bar, pane) = (top(desk, field, open, ways, finder), pane(desk, field, ways.gh));
+        let bar = top(desk, field, open, ways, finder);
+        let pane = glance::over(desk, pane(desk, field, ways.gh));
         let (groups, folds) = inbox(desk);
         let side = side_list(side_head(desk, field, finder), groups, folds, side_foot(desk, open, ways.gh));
+        let line = steps_aside(move || desk.glancing(), line);
         frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
     } else if is_desktop() {
         let bar = top(desk, field, open, ways, finder);
