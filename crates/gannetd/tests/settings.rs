@@ -265,6 +265,40 @@ fn the_persons_words_reach_each_new_session_in_place_of_gannets_habits_and_after
 }
 
 #[test]
+fn a_file_handed_over_is_offered_while_the_turn_still_goes_on() {
+    let home = home("handing");
+    let _host = common::host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.send("Now deliver the build, then go on slowly", &[], None, None));
+    let working = sessions_when(&updates, |sessions| {
+        sessions.first().is_some_and(|session| session.state == SessionState::Running && session.handed.is_some())
+    });
+    assert_eq!(working[0].handed.as_ref().map(|handed| handed.files), Some(1));
+}
+
+#[test]
+fn a_file_handed_over_after_a_turn_is_seen_when_the_session_is_opened() {
+    let home = home("handed-later");
+    let _host = common::host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.send("Look around", &[], None, None));
+    let done = sessions_when(&updates, ended).remove(0);
+    assert_eq!(done.handed, None);
+    let outbox = home.join("handed").join(&done.id.0);
+    std::fs::create_dir_all(&outbox).unwrap();
+    std::fs::write(outbox.join("report.txt"), b"done").unwrap();
+    let (later, later_updates) = device(&home);
+    connected(&later_updates);
+    assert!(later.watch(&done.id));
+    let seen = sessions_when(&later_updates, |sessions| {
+        sessions.iter().any(|session| session.id == done.id && session.handed.is_some())
+    });
+    assert_eq!(seen.iter().find(|s| s.id == done.id).and_then(|s| s.handed.as_ref()).map(|h| h.files), Some(1));
+}
+
+#[test]
 fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_each_turn() {
     let home = home("options");
     let _host = common::host_with_agent(&home);

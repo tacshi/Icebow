@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gannet_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, HostId, HostSettings, Permissions, Project,
-    ProjectId, THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, Fetched, HostId, HostSettings, Permissions,
+    Project, ProjectId, THIS_COMPUTER,
 };
 use nsh_base::{dialog, theme};
 use nsh_core::{ModalPresentation, prelude::*};
@@ -15,9 +15,10 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
-        Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, glyph_tile, group_of, grouped_here,
-        grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes, pick, row_button, rule,
-        segmented, setting, settings_frame, settings_list, spaced, stack, stacked, swatches, tile_row, ways, workings,
+        Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, file_size, glyph_tile, group_of,
+        grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes, pick,
+        row_button, rule, segmented, setting, settings_frame, settings_list, spaced, stack, stacked, swatches,
+        tile_row, ways, workings,
     },
 };
 
@@ -188,11 +189,25 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
 
 /// What a row says of an agent: what is happening to it, or who it is signed in as, and where it
 /// comes from.
+/// How much of a download has come, as "23.1 MB of 48.2 MB" once its size is known; nothing
+/// before any of it has.
+pub(super) fn arrived(fetched: &Fetched) -> String {
+    match (fetched.done, fetched.of) {
+        (0, _) => String::new(),
+        (done, 0) => file_size(done),
+        (done, of) => format!("{} of {}", file_size(done), file_size(of)),
+    }
+}
+
 fn agent_says(agent: &AgentOffer) -> String {
-    match (agent.installing, agent.version.is_empty()) {
-        (true, false) => return "Updating\u{2026}".to_owned(),
-        (true, true) => return "Installing\u{2026}".to_owned(),
-        _ => {}
+    let doing = match (agent.installing, agent.version.is_empty()) {
+        (true, false) => Some("Updating\u{2026}"),
+        (true, true) => Some("Installing\u{2026}"),
+        _ => None,
+    };
+    if let Some(doing) = doing {
+        let come = agent.fetched.as_ref().map(arrived).unwrap_or_default();
+        return if come.is_empty() { doing.to_owned() } else { format!("{doing} {come}") };
     }
     if !agent.trouble.is_empty() {
         return agent.trouble.clone();

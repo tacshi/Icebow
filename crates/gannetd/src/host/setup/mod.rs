@@ -426,11 +426,12 @@ impl Setup {
     }
 
     pub(super) fn install_agent(self: &Arc<Self>, id: &str) -> Result<()> {
-        let host = self.clone();
-        self.agents.install(id, move || {
+        let (host, told) = (self.clone(), self.clone());
+        let done = move || {
             host.tell(Change::Settings);
             host.probe_agents();
-        })
+        };
+        self.agents.install(id, move || told.tell(Change::Settings), done)
     }
 
     pub(super) fn update_agents(self: &Arc<Self>) {

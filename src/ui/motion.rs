@@ -90,6 +90,12 @@ pub fn breathes() -> MotionSpec {
         .values(MotionChannel::Scale, [0.7, 1.0])
 }
 
+/// A breath of light with no change of size: a bar's while how far it has come is not known.
+pub fn glows() -> MotionSpec {
+    let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
+    MotionSpec::new(timing.direction(PlaybackDirection::Alternate)).values(MotionChannel::Opacity, [0.3, 1.0])
+}
+
 pub fn arrives_below() -> MotionSpec {
     let timing = KeyframeTiming::new(FLOW).easing(Easing::Bezier(0.45, 0.0, 0.55, 1.0)).infinite();
     MotionSpec::new(timing)

@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use gannet_proto::{Mention, Quote};
+use gannet_proto::{HandedFile, Mention, Quote};
 use nsh_base::{
     ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
     TextViewParts, TextViewSelectionEvent, input, text_view, text_view::CustomNode, theme,
@@ -13,7 +13,9 @@ use super::{
     pictures, words,
 };
 use crate::{
-    timeline::{Answer, Back, Block, Entry, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted},
+    timeline::{
+        Answer, Back, Block, Entry, Folds, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, lasted,
+    },
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
         icons::{Icon, icon, icon_of},
@@ -432,24 +434,20 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
 }
 
-/// The stretches of a conversation's work that show their steps, by their place in it, as whoever
-/// keeps the conversation remembers them. Provided over [`history`], they show as the person left
-/// them when the conversation is drawn anew, as when they come back to its session; without it,
-/// each folds again then.
+/// The stretches of a conversation's work the person opened to their steps or folded ([`Folds`]),
+/// as whoever keeps the conversation remembers them. Provided over [`history`], they show as the
+/// person left them when the conversation is drawn anew, as when they come back to its session;
+/// without it, each is left alone again then.
 #[derive(Clone, Copy)]
-pub struct Unfolded(pub Signal<Vec<usize>>);
+pub struct Unfolded(pub Signal<Folds>);
 
 impl Unfolded {
-    fn open(self, at: usize) -> bool {
-        self.0.with(|open| open.contains(&at))
+    fn open(self, at: usize, live: bool) -> bool {
+        self.0.with(|folds| folds.open(at, live))
     }
 
-    /// Opens the stretch at `at` to its steps, or folds it again.
-    fn fold(self, at: usize) {
-        self.0.update(|open| match open.iter().position(|kept| *kept == at) {
-            Some(kept) => drop(open.remove(kept)),
-            None => open.push(at),
-        });
+    fn fold(self, at: usize, live: bool) {
+        self.0.update(|folds| folds.turn(at, live));
     }
 }
 
@@ -541,7 +539,7 @@ pub fn history(
     };
     let held = signal(false);
     provide_context(Held(held));
-    let unfolded = use_context::<Unfolded>().unwrap_or_else(|| Unfolded(signal(Vec::new())));
+    let unfolded = use_context::<Unfolded>().unwrap_or_else(|| Unfolded(signal(Folds::default())));
     words::provide(sessions, Rc::new(on_look));
     provide_context(parts());
     let keyed =
@@ -589,7 +587,8 @@ pub fn history(
                     })
                 };
                 let at = block.with_untracked(|((at, _), _)| *at);
-                let (open, fold) = (move || unfolded.open(at), move || unfolded.fold(at));
+                let live = move || shown().stands == Stands::Live;
+                let (open, fold) = (move || unfolded.open(at, live()), move || unfolded.fold(at, live()));
                 work(shown, open, fold, on_ask, on_look, on_run, on_read).into_element()
             }
         }
@@ -645,7 +644,10 @@ fn said(
     let words = move || of().text;
     let about = move || of().about;
     let from = move || of().from;
-    let pointed = move || of().mentions.iter().map(pointed_at).collect::<Vec<_>>();
+    let along = move || {
+        let said = of();
+        said.files.iter().map(sent_file).chain(said.mentions.iter().map(pointed_at)).collect::<Vec<_>>()
+    };
     let bubble = view()
         .max_w(relative(BUBBLE))
         .px_4()
@@ -679,9 +681,18 @@ fn said(
             },
         ))
         .child(sent_pictures(move || of().pictures, on_look))
-        .child(went_along(pointed))
+        .child(went_along(along))
         .child(bubble)
         .child(acts)
+}
+
+/// A file or folder sent with a message that is not a picture, as its card names it.
+fn sent_file(file: &HandedFile) -> Along {
+    let name = SharedString::from(file.name.clone());
+    match file.place.as_str() {
+        "" => Along::file(format!("file {}/{}", file.at, file.name).into(), name, Some(file.bytes), Shown::File),
+        place => Along::folder(format!("folder {place}").into(), name),
+    }
 }
 
 fn pointed_at(session: &Mention) -> Along {

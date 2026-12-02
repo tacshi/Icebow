@@ -335,6 +335,12 @@ impl Agent {
             self.waiting = Some(id.clone());
             return;
         }
+        if asked.contains("deliver")
+            && let Some(outbox) = &self.outbox
+        {
+            let built = std::path::Path::new(outbox).join(format!("tide tables {}.txt", self.turns));
+            let _ = std::fs::write(built, format!("Built in turn {}.\n", self.turns));
+        }
         if asked.contains("crash") {
             std::process::exit(3);
         }
@@ -512,12 +518,6 @@ test tides ... ok
                 .output();
             let kept = kept.map(|done| String::from_utf8_lossy(&done.stdout).trim().to_owned()).unwrap_or_default();
             let _ = std::fs::write(std::path::Path::new(&kept).join("fake-pr"), "OPEN");
-        }
-        if asked.contains("deliver")
-            && let Some(outbox) = &self.outbox
-        {
-            let built = std::path::Path::new(outbox).join(format!("tide tables {}.txt", self.turns));
-            let _ = std::fs::write(built, format!("Built in turn {}.\n", self.turns));
         }
         self.says("I'll look around first.");
         self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Look at the folder", "status": "in_progress" }] }));

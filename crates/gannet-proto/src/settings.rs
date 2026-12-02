@@ -17,6 +17,9 @@ pub struct AgentOffer {
     pub installable: bool,
     #[serde(default)]
     pub installing: bool,
+    /// How much of what it downloads to install has arrived, while it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched: Option<Fetched>,
     #[serde(default)]
     pub trouble: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -33,6 +36,21 @@ pub struct AgentOffer {
     /// The ways it signs in, each its own login, run in a terminal of Gannet's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignIn>,
+}
+
+/// How much of a download has arrived: bytes, and of how many, 0 until its server says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Fetched {
+    pub done: u64,
+    #[serde(default)]
+    pub of: u64,
+}
+
+impl Fetched {
+    /// The share of it that has arrived, once its size is known.
+    pub fn share(&self) -> Option<f32> {
+        (self.of > 0).then(|| (self.done as f64 / self.of as f64).clamp(0.0, 1.0) as f32)
+    }
 }
 
 /// A way an agent signs in: a login of its own that runs in a terminal, so that Gannet never holds

@@ -12,8 +12,8 @@ pub enum Icon {
     Settle,
     ChevronDown,
     ChevronUp,
-    ArrowDown,
-    Baseline,
+    ChevronHigh,
+    ChevronLow,
     SideBySide,
     Stacked,
     Send,
@@ -68,6 +68,9 @@ pub enum Icon {
     Eye,
     Glance,
     Scroll,
+    Keyboard,
+    Lock,
+    Onward,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -106,8 +109,8 @@ impl Icon {
             Icon::Settle => r#"<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>"#,
             Icon::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
             Icon::ChevronUp => r#"<path d="m18 15-6-6-6 6"/>"#,
-            Icon::ArrowDown => r#"<path d="M12 4v12"/><path d="m7 11 5 5 5-5"/>"#,
-            Icon::Baseline => r#"<path d="M6 20h12"/>"#,
+            Icon::ChevronHigh => r#"<path d="m7 6 5 5 5-5"/>"#,
+            Icon::ChevronLow => r#"<path d="m7 13 5 5 5-5"/>"#,
             Icon::SideBySide => r#"<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M12 4v16"/>"#,
             Icon::Stacked => r#"<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M3 12h18"/>"#,
             Icon::Send => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
@@ -224,6 +227,13 @@ impl Icon {
             Icon::Scroll => {
                 r#"<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>"#
             }
+            Icon::Keyboard => {
+                r#"<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01"/><path d="M10 8h.01"/><path d="M14 8h.01"/><path d="M18 8h.01"/><path d="M8 12h.01"/><path d="M12 12h.01"/><path d="M16 12h.01"/><path d="M7 16h10"/>"#
+            }
+            Icon::Lock => {
+                r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
+            }
+            Icon::Onward => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
         }
     }
 

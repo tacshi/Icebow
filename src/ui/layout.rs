@@ -836,6 +836,34 @@ pub fn pictures(
         .into_element()
 }
 
+/// `body` filling the whole window, or the whole screen of a phone or a tablet, over everything,
+/// on a dark ground, with `corner`'s buttons over its top right. Escape puts it away, as
+/// `on_back` does.
+pub fn filling<C, B>(
+    name: &'static str,
+    corner: impl IntoChild<C>,
+    body: impl IntoChild<B>,
+    on_back: impl Fn() + Copy + 'static,
+) -> AnyElement {
+    let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim));
+    let corner = view().absolute().top_2().right_2().flex_row().items_center().gap_2().child(corner);
+    let front = overlay()
+        .inset_0()
+        .pt_safe_area()
+        .px_safe_area()
+        .pb_safe_area()
+        .child(view().flex_1().min_h(px(0.0)).child(body))
+        .child(corner);
+    nsh_base::dialog()
+        .label(name)
+        .animation(ModalAnimation::Fade)
+        .presentation(ModalPresentation::FullScreen)
+        .on_cancel(on_back)
+        .child(ground)
+        .child(front)
+        .into_element()
+}
+
 /// The room on each side of the pictures over the window, where the buttons that turn them are.
 const TURNERS: f32 = 64.0;
 /// The room above them, where the button that puts them away is.
@@ -932,16 +960,25 @@ pub fn following<M>(
     view().flex_1().min_h(px(0.0)).relative().child(scroll).child(over.child(latest))
 }
 
+/// Latest's glyph: a faint chevron over a solid one, the way on down. While the agent works the
+/// faint one keeps drifting down into the solid one, as what it does arrives below.
 fn to_the_end(flowing: bool) -> View {
-    let arrow = motion();
+    let faint = motion();
     if flowing && !reduce_motion() {
-        let _ = arrow.play(motion::arrives_below());
+        let _ = faint.play(motion::arrives_below());
     }
     view()
         .relative()
         .size(px(14.0))
-        .child(view().absolute().inset_0().bind_motion(&arrow).child(icon(Icon::ArrowDown, 14.0)))
-        .child(view().absolute().inset_0().child(icon(Icon::Baseline, 14.0)))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .bind_motion(&faint)
+                .text_color(|| theme().muted_foreground)
+                .child(icon(Icon::ChevronHigh, 14.0)),
+        )
+        .child(view().absolute().inset_0().child(icon(Icon::ChevronLow, 14.0)))
 }
 
 /// The bar the system draws over a page of a stack on a phone: its title, a

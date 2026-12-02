@@ -395,7 +395,7 @@ impl Sessions {
             said.from.as_ref().map(|asker| format!("\u{201c}{}\u{201d} on {}", asker.title.trim(), asker.on.trim()));
         let (session, of) = match (&said.session, &choice) {
             (Some(session), _) => {
-                let sent = kept.iter().filter(|file| file.place.is_empty()).cloned().collect();
+                let sent = kept.clone();
                 let (about, from) = (about.clone(), asker.clone());
                 let said = Item::Said { delivery: None, text: text.to_owned(), about, from, files: sent };
                 match steering {
@@ -487,7 +487,7 @@ impl Sessions {
             }
             // The live agent closed before the steer reached it; start a fresh turn instead of
             // overwriting the finished turn's before-snapshot.
-            let sent = kept.iter().filter(|file| file.place.is_empty()).cloned().collect();
+            let sent = kept.clone();
             let item = Item::Said { delivery: None, text: text.to_owned(), about, from: asker, files: sent };
             let of = self.again(&session, item, hops, None)?;
             let turn = self.store().turn(&session).inspect_err(|why| {
@@ -934,7 +934,9 @@ impl Sessions {
                         }
                         let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed(_));
                         let pushes = if ended { self.keep_after(session, turn).await } else { Vec::new() };
-                        if ended {
+                        // A file handed over is offered as it lands, while the turn goes on, not
+                        // only once it ends: looked for as the agent moves on, not as it writes.
+                        if !matches!(did, Did::Saying(_)) {
                             self.results.look_handed(session);
                         }
                         self.did(session, id, turn, did);
@@ -1522,6 +1524,7 @@ impl Sessions {
             bail!("That session is not running.")
         }
         self.busy(session, |busy| *busy = Busy::default());
+        self.results.look_handed(session);
         if let Some(agent) = self.live().get(session) {
             let _ = agent.asks.send(Ask::Stop);
         }

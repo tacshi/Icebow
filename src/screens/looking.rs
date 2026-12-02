@@ -1,10 +1,32 @@
-use nsh_core::prelude::*;
+use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
 
 use crate::{
     host::{Host, device_name, off_thread},
-    ui::{Icon, Size, Variant, button, note, result_frame, screen_picture, secret_field},
+    looking::Looking,
+    ui::{
+        Icon, Size, Type, Variant, button, filling, icon_button, icon_of, label, note, result_frame, screen_picture,
+        secret_field, small_icon_button,
+    },
     unlock,
 };
+
+/// What the picture of a computer's screen is to the person, said beside its name.
+fn says(looking: &Looking) -> SharedString {
+    if let Some(why) = looking.refused() {
+        return why;
+    }
+    if looking.size().is_none() {
+        "Asking for a picture of its screen\u{2026}".into()
+    } else if looking.locked() {
+        "It is locked. Type its password, and it unlocks.".into()
+    } else if looking.asked() && !looking.whole() {
+        "Its system is asking. Tap the button you choose, as you would at the computer.".into()
+    } else if looking.asked() {
+        "Its system is asking, somewhere on its screen. Tap as you would at the computer.".into()
+    } else {
+        "Nothing is asking now. Tap as you would at the computer.".into()
+    }
+}
 
 pub(crate) fn screen(host: Host) -> impl IntoElement {
     when(
@@ -12,29 +34,16 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
         move || {
             let looking = move || host.looking().unwrap_or_default();
             let name = move || host.host_name().unwrap_or_else(|| "The computer".into());
-            let says = move || -> SharedString {
-                let looking = looking();
-                if let Some(why) = looking.refused() {
-                    return why;
-                }
-                if looking.size().is_none() {
-                    "Asking for a picture of its screen\u{2026}".into()
-                } else if looking.locked() {
-                    "It is locked. Type its password below, and it unlocks.".into()
-                } else if looking.asked() && !looking.whole() {
-                    "Its system is asking. Tap the button you choose, as you would at the computer.".into()
-                } else if looking.asked() {
-                    "Its system is asking, somewhere on its screen. Tap as you would at the computer.".into()
-                } else {
-                    "Nothing is asking now. Tap as you would at the computer.".into()
-                }
-            };
+            let of = move || SharedString::from(format!("{} \u{00b7} {}", name(), says(&looking())));
             let face = face_id(host);
+            let (typing, full) = (signal(false), signal(false));
+            let sees = move || looking().refused().is_none();
             let tools = view()
                 .flex_row()
+                .items_center()
                 .gap_1()
                 .child(when(
-                    move || looking().asked() && looking().refused().is_none(),
+                    move || looking().asked() && sees(),
                     move || {
                         let words =
                             move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
@@ -43,26 +52,25 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
                     },
                 ))
                 .child(when(
-                    move || looking().refused().is_some(),
+                    move || !sees(),
                     move || button(Variant::Default, Size::Sm, "Try again").on_press(move || host.look_at_screen()),
                 ))
                 .child(when(
                     move || face.kept.get() && !looking().locked(),
                     move || button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()),
-                ));
-            let sees = move || looking().refused().is_none();
+                ))
+                .child(when(
+                    move || sees() && !looking().locked(),
+                    move || {
+                        small_icon_button(Icon::Keyboard, || "Type on it".into())
+                            .on_press(move || typing.update(|typing| *typing = !*typing))
+                    },
+                ))
+                .child(when(sees, move || {
+                    small_icon_button(Icon::Expand, || "Full screen".into()).on_press(move || full.set(true))
+                }));
             let picture =
                 when(sees, move || screen_picture(move || looking().source(), move |x, y| host.press_screen(x, y)));
-            let typing = when(sees, move || {
-                secret_field("Type on the computer", "Its password, then Return", move |text| {
-                    face.typed(&text, untracked(looking).locked());
-                    host.type_on_screen(text);
-                })
-            });
-            let unlocking = when(
-                move || face.kept.get() && looking().locked(),
-                move || button(Variant::Primary, Size::Md, "Unlock with Face ID").on_press(move || face.unlock()),
-            );
             let offer = when(
                 move || face.offered.get(),
                 move || {
@@ -88,17 +96,131 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
             });
             let body = view()
                 .flex_1()
-                .gap_2()
+                .gap_3()
                 .px_2p5()
                 .py_2()
-                .child(note(says))
                 .child(picture)
                 .child(offer)
-                .child(unlocking)
-                .child(typing);
-            result_frame(Icon::Screen, "Screen", name, move || host.stop_looking(), tools, body)
+                .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))
+                .child(when(move || full.get(), move || full_screen(host, face, looking, typing, full)));
+            result_frame(Icon::Screen, "Screen", of, move || host.stop_looking(), tools, body)
         },
     )
+}
+
+/// What is typed on the computer, under the picture of its screen: its password while it is
+/// locked, with Face ID where this device keeps it, else what the person chose to type there.
+fn typed_in(
+    host: Host,
+    face: FaceId,
+    looking: impl Fn() -> Looking + Copy + 'static,
+    typing: Signal<bool>,
+) -> impl IntoElement {
+    let locked = move || looking().locked();
+    let shown = move || looking().refused().is_none() && (locked() || typing.get());
+    when(shown, move || {
+        let name = move || host.host_name().unwrap_or_else(|| "The computer".into());
+        let heading = move || -> SharedString {
+            if locked() { format!("{} is locked", name()).into() } else { format!("Type on {}", name()).into() }
+        };
+        let glyph = icon_of(move || if locked() { Icon::Lock } else { Icon::Keyboard }, 14.0);
+        let invites = move || if locked() { "Its password".to_owned() } else { "What to type, then Return".to_owned() };
+        let acts = move || if locked() { "Unlock" } else { "Type it" };
+        let field = secret_field("Type on the computer", invites, acts, move |text| {
+            face.typed(&text, untracked(locked));
+            host.type_on_screen(text);
+        });
+        let face_id = when(
+            move || face.kept.get() && locked(),
+            move || button(Variant::Default, Size::Sm, "Unlock with Face ID").on_press(move || face.unlock()),
+        );
+        view()
+            .items_center()
+            .gap_2()
+            .pb_1()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .text_color(|| nsh_base::theme().muted_foreground)
+                    .child(glyph)
+                    .child(label(heading, Type::Step).number_of_lines(1)),
+            )
+            .child(field)
+            .child(face_id)
+    })
+}
+
+/// The picture of the computer's screen filling the window, over everything; on a computer the
+/// window takes the whole screen too, and gives it back as it was once this ends, as it does when
+/// the window leaves full screen by other means.
+fn full_screen(
+    host: Host,
+    face: FaceId,
+    looking: impl Fn() -> Looking + Copy + 'static,
+    typing: Signal<bool>,
+    full: Signal<bool>,
+) -> impl IntoElement {
+    let window = current_window();
+    let was = window.state().map(|state| state.mode);
+    let takes_window = is_desktop() && was != Some(WindowMode::FullScreen);
+    let back = was.unwrap_or(WindowMode::Normal);
+    if takes_window {
+        let entered = std::cell::Cell::new(false);
+        window.set_mode(WindowMode::FullScreen);
+        window.on_mode_change(move |mode, _| {
+            if mode == WindowMode::FullScreen {
+                entered.set(true);
+            } else if entered.get() {
+                let _ = full.try_set(false);
+            }
+        });
+    }
+    let window = stored(window);
+    if takes_window {
+        cleanup(move || {
+            let _ = window.try_with(|window| {
+                if window.state().is_some_and(|state| state.mode == WindowMode::FullScreen) {
+                    window.set_mode(back);
+                }
+            });
+        });
+    }
+    let leave = move || {
+        if takes_window {
+            window.with(|window| window.set_mode(back));
+        }
+        full.set(false);
+    };
+    let picture = screen_picture(move || looking().source(), move |x, y| host.press_screen(x, y))
+        .bg(|| nsh_base::theme().background.opacity(0.0));
+    let under = view()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(24.0))
+        .items_center()
+        .px_4()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(typed_in(host, face, looking, typing));
+    let body = view().flex_1().relative().child(picture).child(under);
+    let corner = view()
+        .flex_row()
+        .gap_2()
+        .child(when(
+            move || !looking().locked(),
+            move || {
+                icon_button(Icon::Keyboard, "Type on it")
+                    .bg(|| nsh_base::theme().card)
+                    .shadow_lg()
+                    .on_press(move || typing.update(|typing| *typing = !*typing))
+            },
+        ))
+        .child(
+            icon_button(Icon::Shrink, "Leave full screen").bg(|| nsh_base::theme().card).shadow_lg().on_press(leave),
+        );
+    filling("The computer\u{2019}s screen", corner, body, leave)
 }
 
 #[derive(Clone, Copy)]

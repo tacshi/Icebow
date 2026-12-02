@@ -2,7 +2,8 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, PatchedTurn, ProjectId, SessionId, SessionState, SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, SessionId, SessionState,
+    SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
@@ -27,13 +28,14 @@ use crate::{
     ui::{
         Adding, AgentMenu, Along, BarButton, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
         Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, Shot, Shown, Size, Stop,
-        TILE, Taker, Top, Unfolded, Updates, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
-        button, column_list, compact, feed, following, foot_icon_button, for_form, frame, github_chip, history, home,
-        leave_room_underneath, list_head, listed as named_row, listing, note, notice, offer_card, offer_list, open_in,
-        pairing, panels_hang, panes, path_line, pick, picture, pictures, place_mark, project_mark, quoted,
-        result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
-        stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button,
-        waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark,
+        bar, button, capsule, capsule_primary, column_list, compact, feed, file_size, following, foot_icon_button,
+        for_form, frame, github_chip, history, home, leave_room_underneath, list_head, listed as named_row, listing,
+        note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture, pictures,
+        place_mark, project_mark, quoted, result_frame, row, row_button, search_field, segmented, side_list,
+        side_search, small_icon_button, stack, stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast,
+        todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip,
+        worktree_check,
     },
 };
 
@@ -198,6 +200,14 @@ fn open_search(desk: Desk, finder: ElementRef) {
     }
     desk.search();
     finder.focus();
+}
+
+fn toggle_search(desk: Desk, finder: ElementRef) {
+    if untracked(|| desk.searching().is_some()) {
+        desk.end_search();
+    } else {
+        open_search(desk, finder);
+    }
 }
 
 fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef) -> impl IntoElement {
@@ -381,28 +391,64 @@ impl Bars {
 
     fn search(self) -> BarButton {
         let Self { desk, finder, .. } = self;
-        let named = || "Search sessions".into();
-        BarButton::new("search-sessions", Icon::Search, "magnifyingglass", named, move || open_search(desk, finder))
+        let named =
+            move || SharedString::from(if desk.searching().is_some() { "Stop searching" } else { "Search sessions" });
+        BarButton::new("search-sessions", Icon::Search, "magnifyingglass", named, move || toggle_search(desk, finder))
             .shown_when(move || desk.has_sessions())
+            .open_while(move || desk.searching().is_some(), "magnifyingglass")
     }
 
-    fn sessions(self, trail: impl IntoIterator<Item = BarButton>) -> PageBar {
+    fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
         let desk = self.desk;
-        let title = move || match away(desk) {
+        move || match away(desk) {
             _ if !desk.current().has_host() => SharedString::default(),
             away if !away.is_empty() => away,
             _ => "Sessions".into(),
-        };
-        PageBar::new(title).lead(self.settings()).trail(trail)
+        }
     }
 
+    /// The list's bar on a phone: just its title; its controls sit in [`Bars::dock`] at the
+    /// bottom where the thumb is.
     fn list(self) -> PageBar {
-        self.sessions([self.github(), self.screen(), self.search(), self.new_session()])
+        PageBar::new(self.title())
     }
 
-    /// The sessions beside the open one (tablets), whose bar holds the screen.
+    /// The list's buttons on a phone, down where the thumb is: Settings, GitHub, the screen and
+    /// Search in a floating capsule beneath the Line while the list shows and the keyboard is down.
+    /// The Line itself begins a new session.
+    fn dock(self) -> impl IntoElement {
+        let desk = self.desk;
+        when(
+            move || desk.current().open_session().is_none() && keyboard_height().0 == 0.0,
+            move || {
+                view().w_full().items_center().pointer_events(PointerEvents::BoxNone).child(capsule([
+                    self.settings(),
+                    self.github(),
+                    self.screen(),
+                    self.search(),
+                ]))
+            },
+        )
+    }
+
+    /// The sessions beside the open one (tablets): just its title at the top; its controls sit at
+    /// the bottom of the sidebar in [`Bars::side_dock`] so the title is never squeezed.
     fn side(self) -> PageBar {
-        self.sessions([self.github(), self.search(), self.new_session()])
+        PageBar::new(self.title())
+    }
+
+    /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
+    /// glass capsule on the leading side, and New session as a primary round button on the trailing
+    /// side.
+    fn side_dock(self) -> impl IntoElement {
+        view()
+            .flex_1()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(capsule([self.settings(), self.github(), self.search()]))
+            .child(capsule_primary(self.new_session()))
     }
 
     /// The open session beside the sessions (tablets): its title, the button
@@ -484,20 +530,29 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
 
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {
     desk.own().map(|own| {
-        let stands = move || {
-            let Some(settings) = own.settings() else { return Updates::Unheard };
-            let busy = settings.updating || settings.agents.iter().any(|agent| agent.installing);
-            let waiting = settings.agents.iter().any(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
-            if busy {
-                Updates::Busy
-            } else if waiting {
-                Updates::Waiting
-            } else {
-                Updates::Unheard
-            }
-        };
+        let stands = move || own.settings().as_ref().map_or(Updates::Unheard, updates_of);
         update_button(stands, move || own.update_agents()).test_id("update-agents")
     })
+}
+
+/// Where the updates of a host's agents stand: one installing, how far it has come; the host
+/// looking for them; updates waiting to be installed; or none heard of.
+fn updates_of(settings: &HostSettings) -> Updates {
+    if let Some(agent) = settings.agents.iter().find(|agent| agent.installing) {
+        let doing = if agent.version.is_empty() { "Installing" } else { "Updating" };
+        let fetched = agent.fetched.unwrap_or_default();
+        let share = fetched.share();
+        let said = match share {
+            Some(share) => format!("{}%", (share * 100.0).round()),
+            None => settings::arrived(&fetched),
+        };
+        return Updates::Busy(Updating { doing: format!("{doing} {}", agent.name).into(), share, said: said.into() });
+    }
+    if settings.updating {
+        return Updates::Busy(Updating { doing: "Checking for updates".into(), ..Updating::default() });
+    }
+    let waiting = settings.agents.iter().any(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
+    if waiting { Updates::Waiting } else { Updates::Unheard }
 }
 
 fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
@@ -528,19 +583,6 @@ fn pushed_line(ci: &gannet_proto::Ci) -> SharedString {
     }
 }
 
-fn size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if bytes < 1000 {
-        return if bytes == 1 { "1 byte".to_owned() } else { format!("{bytes} bytes") };
-    }
-    let (mut amount, mut unit) = (bytes as f64 / 1000.0, 0);
-    while amount >= 1000.0 && unit + 1 < UNITS.len() {
-        amount /= 1000.0;
-        unit += 1;
-    }
-    if amount >= 100.0 { format!("{amount:.0} {}", UNITS[unit]) } else { format!("{amount:.1} {}", UNITS[unit]) }
-}
-
 fn handed(host: Host) -> impl IntoElement {
     when(
         move || host.files().is_some(),
@@ -553,8 +595,8 @@ fn handed(host: Host) -> impl IntoElement {
                 let all: u64 = files.iter().map(|file| file.bytes).sum();
                 SharedString::from(match files.len() {
                     0 => String::new(),
-                    1 => size(all),
-                    several => format!("{several} files \u{00b7} {}", size(all)),
+                    1 => file_size(all),
+                    several => format!("{several} files \u{00b7} {}", file_size(all)),
                 })
             };
             let phone = cfg!(any(target_os = "ios", target_os = "android"));
@@ -586,7 +628,7 @@ fn handed(host: Host) -> impl IntoElement {
                     })
                 });
                 let under = move || {
-                    let bytes = size(file.with(|file| file.bytes));
+                    let bytes = file_size(file.with(|file| file.bytes));
                     SharedString::from(match state.get() {
                         Some(Saved::At(place)) => {
                             let saved = place.file_name().map(|name| name.to_string_lossy().into_owned());
@@ -1381,24 +1423,14 @@ fn add(desk: Desk, way: Adding) {
 
 fn along(thing: desk::Along) -> Along {
     let (key, name) = (thing.key().into(), thing.name());
-    let (under, shown) = match thing.0 {
-        file if file.is_dir() => ("Folder".into(), Shown::Folder),
-        file => {
-            let kind =
-                file.extension().map_or_else(|| "File".to_owned(), |ending| ending.to_string_lossy().to_uppercase());
-            let under = match std::fs::metadata(&file) {
-                Ok(about) => format!("{kind} \u{00b7} {}", size(about.len())),
-                Err(_) => kind,
-            };
-            let shown = if is_picture(&name) {
-                Shown::Picture(file.to_string_lossy().into_owned().into())
-            } else {
-                Shown::File
-            };
-            (under.into(), shown)
-        }
-    };
-    Along { key, name, under, shown }
+    let file = thing.0;
+    if file.is_dir() {
+        return Along::folder(key, name);
+    }
+    let bytes = std::fs::metadata(&file).ok().map(|about| about.len());
+    let shown =
+        if is_picture(&name) { Shown::Picture(file.to_string_lossy().into_owned().into()) } else { Shown::File };
+    Along::file(key, name, bytes, shown)
 }
 
 fn editing(desk: Desk) -> impl IntoElement {
@@ -1642,6 +1674,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
     };
     let speaks_to = computed(move || desk.current());
+    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, finder });
     let line = when(
         move || host().has_host(),
         move || {
@@ -1685,7 +1718,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             )
         },
     );
-    let line = view().gap_2().pointer_events(PointerEvents::BoxNone).child(dock(desk)).child(line);
+    let line = view()
+        .gap_2()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(dock(desk))
+        .child(line)
+        .child(phone.then(|| bars.dock()));
     if !(is_desktop() && panes()) {
         desk.end_glance();
     }
@@ -1746,9 +1784,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     if panes() && !is_desktop() {
-        let bars = Bars { desk, field, open, gh: ways.gh, finder };
         let (groups, folds) = inbox(desk);
-        let list = side_list(search_head(desk, finder), groups, folds, agents_update(desk));
+        let foot = view().flex_1().gap_2().child(agents_update(desk)).child(bars.side_dock());
+        let list = side_list(search_head(desk, finder), groups, folds, foot);
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
@@ -1765,7 +1803,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let bar = top(desk, field, open, ways, finder);
         frame(Top::Own(bar), column(desk, field, finder, None, ways.gh), None::<View>, || true, trouble, line, cover)
     } else {
-        let bars = Bars { desk, field, open, gh: ways.gh, finder };
         let top = Top::<View>::System;
         frame(top, column(desk, field, finder, Some(bars), ways.gh), None::<View>, || true, trouble, line, cover)
     }
@@ -1812,6 +1849,32 @@ pub(crate) fn sessions() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
+        let agent = |name: &str, version: &str, latest: &str| gannet_proto::AgentOffer {
+            name: name.into(),
+            version: version.into(),
+            latest: latest.into(),
+            ..gannet_proto::AgentOffer::default()
+        };
+        let mut settings =
+            HostSettings { agents: vec![agent("Claude Code", "0.113.0", "")], ..HostSettings::default() };
+        assert_eq!(updates_of(&settings), Updates::Unheard);
+        settings.agents[0].latest = "0.114.0".into();
+        assert_eq!(updates_of(&settings), Updates::Waiting);
+        settings.updating = true;
+        let looking = Updating { doing: "Checking for updates".into(), share: None, said: "".into() };
+        assert_eq!(updates_of(&settings), Updates::Busy(looking));
+        settings.agents[0].installing = true;
+        settings.agents[0].fetched = Some(gannet_proto::Fetched { done: 23_100_000, of: 46_200_000 });
+        let updating = Updating { doing: "Updating Claude Code".into(), share: Some(0.5), said: "50%".into() };
+        assert_eq!(updates_of(&settings), Updates::Busy(updating));
+        settings.agents = vec![agent("Codex", "", "")];
+        settings.agents[0].installing = true;
+        let npm = Updating { doing: "Installing Codex".into(), share: None, said: "".into() };
+        assert_eq!(updates_of(&settings), Updates::Busy(npm), "no size is said while npm installs it");
+    }
 
     #[test]
     fn a_phone_attaches_photos_and_files_and_a_computer_files_and_its_own_folders() {

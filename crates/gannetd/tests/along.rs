@@ -51,6 +51,21 @@ fn steps(home: &Path, session: &SessionId, at_least: usize) -> Vec<String> {
     })
 }
 
+/// The names of what each message after the first sent, as the conversation keeps them.
+fn sent_later(home: &Path, session: &SessionId) -> Vec<Vec<String>> {
+    let (reader, updates) = device(home);
+    connected(&updates);
+    assert!(reader.watch(session));
+    let later = |steps: &[gannet_client::Step]| -> Vec<Vec<String>> {
+        let said = steps.iter().filter(|step| step.by == By::Person);
+        said.map(|step| step.files.iter().map(|file| file.name.clone()).collect()).collect()
+    };
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps } if of == session && !later(steps).is_empty() => Some(later(steps)),
+        _ => None,
+    })
+}
+
 #[test]
 fn a_file_attached_on_the_hosts_own_screen_reaches_the_agent_and_is_said_in_the_session() {
     let home = home("along");
@@ -83,21 +98,25 @@ fn a_file_attached_on_the_hosts_own_screen_reaches_the_agent_and_is_said_in_the_
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "High water at 04:12.\n");
     assert!(gannet_client::save(&from, &gannet_client::asked_by(&listed[1]), &home.join("downloads")).is_err());
     std::fs::write(desk.join("chart.png"), b"PNG, though not a real one").unwrap();
-    let chart = desk.join("chart.png").to_string_lossy().into_owned();
-    assert!(own.send_with("And this chart", Some(&session), &[&chart], &[]));
+    std::fs::create_dir_all(desk.join("maps")).unwrap();
+    let (chart, maps) = (desk.join("chart.png"), desk.join("maps"));
+    let (chart, maps) = (chart.to_string_lossy().into_owned(), maps.to_string_lossy().into_owned());
+    assert!(own.send_with("And this chart", Some(&session), &[&chart, &maps], &[]));
     let shown = until(&updates, |update| match update {
         Update::Message { text, .. } if text.contains("turn 2") => Some(text.clone()),
         _ => None,
     });
     assert!(shown.contains("With chart.png: PNG, though not a real one"), "{shown}");
+    assert!(shown.contains("With maps: a folder"), "{shown}");
     assert!(shown.contains("Shown a picture: image/png, 36 letters."), "{shown}");
     assert!(!said.contains("Shown a picture"), "{said}");
     sessions_when(&updates, |sessions| {
-        done(sessions) && sessions[0].attached.as_ref().is_some_and(|all| all.files == 3)
+        done(sessions) && sessions[0].attached.as_ref().is_some_and(|all| all.files == 4)
     });
+    assert_eq!(sent_later(&home, &session), [["chart.png", "maps"]], "a folder stays with its own message");
     assert!(own.does(Call::Attached { session: session.clone() }));
     let (from, listed) = until(&updates, |update| match update {
-        Update::Attached { from, files, .. } if files.len() == 3 => Some((from.clone(), files.clone())),
+        Update::Attached { from, files, .. } if files.len() == 4 => Some((from.clone(), files.clone())),
         _ => None,
     });
     let path = |file: &gannet_proto::HandedFile| {

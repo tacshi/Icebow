@@ -1,10 +1,7 @@
 use nsh_base::{input, theme};
 use nsh_core::{AutoFill, ObjectPosition, element::ImageSrc, prelude::*};
 
-use crate::ui::{
-    button::{Size as Sized, Variant, button},
-    tokens::{self, Corner},
-};
+use crate::ui::{button::commit_icon_button, icons::Icon, motion, tokens};
 
 fn pictures_of(source: impl Fn() -> SharedString + Copy + 'static) -> Signal<Pictures> {
     let pictures = signal(Pictures::default());
@@ -154,9 +151,15 @@ impl Pictures {
     }
 }
 
+const SECRET: f32 = 360.0;
+
+/// A line for words to type on another computer, its password most often: hidden as they are
+/// typed, and sent with Return or with the arrow at its end, which `acts` names. It takes the
+/// keys as it shows.
 pub fn secret_field(
     name: &'static str,
     invites: impl IntoReactive<String>,
+    acts: impl Fn() -> &'static str + 'static,
     on_send: impl Fn(String) + Copy + 'static,
 ) -> View {
     let typed = signal(String::new());
@@ -175,6 +178,7 @@ pub fn secret_field(
         .auto_fill(AutoFill::Password)
         .auto_capitalize(AutoCapitalize::None)
         .auto_correct(false)
+        .auto_focus(true)
         .placeholder(invites)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
@@ -182,15 +186,27 @@ pub fn secret_field(
         .flex_1()
         .min_w(px(0.0))
         .h(px(tokens::control()))
-        .px_3()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .pl_4()
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+    let go = commit_icon_button(|| Icon::Onward, acts).disabled(move || typed.with(String::is_empty)).on_press(send);
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .w_full()
+        .max_w(px(SECRET))
+        .pr_1()
+        .rounded_full()
         .border_1()
         .border_color(|| theme().border)
-        .bg(|| theme().card);
-    let sending =
-        button(Variant::Primary, Sized::Md, "Send").disabled(move || typed.with(String::is_empty)).on_press(send);
-    view().flex_row().items_center().gap_2().child(field).child(sending)
+        .bg(|| theme().card)
+        .shadow_sm()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_within(|s| s.border_color(|| theme().ring))
+        .child(field)
+        .child(go)
 }
 
 #[cfg(test)]
