@@ -69,6 +69,8 @@ pub enum Icon {
     Glance,
 }
 
+nsh_core::static_reactive!(Icon: Icon);
+
 impl Icon {
     pub fn of_agent(called: &str) -> Icon {
         let called = called.to_lowercase();

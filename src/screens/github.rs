@@ -991,81 +991,110 @@ pub(super) fn offer_banner(host: Host, gh: Open, of: impl Fn() -> SessionSummary
     )
 }
 
-/// The project GitHub overlay: lists PRs & Issues or displays one in-app with Action Intents.
+/// The project GitHub overlay: lists PRs & Issues or displays one in-app with Action Intents. Its
+/// frame is made once, as it opens, and the pages it turns to show inside it: a frame made for each
+/// page would open again, fading in over the sessions under it.
 pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
     when(
         move || open.with(Option::is_some),
         move || {
-            dynamic(move || {
-                let Some(page) = open.get() else { return view().into_element() };
-                match page {
-                    GitHubPage::Empty => {
-                        let body = view().flex_1().items_center().justify_center().px_6().child(
-                            label(
-                                "No GitHub repositories in this host\u{2019}s projects yet. Add a folder with a GitHub \
-                                 remote in Settings.",
-                                Type::Meta,
-                            )
-                            .text_pretty()
-                            .text_color(|| theme().muted_foreground),
-                        );
-                        result_frame(Icon::PullRequest, "GitHub", "", move || close(host, open), None::<View>, body)
-                    }
-                    GitHubPage::List { project, kind, state, query } => {
-                        let of = project_name(host, &project);
-                        let (proj_r, state_r, query_r) =
-                            (stored(project.clone()), stored(state.clone()), stored(query.clone()));
-                        let refresh =
-                            small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || {
-                                refresh_list(host, open, proj_r.get(), kind, state_r.get(), query_r.get());
-                            });
-                        let body = list_body(host, open, project, kind, state, query);
-                        result_frame(Icon::PullRequest, "GitHub", of, move || close(host, open), refresh, body)
-                    }
-                    GitHubPage::Detail { project, kind, number } => {
-                        let of = project_name(host, &project);
-                        let cache = host.github().get();
-                        let detail = cache.detail;
-                        let title = match &detail {
-                            Some(GitHubDetail::Pull(p)) => format!("#{} {}", p.summary.number, p.summary.title),
-                            Some(GitHubDetail::Issue(i)) => format!("#{} {}", i.summary.number, i.summary.title),
-                            None => format!("#{number}"),
-                        };
-                        let ext_url = match &detail {
-                            Some(GitHubDetail::Pull(p)) => p.summary.url.clone(),
-                            Some(GitHubDetail::Issue(i)) => i.summary.url.clone(),
-                            None => String::new(),
-                        };
-                        let open_ext = (!ext_url.is_empty()).then(|| {
-                            small_icon_button(Icon::External, || "Open on GitHub".into())
-                                .on_press(move || drop(open_url(ext_url.clone())))
-                        });
-                        let proj_back = stored(project.clone());
-                        let on_back = move || {
-                            if host.github().with_untracked(|g| g.list.is_some()) {
-                                refresh_list(host, open, proj_back.get(), kind, "open".to_owned(), String::new());
-                            } else {
-                                close(host, open);
-                            }
-                        };
-                        let body = match detail {
-                            Some(GitHubDetail::Pull(p)) => pull_detail_view(host, open, project, *p),
-                            Some(GitHubDetail::Issue(i)) => issue_detail_view(host, open, project, *i),
-                            None => view().flex_1().items_center().justify_center().child(
-                                label(
-                                    if cache.loading { "Loading details\u{2026}" } else { "Could not load details." },
-                                    Type::Meta,
-                                )
-                                .text_color(|| theme().muted_foreground),
-                            ),
-                        };
-                        let glyph = if kind == GitHubKind::Issue { Icon::Issue } else { Icon::PullRequest };
-                        result_frame(glyph, SharedString::from(title), of, on_back, open_ext, body)
-                    }
+            let detail = computed(move || host.github().with(|g| g.detail.clone()));
+            let loading = computed(move || host.github().with(|g| g.loading));
+            let glyph = move || match open.get() {
+                Some(GitHubPage::Detail { kind: GitHubKind::Issue, .. }) => Icon::Issue,
+                _ => Icon::PullRequest,
+            };
+            let name = move || match open.get() {
+                Some(GitHubPage::Detail { number, .. }) => detail.with(|shown| match shown {
+                    Some(GitHubDetail::Pull(p)) => format!("#{} {}", p.summary.number, p.summary.title),
+                    Some(GitHubDetail::Issue(i)) => format!("#{} {}", i.summary.number, i.summary.title),
+                    None => format!("#{number}"),
+                }),
+                _ => "GitHub".to_owned(),
+            };
+            let of = move || match open.get() {
+                Some(GitHubPage::List { project, .. } | GitHubPage::Detail { project, .. }) => {
+                    project_name(host, &project)
                 }
-            })
+                _ => SharedString::default(),
+            };
+            let tools = dynamic(move || match open.get()? {
+                GitHubPage::List { .. } => Some(
+                    small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
+                        .on_press(move || refresh(host, open))
+                        .into_element(),
+                ),
+                GitHubPage::Detail { .. } => {
+                    let url = detail.with(|shown| shown.as_ref().map(address)).filter(|url| !url.is_empty())?;
+                    let shows = small_icon_button(Icon::External, || "Open on GitHub".into());
+                    Some(shows.on_press(move || drop(open_url(url.clone()))).into_element())
+                }
+                GitHubPage::Empty => None,
+            });
+            let body = dynamic(move || {
+                let shown = match open.get()? {
+                    GitHubPage::Empty => untracked(no_repositories),
+                    GitHubPage::List { project, kind, state, query } => {
+                        untracked(|| list_body(host, open, project, kind, state, query))
+                    }
+                    GitHubPage::Detail { project, .. } => match detail.get() {
+                        Some(GitHubDetail::Pull(p)) => untracked(|| pull_detail_view(host, open, project, *p)),
+                        Some(GitHubDetail::Issue(i)) => untracked(|| issue_detail_view(host, open, project, *i)),
+                        None => untracked(|| awaited(loading)),
+                    },
+                };
+                Some(shown)
+            });
+            result_frame(glyph, name, of, move || back(host, open), tools, body)
         },
     )
+}
+
+/// Where a pull request or an issue is on GitHub.
+fn address(detail: &GitHubDetail) -> String {
+    match detail {
+        GitHubDetail::Pull(p) => p.summary.url.clone(),
+        GitHubDetail::Issue(i) => i.summary.url.clone(),
+    }
+}
+
+/// Asks GitHub again for the list shown.
+fn refresh(host: Host, open: Open) {
+    if let Some(GitHubPage::List { project, kind, state, query }) = open.get_untracked() {
+        refresh_list(host, open, project, kind, state, query);
+    }
+}
+
+/// From a pull request or an issue back to the list it was opened from, if there was one; else
+/// the overlay closes.
+fn back(host: Host, open: Open) {
+    match open.get_untracked() {
+        Some(GitHubPage::Detail { project, kind, .. }) if host.github().with_untracked(|g| g.list.is_some()) => {
+            refresh_list(host, open, project, kind, "open".to_owned(), String::new());
+        }
+        _ => close(host, open),
+    }
+}
+
+fn no_repositories() -> View {
+    view().flex_1().items_center().justify_center().px_6().child(
+        label(
+            "No GitHub repositories in this host\u{2019}s projects yet. Add a folder with a GitHub remote in Settings.",
+            Type::Meta,
+        )
+        .text_pretty()
+        .text_color(|| theme().muted_foreground),
+    )
+}
+
+/// A pull request or an issue on its way, or that could not be loaded.
+fn awaited(loading: Memo<bool>) -> View {
+    let says = move || if loading.get() { "Loading details\u{2026}" } else { "Could not load details." };
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .child(label(says, Type::Meta).text_color(|| theme().muted_foreground))
 }
 
 #[cfg(test)]

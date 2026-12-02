@@ -353,7 +353,7 @@ pub fn frame<B: IntoChild<T>, T, I, P, O, F, C>(
         .child(view().flex_1().px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(all))
 }
 
-fn result_tile(glyph: Icon) -> View {
+fn result_tile(glyph: Reactive<Icon>) -> View {
     view()
         .size(px(28.0))
         .flex_shrink_0()
@@ -361,12 +361,12 @@ fn result_tile(glyph: Icon) -> View {
         .justify_center()
         .rounded(|| tokens::corner(Corner::Small))
         .bg(|| theme().muted)
-        .child(icon(glyph, 15.0))
+        .child(icon_of(move || glyph.get(), 15.0))
 }
 
 fn result_bar<L, T>(
     lead: impl IntoChild<L>,
-    glyph: Option<Icon>,
+    glyph: Option<Reactive<Icon>>,
     name: impl IntoReactive<SharedString>,
     of: impl IntoReactive<SharedString>,
     tools: impl IntoChild<T>,
@@ -391,8 +391,10 @@ fn result_bar<L, T>(
         .child(tools)
 }
 
+/// A result over the sessions, which opens as it is made. What it shows changes in place through
+/// what it is given bound (closures, signals, regions): made again, it would open again.
 pub fn result_frame<T, B>(
-    glyph: Icon,
+    glyph: impl IntoReactive<Icon>,
     name: impl IntoReactive<SharedString>,
     of: impl IntoReactive<SharedString>,
     on_back: impl Fn() + Copy + 'static,
@@ -404,7 +406,7 @@ pub fn result_frame<T, B>(
     }
     let opens = motion().entering(motion::result_opens());
     let back = icon_button(Icon::Back, "Back to sessions").on_press(on_back);
-    let bar = result_bar(back, Some(glyph), name, of, tools);
+    let bar = result_bar(back, Some(glyph.into_reactive()), name, of, tools);
     view()
         .absolute()
         .inset(px(0.0))
