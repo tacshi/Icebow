@@ -315,6 +315,9 @@ pub(crate) struct Host {
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
     fleeting: Signal<HashMap<SessionId, Fleeting>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
+    /// The stretches of each session's work the person opened to their steps, by their place in
+    /// its conversation.
+    unfolded: Stored<HashMap<SessionId, Signal<Vec<usize>>>>,
     background: Signal<Option<Background>>,
     /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
     tray: Signal<Option<SessionId>>,
@@ -387,6 +390,7 @@ impl Host {
             steps: signal(HashMap::new()),
             fleeting: signal(HashMap::new()),
             sent_along: signal(HashMap::new()),
+            unfolded: stored(HashMap::new()),
             background: signal(None),
             tray: signal(None),
             pictures: shared.pictures,
@@ -491,6 +495,7 @@ impl Host {
         self.steps.set(HashMap::new());
         self.fleeting.set(HashMap::new());
         self.sent_along.set(HashMap::new());
+        self.unfolded.with(HashMap::clear);
         self.background.set(None);
         self.open_as(None);
         self.shown.set(None);
@@ -811,6 +816,18 @@ impl Host {
 
     pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
         self.steps.with(|all| all.get(session).is_some_and(|steps| timeline::shows_pictures(steps)))
+    }
+
+    /// The stretches of the session's work the person opened to their steps, by their place in
+    /// its conversation: kept while other sessions are shown, so that it shows again as they left
+    /// it.
+    pub(crate) fn unfolded(&self, session: &SessionId) -> Signal<Vec<usize>> {
+        if let Some(kept) = self.unfolded.with(|all| all.get(session).copied()) {
+            return kept;
+        }
+        let made = self.owner.run(|| signal(Vec::new()));
+        self.unfolded.with(|all| all.insert(session.clone(), made));
+        made
     }
 
     pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize) {

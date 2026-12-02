@@ -1758,6 +1758,28 @@ fn the_to_dos_of_a_running_turn_sit_above_the_line_and_stay_in_the_turn_once_it_
 }
 
 #[test]
+fn the_steps_a_session_was_left_showing_show_again_when_it_is_opened_again() -> Result<(), String> {
+    let bench = Bench::new("unfolded");
+    let _host = bench.host(5);
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "The first thing")?;
+    app.wait_for(FOLDED)?;
+    app.press(FOLDED)?;
+    app.wait_for("Reading what you asked")?;
+    app.press("label:New session")?;
+    say(&mut app, "The second thing")?;
+    app.wait_for("text:/Gannet heard: “The second thing”/")?;
+    app.wait_for(FOLDED)?;
+    assert_eq!(app.screen().count("Reading what you asked")?, 0, "the other session's steps stay folded");
+    app.press("id:inbox >> The first thing")?;
+    app.wait_for("text:/Gannet heard: “The first thing”/")?;
+    app.wait_for("Reading what you asked")?;
+    app.wait_for("Finding none connected yet")?;
+    Ok(())
+}
+
+#[test]
 fn what_is_typed_stays_with_its_session_and_a_new_session_starts_empty() -> Result<(), String> {
     let bench = Bench::new("unsent");
     let _host = bench.host(5);
