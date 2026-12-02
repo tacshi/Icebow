@@ -672,7 +672,7 @@ pub fn search_field(
         .child(stop_searching(on_end))
 }
 
-/// The field that searches the list beside a page on a computer, always at its top.
+/// The field that searches the sessions list, always at its top: quiet until focused or typed in.
 pub fn side_search(
     at: ElementRef,
     typed: impl Fn() -> String + Copy + 'static,

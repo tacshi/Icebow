@@ -29,7 +29,7 @@ use crate::{
         Adding, AgentMenu, Along, BarButton, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
         FolderBrowser, Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, PageBar, Pick, Place, Shot,
         Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu,
-        along_row, away_mark, bar, button, capsule, capsule_primary, column_list, compact, feed, file_size, following,
+        along_row, away_mark, bar, button, capsule, capsule_button, column_list, compact, feed, file_size, following,
         foot_icon_button, for_form, frame, github_chip, history, home, leave_room_underneath, list_head,
         listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes,
         path_line, pick, picture, pictures, place_mark, project_mark, quoted, result_frame, row, row_button,
@@ -181,7 +181,11 @@ impl Ways {
 
     fn takes_back(&self) -> bool {
         let (covered, open, searching) = untracked(|| {
-            (self.covered(), self.desk.current().open_session().is_some(), self.desk.searching().is_some())
+            (
+                self.covered(),
+                self.desk.current().open_session().is_some(),
+                self.desk.searching().is_some_and(|typed| !typed.is_empty()),
+            )
         });
         if covered || (panes() && open) {
             self.leave();
@@ -200,14 +204,6 @@ fn open_search(desk: Desk, finder: ElementRef) {
     }
     desk.search();
     finder.focus();
-}
-
-fn toggle_search(desk: Desk, finder: ElementRef) {
-    if untracked(|| desk.searching().is_some()) {
-        desk.end_search();
-    } else {
-        open_search(desk, finder);
-    }
 }
 
 fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef) -> impl IntoElement {
@@ -340,7 +336,6 @@ struct Bars {
     field: LineField,
     open: Open,
     gh: github::Open,
-    finder: ElementRef,
 }
 
 impl Bars {
@@ -389,15 +384,6 @@ impl Bars {
         .shown_when(move || desk.current().has_host())
     }
 
-    fn search(self) -> BarButton {
-        let Self { desk, finder, .. } = self;
-        let named =
-            move || SharedString::from(if desk.searching().is_some() { "Stop searching" } else { "Search sessions" });
-        BarButton::new("search-sessions", Icon::Search, "magnifyingglass", named, move || toggle_search(desk, finder))
-            .shown_when(move || desk.has_sessions())
-            .open_while(move || desk.searching().is_some(), "magnifyingglass")
-    }
-
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
         let desk = self.desk;
         move || match away(desk) {
@@ -413,8 +399,8 @@ impl Bars {
         PageBar::new(self.title())
     }
 
-    /// The list's buttons on a phone, down where the thumb is: Settings, GitHub, the screen and
-    /// Search in a floating capsule beneath the Line while the list shows and the keyboard is down.
+    /// The list's buttons on a phone, down where the thumb is: Settings, GitHub and the screen
+    /// in a floating capsule beneath the Line while the list shows and the keyboard is down.
     /// The Line itself begins a new session.
     fn dock(self) -> impl IntoElement {
         let desk = self.desk;
@@ -425,7 +411,6 @@ impl Bars {
                     self.settings(),
                     self.github(),
                     self.screen(),
-                    self.search(),
                 ]))
             },
         )
@@ -438,8 +423,8 @@ impl Bars {
     }
 
     /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
-    /// glass capsule on the leading side, and New session as a primary round button on the trailing
-    /// side.
+    /// glass capsule on the leading side, and New session as a matching round glass button on the
+    /// trailing side.
     fn side_dock(self) -> impl IntoElement {
         view()
             .flex_1()
@@ -447,8 +432,8 @@ impl Bars {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(capsule([self.settings(), self.github(), self.search()]))
-            .child(capsule_primary(self.new_session()))
+            .child(capsule([self.settings(), self.github()]))
+            .child(capsule_button(self.new_session()))
     }
 
     /// The open session beside the sessions (tablets): its title, the button
@@ -982,7 +967,7 @@ fn queued(
     )
 }
 
-/// Above the sessions on a phone, a tablet or in one column: the field, while they are searched.
+/// Above the sessions in one column on a computer: the field, while they are searched.
 fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     when(
         move || desk.searching().is_some(),
@@ -992,6 +977,13 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
             view().mt_1().mb_1p5().child(field)
         },
     )
+}
+
+/// Above the sessions on a phone or a tablet: the quiet search field, always at the top.
+fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+    let typed = move || desk.searching().unwrap_or_default();
+    let search = side_search(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
+    view().mt_1().mb_1p5().child(search)
 }
 
 /// Above the sessions beside the open one on a computer: the field that searches them, and New
@@ -1091,7 +1083,12 @@ fn column(desk: Desk, field: LineField, finder: ElementRef, bars: Option<Bars>, 
         if now == Showing::Sessions {
             return untracked(|| {
                 let (groups, folds) = inbox(desk);
-                column_list(search_head(desk, finder), groups, folds).into_element()
+                let head = if bars.is_some() {
+                    quiet_head(desk, finder).into_element()
+                } else {
+                    search_head(desk, finder).into_element()
+                };
+                column_list(head, groups, folds).into_element()
             });
         }
         let host = host.get();
@@ -1674,7 +1671,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
     };
     let speaks_to = computed(move || desk.current());
-    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, finder });
+    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh });
     let line = when(
         move || host().has_host(),
         move || {
@@ -1786,7 +1783,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk);
         let foot = view().flex_1().gap_2().child(agents_update(desk)).child(bars.side_dock());
-        let list = side_list(search_head(desk, finder), groups, folds, foot);
+        let list = side_list(quiet_head(desk, finder), groups, folds, foot);
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
