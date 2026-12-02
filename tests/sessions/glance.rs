@@ -1,3 +1,7 @@
+use std::sync::{Arc, Mutex};
+
+use nsh_core::MountItem;
+
 use super::*;
 
 const GLANCE: &str = "label:Glance at the sessions";
@@ -77,7 +81,7 @@ fn glance_goes_back_to_what_it_covered_by_its_button_escape_back_or_its_keys() -
 }
 
 #[test]
-fn a_session_that_finishes_while_glanced_at_keeps_its_tile_as_done() -> Result<(), String> {
+fn a_session_that_finishes_while_glanced_at_takes_its_tile_away() -> Result<(), String> {
     let bench = Bench::new("glance-done");
     let _host = bench.host(1500);
     let mut app = bench.mac(PANES);
@@ -86,10 +90,63 @@ fn a_session_that_finishes_while_glanced_at_keeps_its_tile_as_done() -> Result<(
     app.wait_for(WORKING)?;
     app.press(GLANCE)?;
     app.wait_for(&tile("A quick one"))?;
-    app.wait_until("its tile to say it is done", Duration::from_secs(10), |screen| {
-        screen.count("id:glance >> text:/^Done$/").is_ok_and(|done| done == 1)
+    app.wait_for_gone(&tile("A quick one"), Duration::from_secs(10))?;
+    app.wait_for("id:glance >> text:/^Nothing at work$/")?;
+    assert_eq!(app.screen().count("id:glance >> text:/^Done$/")?, 0);
+    Ok(())
+}
+
+/// The views whose frames move with a layout animation from now on.
+fn glides(app: &mut Headless) -> Arc<Mutex<Vec<u32>>> {
+    let glided = Arc::new(Mutex::new(Vec::new()));
+    let kept = glided.clone();
+    app.observe(move |_, batch| {
+        let mut gliding = false;
+        for item in &batch.items {
+            match item {
+                MountItem::LayoutAnimation(animation) => gliding = animation.update.is_some(),
+                MountItem::Frame { id, .. } if gliding => kept.lock().unwrap().push(*id),
+                _ => {}
+            }
+        }
+    });
+    glided
+}
+
+/// Whether view `id`, or one it is in, moved with a layout animation: one of `glided`.
+fn glided_with(screen: &nsh_testing::Screen, id: u32, glided: &[u32]) -> bool {
+    let nodes = screen.layout_nodes();
+    let parent = |id: u32| nodes.iter().find(|node| node.id == id).map(|node| node.parent);
+    std::iter::successors(Some(id), |&id| parent(id).filter(|&up| up != nsh_core::ROOT_ID))
+        .any(|id| glided.contains(&id))
+}
+
+#[test]
+fn a_tile_whose_session_stops_goes_and_the_one_after_it_glides_into_its_place() -> Result<(), String> {
+    let bench = Bench::new("glance-stopped");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Make a plan and go slow")?;
+    app.wait_for(PLANNED)?;
+    app.press("label:New session")?;
+    say(&mut app, "Read it slowly")?;
+    app.wait_for("id:inbox >> text:/^Read it slowly$/")?;
+    app.press(GLANCE)?;
+    app.wait_for(&tile("Make a plan and go slow"))?;
+    // The newest first: w2, "Read it slowly", then w1.
+    let first = corner_of_tile(app.screen(), "Read it slowly");
+    assert!(first.is_some() && first < corner_of_tile(app.screen(), "Make a plan and go slow"));
+    let glided = glides(&mut app);
+    let stop = gannet_proto::Call::Stop { session: gannet_proto::SessionId("w2".into()) };
+    gannet_client::ask_once(&bench.home, stop)?;
+    app.wait_for_gone(&tile("Read it slowly"), Duration::from_secs(10))?;
+    app.wait_until("the tile left to take the first place", GONE, |screen| {
+        corner_of_tile(screen, "Make a plan and go slow") == first
     })?;
-    assert_eq!(app.screen().count(&tile("A quick one"))?, 1, "it keeps its place");
+    let left = app.screen().id(&tile("Make a plan and go slow"))?;
+    assert!(glided_with(app.screen(), left, &glided.lock().unwrap()), "it glides there");
+    assert_eq!(app.screen().count("id:inbox >> text:/^Read it slowly$/")?, 1, "the stopped session stays listed");
     Ok(())
 }
 
@@ -107,7 +164,13 @@ fn glance_is_offered_only_where_the_list_has_room_beside_the_pane() -> Result<()
 
 /// How far down the tile of `title` starts, in Glance.
 fn top_of_tile(screen: &nsh_testing::Screen, title: &str) -> Option<f32> {
-    Some(screen.layout(&tile(title)).ok()??.bounds.origin.y.0)
+    corner_of_tile(screen, title).map(|(top, _)| top)
+}
+
+/// Where the tile of `title` starts in Glance: how far down, then how far along.
+fn corner_of_tile(screen: &nsh_testing::Screen, title: &str) -> Option<(f32, f32)> {
+    let origin = screen.layout(&tile(title)).ok()??.bounds.origin;
+    Some((origin.y.0, origin.x.0))
 }
 
 #[test]
