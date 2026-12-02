@@ -5,9 +5,7 @@ use std::time::Duration;
 use common::{Person, connected, device, home, scripted_agent, sessions_when, until};
 use gannet_client::Update;
 use gannet_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, HostSettings, SessionState, SessionSummary};
-#[cfg(unix)]
-use gannetd::Listing;
-use gannetd::{Config, KnownAgent, Program};
+use gannetd::{Config, KnownAgent, Listing, Program};
 
 fn settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
     until(updates, |update| match update {
@@ -479,7 +477,6 @@ fn registry_offering(shelf: &std::path::Path, version: &str, tampered: bool) -> 
     format!("file://{}", registry.display())
 }
 
-#[cfg(unix)]
 fn agent_when(
     updates: &std::sync::mpsc::Receiver<Update>,
     wanted: impl Fn(&gannet_proto::AgentOffer) -> bool,
@@ -503,7 +500,7 @@ fn the_host_installs_its_own_copy_of_an_agent_from_a_registry_and_updates_it() {
         name: "Quill".into(),
         command: vec!["quill-acp".into()],
         found: false,
-        listed: Some(Listing { registry, id: "quill".into() }),
+        listed: Some(Listing::Registry { registry, id: "quill".into() }),
     };
     let _host = gannetd::start(Config {
         home: home.to_path_buf(),
@@ -579,7 +576,7 @@ fn the_hosts_own_copy_is_used_before_one_the_person_installed() {
         name: "Quill".into(),
         command: vec!["/nowhere/quill-acp".into()],
         found: true,
-        listed: Some(Listing { registry, id: "quill".into() }),
+        listed: Some(Listing::Registry { registry, id: "quill".into() }),
     };
     let _host = gannetd::start(Config {
         home: home.to_path_buf(),
@@ -607,6 +604,113 @@ fn the_hosts_own_copy_is_used_before_one_the_person_installed() {
     assert!(own.send("Look again", &[], None, None));
     let done = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "Look again");
     assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
+}
+
+/// This computer as releases built with Go name it, as `agy`'s are.
+fn go_platform() -> String {
+    let os = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+    let musl = std::path::Path::new(&format!("/lib/libc.musl-{}.so.1", std::env::consts::ARCH)).exists();
+    format!("{os}_{arch}{}", if os == "linux" && musl { "_musl" } else { "" })
+}
+
+fn file_address(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
+}
+
+/// Quill's makers release it as Google releases `agy`: its program as it is, or alone in a
+/// tarball, named with its SHA-512 in a manifest for this computer. Says where the manifests are.
+fn release_offering(shelf: &std::path::Path, version: &str, packed: bool, tampered: bool) -> String {
+    use sha2::Digest;
+    let build = shelf.join(format!("build-{version}"));
+    std::fs::create_dir_all(&build).unwrap();
+    let program = build.join(format!("quill-cli{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&scripted_agent()[0], &program).unwrap();
+    let release = if packed {
+        let archive = build.join("quill.tar.gz");
+        let mut tar = std::process::Command::new("tar");
+        tar.arg("-czf").arg(&archive).arg("-C").arg(&build).arg(program.file_name().unwrap());
+        assert!(tar.status().unwrap().success());
+        archive
+    } else {
+        program
+    };
+    let hashed: String =
+        sha2::Sha512::digest(std::fs::read(&release).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+    let sha512 = if tampered { "0".repeat(128) } else { hashed };
+    let manifests = shelf.join("manifests");
+    std::fs::create_dir_all(&manifests).unwrap();
+    let manifest = serde_json::json!({ "version": version, "url": file_address(&release), "sha512": sha512 });
+    std::fs::write(manifests.join(format!("{}.json", go_platform())), manifest.to_string()).unwrap();
+    file_address(&manifests)
+}
+
+#[test]
+fn the_host_installs_its_own_copy_of_a_program_its_makers_release_and_updates_it() {
+    let home = home("settings-releases");
+    let shelf = home.with_extension("releases");
+    let _ = std::fs::remove_dir_all(&shelf);
+    std::fs::create_dir_all(&shelf).unwrap();
+    let manifests = release_offering(&shelf, "1.0.0", false, false);
+    let packed = format!("quill-cli{}", std::env::consts::EXE_SUFFIX);
+    let quill = KnownAgent {
+        id: "quill".into(),
+        name: "Quill".into(),
+        command: vec!["quill".into()],
+        found: false,
+        listed: Some(Listing::Releases { manifests, packed: packed.clone(), args: Vec::new() }),
+    };
+    let _host = gannetd::start(Config {
+        home: home.to_path_buf(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![quill],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    let offered = agent_when(&updates, |agent| agent.latest == "1.0.0");
+    let quill = &offered.agents[0];
+    assert!(!quill.found && quill.installable && quill.version.is_empty() && quill.trouble.is_empty(), "{quill:?}");
+    let install = || Call::InstallAgent { agent: "quill".into() };
+    assert!(own.does(install()));
+    let installed = agent_when(&updates, |agent| agent.version == "1.0.0" && !agent.installing);
+    assert!(installed.agents[0].found && installed.agents[0].trouble.is_empty(), "{:?}", installed.agents[0]);
+    let copy = |version: &str| home.join("agents").join("quill").join(version);
+    let program = format!("quill{}", std::env::consts::EXE_SUFFIX);
+    assert!(copy("1.0.0").join(&program).is_file(), "the program is named as Gannet runs it");
+    assert!(own.send("Look around", &[], None, None));
+    let done = sessions_when(&updates, ended);
+    assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
+    release_offering(&shelf, "1.1.0", true, false);
+    assert!(own.does(Call::UpdateAgents {}));
+    let updated = until(&updates, |update| match update {
+        Update::Settings(settings) if !settings.updating && settings.agents[0].version == "1.1.0" => {
+            Some((**settings).clone())
+        }
+        _ => None,
+    });
+    assert!(updated.agents[0].trouble.is_empty() && updated.agents[0].latest.is_empty(), "{updated:?}");
+    assert!(
+        copy("1.1.0").join(&program).is_file() && !copy("1.1.0").join(&packed).exists(),
+        "taken out of its tarball"
+    );
+    assert!(own.send("Look again", &[], None, None));
+    let done = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "Look again");
+    assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
+    release_offering(&shelf, "1.2.0", false, true);
+    assert!(own.does(install()));
+    let refused = agent_when(&updates, |agent| !agent.trouble.is_empty());
+    let quill = &refused.agents[0];
+    assert!(quill.trouble.contains("not the Quill"), "{}", quill.trouble);
+    assert!(quill.version == "1.1.0" && quill.found && !quill.installing, "{quill:?}");
+    assert!(!copy("1.2.0").exists());
 }
 
 #[test]
