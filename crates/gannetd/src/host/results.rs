@@ -3,12 +3,13 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    io::Read,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use anyhow::{Context, Result, bail};
-use gannet_proto::{HandedFile, Opener, SessionId};
+use gannet_proto::{HandedFile, Opener, SessionId, ShownFile};
 use serde_json::{Value, json};
 
 use super::shared::{Change, Screen, Shared};
@@ -22,12 +23,188 @@ use crate::{
 
 /// File `path` of `folders` (from the first, as words name it), and the folder it is in; `None`
 /// when it is no file there, or leads out of them all.
+#[cfg(test)]
 fn within(folders: &[PathBuf], path: &str) -> Option<(PathBuf, PathBuf)> {
     let file = folders.first()?.join(path).canonicalize().ok().filter(|file| file.is_file())?;
     folders.iter().find_map(|folder| {
         let folder = folder.canonicalize().ok()?;
         file.starts_with(&folder).then(|| (folder, file.clone()))
     })
+}
+
+const MAX_READ_FILE: usize = 400 * 1024;
+const MOST_SHOWN_IMAGE: u64 = 16 * 1024 * 1024;
+
+/// Splits an optional `#L10` or `#L10-L20` fragment from a linked file address.
+fn split_fragment(raw: &str) -> (&str, Option<(u32, u32)>) {
+    let (before, frag) = match raw.split_once('#') {
+        Some((before, frag)) => (before, Some(frag)),
+        None => (raw, None),
+    };
+    let before = before.split_once('?').map_or(before, |(path, _)| path);
+    let lines = frag.and_then(parse_line_fragment);
+    (before, lines)
+}
+
+fn parse_line_fragment(frag: &str) -> Option<(u32, u32)> {
+    let rest = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l'))?;
+    match rest.split_once('-') {
+        Some((start, end)) => {
+            let start = start.parse::<u32>().ok().filter(|&n| n > 0)?;
+            let end = end.strip_prefix('L').or_else(|| end.strip_prefix('l')).unwrap_or(end);
+            let end = end.parse::<u32>().ok().filter(|&n| n > 0)?;
+            Some((start.min(end), start.max(end)))
+        }
+        None => {
+            let line = rest.parse::<u32>().ok().filter(|&n| n > 0)?;
+            Some((line, line))
+        }
+    }
+}
+
+/// Directories outside a session's project folders that agents legitimately write user-facing
+/// artifacts into (such as Antigravity's `brain/` walkthroughs and plans, Claude's plans, and
+/// this session's handed/received folders).
+fn extra_readable_roots(gannet_home: &Path, user_home: Option<&Path>, session: &SessionId) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = user_home {
+        roots.push(home.join(".gemini").join("antigravity-cli").join("brain"));
+        roots.push(home.join(".gemini").join("antigravity").join("brain"));
+        roots.push(home.join(".claude").join("plans"));
+    }
+    if attached::valid_session(session) {
+        roots.push(gannet_home.join("handed").join(&session.0));
+        roots.push(gannet_home.join("received").join(&session.0));
+    }
+    roots
+}
+
+struct ReadableFile {
+    folder: PathBuf,
+    file: PathBuf,
+    lines: Option<(u32, u32)>,
+}
+
+/// Resolves a linked file path (a `file://` URL, `~/` path, absolute path, or path relative to the
+/// session's first folder) if and only if it is an existing file inside `folders` or `extra_roots`.
+fn resolve_readable(
+    folders: &[PathBuf],
+    extra_roots: &[PathBuf],
+    user_home: Option<&Path>,
+    raw_path: &str,
+) -> Option<ReadableFile> {
+    let (clean, lines) = split_fragment(raw_path.trim());
+    if clean.is_empty() {
+        return None;
+    }
+    let candidate = if let Some(path) = attached::path_at(clean) {
+        path
+    } else if let Some(rest) = clean.strip_prefix("~/") {
+        user_home?.join(rest)
+    } else if clean.contains("://") {
+        return None;
+    } else {
+        folders.first()?.join(clean)
+    };
+    let file = candidate.canonicalize().ok().filter(|file| file.is_file())?;
+    if let Some((folder, file)) = folders.iter().find_map(|folder| {
+        let folder = folder.canonicalize().ok()?;
+        file.starts_with(&folder).then(|| (folder, file.clone()))
+    }) {
+        return Some(ReadableFile { folder, file, lines });
+    }
+    let allowed = extra_roots.iter().any(|root| root.canonicalize().is_ok_and(|root| file.starts_with(&root)));
+    if !allowed {
+        return None;
+    }
+    let folder = file.parent().map(Path::to_path_buf).unwrap_or_else(|| file.clone());
+    Some(ReadableFile { folder, file, lines })
+}
+
+fn clean_display_path(path: &Path) -> String {
+    let written = path.to_string_lossy();
+    if cfg!(windows)
+        && let Some(plain) = written.strip_prefix(r"\\?\")
+        && plain.as_bytes().get(1..3) == Some(b":\\")
+    {
+        return plain.to_owned();
+    }
+    written.into_owned()
+}
+
+fn image_mime_for(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_string_lossy().to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn is_markdown_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
+}
+
+fn language_for(path: &Path) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "rs" => "rust",
+        "ts" => "ts",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" => "js",
+        "jsx" => "jsx",
+        "py" => "python",
+        "go" => "go",
+        "json" | "jsonc" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        "sh" | "bash" | "zsh" => "bash",
+        "ps1" => "powershell",
+        "html" | "htm" => "html",
+        "css" => "css",
+        "scss" => "scss",
+        "sql" => "sql",
+        "swift" => "swift",
+        "kt" | "kts" => "kotlin",
+        "dart" => "dart",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => "cpp",
+        "java" => "java",
+        "rb" => "ruby",
+        "xml" | "svg" | "plist" => "xml",
+        "diff" | "patch" => "diff",
+        "ini" | "cfg" | "conf" => "ini",
+        _ => "",
+    }
+}
+
+fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<(String, bool)> {
+    let file = std::fs::File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    let cut = bytes.len() > max_bytes;
+    if cut {
+        bytes.truncate(max_bytes);
+    }
+    let sample = &bytes[..bytes.len().min(8192)];
+    if sample.contains(&0) {
+        bail!("Binary files cannot be displayed here.");
+    }
+    if cut {
+        while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
+            bytes.pop();
+        }
+        if let Some(newline) = bytes.iter().rposition(|&b| b == b'\n')
+            && bytes.len() - newline <= 1024
+        {
+            bytes.truncate(newline + 1);
+        }
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!("That file is not plain text and cannot be displayed here."))?;
+    Ok((text, cut))
 }
 
 const MOST_OPENED: usize = 12;
@@ -236,17 +413,62 @@ impl Results {
         Ok(())
     }
 
-    /// Opens `path`, a file of `session`'s folders as its words name it (from its first folder), in
-    /// the editor this host opens things in. Only a file of those folders, and only in an editor:
-    /// what opens it never runs it.
+    /// Opens `path`, a file of `session`'s folders or agent artifact folders, in the editor this
+    /// host opens things in. Only allowed files, and only in an editor: what opens it never runs it.
     pub(super) fn open_file(&self, session: &SessionId, path: &str, screen: Screen) -> Result<()> {
         if screen == Screen::Elsewhere {
             bail!("A file opens on the computer its session runs on.")
         }
         let editor = self.editor(screen).context("This computer has no editor Gannet opens files in.")?;
         let folders = self.store().folders(session)?;
-        let (folder, file) = within(&folders, path).context("That file is not in the session's folders.")?;
-        editor.open(&folder, &[(file, None)])
+        let user_home = crate::projects::home_dir();
+        let extra = extra_readable_roots(self.shared.home(), user_home.as_deref(), session);
+        let ReadableFile { folder, file, lines } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
+            .context("That file cannot be opened from this session.")?;
+        editor.open(&folder, &[(file, lines.map(|(start, _)| start))])
+    }
+
+    /// Reads `path`, a linked file of `session`'s folders or agent artifact folders (such as
+    /// Antigravity's `walkthrough.md`), so any device can display it inside Gannet.
+    pub(super) fn read_file(&self, session: &SessionId, path: &str, screen: Screen) -> Result<ShownFile> {
+        if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
+            bail!("That session is no longer on this host.")
+        }
+        let folders = self.store().folders(session)?;
+        let user_home = crate::projects::home_dir();
+        let extra = extra_readable_roots(self.shared.home(), user_home.as_deref(), session);
+        let ReadableFile { file, lines, .. } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
+            .context("That file is not available to display from this session.")?;
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
+        let display_path = clean_display_path(&file);
+        let can_open = self.editor(screen).is_some();
+        if let Some(mime) = image_mime_for(&file) {
+            let meta = std::fs::metadata(&file)?;
+            if meta.len() > MOST_SHOWN_IMAGE {
+                bail!("That image is too large to display here.");
+            }
+            let bytes = std::fs::read(&file)?;
+            let read = file.to_string_lossy();
+            let kept = attached::keep_shown(self.shared.home(), session, mime, &bytes, Some(&read))?
+                .or(attached::keep_shown(self.shared.home(), session, mime, &bytes, None)?)
+                .context("That image could not be prepared to display.")?;
+            return Ok(ShownFile {
+                name: name.clone(),
+                path: display_path,
+                text: format!("![{name}]({})", kept.in_words()),
+                markdown: true,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open,
+            });
+        }
+        let (text, cut) = read_utf8_capped(&file, MAX_READ_FILE)?;
+        let markdown = is_markdown_file(&file);
+        let text =
+            if markdown { attached::keep_pictures_in(self.shared.home(), session, file.parent(), &text) } else { text };
+        let language = if markdown { String::new() } else { language_for(&file).to_owned() };
+        Ok(ShownFile { name, path: display_path, text, markdown, language, cut, lines, can_open })
     }
 
     fn told(&self, session: &SessionId, screen: Screen, path: &str, asked: &HashMap<String, String>) -> Option<String> {
@@ -346,5 +568,63 @@ mod tests {
         assert_eq!(found("src"), None);
         assert_eq!(found("src/gone.rs"), None);
         drop(std::fs::remove_dir_all(&home));
+    }
+
+    #[test]
+    fn linked_file_addresses_parse_line_fragments_and_respect_allowed_roots() {
+        assert_eq!(split_fragment("file:///a/walkthrough.md"), ("file:///a/walkthrough.md", None));
+        assert_eq!(split_fragment("file:///a/host.rs#L10"), ("file:///a/host.rs", Some((10, 10))));
+        assert_eq!(split_fragment("file:///a/host.rs#L10-L25"), ("file:///a/host.rs", Some((10, 25))));
+        assert_eq!(split_fragment("file:///a/host.rs#L25-10"), ("file:///a/host.rs", Some((10, 25))));
+
+        let tmp = std::env::temp_dir().join(format!("gannet-readable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let project = tmp.join("project");
+        let user_home = tmp.join("user");
+        let gannet_home = tmp.join("gannet");
+        let brain = user_home.join(".gemini/antigravity-cli/brain/conv-1");
+        let ssh = user_home.join(".ssh");
+        for dir in [&project, &brain, &ssh, &gannet_home] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let walkthrough = brain.join("walkthrough.md");
+        let code = project.join("main.rs");
+        let secret = ssh.join("id_rsa");
+        std::fs::write(&walkthrough, "# Walkthrough\nAll done.").unwrap();
+        std::fs::write(&code, "fn main() {}\n").unwrap();
+        std::fs::write(&secret, "PRIVATE KEY").unwrap();
+
+        let session = SessionId("w61".into());
+        let extra = extra_readable_roots(&gannet_home, Some(&user_home), &session);
+        let folders = [project.clone()];
+
+        let url = format!("{}#L1-L2", attached::address(&walkthrough));
+        let found = resolve_readable(&folders, &extra, Some(&user_home), &url).unwrap();
+        assert_eq!(found.file, walkthrough.canonicalize().unwrap());
+        assert_eq!(found.lines, Some((1, 2)));
+
+        let code_url = attached::address(&code);
+        let found = resolve_readable(&folders, &extra, Some(&user_home), &code_url).unwrap();
+        assert_eq!(found.folder, project.canonicalize().unwrap());
+        assert_eq!(found.file, code.canonicalize().unwrap());
+
+        let secret_url = attached::address(&secret);
+        assert!(
+            resolve_readable(&folders, &extra, Some(&user_home), &secret_url).is_none(),
+            "files outside project and artifact roots must be rejected"
+        );
+
+        let (text, cut) = read_utf8_capped(&walkthrough, 1024).unwrap();
+        assert_eq!(text, "# Walkthrough\nAll done.");
+        assert!(!cut);
+        let (short, cut) = read_utf8_capped(&walkthrough, 10).unwrap();
+        assert_eq!(short, "# Walkthro");
+        assert!(cut);
+
+        let bin = project.join("blob.bin");
+        std::fs::write(&bin, [0_u8, 1, 2, 3]).unwrap();
+        assert!(read_utf8_capped(&bin, 1024).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

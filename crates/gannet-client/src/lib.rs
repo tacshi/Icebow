@@ -7,7 +7,7 @@ mod pair;
 mod sessions;
 
 pub use client::{Client, Host};
-pub use fetch::{address, asked_by, save};
+pub use fetch::{address, asked_by, fetch_bytes, save};
 pub use join::{Joined, introduce, join};
 pub use link::{By, Link, Printed, Said, Step, Update};
 pub use once::{Delivered, ask, ask_once, attach, deliver, describe};

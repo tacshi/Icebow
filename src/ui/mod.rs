@@ -16,8 +16,8 @@ mod tokens;
 
 pub(crate) use button::{
     BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button, foot_icon_button,
-    glyph_tile, icon_button, small_icon_button, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
-    way_button,
+    glyph_tile, icon_button, small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button,
+    update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{Running, place_mark, running_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
@@ -46,7 +46,7 @@ pub(crate) use session::{
 };
 pub(crate) use session::{
     todos::todos_card,
-    turn::{OpenLink, Unfolded, history, printout, reading},
+    turn::{OpenLink, Unfolded, history, printout, reading, reading_document},
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,

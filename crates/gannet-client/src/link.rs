@@ -87,6 +87,7 @@ pub enum Update {
     Computers(Vec<Computer>),
     Attached { session: SessionId, from: String, files: Vec<HandedFile> },
     Files { session: SessionId, from: String, files: Vec<HandedFile> },
+    FileRead { session: SessionId, file: Box<gannet_proto::ShownFile> },
     Picture(Box<gannet_proto::Picture>),
     Asking(bool),
     Printed(Printed),

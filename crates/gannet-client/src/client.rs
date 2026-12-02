@@ -668,6 +668,11 @@ impl Keeper {
                 {
                     (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
                 }
+                if let (Some(of), Some(file)) = (value["of"].as_str(), value.get("file"))
+                    && let Ok(file) = serde_json::from_value(file.clone())
+                {
+                    (self.hear)(Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file) });
+                }
             }
             Answer::Error(why) if asked.asking == Asking::Said => (self.hear)(Update::Unsent { said: Said(id), why }),
             Answer::Error(_) if asked.asking == Asking::Push => (self.hear)(Update::Pushes(false)),

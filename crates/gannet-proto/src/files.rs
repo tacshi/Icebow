@@ -57,6 +57,25 @@ pub struct HandedFile {
     pub place: String,
 }
 
+/// A file read from the host to display in Gannet, such as an agent artifact (`walkthrough.md`)
+/// or a file linked from a session's folders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownFile {
+    pub name: String,
+    pub path: String,
+    pub text: String,
+    #[serde(default)]
+    pub markdown: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    #[serde(default)]
+    pub cut: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<(u32, u32)>,
+    #[serde(default)]
+    pub can_open: bool,
+}
+
 /// Where an agent's words point at a picture kept beside its session: this, then the file's place
 /// and name, escaped as a URL's path is.
 const KEPT: &str = "gannet:";

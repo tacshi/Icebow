@@ -1093,6 +1093,34 @@ fn a_link_in_what_was_said_opens_where_it_leads() -> Result<(), String> {
 }
 
 #[test]
+fn a_file_link_in_what_was_said_displays_in_gannet() -> Result<(), String> {
+    let bench = Bench::new("file-link");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let walkthrough = bench.home.join("code").join("tide-tables").join("walkthrough.md");
+    std::fs::write(&walkthrough, "# Quota Walkthrough\n\nAll targeted tests passed.\n").unwrap();
+    app.press("label:Where: No folder")?;
+    app.wait_for("label:tide-tables")?;
+    app.press("label:tide-tables")?;
+    app.wait_for(ON_MAIN)?;
+    let url = file_address(&walkthrough);
+    say(&mut app, &format!("Full details are in [walkthrough.md]({url})."))?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("text:walkthrough.md >> nth=0")?;
+    app.wait_for("id:file-view")?;
+    app.wait_for("text:/Quota Walkthrough/")?;
+    app.wait_for("text:/All targeted tests passed/")?;
+    assert!(app.screen().opened_urls().is_empty(), "file:// link must display inside Gannet");
+    app.press("id:result >> label:Copy")?;
+    app.wait_for("id:result >> label:Copied")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:file-view", GONE)?;
+    Ok(())
+}
+
+#[test]
 fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), String> {
     let bench = Bench::new("back");
     let host = bench.host_with_agent();

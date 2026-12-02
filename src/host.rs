@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use gannet_client::{Client, Link, Printed, Said, Step, Update};
 use gannet_link::{Given, Invitation};
@@ -6,7 +6,7 @@ use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Chosen, Computer, Device,
     DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostId, HostSettings, Key, Opener,
     Patched, Permissions, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary,
+    SessionSummary, ShownFile,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -241,6 +241,15 @@ pub(crate) struct Reviewed {
     pub asks: Option<Request>,
 }
 
+/// A linked file (such as an Antigravity artifact or workspace file) open to display in Gannet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenedFile {
+    pub session: SessionId,
+    pub path: String,
+    pub name: SharedString,
+    pub loaded: Option<ShownFile>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Background {
     pub session: SessionId,
@@ -340,6 +349,8 @@ pub(crate) struct Host {
     shown: Signal<Option<Shown>>,
     /// The plan open to read whole.
     reviewing: Signal<Option<Reviewing>>,
+    /// A linked file open to display in Gannet.
+    opened_file: Signal<Option<OpenedFile>>,
     files: Signal<Option<Files>>,
     saved: Signal<HashMap<(SessionId, bool, String), Saved>>,
     place: Stored<Place>,
@@ -414,6 +425,7 @@ impl Host {
             side_by_side: shared.side_by_side,
             shown: signal(None),
             reviewing: signal(None),
+            opened_file: signal(None),
             files: signal(None),
             saved: signal(HashMap::new()),
             place: stored(place),
@@ -714,6 +726,20 @@ impl Host {
             Update::Files { session, from, files } => {
                 self.heard_files(Files { session, from: Some(from), files, attached: false })
             }
+            Update::FileRead { session, file } => {
+                let matches =
+                    self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
+                if matches {
+                    if gannet_proto::shows_kept_pictures(&file.text)
+                        && self.sent_along.with_untracked(|all| !all.contains_key(&session))
+                    {
+                        self.look_at_attached(&session);
+                    }
+                    let name = SharedString::from(file.name.clone());
+                    let path = file.path.clone();
+                    self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(*file) }));
+                }
+            }
             Update::Attached { session, from, files } => {
                 let along = timeline::Attached { from: from.clone(), files: files.clone() };
                 self.sent_along.update(|all| drop(all.insert(session.clone(), along)));
@@ -738,6 +764,9 @@ impl Host {
                 }
                 if self.files.with_untracked(|files| files.as_ref().is_some_and(|files| files.from.is_none())) {
                     self.files.set(None);
+                }
+                if self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.loaded.is_none())) {
+                    self.opened_file.set(None);
                 }
                 self.say(why);
             }
@@ -885,6 +914,26 @@ impl Host {
 
     pub(crate) fn close_pictures(&self) {
         self.pictures.set(None);
+    }
+
+    /// Copies the picture at `src` to the system clipboard, calling `on_copied` once written.
+    pub(crate) fn copy_picture(&self, src: SharedString, on_copied: Rc<dyn Fn()>) {
+        if cfg!(target_os = "android") {
+            self.say("Copying pictures is not supported on Android.");
+            return;
+        }
+        let host = *self;
+        let src = src.to_string();
+        self.task(async move {
+            match off_thread(move || picture_data_uri(&src)).await {
+                Some(Ok(uri)) => {
+                    set_clipboard_image(uri);
+                    on_copied();
+                }
+                Some(Err(why)) => host.say(why),
+                None => host.say("That picture could not be copied."),
+            }
+        });
     }
 
     pub(crate) fn background(&self) -> Option<Background> {
@@ -1110,6 +1159,28 @@ impl Host {
         if !self.ask(Call::OpenFile { session: session.clone(), path: path.to_owned() }) {
             self.say("The host did not hear that.");
         }
+    }
+
+    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact), to display in Gannet.
+    pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
+        let name = SharedString::from(linked_file_name(path));
+        self.opened_file.set(Some(OpenedFile { session: session.clone(), path: path.to_owned(), name, loaded: None }));
+        if !self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
+            self.opened_file.set(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn opened_file(&self) -> Option<OpenedFile> {
+        self.opened_file.get()
+    }
+
+    pub(crate) fn close_file(&self) {
+        self.opened_file.set(None);
+    }
+
+    pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
+        self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
     }
 
     pub(crate) fn open_changes(&self, session: &SessionId) {
@@ -1924,6 +1995,97 @@ impl Host {
     }
 }
 
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = text.get(i + 1..i + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
+fn linked_file_name(raw: &str) -> String {
+    let without_frag = raw.split_once('#').map_or(raw, |(path, _)| path);
+    let without_query = without_frag.split_once('?').map_or(without_frag, |(path, _)| path);
+    let name = without_query.rsplit(['/', '\\']).next().unwrap_or_default();
+    let decoded = percent_decode(name);
+    if decoded.is_empty() { "File".to_owned() } else { decoded }
+}
+
+fn local_file_path(url: &str) -> Option<PathBuf> {
+    let Some(rest) = url.strip_prefix("file://") else {
+        let path = PathBuf::from(url);
+        return path.is_absolute().then_some(path);
+    };
+    let slash = rest.find('/')?;
+    let (host, path) = rest.split_at(slash);
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let decoded = percent_decode(path);
+    let decoded = if cfg!(windows) {
+        decoded.strip_prefix('/').filter(|r| r.as_bytes().get(1) == Some(&b':'))?.replace('/', "\\")
+    } else {
+        decoded
+    };
+    Some(PathBuf::from(decoded))
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&str> {
+    if let Some(img) = nsh_core::platform::clipboard::Image::sniff(bytes) {
+        return Some(img.mime);
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("image/bmp")
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        Some("image/tiff")
+    } else {
+        None
+    }
+}
+
+fn picture_data_uri(src: &str) -> Result<String, String> {
+    use nsh_core::platform::clipboard::{MAX_IMAGE_BYTES, data_uri, decode_data_uri};
+    if src.starts_with("data:") {
+        let (mime, _) = decode_data_uri(src).ok_or_else(|| "That picture could not be copied.".to_owned())?;
+        if !mime.starts_with("image/") {
+            return Err("That file is not a picture.".to_owned());
+        }
+        return Ok(src.to_owned());
+    }
+    let bytes = if src.starts_with("http://") {
+        gannet_client::fetch_bytes(src, MAX_IMAGE_BYTES)?
+    } else if let Some(path) = local_file_path(src) {
+        let meta = std::fs::metadata(&path).map_err(|_| "That picture is no longer on this computer.".to_owned())?;
+        if meta.len() > MAX_IMAGE_BYTES as u64 {
+            return Err("That picture is too large to copy.".to_owned());
+        }
+        std::fs::read(&path).map_err(|_| "That picture could not be read.".to_owned())?
+    } else {
+        return Err("That picture cannot be copied from this address.".to_owned());
+    };
+    let mime = sniff_image_mime(&bytes).ok_or_else(|| "That picture format cannot be copied.".to_owned())?;
+    Ok(data_uri(mime, &bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1959,5 +2121,29 @@ mod tests {
         assert_eq!(updated(&failed, &failed), "The agents Gannet installed are up to date.");
         let none = [agent("Claude", ""), agent("Codex", "")];
         assert!(updated(&none, &none).starts_with("Gannet has installed no agents here"));
+    }
+
+    #[test]
+    fn linked_file_names_strip_fragments_and_decode_percent_escapes() {
+        assert_eq!(
+            linked_file_name("file:///Users/ada/.gemini/antigravity-cli/brain/id/walkthrough.md"),
+            "walkthrough.md"
+        );
+        assert_eq!(linked_file_name("file:///Users/ada/my%20notes.md#L10-L20"), "my notes.md");
+        assert_eq!(linked_file_name(r"C:\Users\ada\walkthrough.md#L1"), "walkthrough.md");
+    }
+
+    #[test]
+    fn picture_data_uri_handles_data_and_file_uris() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        let expected = nsh_core::platform::clipboard::data_uri("image/png", &png);
+        assert_eq!(picture_data_uri(&expected).unwrap(), expected);
+
+        let path = std::env::temp_dir().join(format!("gannet-copy-test-{}.png", std::process::id()));
+        std::fs::write(&path, png).unwrap();
+        let file_uri = nsh_core::platform::clipboard::file_url(&path.to_string_lossy());
+        assert_eq!(picture_data_uri(&file_uri).unwrap(), expected);
+        assert_eq!(picture_data_uri(&path.to_string_lossy()).unwrap(), expected);
+        let _ = std::fs::remove_file(&path);
     }
 }

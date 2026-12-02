@@ -18,7 +18,9 @@ pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
 pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
-pub use files::{FolderEntry, FolderListing, Found, FoundFile, HandedFile, change_pictures, shows_kept_pictures};
+pub use files::{
+    FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
+};
 pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use git::{
     Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail,

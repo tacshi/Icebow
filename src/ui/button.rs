@@ -191,8 +191,27 @@ pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
         .child(icon(glyph, 18.0))
 }
 
+pub fn icon_button_of(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    square(nsh_base::button())
+        .accessibility_label(move || Some(name()))
+        .child(hint(name))
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .child(icon_of(glyph, 18.0))
+}
+
 pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
+}
+
+pub fn small_icon_button_of(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    small_button(name, Placement::Bottom).child(icon_of(glyph, 16.0))
 }
 
 pub fn waiting_icon_button(
