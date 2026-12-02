@@ -61,6 +61,14 @@ pub(crate) async fn probe(command: &[String], folder: &std::path::Path) -> anyho
     acp::probe(command, folder).await
 }
 
+/// What came before in a session, for an agent that opens a session of its own afresh in it:
+/// the prior conversation in words, and any files attached to those prior turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Before {
+    pub text: String,
+    pub files: Vec<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Start {
     pub folders: Vec<PathBuf>,
@@ -79,7 +87,7 @@ pub(crate) struct Start {
     pub told: String,
     /// What came before in the session, for an agent that opens a session of its own afresh in it:
     /// told before what the person says first.
-    pub before: Option<String>,
+    pub before: Option<Before>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use super::{
-    Ask, Browser, Did, Start,
+    Ask, Before, Browser, Did, Start,
     always::{self, Allowed},
     form,
     out::{self, Out},
@@ -725,7 +725,7 @@ struct Runner<F> {
     allowed_while_planning: bool,
     /// What came before in the session, told with what the person says first to an agent that
     /// opened its session afresh.
-    before: Option<String>,
+    before: Option<Before>,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -817,7 +817,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
         (self.did)(turn, Did::AgentSession(opened.id.clone()));
         let kept = opened.over.is_none();
         let afresh = self.start.agent_session.is_none() || !kept;
-        self.before = self.start.before.take().filter(|_| afresh);
+        if afresh {
+            if self.before.is_none() {
+                self.before = self.start.before.take();
+            }
+        } else {
+            self.start.before = None;
+        }
         if let Some(over) = opened.over {
             let told = if self.before.is_some() { ", told what came before" } else { " and remembers nothing of it" };
             (self.did)(turn, Did::Step(format!("{over}{told}")));
@@ -908,7 +914,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         if let Some(before) = self.before.take() {
-            said.text = format!("{before}\n\n{}", said.text);
+            said.text = format!("{}\n\n{}", before.text, said.text);
+            if !before.files.is_empty() {
+                let mut files = before.files;
+                for file in said.files {
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+                said.files = files;
+            }
         }
         let session = self.session.as_mut().context("an agent session was just opened")?;
         if said.wakes {

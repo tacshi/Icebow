@@ -847,11 +847,20 @@ impl Sessions {
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
         let has = Has { tools: tool.is_some(), browser: browser.is_some(), handed: &outbox, received: &inbox };
         let told = self.setup.told(&has);
-        let now = match &ask {
-            Ask::Turn { of, .. } => *of,
-            _ => None,
+        let before = if turn > 1 {
+            let now = match &ask {
+                Ask::Turn { of, .. } => *of,
+                _ => None,
+            };
+            let (opening, conversation) = {
+                let store = self.store();
+                let (text, files) = store.opening(session)?;
+                (handover::Opening { text, files }, store.conversation(session)?)
+            };
+            handover::told(self.shared.home(), Some(opening), conversation, now)
+        } else {
+            None
         };
-        let before = handover::told(self.store().conversation(session)?, now);
         let start = Start {
             folders: self.folders(session)?,
             agent_session,

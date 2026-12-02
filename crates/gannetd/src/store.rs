@@ -1180,6 +1180,29 @@ impl Store {
         Ok(as_it_stands(self.items_after(session, None)?))
     }
 
+    /// What the person first asked to begin `session`, and the files attached to that first
+    /// request (those kept on the session that did not come with a later `Said` item).
+    pub(crate) fn opening(&self, session: &SessionId) -> Result<(String, Vec<HandedFile>)> {
+        let asked: String = self.db.query_row(
+            "SELECT coalesce(asked, title) FROM sessions WHERE id = ?1",
+            [row(session)?],
+            |row| row.get(0),
+        )?;
+        let mut files = self.attached(session)?;
+        if !files.is_empty() {
+            for timed in self.items_after(session, None)? {
+                if let Item::Said { files: later, .. } = timed.item {
+                    for file in later {
+                        if let Some(i) = files.iter().rposition(|f| *f == file) {
+                            files.remove(i);
+                        }
+                    }
+                }
+            }
+        }
+        Ok((asked, files))
+    }
+
     pub(crate) fn point(&self, session: &SessionId, of: u64) -> Result<Option<Point>> {
         let said = self.conversation(session)?.into_iter().any(|timed| timed.seq.0 == of);
         let point = self.items_after(session, None)?.into_iter().rev().find_map(|timed| match timed.item {
@@ -1874,6 +1897,22 @@ mod tests {
         };
         assert_eq!(session.title, "Floating terminal UX");
         assert_eq!(session.asked.as_deref(), Some("Make the floating terminal feel like part of the page"));
+        let first_file = HandedFile { name: "first.png".into(), bytes: 10, at: "0123456789abcdef".into(), place: String::new() };
+        let later_file = HandedFile { name: "later.png".into(), bytes: 20, at: "fedcba9876543210".into(), place: String::new() };
+        store.attach(&session.id, std::slice::from_ref(&first_file)).unwrap();
+        store.settle(&session.id, SessionState::Done, "Done").unwrap();
+        let follow = Item::Said {
+            delivery: None,
+            text: "continue".into(),
+            about: Vec::new(),
+            from: None,
+            files: vec![later_file.clone()],
+        };
+        store.again(&session.id, follow, "Starting", Taken { agent: "", choice: "", hops: 0 }, None).unwrap();
+        store.attach(&session.id, &[later_file]).unwrap();
+        let (asked, files) = store.opening(&session.id).unwrap();
+        assert_eq!(asked, "Make the floating terminal feel like part of the page");
+        assert_eq!(files, vec![first_file]);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -2,53 +2,108 @@
 //! work, or its own agent could not pick up its earlier session. The agent that takes it over
 //! starts afresh in its folders, told what came before.
 
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Result, bail};
-use gannet_proto::{Item, Point, SessionId};
+use gannet_proto::{HandedFile, Item, Point, SessionId};
 use rusqlite::params;
 
 use super::{
     Sessions,
     waiting::{kept, row},
 };
-use crate::{host::shared::Change, store::Timed};
+use crate::{agent::Before, attached, host::shared::Change, store::Timed};
 
 /// The most of what came before an agent taking a session over is told, the latest kept.
 const MOST: usize = 24_000;
 /// The most of one message of the agent's it is told.
 const MOST_SAID: usize = 4_000;
+/// The most of one message of the person's it is told.
+const MOST_ASKED: usize = 8_000;
+/// The most prior attached files carried along with the handover prompt, the latest kept.
+const MOST_FILES: usize = 8;
 
-/// What came before in a session, for an agent that takes it over: what the person said and the
-/// agent answered, oldest first, but for `now`, what the person says as it takes over. `None` when
-/// nothing came before.
-pub(super) fn told(conversation: Vec<Timed>, now: Option<u64>) -> Option<String> {
-    let cut = |text: &str, most: usize| -> String {
-        let kept: String = text.chars().take(most).collect();
-        if kept.len() < text.len() { format!("{}\n[\u{2026} the rest is left out]", kept.trim_end()) } else { kept }
-    };
-    let mut said: Vec<String> = Vec::new();
+/// The session's first request, kept on the session row rather than in `items`.
+pub(super) struct Opening {
+    pub text: String,
+    pub files: Vec<HandedFile>,
+}
+
+fn cut(text: &str, most: usize) -> String {
+    let kept: String = text.chars().take(most).collect();
+    if kept.len() < text.len() { format!("{}\n[\u{2026} the rest is left out]", kept.trim_end()) } else { kept }
+}
+
+fn resolve_file(home: &Path, file: &HandedFile) -> Option<PathBuf> {
+    if !file.place.is_empty() {
+        let path = PathBuf::from(&file.place);
+        return path.exists().then_some(path);
+    }
+    attached::kept_file(home, &file.at, &file.name)
+}
+
+fn person_entry(home: &Path, text: &str, files: &[HandedFile]) -> Option<(String, Vec<PathBuf>)> {
+    let paths: Vec<PathBuf> = files.iter().filter_map(|file| resolve_file(home, file)).collect();
+    let body = cut(text.trim(), MOST_ASKED);
+    if body.is_empty() && paths.is_empty() {
+        return None;
+    }
+    let mut entry =
+        if body.is_empty() { String::from("The person attached:") } else { format!("The person said:\n{body}") };
+    for path in &paths {
+        entry.push_str("\nAttached: ");
+        entry.push_str(&path.to_string_lossy());
+    }
+    Some((entry, paths))
+}
+
+/// What came before in a session, for an agent that takes it over: the opening request, what the
+/// person said later, and what its agent noted, proposed, or answered, oldest first, excluding
+/// `now` (what the person says as it takes over). `None` when nothing came before.
+pub(super) fn told(
+    home: &Path,
+    opening: Option<Opening>,
+    conversation: Vec<Timed>,
+    now: Option<u64>,
+) -> Option<Before> {
+    let mut said: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    if let Some(opening) = opening
+        && let Some(entry) = person_entry(home, &opening.text, &opening.files)
+    {
+        said.push(entry);
+    }
     for timed in conversation.into_iter().filter(|timed| Some(timed.seq.0) != now) {
         match timed.item {
-            Item::Said { text, .. } if !text.trim().is_empty() => {
-                said.push(format!("The person said:\n{}", text.trim()))
+            Item::Said { text, about, files, .. } => {
+                let asked = attached::asked_about(&about, text.trim());
+                if let Some(entry) = person_entry(home, &asked, &files) {
+                    said.push(entry);
+                }
             }
-            Item::Message { text, .. } => said.push(format!("Its agent answered:\n{}", cut(text.trim(), MOST_SAID))),
-            Item::Proposal { text } => {
-                said.push(format!("Its agent proposed this plan:\n{}", cut(text.trim(), MOST_SAID)))
+            Item::Note { text } if !text.trim().is_empty() => {
+                said.push((format!("Its agent noted:\n{}", cut(text.trim(), MOST_SAID)), Vec::new()))
+            }
+            Item::Message { text, .. } if !text.trim().is_empty() => {
+                said.push((format!("Its agent answered:\n{}", cut(text.trim(), MOST_SAID)), Vec::new()))
+            }
+            Item::Proposal { text } if !text.trim().is_empty() => {
+                said.push((format!("Its agent proposed this plan:\n{}", cut(text.trim(), MOST_SAID)), Vec::new()))
             }
             _ => {}
         }
     }
     let mut size = 0;
-    let latest: Vec<String> = said
-        .into_iter()
-        .rev()
-        .take_while(|one| {
-            size += one.len() + 2;
-            size <= MOST
-        })
-        .collect();
+    let mut latest: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    for one in said.into_iter().rev() {
+        size += one.0.len() + 2;
+        if size > MOST && !latest.is_empty() {
+            break;
+        }
+        latest.push(one);
+    }
     if latest.is_empty() {
         return None;
     }
@@ -57,12 +112,22 @@ pub(super) fn told(conversation: Vec<Timed>, now: Option<u64>) -> Option<String>
          session of yours that you cannot see. Its work so far is in the folders you are in. What came before, \
          oldest first:",
     );
-    for one in latest.into_iter().rev() {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for (one, attached) in latest.into_iter().rev() {
         told.push_str("\n\n");
         told.push_str(&one);
+        for path in attached {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    if files.len() > MOST_FILES {
+        let drop_count = files.len() - MOST_FILES;
+        files.drain(..drop_count);
     }
     told.push_str("\n\nGo on from there with what the person says now:");
-    Some(told)
+    Some(Before { text: told, files })
 }
 
 impl Sessions {
@@ -138,30 +203,81 @@ mod tests {
 
     #[test]
     fn an_agent_taking_a_session_over_is_told_what_was_said_and_answered_but_not_what_is_said_now() {
+        let home = Path::new("/nonexistent");
+        let opening = Opening { text: "Support displaying this file".into(), files: Vec::new() };
         let conversation = vec![
             timed(1, said("Fix the flaky test")),
             timed(2, Item::Step { text: "Ran the tests".into(), moment: false }),
-            timed(3, Item::Message { text: "It was a race; fixed.".into(), turn: 1 }),
-            timed(4, said("Now open a PR")),
+            timed(3, Item::Note { text: "Looking at the race condition.".into() }),
+            timed(4, Item::Message { text: "It was a race; fixed.".into(), turn: 1 }),
+            timed(5, said("Now open a PR")),
         ];
-        let brief = told(conversation.clone(), Some(4)).unwrap();
+        let brief = told(home, Some(opening), conversation.clone(), Some(5)).unwrap();
         assert!(
-            brief.contains("The person said:\nFix the flaky test\n\nIts agent answered:\nIt was a race; fixed."),
-            "{brief}"
+            brief.text.contains(
+                "The person said:\nSupport displaying this file\n\nThe person said:\nFix the flaky test\n\n\
+                 Its agent noted:\nLooking at the race condition.\n\nIts agent answered:\nIt was a race; fixed."
+            ),
+            "{}",
+            brief.text
         );
-        assert!(!brief.contains("Now open a PR") && !brief.contains("Ran the tests"), "{brief}");
-        assert!(told(conversation, None).unwrap().contains("Now open a PR"), "a request it stopped on is told");
-        assert_eq!(told(vec![timed(1, said("Only this"))], Some(1)), None, "nothing came before a first request");
+        assert!(!brief.text.contains("Now open a PR") && !brief.text.contains("Ran the tests"), "{}", brief.text);
+        assert!(told(home, None, conversation, None).unwrap().text.contains("Now open a PR"), "a request it stopped on is told");
+        assert_eq!(told(home, None, vec![timed(1, said("Only this"))], Some(1)), None, "nothing came before a first request");
+    }
+
+    #[test]
+    fn switching_after_an_unanswered_first_turn_still_brings_the_opening_prompt_and_attachments() {
+        let home = std::env::temp_dir().join(format!("mf-handover-opening-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join("attached").join("0123456789abcdef");
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("Pasted image.png");
+        std::fs::write(&shot, b"png").unwrap();
+
+        let file = HandedFile {
+            name: "Pasted image.png".into(),
+            bytes: 3,
+            at: "0123456789abcdef".into(),
+            place: String::new(),
+        };
+        let opening = Opening { text: "Support displaying this file of agy".into(), files: vec![file] };
+        let conversation = vec![
+            timed(1, Item::Step { text: "Attached Pasted image.png".into(), moment: true }),
+            timed(2, Item::Step { text: "Went on with Antigravity, told what came before".into(), moment: true }),
+            timed(3, said("continue")),
+        ];
+        let brief = told(&home, Some(opening), conversation, Some(3)).unwrap();
+        assert!(brief.text.contains("The person said:\nSupport displaying this file of agy"), "{}", brief.text);
+        assert!(brief.text.contains(&shot.to_string_lossy().into_owned()), "{}", brief.text);
+        assert!(!brief.text.contains("continue"), "{}", brief.text);
+        assert_eq!(brief.files, vec![shot]);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn quote_only_replies_are_carried_over_in_handover() {
+        let home = Path::new("/nonexistent");
+        let quote = gannet_proto::Quote { words: "Use a cache".into(), reply: "Keep it bounded".into() };
+        let conversation = vec![
+            timed(1, Item::Said { delivery: None, text: String::new(), about: vec![quote], from: None, files: Vec::new() }),
+            timed(2, said("continue")),
+        ];
+        let brief = told(home, None, conversation, Some(2)).unwrap();
+        assert!(brief.text.contains("> Use a cache") && brief.text.contains("Keep it bounded"), "{}", brief.text);
+        assert!(!brief.text.contains("continue"), "{}", brief.text);
     }
 
     #[test]
     fn a_long_session_is_told_from_its_latest_messages() {
+        let home = Path::new("/nonexistent");
         let long = "word ".repeat(1_000);
         let conversation: Vec<Timed> =
             (1..=40).map(|seq| timed(seq, Item::Message { text: format!("{seq} {long}"), turn: seq })).collect();
-        let brief = told(conversation, None).unwrap();
-        assert!(brief.len() < MOST + 1_000, "{}", brief.len());
-        assert!(brief.contains("40 word") && !brief.contains("\n1 word"), "the latest are kept");
+        let brief = told(home, None, conversation, None).unwrap();
+        assert!(brief.text.len() < MOST + 1_000, "{}", brief.text.len());
+        assert!(brief.text.contains("40 word") && !brief.text.contains("\n1 word"), "the latest are kept");
     }
 
     #[test]
