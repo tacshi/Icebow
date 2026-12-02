@@ -16,8 +16,8 @@ use crate::{
     ui::{
         AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
         Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, glyph_tile, group_of, grouped_here,
-        grouped_page, kept_field, label, listed, note, pairing, panes, part_head, pick, row_button, segmented, setting,
-        settings_frame, settings_list, stack, stacked, swatches, tile_row, ways,
+        grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes, pick, row_button, rule,
+        segmented, setting, settings_frame, settings_list, spaced, stack, stacked, swatches, tile_row, ways, workings,
     },
 };
 
@@ -26,6 +26,7 @@ pub(crate) type Open = Signal<Option<&'static str>>;
 const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 const AGENT: &str = "agent";
+const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const PROJECTS: &str = "projects";
 pub(crate) const PAIRED: &str = "paired";
@@ -54,17 +55,33 @@ const SIDE: f32 = 300.0;
 
 fn parts(desk: Desk) -> Vec<Part> {
     let own = desk.own().is_some();
-    let part = |key, name, glyph| Part { key, name, glyph };
+    let part = |key, name, glyph, under, holds| Part { key, name, glyph, under, holds };
     let mut parts = Vec::new();
     if own {
-        parts.push(part(GENERAL, "General", Icon::Sliders));
+        parts.push(part(GENERAL, "General", Icon::Sliders, None, "computer name downloads files saved folder"));
     }
-    parts.push(part(APPEARANCE, "Appearance", Icon::Contrast));
-    parts.push(part(AGENT, "Agents", Icon::Agent));
-    parts.push(part(PERMISSIONS, "Permissions", Icon::Shield));
-    parts.push(part(PROJECTS, "Projects", Icon::Folder));
-    parts.push(part(PAIRED, if own { "Devices" } else { "Computers" }, if own { Icon::Phone } else { Icon::Computer }));
-    parts.push(part(ABOUT, "About", Icon::About));
+    parts.push(part(APPEARANCE, "Appearance", Icon::Contrast, None, "theme light dark system app icon look colours"));
+    let agents = Some("Sessions");
+    parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
+    parts.push(part(
+        INSTRUCTIONS,
+        "Instructions",
+        Icon::Scroll,
+        agents,
+        "words told agents system prompt habits tests tidy github your own",
+    ));
+    parts.push(part(
+        PERMISSIONS,
+        "Permissions",
+        Icon::Shield,
+        agents,
+        "allow screen recording accessibility full disk access mouse keyboard",
+    ));
+    let workspace = Some("Workspace");
+    parts.push(part(PROJECTS, "Projects", Icon::Folder, workspace, "folders add remove repositories"));
+    let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
+    parts.push(part(PAIRED, paired, glyph, workspace, "phones computers pair pairing code relay tailnet away remove"));
+    parts.push(part(ABOUT, "About", Icon::About, Some("Gannet"), "version host build folder"));
     parts
 }
 
@@ -77,10 +94,7 @@ fn general(own: Host) -> impl IntoElement {
     let named =
         kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
     let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::host::downloads())));
-    view()
-        .child(part_head("General"))
-        .child(group_of("Name", named))
-        .child(group_of("Files", setting("Saved to Downloads", "", downloads)))
+    view().child(group_of("Name", spaced(named))).child(group_of("Files", setting("Saved to Downloads", "", downloads)))
 }
 
 fn appearance(desk: Desk) -> impl IntoElement {
@@ -99,7 +113,6 @@ fn appearance(desk: Desk) -> impl IntoElement {
     };
     let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
     view()
-        .child(part_head("Appearance"))
         .child(group_of("Theme", setting("Light or dark", "", segmented("Theme", looks, chosen, choose))))
         .child(app_icon::can_change().then(|| app_icons(desk)))
 }
@@ -117,7 +130,7 @@ fn app_icons(desk: Desk) -> impl IntoElement {
     let prefs = desk.prefs();
     let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), colours(icon))).to_vec();
     let choose = move |key: &str| prefs.set_icon(AppIcon::from_key(key).unwrap_or_default());
-    group_of("Icon", swatches("App icon", icons, move || prefs.icon().key(), choose))
+    group_of("Icon", spaced(swatches("App icon", icons, move || prefs.icon().key(), choose)))
 }
 
 /// The agent new sessions start with: the one the person picked or, while they have picked none
@@ -201,7 +214,9 @@ fn agent_says(agent: &AgentOffer) -> String {
     signed.into_iter().chain([from]).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-fn agent(desk: Desk, open: Open) -> impl IntoElement {
+/// A part about each computer's host: a pick among the computers with one, when there are
+/// several, over what `part` shows of the one picked.
+fn per_computer(desk: Desk, open: Open, part: fn(Host, Open) -> AnyElement) -> impl IntoElement {
     let shown = signal(untracked(|| desk.current()));
     let computers = move || {
         let at = shown.get();
@@ -226,10 +241,64 @@ fn agent(desk: Desk, open: Open) -> impl IntoElement {
             )
         },
     );
-    view().child(part_head("Agents")).child(which).child(dynamic(move || {
+    view().child(which).child(dynamic(move || {
         let host = shown.get();
-        untracked(|| agent_on(host, open).into_element())
+        untracked(|| part(host, open))
     }))
+}
+
+fn agent(desk: Desk, open: Open) -> impl IntoElement {
+    per_computer(desk, open, |host, open| agent_on(host, open).into_element())
+}
+
+fn instructions(desk: Desk, open: Open) -> impl IntoElement {
+    per_computer(desk, open, |host, _| instructions_on(host).into_element())
+}
+
+/// What Gannet tells each agent it starts on `host`: the habits it asks of them, in words the
+/// person may change from any of their devices; their own words; and how Gannet works, which
+/// stays in Gannet's words.
+fn instructions_on(host: Host) -> impl IntoElement {
+    host.look_settings();
+    let pieces = move || host.settings().map(|settings| settings.instructions).unwrap_or_default();
+    let kind =
+        move |changeable: bool| move || pieces().into_iter().filter(|piece| piece.changeable == changeable).collect();
+    let own = move || SharedString::from(host.settings().map(|settings| settings.own_words).unwrap_or_default());
+    let keep = move |id: &str, words: String| host.set(&format!("instruction:{id}"), &words);
+    let says = format!(
+        "Gannet tells each agent it starts on {} these words, after the agent\u{2019}s own instructions. New sessions \
+         start with them; one already started keeps those it began with.",
+        called(host)
+    );
+    let unheard = move || {
+        SharedString::from(match host.settings() {
+            None => format!("Asking {} what it tells its agents\u{2026}", called(host)),
+            Some(_) => {
+                format!("Gannet on {} is too old to say what it tells its agents. Update it there.", called(host))
+            }
+        })
+    };
+    let heard = move || !pieces().is_empty();
+    let all = move || {
+        let own_words = kept_words(
+            "Your own words".into(),
+            own,
+            SharedString::default,
+            "Anything every agent here should know, such as \u{201c}Answer in French.\u{201d}",
+            move |words| host.set("own-words", &words),
+        );
+        view()
+            .child(group_of("How agents work for you", habits(kind(true), keep)))
+            .child(group_of(
+                "Your own words",
+                spaced(view().gap_2().child(note("Told after all of Gannet\u{2019}s words.")).child(own_words)),
+            ))
+            .child(group_of("How Gannet works", workings(kind(false))))
+    };
+    view()
+        .child(view().mb_6().child(note(SharedString::from(says))))
+        .child(when(move || !heard(), move || note(unheard)))
+        .child(when(heard, all))
 }
 
 /// Runs a way an agent signs in, in Gannet's terminal, out from Settings, which stands over it.
@@ -456,13 +525,15 @@ fn permissions(host: Host) -> impl IntoElement {
     let elsewhere =
         move || !changes && host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
     let whose = SharedString::from(format!("These are allowed on the screen of {}.", called(host)));
-    view().child(part_head("Permissions")).child(group_of(
+    view().child(group_of(
         "What agents may do",
-        view()
-            .gap_2()
-            .child(note(says))
-            .child(allowances("Permissions", all, move |key: &SharedString| host.allow(key)))
-            .child(when(elsewhere, move || note(whose.clone()))),
+        spaced(
+            view()
+                .gap_2()
+                .child(note(says))
+                .child(allowances("Permissions", all, move |key: &SharedString| host.allow(key)))
+                .child(when(elsewhere, move || note(whose.clone()))),
+        ),
     ))
 }
 
@@ -487,9 +558,9 @@ fn projects(desk: Desk) -> impl IntoElement {
                 on_take: move |path: SharedString| host.add_folder(path.to_string()),
             },
         };
-        group_of(move || host.computer_name(), listed.rows())
+        group_of(move || host.computer_name(), spaced(listed.rows()))
     };
-    view().child(part_head("Projects")).child(each(computers, |host: &Host| host.place().home().clone(), computer))
+    view().child(each(computers, |host: &Host| host.place().home().clone(), computer))
 }
 
 fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
@@ -695,31 +766,32 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
         },
     );
     view()
-        .child(part_head("Devices"))
-        .child(group_of("Phones and other devices", view().mx(px(-6.0)).child(devices.rows())))
-        .child(group_of("Computers", computers(desk, open)))
+        .child(group_of("Phones and other devices", spaced(view().mx(px(-6.0)).child(devices.rows()))))
+        .child(group_of("Computers", spaced(computers(desk, open))))
         .child(group_of(
             "Away from home",
-            view()
-                .gap_2()
-                .child(ways(
-                    "How this computer is reached",
-                    move || reach_ways(owning.get(), !tailnet().is_empty()),
-                    chosen,
-                    choose,
-                    |_| {},
-                ))
-                .child(address)
-                .child(when(
-                    move || !tailnet().is_empty(),
-                    move || note(move || SharedString::from(tailnet_says(&tailnet()).unwrap_or_default())),
-                ))
-                .child(note("A change here is used the next time Gannet\u{2019}s host starts on this computer.")),
+            spaced(
+                view()
+                    .gap_2()
+                    .child(ways(
+                        "How this computer is reached",
+                        move || reach_ways(owning.get(), !tailnet().is_empty()),
+                        chosen,
+                        choose,
+                        |_| {},
+                    ))
+                    .child(address)
+                    .child(when(
+                        move || !tailnet().is_empty(),
+                        move || note(move || SharedString::from(tailnet_says(&tailnet()).unwrap_or_default())),
+                    ))
+                    .child(note("A change here is used the next time Gannet\u{2019}s host starts on this computer.")),
+            ),
         ))
 }
 
 fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
-    view().child(part_head("Computers")).child(group_of("Paired with this device", computers(desk, open)))
+    view().child(group_of("Paired with this device", spaced(computers(desk, open))))
 }
 
 fn about(desk: Desk) -> impl IntoElement {
@@ -738,15 +810,15 @@ fn about(desk: Desk) -> impl IntoElement {
     let kept = when(
         move || !host.elsewhere() && !folder().is_empty(),
         move || {
-            setting(
+            let show = row_button("Show the folder").on_press(move || drop(open_path(folder())));
+            view().child(rule()).child(setting(
                 "Where the host keeps its files",
                 move || SharedString::from(folder()),
-                row_button("Show the folder").on_press(move || drop(open_path(folder()))),
-            )
+                show,
+            ))
         },
     );
     view()
-        .child(part_head("About"))
         .child(group_of("This device", setting("Gannet", SharedString::from(format!("Version {app}.")), None::<View>)))
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
 }
@@ -755,6 +827,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, Some(own)) => general(own).into_element(),
         (AGENT, _) => agent(desk, open).into_element(),
+        (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (PROJECTS, _) => projects(desk).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),

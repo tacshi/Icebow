@@ -113,6 +113,35 @@ pub struct HostSettings {
     pub home: String,
     #[serde(default)]
     pub unasked: bool,
+    /// What Gannet tells each agent it starts here, piece by piece: none from a host too old to say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instructions: Vec<Instruction>,
+    /// The person's own words, told each agent after Gannet's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub own_words: String,
+}
+
+/// One piece of what Gannet tells each agent it starts on a host, after the agent's own system
+/// prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Instruction {
+    pub id: String,
+    pub name: String,
+    /// The sessions it is told to, when not every one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goes_to: String,
+    /// Gannet's own words.
+    #[serde(default)]
+    pub gannets: String,
+    /// What the person put in their place, empty to say nothing; `None` while they keep Gannet's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yours: Option<String>,
+    /// Whether the person may put their own words in its place: not in what Gannet's features need.
+    #[serde(default)]
+    pub changeable: bool,
+    /// Gannet's words for it changed since the person put theirs in its place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
 }
 
 fn is_zero(ms: &u64) -> bool {

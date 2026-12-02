@@ -26,7 +26,7 @@ use super::{
     github_db,
     landings::Landings,
     results::Results,
-    setup::Setup,
+    setup::{Has, Setup},
     shared::{Change, Screen, Shared},
 };
 use crate::{
@@ -834,15 +834,19 @@ impl Sessions {
             (store.agent_session(session)?, store.allowed(session)?)
         };
         let browser = agent::Browser::for_session(session);
+        let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
+        let has = Has { tools: tool.is_some(), browser: browser.is_some(), handed: &outbox, received: &inbox };
+        let told = self.setup.told(&has);
         let start = Start {
             folders: self.folders(session)?,
             agent_session,
-            outbox: self.results.outbox(session)?,
-            inbox: self.results.inbox(session)?,
+            outbox,
+            inbox,
             attached: attached::folder(self.shared.home()),
             tool,
             allowed,
             browser: browser.clone(),
+            told,
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);

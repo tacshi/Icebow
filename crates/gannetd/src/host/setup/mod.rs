@@ -14,6 +14,10 @@ use gannet_proto::{
     THIS_COMPUTER,
 };
 
+mod told;
+
+pub(super) use told::Has;
+
 use super::{
     pairing::Pairing,
     shared::{Change, NAME, Screen, Shared},
@@ -28,6 +32,10 @@ use crate::{
 const RELAYS: &str = "relays";
 const AGENT: &str = "agent";
 const COMMAND: &str = "command";
+/// The person's words in place of a piece of what Gannet tells agents, by its id.
+const INSTRUCTION: &str = "instruction:";
+/// The person's own words, told agents after Gannet's.
+const OWN_WORDS: &str = "own-words";
 
 const HOST_NAME: usize = 40;
 
@@ -209,8 +217,37 @@ impl Setup {
         Ok(())
     }
 
+    /// What Gannet tells the agent of a session that `has` what it has, in the person's words.
+    pub(super) fn told(&self, has: &Has) -> String {
+        told::told(&self.theirs(), has)
+    }
+
+    /// The person's words for what Gannet tells the agents it starts here.
+    fn theirs(&self) -> told::Theirs {
+        let store = self.store();
+        let changed = store.settings_under(INSTRUCTION).unwrap_or_default().into_iter();
+        let changed = changed.filter_map(|(key, kept)| Some((key.strip_prefix(INSTRUCTION)?.to_owned(), kept)));
+        told::Theirs::from_kept(changed, store.setting(OWN_WORDS).ok().flatten().unwrap_or_default())
+    }
+
+    /// Keeps the person's words in place of a piece of what Gannet tells agents (`instruction:<id>`)
+    /// or their own words: from any of their devices, as what they say to a session is.
+    fn set_words(&self, key: &str, words: &str) -> Result<()> {
+        if let Some(id) = key.strip_prefix(INSTRUCTION) {
+            return match told::kept(id, words)? {
+                Some(kept) => self.store().set(key, &kept),
+                None => self.store().unset(key),
+            };
+        }
+        match told::own(words)? {
+            "" => self.store().unset(OWN_WORDS),
+            own => self.store().set(OWN_WORDS, own),
+        }
+    }
+
     pub(super) fn settings(&self) -> HostSettings {
         let kept = |key: &str| self.store().setting(key).ok().flatten();
+        let theirs = self.theirs();
         let probe = self.taking().and_then(|(name, _)| self.probes().get(&name).cloned());
         let system = match std::env::consts::OS {
             "macos" => "macOS",
@@ -254,6 +291,8 @@ impl Setup {
             system: system.to_owned(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
+            instructions: told::listed(&theirs, self.shared.home()),
+            own_words: theirs.own().to_owned(),
         }
     }
 
@@ -390,6 +429,9 @@ impl Setup {
         let value = value.trim();
         if let Some(option) = key.strip_prefix(OPTION) {
             return self.choose_option(option, value);
+        }
+        if key.starts_with(INSTRUCTION) || key == OWN_WORDS {
+            return self.set_words(key, value);
         }
         if screen == Screen::Elsewhere {
             bail!("A host's settings are changed on the host's own screen.")

@@ -44,6 +44,8 @@ struct Agent {
     antigravity: bool,
     /// What it was told of each command it asked to run while it planned, in the order told.
     looked: Vec<String>,
+    /// What Gannet told it as its session began, after its own system prompt.
+    prompted: String,
 }
 
 const LOGIN: &str = "--login";
@@ -214,6 +216,7 @@ impl Agent {
 
     fn place(&mut self, params: &Value) {
         self.place = params["cwd"].as_str().unwrap_or("").to_owned();
+        self.prompted = params["systemPrompt"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
         self.folder = self.place.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
         let more: Vec<&str> =
             params["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -264,6 +267,11 @@ impl Agent {
             let said = asked.rsplit("\n\n").next().unwrap_or_default();
             self.tool("t-heard", "read", "Read", "Read the message");
             self.says(&format!("**Carried on.** Heard while working: {said}"));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("what were you told") {
+            self.says(&format!("Told: {}", self.prompted));
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
@@ -1008,6 +1016,7 @@ fn main() {
         terminal_auth: false,
         antigravity: false,
         looked: Vec::new(),
+        prompted: String::new(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);

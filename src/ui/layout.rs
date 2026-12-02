@@ -570,10 +570,12 @@ fn search_frame() -> View {
         .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
 }
 
-/// What is typed to search a list, asking for it as `asks`; Escape ends the search.
+/// What is typed to search a list, asking for it as `asks` and `named` so for screen readers;
+/// Escape ends the search.
 fn search_input(
     at: ElementRef,
     asks: &'static str,
+    named: &'static str,
     typed: impl Fn() -> String + 'static,
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
@@ -591,7 +593,7 @@ fn search_input(
         .placeholder(asks)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(SEARCHES)
+        .label(named)
         .return_key_type(ReturnKeyType::Search)
         .auto_correct(false)
         .flex_1()
@@ -616,15 +618,25 @@ pub fn search_field(
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .focus_within(|s| s.border_color(|| theme().ring))
-        .child(search_input(at, SEARCHES, typed, on_type, on_end).auto_focus(true))
+        .child(search_input(at, SEARCHES, SEARCHES, typed, on_type, on_end).auto_focus(true))
         .child(stop_searching(on_end))
 }
 
-/// The field that searches the list beside a page on a computer, always at its top: quiet, its
-/// glyph and Search, until it is pointed at or typed in. Its cross, there while something is
-/// typed, clears it.
+/// The field that searches the list beside a page on a computer, always at its top.
 pub fn side_search(
     at: ElementRef,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    quiet_search(at, SEARCHES, typed, on_type, on_end)
+}
+
+/// A field that searches, called `named` for screen readers: quiet, its glyph and Search, until it
+/// is pointed at or typed in. Its cross, there while something is typed, clears it.
+pub fn quiet_search(
+    at: ElementRef,
+    named: &'static str,
     typed: impl Fn() -> String + Copy + 'static,
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
@@ -633,7 +645,7 @@ pub fn side_search(
         .border_color(|| theme().border.opacity(0.0))
         .hover(|s| s.bg(|| theme().muted))
         .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
-        .child(search_input(at, "Search", typed, on_type, on_end))
+        .child(search_input(at, "Search", named, typed, on_type, on_end))
         .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
 }
 
