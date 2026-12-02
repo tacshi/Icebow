@@ -1,3 +1,4 @@
+use gannet_proto::AgentQuota;
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
@@ -6,6 +7,7 @@ use crate::ui::{
     button::{glyph_tile, system_menu, tile_row},
     chip::{agent_chip, agent_spoken},
     icons::{Icon, icon},
+    quota::quota_glance,
     settings::Pick,
     text::{STRONG, Type, label},
     tokens,
@@ -16,6 +18,8 @@ pub struct Taker {
     pub key: SharedString,
     pub name: SharedString,
     pub chosen: bool,
+    pub quota: Option<AgentQuota>,
+    pub quota_note: SharedString,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,17 +75,28 @@ where
                 let key = taker.with_untracked(|taker| taker.key.clone());
                 let ticked = move || taker.with(|taker| taker.chosen);
                 let logo = taker.with_untracked(|taker| Icon::of_agent(&taker.name));
-                tile_row(
-                    glyph_tile(logo),
-                    move || taker.with(|taker| taker.name.clone()),
-                    None::<View>,
-                    tick(18.0, ticked),
-                )
-                .accessibility_label(move || {
-                    let name = taker.with(|taker| taker.name.clone());
-                    Some(SharedString::from(if ticked() { format!("{name}, chosen") } else { name.to_string() }))
-                })
-                .on_press(move || on_take(&key))
+                let trailing = view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(dynamic(move || {
+                        let quota = taker.with(|taker| taker.quota.clone());
+                        untracked(move || view().child(quota.as_ref().map(quota_glance)))
+                    }))
+                    .child(tick(18.0, ticked));
+                tile_row(glyph_tile(logo), move || taker.with(|taker| taker.name.clone()), None::<View>, trailing)
+                    .accessibility_label(move || {
+                        let (name, note) = taker.with(|taker| (taker.name.clone(), taker.quota_note.clone()));
+                        let mut parts = vec![name.to_string()];
+                        if !note.is_empty() {
+                            parts.push(note.to_string());
+                        }
+                        if ticked() {
+                            parts.push("chosen".to_owned());
+                        }
+                        Some(SharedString::from(parts.join(", ")))
+                    })
+                    .on_press(move || on_take(&key))
             };
             view().gap_0p5().child(heading("Which agent")).child(each(takers, |taker: &Taker| taker.key.clone(), taker))
         };
@@ -199,7 +214,8 @@ fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) -> Vec<Menu
     let mut items = Vec::new();
     if takers.len() > 1 {
         let agent = |taker: &Taker| {
-            MenuButtonItem::new(format!("{PART}{}", taker.key), taker.name.clone()).checked(taker.chosen)
+            let item = MenuButtonItem::new(format!("{PART}{}", taker.key), taker.name.clone()).checked(taker.chosen);
+            if taker.quota_note.is_empty() { item } else { item.subtitle(taker.quota_note.clone()) }
         };
         let agents = takers.iter().map(agent);
         items.push(MenuButtonItem::section("Which agent", agents).single_selection(true));
@@ -246,6 +262,8 @@ mod tests {
             key: name.to_lowercase().into(),
             name: name.into(),
             chosen: name == "Codex",
+            quota: None,
+            quota_note: SharedString::default(),
         });
         let model = Choosable {
             key: "model".into(),
@@ -270,7 +288,13 @@ mod tests {
 
     #[test]
     fn one_agent_is_not_offered_and_an_agent_with_no_settings_offers_none() {
-        let only = [Taker { key: "claude".into(), name: "Claude".into(), chosen: true }];
+        let only = [Taker {
+            key: "claude".into(),
+            name: "Claude".into(),
+            chosen: true,
+            quota: None,
+            quota_note: SharedString::default(),
+        }];
         assert!(agent_items(&only, "For this session", &[]).is_empty());
     }
 }

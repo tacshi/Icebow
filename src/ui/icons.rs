@@ -71,6 +71,7 @@ pub enum Icon {
     Keyboard,
     Lock,
     Onward,
+    Ticket,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -234,6 +235,9 @@ impl Icon {
                 r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
             }
             Icon::Onward => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
+            Icon::Ticket => {
+                r#"<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>"#
+            }
         }
     }
 
