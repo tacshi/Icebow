@@ -38,6 +38,7 @@ fn on_a_tablet_the_terminal_is_in_the_bar_and_hangs_below_it_and_a_phone_keeps_i
     tablet.wait_for_gone("id:terminal", GONE)?;
     let mut phone = bench.app(PHONE);
     phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
     assert!(top_of(&phone, "id:terminal-button")? > top_of(&phone, LINE)?, "a phone's is in the Line, under the thumb");
     Ok(())
 }
@@ -49,6 +50,7 @@ fn on_a_phone_the_terminal_always_fills_the_screen_over_the_line_and_a_wider_scr
     let fill = "label:Fill the window";
     let mut phone = bench.app(PHONE);
     phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
     phone.press("id:terminal-button")?;
     phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
     assert!(bottom_of(&phone, "id:terminal")? >= bottom_of(&phone, LINE)?, "the terminal covers the Line");
@@ -57,6 +59,7 @@ fn on_a_phone_the_terminal_always_fills_the_screen_over_the_line_and_a_wider_scr
     phone.wait_for_gone("id:terminal", GONE)?;
     let mut wider = bench.app(COLUMN);
     wider.wait_for("Nothing here yet")?;
+    compose(&mut wider)?;
     wider.press("id:terminal-button")?;
     wider.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
     assert!(bottom_of(&wider, "id:terminal")? < top_of(&wider, LINE)?, "the terminal stands above the Line");

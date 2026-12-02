@@ -17,8 +17,8 @@ use crate::{
         AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
         Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, file_size, glyph_tile, group_of,
         grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes, pick,
-        quota_details, row_button, rule, segmented, setting, settings_frame, settings_list, spaced, stack, stacked,
-        swatches, tile_row, ways, workings,
+        quota_details, row_button, rule, scope_pick, segmented, setting, settings_frame, settings_list, spaced, stack,
+        stacked, swatches, tile_row, ways, workings,
     },
 };
 
@@ -251,12 +251,7 @@ fn per_computer(desk: Desk, open: Open, part: fn(Host, Open) -> AnyElement) -> i
     };
     let which = when(
         move || computers().len() > 1,
-        move || {
-            group_of(
-                "Computer",
-                setting("Computer", "", pick(|| "Computer".into(), all, move || shown.get().key(), choose)),
-            )
-        },
+        move || scope_pick("Computer", Icon::Computer, all, move || shown.get().key(), choose),
     );
     view().child(which).child(dynamic(move || {
         let host = shown.get();
@@ -358,12 +353,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         }
     };
     let rows = move || agent_rows(&settings(), changes);
-    view()
-        .mt_2()
-        .gap_3()
-        .child(none)
-        .child(head)
-        .child(agent_list(rows, act, move |key| agent_body(host, open, key, changes)))
+    view().gap_3().child(none).child(head).child(agent_list(rows, act, move |key| agent_body(host, open, key, changes)))
 }
 
 fn unheard(agent: &str, asking: bool, why: &str) -> String {

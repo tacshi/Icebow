@@ -176,3 +176,30 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.wait_for("text:/Looked\\./ >> nth=0")?;
     Ok(())
 }
+
+#[test]
+fn settings_switch_computers_without_a_redundant_heading() -> Result<(), String> {
+    let bench = Bench::new("computer-scope");
+    let _host = linked_host(&bench.home);
+    let pc_home = std::env::temp_dir().join(format!("mf-app-scope-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = computer(&pc_home, false);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    gannet_client::join(&bench.home, &long, "The studio PC", true)?;
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.wait_for("label:Settings")?;
+    app.press("label:Settings")?;
+    app.press("id:settings >> text:/^Agents$/")?;
+    app.wait_for("text:/^The studio PC$/")?;
+    assert_eq!(app.screen().count("text:/^Computer$/")?, 0, "no redundant Computer heading or row label");
+    app.press("text:/^The studio PC$/")?;
+    app.wait_for("text:/on The studio PC/")?;
+    app.press("id:settings >> text:/^Instructions$/")?;
+    app.wait_for("text:/^The studio PC$/")?;
+    assert_eq!(app.screen().count("text:/^Computer$/")?, 0, "Instructions uses the same clean computer switcher");
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}

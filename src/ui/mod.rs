@@ -50,7 +50,7 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
-    grouped_page, habits, kept_field, kept_words, listed, note, pick, row_button, rule, segmented, setting,
+    grouped_page, habits, kept_field, kept_words, listed, note, pick, row_button, rule, scope_pick, segmented, setting,
     settings_frame, settings_list, spaced, swatches, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};

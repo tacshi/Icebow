@@ -6,6 +6,7 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
     let _host = bench.host(5);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
+    compose(&mut app)?;
     app.wait_for("label:Where: No folder")?;
     bench.project("storefront");
     app.press("label:Where: No folder")?;
@@ -57,12 +58,14 @@ fn projects_whose_names_give_the_same_hue_wear_colours_of_their_own_on_a_compute
 
 /// The colours of the letters of Gannet's mark and of Leaflet's, in the Line's list of where to work.
 fn marks(app: &mut nsh_testing::Headless) -> Result<(u32, u32), String> {
+    app.wait_for("Nothing here yet")?;
+    compose(app)?;
     app.wait_for("label:Where: No folder")?;
     app.press("label:Where: No folder")?;
     app.wait_for("label:Gannet")?;
     app.wait_for("label:Leaflet")?;
     let screen = app.screen();
-    let letters = |of: &str| screen.span_style(&format!("text:/^{of}$/")).map(|style| style.color.0);
+    let letters = |of: &str| screen.span_style(&format!("text:/^{of}$/ >> nth=0")).map(|style| style.color.0);
     Ok((letters("Ga")?, letters("Le")?))
 }
 
@@ -72,6 +75,7 @@ fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched()
     let _host = bench.host(5);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
+    compose(&mut app)?;
     bench.repository("tide-tables");
     app.press("label:Where: No folder")?;
     app.press("label:tide-tables")?;
@@ -216,6 +220,7 @@ fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists()
     app.wait_for("Pair with your computer")?;
     app.open_with_url(&format!("gannet1:{digits}"))?;
     app.wait_for("Nothing here yet")?;
+    compose(&mut app)?;
     app.press("label:Where: No folder")?;
     app.wait_for("label:notes")?;
     app.press("text:/^Add a folder/")?;
@@ -227,7 +232,7 @@ fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists()
     app.press("text:/^tide-tables$/")?;
     app.wait_for("No folders in here.")?;
     app.press("label:Back")?;
-    app.wait_for("text:/^notes$/")?;
+    app.wait_for("text:/^tide-tables$/")?;
     app.press("text:/^tide-tables$/")?;
     app.wait_for("text:/^Add tide-tables$/")?;
     app.press("text:/^Add tide-tables$/")?;

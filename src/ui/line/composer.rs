@@ -53,6 +53,8 @@ pub struct LineField {
     asked: Signal<Option<String>>,
     focused: Signal<bool>,
     returns: Signal<bool>,
+    mounted: Signal<bool>,
+    wants_focus: Signal<bool>,
 }
 
 impl Default for LineField {
@@ -63,14 +65,20 @@ impl Default for LineField {
             asked: signal(None),
             focused: signal(false),
             returns: signal(false),
+            mounted: signal(false),
+            wants_focus: signal(false),
         }
     }
 }
 
 impl LineField {
     pub fn focus(&self) {
-        if let Some(editor) = self.editor.api::<RichEditorApi>() {
+        if self.mounted.get_untracked()
+            && let Some(editor) = self.editor.api::<RichEditorApi>()
+        {
             editor.focus();
+        } else {
+            self.wants_focus.set(true);
         }
     }
 
@@ -384,7 +392,8 @@ fn insert_chip(session: &EditorSession, name: &str, given: &[(&str, &str)]) -> b
         None => {
             let sel = state.selection();
             let rp = sel.resolved_from();
-            let before = text_before_caret(rp.parent(), sel.from().saturating_sub(rp.start(rp.depth)), &names.hard_break);
+            let before =
+                text_before_caret(rp.parent(), sel.from().saturating_sub(rp.start(rp.depth)), &names.hard_break);
             let space = before.chars().next_back().is_some_and(|c| !c.is_whitespace());
             (sel.from(), sel.to(), space)
         }
@@ -447,8 +456,7 @@ fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
                     for found in names::names_in(words, &computers) {
                         if naming.named(&found.id, found.on.as_deref()).is_some() {
                             let on = found.on.as_deref().map(|on| (ON, on));
-                            let given: Vec<(&str, &str)> =
-                                std::iter::once((ID, found.id.as_str())).chain(on).collect();
+                            let given: Vec<(&str, &str)> = std::iter::once((ID, found.id.as_str())).chain(on).collect();
                             if let Some(chip) = atom(schema, SESSION, &given, marks.clone()) {
                                 let from = at + utf16_len(&words[..found.at.start]);
                                 let to = at + utf16_len(&words[..found.at.end]);
@@ -585,6 +593,16 @@ impl Composer {
         let Self { draft, returned, chose_files, blank, handle, label, on_files, naming } = self;
         let session = session(returned, chose_files);
         handle.session.with(|slot| *slot = Some(session.clone()));
+        handle.mounted.set(true);
+        let auto_focus = handle.wants_focus.get_untracked();
+        if auto_focus {
+            handle.wants_focus.set(false);
+        }
+        cleanup(move || {
+            let _ = handle.mounted.try_set(false);
+            let _ = handle.focused.try_set(false);
+            let _ = handle.session.try_with(|slot| *slot = None);
+        });
         let pasted_doc = Arc::new(AtomicBool::new(false));
         let saw_paste = pasted_doc.clone();
         let _paste_sub = session.on(
@@ -666,6 +684,7 @@ impl Composer {
         let editor = rich_editor()
             .editor(session)
             .component_ref(&handle.editor)
+            .auto_focus(auto_focus)
             .on_focus(move || handle.focused.set(true))
             .on_blur(move || handle.focused.set(false))
             .on_composition_change(move |_: &_| look())

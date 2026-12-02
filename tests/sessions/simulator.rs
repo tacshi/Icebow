@@ -8,6 +8,7 @@ fn on_a_phone_the_simulator_fills_the_screen_above_the_line_and_goes_under_the_t
     let (fill, back) = ("label:Fill the window", "label:Back to a window");
     let mut phone = bench.app(PHONE);
     phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
     phone.wait_for_within("id:simulator-button", GONE * 5)?;
     phone.press("id:simulator-button")?;
     phone.wait_for("id:simulator")?;
@@ -22,6 +23,7 @@ fn on_a_phone_the_simulator_fills_the_screen_above_the_line_and_goes_under_the_t
     phone.wait_for("id:simulator")?;
     let mut wider = bench.app(COLUMN);
     wider.wait_for("Nothing here yet")?;
+    compose(&mut wider)?;
     wider.wait_for_within("id:simulator-button", GONE * 5)?;
     wider.press("id:simulator-button")?;
     wider.wait_for("id:simulator")?;
