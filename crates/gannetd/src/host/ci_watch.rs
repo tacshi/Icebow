@@ -838,4 +838,35 @@ mod tests {
         assert!(rec3.state.ready_to_merge);
         assert_eq!(events3, vec![PrWatchEvent::ReadyToMerge { pr: 42, head_sha: "sha2".into() }]);
     }
+
+    #[test]
+    fn an_offer_handed_to_the_agent_is_not_offered_again_until_the_pull_request_changes() {
+        let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+        let mut s = snap("sha1");
+        s.mergeable = Mergeability::Conflicting;
+        s.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            ..Default::default()
+        });
+        let (mut offered, events) = evaluate_pr_watch(&seeded, &s);
+        let (offer, _, _) = offer_from_events(42, &events).expect("a failure and a conflict are offered");
+        assert!(matches!(offer, PrOffer::FixCi { .. }));
+        offered.state.pending_offer = Some(offer);
+
+        // The person hands it to the agent, which dismisses the card; the agent is still at it
+        // as the next polls find the pull request as it was.
+        let mut dismissed = offered;
+        dismissed.state.pending_offer = None;
+        let (again, events) = evaluate_pr_watch(&dismissed, &s);
+        assert!(events.is_empty(), "nothing new to offer: {events:?}");
+        assert_eq!(again.state.pending_offer, None);
+
+        // The agent's push still conflicts: that is news, and offered again.
+        let mut pushed = snap("sha2");
+        pushed.mergeable = Mergeability::Conflicting;
+        let (_, events) = evaluate_pr_watch(&again, &pushed);
+        assert!(matches!(offer_from_events(42, &events), Some((PrOffer::ResolveConflicts { .. }, _, _))));
+    }
 }

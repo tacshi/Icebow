@@ -76,11 +76,18 @@ fn open_list(host: Host, open: Open, project: ProjectId) {
 }
 
 pub(super) fn refresh_list(host: Host, open: Open, project: ProjectId, kind: GitHubKind, state: String, query: String) {
+    let page = GitHubPage::List { project: project.clone(), kind, state: state.clone(), query: query.clone() };
+    // A list asked again stays as it was until GitHub answers; one of other pull requests or issues
+    // does not show the last one's meanwhile, as if they were what was asked.
+    let other = matches!(open.get_untracked(), Some(shown @ GitHubPage::List { .. }) if shown != page);
     host.github().update(|g| {
+        if other {
+            g.list = None;
+        }
         g.loading = true;
         g.asked = None;
     });
-    open.set(Some(GitHubPage::List { project: project.clone(), kind, state: state.clone(), query: query.clone() }));
+    open.set(Some(page));
     if !host.ask(Call::GitHubList { project, kind, state, query }) {
         host.github().update(|g| g.loading = false);
     }
@@ -154,9 +161,7 @@ fn session_github_project(projects: &[Project], session: &SessionSummary, repo: 
         .projects
         .iter()
         .find_map(|name| projects.iter().find(|p| p.github && p.name == *name && p.name.eq_ignore_ascii_case(repo)))
-        .or_else(|| {
-            session.projects.iter().find_map(|name| projects.iter().find(|p| p.github && p.name == *name))
-        })
+        .or_else(|| session.projects.iter().find_map(|name| projects.iter().find(|p| p.github && p.name == *name)))
         .map(|p| p.id.clone())
 }
 
@@ -265,10 +270,14 @@ pub(super) fn dismiss_offer(host: Host, session: &SessionId) {
     let _ = host.ask(Call::GitHubDismissOffer { session: session.clone() });
 }
 
+/// Acts on what PR Watch offers: work it hands to the session's agent leaves the offer behind,
+/// while the pull request or its checks opened to look at keep it until it is done.
 pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, offer: &PrOffer) {
     let send_text = |text: String| {
         let saying = Saying { text, session: Some(session.id.clone()), ..Saying::default() };
-        let _ = host.ask(Call::Send(saying));
+        if host.ask(Call::Send(saying)) {
+            dismiss_offer(host, &session.id);
+        }
     };
     match offer {
         PrOffer::FixCi { failed, .. } => {
@@ -656,7 +665,7 @@ fn list_body(
                 if pull.fork {
                     pills.push(gh_meta_pill("Fork"));
                 }
-                if pull.mergeable == Mergeability::Conflicting {
+                if pull.mergeable == Mergeability::Conflicting && pull.state.eq_ignore_ascii_case("open") {
                     pills.push(gh_badge(Icon::Conflict, "Conflicts", GitHubTone::Danger));
                 }
                 match pull.checks {
@@ -1342,12 +1351,7 @@ mod tests {
         );
         assert_eq!(
             parse_github_url("https://github.com/ada/Gannet/issues/18?w=1"),
-            Some(ParsedGitHubUrl {
-                owner: "ada".into(),
-                repo: "Gannet".into(),
-                kind: GitHubKind::Issue,
-                number: 18,
-            })
+            Some(ParsedGitHubUrl { owner: "ada".into(), repo: "Gannet".into(), kind: GitHubKind::Issue, number: 18 })
         );
         assert_eq!(parse_github_url("https://github.com/ada/Gannet/pull/44/files"), None);
         assert_eq!(parse_github_url("https://github.com/ada/Gannet/pull/0"), None);
