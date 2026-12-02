@@ -91,6 +91,11 @@ pub(crate) fn is_picture(name: &str) -> bool {
     matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic")
 }
 
+pub(crate) fn is_video(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_lowercase()).unwrap_or_default();
+    matches!(ending.as_str(), "mov" | "mp4" | "m4v" | "webm" | "mkv" | "avi")
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Attached {
     pub from: String,

@@ -1,5 +1,5 @@
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, prelude::*};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, platform::Os, prelude::*};
 
 use super::LineField;
 use crate::ui::{
@@ -13,6 +13,7 @@ use crate::ui::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shown {
     File,
+    Video,
     Folder,
     Session,
     Picture(SharedString),
@@ -22,6 +23,7 @@ impl Shown {
     fn glyph(&self) -> Icon {
         match self {
             Shown::Picture(_) | Shown::File => Icon::File,
+            Shown::Video => Icon::Video,
             Shown::Folder => Icon::Folder,
             Shown::Session => Icon::At,
         }
@@ -217,7 +219,7 @@ impl Adding {
 
     fn name(self) -> &'static str {
         match self {
-            Adding::Photos => "Photos",
+            Adding::Photos => "Photos and videos",
             Adding::Files => "Files",
             Adding::Folder => "Folder",
         }
@@ -225,7 +227,7 @@ impl Adding {
 
     fn says(self) -> &'static str {
         match self {
-            Adding::Photos => "Attach photos",
+            Adding::Photos => "Attach photos and videos",
             Adding::Files => "Attach files",
             Adding::Folder => "Attach a folder",
         }
@@ -289,7 +291,7 @@ pub fn add_menu(
     };
     let list = move || {
         view()
-            .w(px(tokens::floating(200.0)))
+            .w(px(tokens::floating(216.0)))
             .p_1p5()
             .gap_0p5()
             .rounded(|| tokens::corner(Corner::Large))
@@ -304,7 +306,7 @@ pub fn add_menu(
             let only = *only;
             untracked(|| plus(only.says()).on_press(move || on_add(only)).into_element())
         }
-        _ if !is_desktop() => untracked(|| {
+        _ if matches!(os(), Os::Ios | Os::Android) => untracked(|| {
             let items = move || ways.with(|ways| add_items(ways));
             let add = move |id: &str| ways.with_untracked(|ways| added(ways, id)).into_iter().for_each(on_add);
             system_menu(|| "Attach".into(), items, add, plus("Attach")).into_element()
@@ -418,4 +420,28 @@ where
             ))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_system_menu_offers_photos_and_videos_beside_files() {
+        let ways = [Adding::Photos, Adding::Files];
+        let items = add_items(&ways);
+        let listed: Vec<_> = items.iter().map(|item| (item.label.as_ref(), item.icon.as_deref())).collect();
+        assert_eq!(listed, [("Photos and videos", Some("photo.on.rectangle")), ("Files", Some("doc"))]);
+        assert_eq!(added(&ways, "Photos and videos"), Some(Adding::Photos));
+        assert_eq!(added(&ways, "Files"), Some(Adding::Files));
+    }
+
+    #[test]
+    fn a_video_card_shows_its_video_glyph_kind_and_size() {
+        let clip = Along::file("file 1".into(), "IMG_0349.MOV".into(), Some(18_400_000), Shown::Video);
+        assert_eq!(clip.under, "MOV \u{00b7} 18.4 MB");
+        assert_eq!(clip.shown.glyph(), Icon::Video);
+        assert_eq!(clip.says(false), "Attached: IMG_0349.MOV");
+        assert_eq!(clip.says(true), "Sent: IMG_0349.MOV");
+    }
 }

@@ -100,14 +100,18 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSObject",
     "NSSet",
     "NSString",
+    "NSURL",
 ] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
     "UIApplication",
+    "UIInterface",
+    "UIPresentationController",
     "UIResponder",
     "UIView",
+    "UIViewController",
     "objc2-core-foundation",
     "objc2-quartz-core",
 ] }
