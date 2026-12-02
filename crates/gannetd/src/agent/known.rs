@@ -6,11 +6,12 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use gannet_proto::{AgentOffer, Fetched};
+use gannet_proto::{AgentOffer, AgentQuota, Fetched};
 
 use super::{
     account::{self, Account},
     install::{ACP_REGISTRY, Installed, Listing, Lists, Offered, newer, on_path},
+    quota,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +75,10 @@ pub(crate) fn command_line(written: &str) -> Option<Vec<String>> {
 const FRESH: Duration = Duration::from_secs(60 * 60);
 /// How long what the agents said of their sign-in stands before a look at Settings asks again.
 const CHECKED_FOR: Duration = Duration::from_secs(60);
+/// Minimum interval between automatic quota refreshes for a single agent.
+const QUOTA_FRESH: Duration = Duration::from_secs(5 * 60);
+/// Minimum interval between post-turn debounced quota refreshes for a single agent.
+const QUOTA_TURN_DEBOUNCE: Duration = Duration::from_secs(60);
 const SETTLING: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -94,6 +99,8 @@ struct Standing {
     looked: Option<Instant>,
     updating: bool,
     accounts: HashMap<String, Account>,
+    quotas: HashMap<String, AgentQuota>,
+    quota_checked: HashMap<String, Instant>,
     checked: Option<Instant>,
     checked_ms: u64,
 }
@@ -155,6 +162,7 @@ impl Agents {
                 trouble: now.trouble.get(&agent.id).cloned().unwrap_or_default(),
                 signed_in: now.accounts.get(&agent.id).and_then(|account| account.signed_in),
                 account: now.accounts.get(&agent.id).map(|account| account.who.clone()).unwrap_or_default(),
+                quota: now.quotas.get(&agent.id).cloned(),
                 ..AgentOffer::default()
             }
         };
@@ -177,8 +185,8 @@ impl Agents {
         self.now().checked_ms
     }
 
-    /// Asks each agent here that says it who is signed in: again only after a minute, unless
-    /// `again`. `news` follows once they answered.
+    /// Asks each agent here that says it who is signed in and its remaining quota: again only after
+    /// a minute, unless `again`. `news` follows once they answered.
     pub(crate) fn check(self: &Arc<Self>, again: bool, news: impl FnOnce() + Send + 'static) {
         {
             let mut now = self.now();
@@ -189,15 +197,39 @@ impl Agents {
         }
         let agents = self.clone();
         tokio::spawn(async move {
-            let here: Vec<(String, Vec<String>)> = agents
-                .known
-                .iter()
-                .filter_map(|agent| agents.started(agent).map(|(_, server)| (agent.id.clone(), server)))
-                .collect();
+            let here: Vec<(String, Vec<String>, String, bool)> = {
+                let now = agents.now();
+                agents
+                    .known
+                    .iter()
+                    .filter_map(|agent| {
+                        let installed = now.installed.get(&agent.id);
+                        let command = installed
+                            .map(|i| i.command.clone())
+                            .or_else(|| agent.found.then(|| agent.command.clone()))?;
+                        let version = installed.map(|i| i.version.clone()).unwrap_or_default();
+                        let stale_quota =
+                            again || now.quota_checked.get(&agent.id).is_none_or(|at| at.elapsed() >= QUOTA_FRESH);
+                        Some((agent.id.clone(), command, version, stale_quota))
+                    })
+                    .collect()
+            };
             let mut said = Vec::new();
-            for (id, server) in here {
+            let mut quotas = Vec::new();
+            for (id, server, version, ask_quota) in here {
                 let account = account::ask(&id, &server).await;
-                said.push((id, account));
+                let signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
+                let quota = if ask_quota && !signed_out {
+                    Some(quota::ask(&id, &server, &version).await)
+                } else if signed_out {
+                    Some(None)
+                } else {
+                    None
+                };
+                said.push((id.clone(), account));
+                if let Some(quota) = quota {
+                    quotas.push((id, quota, signed_out));
+                }
             }
             let mut now = agents.now();
             for (id, account) in said {
@@ -206,12 +238,68 @@ impl Agents {
                     None => now.accounts.remove(&id),
                 };
             }
+            let checked_at = Instant::now();
+            for (id, quota, signed_out) in quotas {
+                now.quota_checked.insert(id.clone(), checked_at);
+                match quota {
+                    Some(quota) => {
+                        now.quotas.insert(id, quota);
+                    }
+                    None if signed_out => {
+                        now.quotas.remove(&id);
+                    }
+                    None => {}
+                }
+            }
             now.checked_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_millis() as u64);
             drop(now);
             news();
         });
+    }
+
+    /// Refreshes one agent's quota in the background (debounced to at most once per minute),
+    /// calling `news` when a new snapshot arrives.
+    pub(crate) fn refresh_quota(self: &Arc<Self>, id: &str, news: impl FnOnce() + Send + 'static) {
+        let Some((id, server, version)) = ({
+            let mut now = self.now();
+            let agent = self.known.iter().find(|agent| agent.id == id);
+            let Some(agent) = agent else { return };
+            if now.quota_checked.get(&agent.id).is_some_and(|at| at.elapsed() < QUOTA_TURN_DEBOUNCE) {
+                return;
+            }
+            let installed = now.installed.get(&agent.id);
+            let command = installed.map(|i| i.command.clone()).or_else(|| agent.found.then(|| agent.command.clone()));
+            let Some(command) = command else { return };
+            let version = installed.map(|i| i.version.clone()).unwrap_or_default();
+            now.quota_checked.insert(agent.id.clone(), Instant::now());
+            Some((agent.id.clone(), command, version))
+        }) else {
+            return;
+        };
+        let agents = self.clone();
+        tokio::spawn(async move {
+            if let Some(snapshot) = quota::ask(&id, &server, &version).await {
+                agents.now().quotas.insert(id, snapshot);
+                news();
+            }
+        });
+    }
+
+    /// Records that agent `id` just reported exhausted quota (with optional `until_ms` reset time)
+    /// so the UI immediately reflects spent status even before the next poll.
+    pub(crate) fn mark_spent(&self, id: &str, until_ms: u64) -> bool {
+        if !self.knows(id) {
+            return false;
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        let mut now = self.now();
+        let updated = quota::spent_snapshot(now.quotas.get(id), until_ms, now_ms);
+        now.quotas.insert(id.to_owned(), updated);
+        true
     }
 
     pub(crate) fn updating(&self) -> bool {

@@ -17,7 +17,7 @@ for (const size of sizes) {
       await app.press("label:Settings");
       await app.press("text:/^Agents$/ >> nth=0");
       await app.setViewport(size.width, size.height);
-      await app.waitFor("text:/^Sign-ins checked /");
+      await app.waitFor("text:/^Checked /");
       await app.wait(6000);
       await app.screenshot(`out/agents-${name}.png`);
       await app.press("label:/^Antigravity, / >> nth=0");
@@ -33,7 +33,7 @@ test("agents, signing in, computer, light", async () => {
   await app.press("label:Settings");
   await app.press("text:/^Agents$/ >> nth=0");
   await app.setViewport(900, 760);
-  await app.waitFor("text:/^Sign-ins checked /");
+  await app.waitFor("text:/^Checked /");
   await app.press("label:/^Antigravity, / >> nth=0");
   await app.waitFor("text:/^Log in from the terminal$/");
   await app.press("text:/^Log in from the terminal$/");

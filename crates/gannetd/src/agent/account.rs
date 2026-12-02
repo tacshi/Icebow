@@ -24,8 +24,8 @@ pub(crate) struct Account {
     pub who: String,
 }
 
-const CLAUDE: &str = "claude-agent-acp";
-const CODEX: &str = "codex-acp";
+pub(super) const CLAUDE: &str = "claude-agent-acp";
+pub(super) const CODEX: &str = "codex-acp";
 const ASKED_FOR: Duration = Duration::from_secs(15);
 
 /// Codex's ACP server offers no sign-in in a terminal; its CLI signs in with a one-time code,
@@ -45,7 +45,7 @@ pub(crate) fn own_login(id: &str, server: &[String]) -> Option<Login> {
 }
 
 /// Codex's CLI: the person's own, or the one its ACP server came with, beside its script.
-fn codex_cli(server: &[String]) -> Option<Vec<String>> {
+pub(super) fn codex_cli(server: &[String]) -> Option<Vec<String>> {
     if let Some(own) = on_path("codex") {
         return Some(vec![own.to_string_lossy().into_owned()]);
     }

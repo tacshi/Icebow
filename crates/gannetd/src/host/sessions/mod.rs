@@ -1061,6 +1061,8 @@ impl Sessions {
                 if let Some(name) = self.speaking(session) {
                     self.go_on_with(&name);
                 }
+                let choice = self.setup.choice_for(session);
+                self.setup.refresh_agent_quota(&choice);
                 self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {
                     Ended::Asks => Ok(()),
                     Ended::Now | Ended::Before => self.release(session).map(drop),
