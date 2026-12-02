@@ -1040,10 +1040,10 @@ fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) 
         .flex_wrap()
         .gap_2()
         .style_when(move || merging.get(), |s| s.hidden())
-        .child(review_btn)
-        .child(carry_btn)
+        .child(merge_btn)
         .child(conflict_btn)
-        .child(merge_btn);
+        .child(carry_btn)
+        .child(review_btn);
     view().gap_2p5().child(is_open.then(|| conflicts(s))).child(merge_confirm).child(actions)
 }
 
