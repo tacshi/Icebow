@@ -275,12 +275,30 @@ fn running_mark(running: Running) -> View {
     }
 }
 
+/// A space in the chip's words, at their size: what runs and how long it has run sit this far apart.
+const SPACE: f32 = 3.0;
+
+/// What runs and, when it is known, how long it has run. On a narrow screen what runs gives way,
+/// ending in "…", and how long it has run stays whole: both stay inside the chip.
 pub fn running_chip(
     running: Running,
     name: &'static str,
     says: impl Fn() -> SharedString + Copy + 'static,
+    lasted: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> ButtonElement {
     let arrives = motion().entering(motion::result_arrives());
+    let spoken = move || {
+        let lasted = lasted().map(|lasted| format!(" \u{b7} {lasted}")).unwrap_or_default();
+        SharedString::from(format!("{name}, {}{lasted}", says()))
+    };
+    let how_long = move || SharedString::from(format!("\u{b7} {}", lasted().unwrap_or_default()));
+    let words = view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .gap(px(SPACE))
+        .child(strong(says).flex_shrink(1.0).min_w(px(0.0)))
+        .child(when(move || lasted().is_some(), move || strong(how_long).flex_shrink_0()));
     nsh_base::button()
         .bind_motion(&arrives)
         .h(px(tokens::small()))
@@ -300,9 +318,13 @@ pub fn running_chip(
         .hover(|s| s.bg(|| theme().border))
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("{name}, {}", says()))))
+        .accessibility_label(move || Some(spoken()))
         .child(view().size(px(13.0)).flex_shrink_0().items_center().justify_center().child(running_mark(running)))
-        .child(label(says, Type::Meta).font_weight(STRONG).number_of_lines(1).tabular_nums())
+        .child(words)
+}
+
+fn strong(says: impl Fn() -> SharedString + 'static) -> Text {
+    label(says, Type::Meta).font_weight(STRONG).number_of_lines(1).tabular_nums()
 }
 
 pub fn suggestion(content: impl IntoReactive<SharedString>) -> ButtonElement {

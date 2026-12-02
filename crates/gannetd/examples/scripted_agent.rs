@@ -389,7 +389,12 @@ impl Agent {
             return;
         }
         if asked.contains("background") && self.tasks {
-            self.background(id, asked.contains("keep"));
+            let name = if asked.contains("everything") {
+                "Rebuild host and agent, run unit and project session tests"
+            } else {
+                "Build the app"
+            };
+            self.background(id, name, asked.contains("keep"));
             return;
         }
         if asked.contains("watch") && self.tasks {
@@ -715,11 +720,11 @@ test tides ... ok
         );
     }
 
-    fn background(&mut self, id: &Value, keep: bool) {
+    fn background(&mut self, id: &Value, name: &str, keep: bool) {
         let log = std::path::Path::new(&self.place).join("build.log");
         let _ = std::fs::write(&log, "Compiling tide-tables\nLinking\n");
         self.update(json!({
-            "sessionUpdate": "async_task_spawned", "asyncTaskId": "bg-1", "name": "Build the app", "taskType": "shell",
+            "sessionUpdate": "async_task_spawned", "asyncTaskId": "bg-1", "name": name, "taskType": "shell",
             "canStop": true, "outputFilePath": log
         }));
         self.says("**Started.** The build runs in the background; I will carry on when it finishes.");
