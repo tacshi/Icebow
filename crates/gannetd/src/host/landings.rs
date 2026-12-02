@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -12,13 +13,16 @@ use std::{
     time::Duration,
 };
 
-use gannet_proto::SessionId;
+use gannet_proto::{GitHubKind, SessionId};
 use tokio::{sync::Notify, time::Instant};
 
-use super::shared::Shared;
+use super::{
+    github_db,
+    shared::{Change, Shared},
+};
 use crate::{
     agent,
-    files::{Branch, BranchPr},
+    files::{self, Branch, BranchPr},
     store::Landing,
 };
 
@@ -52,34 +56,59 @@ impl Landings {
         self.wake.notify_one();
     }
 
-    /// Has each done session settled, with `settle`, once its work lands, for as long as the host
-    /// keeps this watch.
-    pub(super) fn watch(self: &Arc<Self>, settle: impl Fn(&SessionId) + Send + 'static) {
+    /// Has each done session settled, with `settle`, once its work lands, and sweeps already-settled
+    /// sessions with `tidy`, for as long as the host keeps this watch.
+    pub(super) fn watch(
+        self: &Arc<Self>,
+        settle: impl Fn(&SessionId) + Send + 'static,
+        tidy: impl Fn(bool) + Send + 'static,
+    ) {
         let landings: Weak<Self> = Arc::downgrade(self);
         let wake = Arc::clone(&self.wake);
         tokio::spawn(async move {
             let mut watched: HashMap<SessionId, Watched> = HashMap::new();
+            let mut last_local_tidy: Option<Instant> = None;
+            let mut last_github_tidy: Option<Instant> = None;
             loop {
-                let (looked, waiting) = {
+                let (looked, settled_now, waiting, shared) = {
                     let Some(landings) = landings.upgrade() else { return };
-                    (landings.looked.swap(false, Ordering::AcqRel), landings.waiting())
+                    let looked = landings.looked.swap(false, Ordering::AcqRel);
+                    let (settled_now, waiting) = landings.waiting();
+                    (looked, settled_now, waiting, landings.shared.clone())
                 };
-                watched.retain(|session, _| waiting.iter().any(|(known, _)| known == session));
-                for (session, left) in waiting {
+                for session in settled_now {
+                    watched.remove(&session);
+                    settle(&session);
+                }
+                watched.retain(|session, _| waiting.iter().any(|known| known.session == *session));
+                for item in waiting {
                     let now = Instant::now();
-                    let Some(github) = watched.get(&session).map_or(Some(true), |known| known.due(now, looked)) else {
+                    let Some(github) = watched.get(&item.session).map_or(Some(true), |known| known.due(now, looked))
+                    else {
                         continue;
                     };
-                    match look(&left, github).await {
+                    match look(&shared, &item.left, &item.open_pulls, &item.folders, github).await {
                         Looked::Landed => {
-                            watched.remove(&session);
-                            settle(&session);
+                            watched.remove(&item.session);
+                            settle(&item.session);
                         }
                         Looked::Waiting { open } => {
-                            watched.entry(session).or_insert_with(|| Watched::new(now)).looked(now, open);
+                            watched.entry(item.session).or_insert_with(|| Watched::new(now)).looked(now, open);
                         }
                     }
                 }
+                let now = Instant::now();
+                let github_tidy =
+                    last_github_tidy.is_none_or(|at| now >= at + GITHUB_EVERY || (looked && now >= at + LOOKED_EVERY));
+                let local_tidy = github_tidy || last_local_tidy.is_none_or(|at| now >= at + HERE_EVERY);
+                if local_tidy {
+                    last_local_tidy = Some(now);
+                    if github_tidy {
+                        last_github_tidy = Some(now);
+                    }
+                    tidy(github_tidy);
+                }
+                drop(shared);
                 let latest = Instant::now() + HERE_EVERY;
                 let next = watched.values().map(Watched::next).min().map_or(latest, |next| next.min(latest));
                 tokio::select! {
@@ -90,17 +119,48 @@ impl Landings {
         });
     }
 
-    /// The done sessions whose work waits to land, none running in their background, each with
-    /// what it left on a branch of its own.
-    fn waiting(&self) -> Vec<(SessionId, Vec<Landing>)> {
-        let store = self.shared.store();
-        let waiting = store.unsettled().unwrap_or_default().into_iter().filter(|session| {
-            let summary = store.summary(session).ok().flatten();
-            summary.is_some_and(|known| !known.tasks.iter().any(|task| agent::live(task.state)))
-        });
-        let landings = |session: SessionId| Some((session.clone(), store.landings(&session).ok()?));
-        waiting.filter_map(landings).filter(|(_, landings)| !landings.is_empty()).collect()
+    /// The done sessions whose work has already merged via linked pull requests, and those whose
+    /// branches or open pull requests still wait to land (none running in their background).
+    fn waiting(&self) -> (Vec<SessionId>, Vec<PendingLanding>) {
+        let candidates: Vec<(SessionId, Vec<Landing>, Vec<PathBuf>)> = {
+            let store = self.shared.store();
+            store
+                .unsettled()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|session| {
+                    let summary = store.summary(session).ok().flatten();
+                    summary.is_some_and(|known| !known.tasks.iter().any(|task| agent::live(task.state)))
+                })
+                .map(|session| {
+                    let left = store.landings(&session).unwrap_or_default();
+                    let folders = store.folders(&session).unwrap_or_default();
+                    (session, left, folders)
+                })
+                .collect()
+        };
+        let mut settled_now = Vec::new();
+        let mut waiting = Vec::new();
+        for (session, left, folders) in candidates {
+            if left.is_empty() && github_db::all_pull_links_merged(&self.shared, &session) {
+                settled_now.push(session);
+                continue;
+            }
+            let open_pulls =
+                if left.is_empty() { github_db::open_pull_links(&self.shared, &session) } else { Vec::new() };
+            if !left.is_empty() || !open_pulls.is_empty() {
+                waiting.push(PendingLanding { session, left, open_pulls, folders });
+            }
+        }
+        (settled_now, waiting)
     }
+}
+
+struct PendingLanding {
+    session: SessionId,
+    left: Vec<Landing>,
+    open_pulls: Vec<(String, u64)>,
+    folders: Vec<PathBuf>,
 }
 
 /// What one look found of a session's work: all of it landed, or some still waiting, with a pull
@@ -110,7 +170,13 @@ enum Looked {
     Waiting { open: Option<bool> },
 }
 
-async fn look(left: &[Landing], github: bool) -> Looked {
+async fn look(
+    shared: &Shared,
+    left: &[Landing],
+    open_pulls: &[(String, u64)],
+    folders: &[PathBuf],
+    github: bool,
+) -> Looked {
     for landing in left {
         let branch = Branch { name: landing.branch.clone(), head: landing.head.clone() };
         if branch.landed_here(&landing.path).await {
@@ -124,7 +190,39 @@ async fn look(left: &[Landing], github: bool) -> Looked {
             None => return Looked::Waiting { open: None },
         }
     }
-    if left.is_empty() { Looked::Waiting { open: None } } else { Looked::Landed }
+    if left.is_empty() {
+        if open_pulls.is_empty() {
+            return Looked::Waiting { open: None };
+        }
+        if !github {
+            return Looked::Waiting { open: None };
+        }
+        for (repo, number) in open_pulls {
+            let folder = folders
+                .iter()
+                .find(|f| files::is_repository(f) && (repo.is_empty() || files::repo_slug(f).as_deref() == Some(repo)))
+                .cloned();
+            let Some(folder) = folder else { return Looked::Waiting { open: None } };
+            let Ok((detail, _)) = files::github::pull(&folder, *number).await else {
+                return Looked::Waiting { open: None };
+            };
+            match detail.summary.state.as_str() {
+                "merged" => {
+                    let sha = (!detail.summary.head_sha.is_empty()).then_some(detail.summary.head_sha.as_str());
+                    if let Ok((_, events)) =
+                        github_db::update_link_state(shared, repo, GitHubKind::PullRequest, *number, "merged", sha)
+                    {
+                        for ev in events {
+                            shared.tell(Change::Shell(ev));
+                        }
+                    }
+                }
+                "open" => return Looked::Waiting { open: Some(true) },
+                _ => return Looked::Waiting { open: Some(false) },
+            }
+        }
+    }
+    Looked::Landed
 }
 
 /// When a session's work was last looked for here and on GitHub, and since when GitHub has said a

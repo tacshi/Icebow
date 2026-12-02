@@ -223,6 +223,13 @@ pub(crate) struct Landing {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MadePlace {
+    pub folder: PathBuf,
+    pub branches: Vec<String>,
+    pub merged_prs: Vec<(u64, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub position: u32,
     pub name: String,
@@ -670,14 +677,25 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         for (position, project) in projects.iter().enumerate() {
+            let made = !project.repository || crate::files::on_trunk(Path::new(&project.path));
             tx.execute(
-                "INSERT INTO session_projects (session_id, position, name, path) VALUES (?1, ?2, ?3, ?4)",
-                params![id, position as i64, project.name, project.path],
+                "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, position as i64, project.name, project.path, made],
             )?;
         }
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(event)
+    }
+
+    /// Marks an in-place session's repositories as carrying on existing work (such as an open pull
+    /// request attached when starting the session) so Gannet never auto-deletes that branch.
+    pub(crate) fn keep_carried(&mut self, session: &SessionId) -> Result<()> {
+        self.db.execute(
+            "UPDATE session_projects SET made = 0 WHERE session_id = ?1 AND origin IS NULL",
+            [row(session)?],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn again(
@@ -832,11 +850,125 @@ impl Store {
     pub(crate) fn worktrees_left(&self, session: &SessionId) -> Result<Vec<Worktree>> {
         self.worktrees_where(
             session,
-            "AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = mine.session_id AND sessions.settled = 1)
+            "AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = mine.session_id
+                         AND (sessions.settled = 1 OR sessions.archived = 1))
              AND NOT EXISTS (SELECT 1 FROM session_projects AS other JOIN sessions ON sessions.id = other.session_id
                  WHERE other.path = mine.path AND other.session_id != mine.session_id
                    AND sessions.settled = 0 AND sessions.archived = 0)",
         )
+    }
+
+    pub(crate) fn is_settled_or_archived(&self, session: &SessionId) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT settled != 0 OR archived != 0 FROM sessions WHERE id = ?1", [row(session)?], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    pub(crate) fn active_folders(&self) -> Result<Vec<PathBuf>> {
+        let mut of = self.db.prepare(
+            "SELECT DISTINCT sp.path FROM session_projects sp
+             JOIN sessions s ON s.id = sp.session_id
+             WHERE s.state IN ('running', 'waiting')",
+        )?;
+        let paths = of.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
+    }
+
+    /// Repositories where a settled or archived session created branches of its own (`made = 1`),
+    /// with the candidate branch names and merged PRs it left behind, excluding any branch still
+    /// held by another unsettled, unarchived session.
+    pub(crate) fn made_places(&self, session: &SessionId) -> Result<Vec<MadePlace>> {
+        if !self.is_settled_or_archived(session)? {
+            return Ok(Vec::new());
+        }
+        let id = row(session)?;
+        let mut active_stmt = self.db.prepare(
+            "SELECT DISTINCT sp.branch FROM session_projects sp
+             JOIN sessions s ON s.id = sp.session_id
+             WHERE s.id != ?1 AND s.settled = 0 AND s.archived = 0 AND sp.branch IS NOT NULL
+             UNION
+             SELECT DISTINCT t.branch FROM turns t
+             JOIN sessions s ON s.id = t.session_id
+             WHERE s.id != ?1 AND s.settled = 0 AND s.archived = 0 AND t.branch IS NOT NULL",
+        )?;
+        let held_elsewhere: Vec<String> =
+            active_stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+
+        let mut sp_stmt = self.db.prepare(
+            "SELECT position, coalesce(origin, path) FROM session_projects
+             WHERE session_id = ?1 AND made != 0 ORDER BY position",
+        )?;
+        let rows: Vec<(i64, String)> =
+            sp_stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut links_stmt = self.db.prepare(
+            "SELECT repo, number, coalesce(head_sha, '') FROM session_github_links
+             WHERE session_id = ?1 AND kind = 'pull_request' AND state = 'merged'",
+        )?;
+        let links: Vec<(String, u64, String)> = links_stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+
+        let own = format!("gannet/{}", session.0);
+        let mut places = Vec::new();
+        for (pos, raw_folder) in rows {
+            let folder = PathBuf::from(raw_folder);
+            if !crate::files::is_repository(&folder) {
+                continue;
+            }
+            let mut branches = Vec::new();
+            if !held_elsewhere.contains(&own) {
+                branches.push(own.clone());
+            }
+            let mut turn_stmt = self.db.prepare(
+                "SELECT DISTINCT branch FROM turns
+                 WHERE session_id = ?1 AND position = ?2 AND branch IS NOT NULL",
+            )?;
+            let from_turns: Vec<String> =
+                turn_stmt.query_map(params![id, pos], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            for b in from_turns {
+                if !b.is_empty() && !held_elsewhere.contains(&b) && !branches.contains(&b) {
+                    branches.push(b);
+                }
+            }
+            let slug = crate::files::repo_slug(&folder);
+            let merged_prs: Vec<(u64, String)> = links
+                .iter()
+                .filter(|(repo, _, _)| repo.is_empty() || slug.as_deref() == Some(repo.as_str()))
+                .map(|(_, num, sha)| (*num, sha.clone()))
+                .collect();
+            places.push(MadePlace { folder, branches, merged_prs });
+        }
+        Ok(places)
+    }
+
+    pub(crate) fn settled_to_tidy(&self) -> Result<Vec<SessionId>> {
+        let mut of = self.db.prepare(
+            "SELECT DISTINCT s.id FROM sessions s
+             JOIN session_projects sp ON sp.session_id = s.id
+             WHERE (s.settled != 0 OR s.archived != 0)
+               AND s.state IN ('done', 'stopped')
+               AND ((sp.origin IS NOT NULL AND sp.branch IS NOT NULL) OR sp.made != 0)
+             ORDER BY s.id DESC",
+        )?;
+        let ids = of.query_map([], |r| Ok(SessionId(format!("w{}", r.get::<_, i64>(0)?))))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn sessions_for_head(&self, head_sha: &str) -> Result<Vec<SessionId>> {
+        if head_sha.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut of = self.db.prepare("SELECT DISTINCT session_id FROM turns WHERE head = ?1")?;
+        let ids = of.query_map([head_sha], |r| Ok(SessionId(format!("w{}", r.get::<_, i64>(0)?))))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     fn worktrees_where(&self, session: &SessionId, unless: &str) -> Result<Vec<Worktree>> {
@@ -1183,11 +1315,10 @@ impl Store {
     /// What the person first asked to begin `session`, and the files attached to that first
     /// request (those kept on the session that did not come with a later `Said` item).
     pub(crate) fn opening(&self, session: &SessionId) -> Result<(String, Vec<HandedFile>)> {
-        let asked: String = self.db.query_row(
-            "SELECT coalesce(asked, title) FROM sessions WHERE id = ?1",
-            [row(session)?],
-            |row| row.get(0),
-        )?;
+        let asked: String =
+            self.db.query_row("SELECT coalesce(asked, title) FROM sessions WHERE id = ?1", [row(session)?], |row| {
+                row.get(0)
+            })?;
         let mut files = self.attached(session)?;
         if !files.is_empty() {
             for timed in self.items_after(session, None)? {
@@ -1897,8 +2028,10 @@ mod tests {
         };
         assert_eq!(session.title, "Floating terminal UX");
         assert_eq!(session.asked.as_deref(), Some("Make the floating terminal feel like part of the page"));
-        let first_file = HandedFile { name: "first.png".into(), bytes: 10, at: "0123456789abcdef".into(), place: String::new() };
-        let later_file = HandedFile { name: "later.png".into(), bytes: 20, at: "fedcba9876543210".into(), place: String::new() };
+        let first_file =
+            HandedFile { name: "first.png".into(), bytes: 10, at: "0123456789abcdef".into(), place: String::new() };
+        let later_file =
+            HandedFile { name: "later.png".into(), bytes: 20, at: "fedcba9876543210".into(), place: String::new() };
         store.attach(&session.id, std::slice::from_ref(&first_file)).unwrap();
         store.settle(&session.id, SessionState::Done, "Done").unwrap();
         let follow = Item::Said {

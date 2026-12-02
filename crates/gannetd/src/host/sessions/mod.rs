@@ -414,6 +414,9 @@ impl Sessions {
                 if branching != Branching::Here {
                     self.work_apart(&session, &branching)?;
                 }
+                if said.links.iter().any(|link| link.kind == gannet_proto::GitHubKind::PullRequest) {
+                    let _ = self.store().keep_carried(&session);
+                }
                 for link in &said.links {
                     let linked_ev = github_db::link_item(&self.shared, &session, link).ok();
                     if let Some(ev) = linked_ev {
@@ -590,29 +593,82 @@ impl Sessions {
         }
     }
 
-    /// Settles each done session once its work lands.
+    /// Settles each done session once its work lands, and tidies any leftover worktrees or
+    /// merged session branches left by already-settled sessions.
     pub(super) fn watch_landings(self: &Arc<Self>) {
-        let sessions = Arc::downgrade(self);
-        self.landings.watch(move |session| {
-            if let Some(sessions) = sessions.upgrade() {
-                sessions.ci.landed(session);
-                let _ = sessions.settle_seen(session);
-            }
-        });
+        let settle_sessions = Arc::downgrade(self);
+        let tidy_sessions = Arc::downgrade(self);
+        self.landings.watch(
+            move |session| {
+                if let Some(sessions) = settle_sessions.upgrade() {
+                    sessions.ci.landed(session);
+                    let _ = sessions.settle_seen(session);
+                }
+            },
+            move |ask_github| {
+                if let Some(sessions) = tidy_sessions.upgrade() {
+                    sessions.tidy_settled(ask_github);
+                }
+            },
+        );
     }
 
     pub(super) fn in_front(&self) {
         self.landings.looked_at();
     }
 
+    pub(super) fn busy_paths(&self) -> Vec<PathBuf> {
+        self.store().active_folders().unwrap_or_default()
+    }
+
     pub(super) fn settle_seen(self: &Arc<Self>, session: &SessionId) -> Result<()> {
-        let settled = self.store().settled(session)?;
+        let (settled, should_clear) = {
+            let mut store = self.store();
+            let event = store.settled(session)?;
+            let clear = event.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
+            (event, clear)
+        };
         if let Some(event) = settled {
             self.terminals.forget(session);
             self.tell(Change::Shell(event));
+        }
+        if should_clear {
             self.clear_worktrees(session);
         }
         Ok(())
+    }
+
+    /// Settles `sessions` and awaits their worktree and branch tidying so callers (such as merging
+    /// a pull request in the GitHub view) see the updated repository and branch state right away.
+    pub(super) async fn settle_and_tidy(self: &Arc<Self>, sessions: &[SessionId]) {
+        let mut ready = Vec::new();
+        for session in sessions {
+            let (event, clear) = {
+                let mut store = self.store();
+                let ev = store.settled(session).ok().flatten();
+                let is_done = ev.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
+                (ev, is_done)
+            };
+            if let Some(event) = event {
+                self.terminals.forget(session);
+                self.tell(Change::Shell(event));
+            }
+            if clear {
+                if self.live().remove(session).is_some() {
+                    let _ = self.keep_tasks(session, &[]);
+                }
+                ready.push(session.clone());
+            }
+        }
+        for session in ready {
+            for _ in 0..80 {
+                if !self.live().contains_key(&session) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Self::tidy_session(self.clone(), session, true).await;
+        }
     }
 
     /// Puts a new session in a folder of its own: in each repository it works in, on a new branch
@@ -666,16 +722,23 @@ impl Sessions {
         Ok(())
     }
 
-    /// What a project's repository says about its branches, its trunk fetched first when it can be.
+    /// What a project's repository says about its branches, its trunk fetched and fast-forwarded
+    /// first when it can be.
     pub(super) async fn branches(&self, project: &ProjectId) -> Result<Branches> {
         let known = self.store().projects()?.into_iter().find(|known| known.id == *project);
         let folder = PathBuf::from(known.context("That project is no longer on this host.")?.path);
-        files::branches(project.clone(), &folder).await
+        files::branches(project.clone(), &folder, self.busy_paths()).await
     }
 
     fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {
-        let left = self.store().worktrees_left(session).unwrap_or_default();
-        if left.is_empty() {
+        let (has_wt, has_made) = {
+            let store = self.store();
+            let wt = !store.worktrees_left(session).unwrap_or_default().is_empty();
+            let made = !store.made_places(session).unwrap_or_default().is_empty();
+            (wt, made)
+        };
+        let links_merged = github_db::all_pull_links_merged(&self.shared, session);
+        if !has_wt && !has_made && !links_merged {
             return;
         }
         if self.live().remove(session).is_some() {
@@ -684,35 +747,234 @@ impl Sessions {
         }
         let (host, session) = (Arc::downgrade(self), session.clone());
         tokio::spawn(async move {
-            // What landed is asked before the worktrees are held, as GitHub may take a while to say.
-            let mut landed = HashMap::new();
-            for worktree in left {
-                if let Some(branch) = worktree.landed_branch().await {
-                    landed.insert(worktree.at, branch);
+            if let Some(host) = host.upgrade() {
+                Self::tidy_session(host, session, true).await;
+            }
+        });
+    }
+
+    /// Sweeps settled or archived sessions that still have worktrees on disk, uncleared worktree
+    /// entries, or session-made branches waiting to be deleted once landed.
+    fn tidy_settled(self: &Arc<Self>, ask_github: bool) {
+        let weak = Arc::downgrade(self);
+        tokio::task::spawn_blocking(move || {
+            let Some(host) = weak.upgrade() else { return };
+            let candidates = {
+                let store = host.store();
+                let ids = store.settled_to_tidy().unwrap_or_default();
+                ids.into_iter()
+                    .map(|s| {
+                        let wts = store.worktrees_left(&s).unwrap_or_default();
+                        let places = store.made_places(&s).unwrap_or_default();
+                        (s, wts, places)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut repo_refs: HashMap<PathBuf, files::RepoRefs> = HashMap::new();
+            let mut refs_of = |folder: &Path| -> files::RepoRefs {
+                repo_refs.entry(folder.to_path_buf()).or_insert_with(|| files::RepoRefs::of(folder)).clone()
+            };
+            let mut needed = Vec::new();
+            for (session, wts, places) in candidates {
+                if host.live().contains_key(&session) {
+                    continue;
+                }
+                let wt_needs = wts.iter().any(|wt| wt.at.is_dir() || wt.made);
+                let place_needs = places.iter().any(|p| {
+                    let refs = refs_of(&p.folder);
+                    p.branches.iter().any(|b| refs.has_branch(b))
+                        || p.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha))
+                });
+                if wt_needs || place_needs {
+                    needed.push(session);
                 }
             }
-            tokio::task::spawn_blocking(move || {
-                let Some(host) = host.upgrade() else { return };
-                let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if host.live().contains_key(&session) {
-                    return;
-                }
-                let current = host.store().worktrees_left(&session).unwrap_or_default();
-                for worktree in &current {
-                    if host.live().contains_key(&session) {
-                        return;
-                    }
-                    if !worktree.remove() {
-                        continue;
-                    }
-                    let gone = worktree.forget_branch(landed.get(&worktree.at));
-                    let told = host.store().cleared(worktree, gone).unwrap_or_default();
-                    for told in told {
-                        host.tell(Change::Shell(told));
-                    }
+            drop(host);
+            if needed.is_empty() {
+                return;
+            }
+            tokio::runtime::Handle::current().spawn(async move {
+                for session in needed {
+                    let Some(host) = weak.upgrade() else { return };
+                    Self::tidy_session(host, session, ask_github).await;
                 }
             });
         });
+    }
+
+    async fn tidy_session(host: Arc<Self>, session: SessionId, ask_github: bool) {
+        let (left, made_places, folders) = {
+            let store = host.store();
+            (
+                store.worktrees_left(&session).unwrap_or_default(),
+                store.made_places(&session).unwrap_or_default(),
+                store.folders(&session).unwrap_or_default(),
+            )
+        };
+        let links_merged = github_db::all_pull_links_merged(&host.shared, &session);
+        if left.is_empty() && made_places.is_empty() && !links_merged {
+            return;
+        }
+        let ask_github = if ask_github {
+            let sample = left
+                .first()
+                .map(|wt| wt.origin.as_path())
+                .or_else(|| made_places.first().map(|p| p.folder.as_path()))
+                .or_else(|| folders.iter().find(|f| files::is_repository(f)).map(PathBuf::as_path));
+            match sample {
+                Some(folder) => {
+                    files::github::check_quota(host.shared.home(), folder).await.is_none_or(|q| !q.starved())
+                }
+                None => false,
+            }
+        } else {
+            false
+        };
+        let mut merged_shas: Vec<String> = Vec::new();
+        for p in &made_places {
+            for (_, sha) in &p.merged_prs {
+                if !sha.is_empty() && !merged_shas.contains(sha) {
+                    merged_shas.push(sha.clone());
+                }
+            }
+        }
+
+        // What landed is asked before the worktrees lock is held, as GitHub and fetch may take seconds.
+        let mut landed = HashMap::new();
+        let mut sync_folders: Vec<PathBuf> = Vec::new();
+        if links_merged {
+            for wt in &left {
+                if !sync_folders.contains(&wt.origin) {
+                    sync_folders.push(wt.origin.clone());
+                }
+            }
+            for folder in folders.into_iter().filter(|f| files::is_repository(f) && !f.join(".git").is_file()) {
+                if !sync_folders.contains(&folder) {
+                    sync_folders.push(folder);
+                }
+            }
+        }
+        for worktree in &left {
+            if let Some(branch) = worktree.landed_branch(&merged_shas, ask_github).await {
+                if ask_github {
+                    let _ = files::BranchPr::delete_merged_ref(&worktree.origin, &branch.name).await;
+                }
+                if !sync_folders.contains(&worktree.origin) {
+                    sync_folders.push(worktree.origin.clone());
+                }
+                landed.insert(worktree.at.clone(), branch);
+            }
+        }
+
+        let mut landed_made: Vec<(PathBuf, String, Option<String>, bool)> = Vec::new();
+        for place in made_places {
+            let folder = place.folder.clone();
+            let refs = tokio::task::spawn_blocking(move || files::RepoRefs::of(&folder)).await.unwrap_or_default();
+            let any_branch = place.branches.iter().any(|b| refs.has_branch(b));
+            let any_sha = place.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha));
+            if !any_branch && !any_sha {
+                continue;
+            }
+            if ask_github {
+                for (number, sha) in &place.merged_prs {
+                    let relevant = refs.has_sha(sha) || place.branches.iter().any(|b| refs.remotes.contains_key(b));
+                    if !relevant {
+                        continue;
+                    }
+                    if let Ok((_, Some(merged))) = files::github::pull(&place.folder, *number).await
+                        && !merged.fork
+                    {
+                        let mut remote_gone = !merged.there;
+                        if let Some(id) = &merged.deletable_there
+                            && files::github::delete_ref(&place.folder, id).await.is_ok()
+                        {
+                            remote_gone = true;
+                        }
+                        if !sync_folders.contains(&place.folder) {
+                            sync_folders.push(place.folder.clone());
+                        }
+                        if !landed_made.iter().any(|(f, n, _, _)| *f == place.folder && *n == merged.name) {
+                            landed_made.push((place.folder.clone(), merged.name, Some(merged.head), remote_gone));
+                        }
+                    }
+                }
+            }
+            for branch in &place.branches {
+                if !refs.has_branch(branch) || landed_made.iter().any(|(f, n, _, _)| *f == place.folder && n == branch)
+                {
+                    continue;
+                }
+                if let Some(head) = refs.heads.get(branch).cloned() {
+                    let candidate = files::Branch { name: branch.clone(), head: head.clone() };
+                    let in_links = merged_shas.contains(&head);
+                    let did_land = if in_links {
+                        true
+                    } else if ask_github {
+                        candidate.landed(&place.folder).await
+                    } else {
+                        candidate.landed_here(&place.folder).await
+                    };
+                    if did_land {
+                        let mut remote_gone = !refs.remotes.contains_key(branch);
+                        if !remote_gone && ask_github && files::BranchPr::delete_merged_ref(&place.folder, branch).await
+                        {
+                            remote_gone = true;
+                        }
+                        if !sync_folders.contains(&place.folder) {
+                            sync_folders.push(place.folder.clone());
+                        }
+                        landed_made.push((place.folder.clone(), branch.clone(), Some(head), remote_gone));
+                    }
+                } else if refs.remotes.contains_key(branch) {
+                    let remote_gone = ask_github && files::BranchPr::delete_merged_ref(&place.folder, branch).await;
+                    if !sync_folders.contains(&place.folder) {
+                        sync_folders.push(place.folder.clone());
+                    }
+                    if remote_gone {
+                        landed_made.push((place.folder.clone(), branch.clone(), None, true));
+                    }
+                }
+            }
+        }
+
+        for folder in &sync_folders {
+            files::sync_trunk(folder, None, host.busy_paths()).await;
+        }
+
+        let _ = tokio::task::spawn_blocking(move || {
+            let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if host.live().contains_key(&session) {
+                return;
+            }
+            let busy = host.busy_paths();
+            let current = host.store().worktrees_left(&session).unwrap_or_default();
+            for worktree in &current {
+                if host.live().contains_key(&session) {
+                    return;
+                }
+                if !worktree.remove() {
+                    continue;
+                }
+                let landed_branch = landed.get(&worktree.at);
+                let gone = worktree.forget_branch(landed_branch);
+                if landed_branch.is_some() {
+                    files::fast_forward_trunk(&worktree.origin, Some(&worktree.branch), &busy);
+                }
+                let told = host.store().cleared(worktree, gone).unwrap_or_default();
+                for told in told {
+                    host.tell(Change::Shell(told));
+                }
+            }
+            if !landed_made.is_empty() && host.store().is_settled_or_archived(&session).unwrap_or(false) {
+                for (folder, name, landed_head, remote_gone) in &landed_made {
+                    if host.live().contains_key(&session) {
+                        return;
+                    }
+                    files::tidy_landed_branch(folder, name, landed_head.as_deref(), *remote_gone, &busy);
+                }
+            }
+        })
+        .await;
     }
 
     pub(super) fn archive(self: &Arc<Self>, session: &SessionId, archived: bool) -> Result<()> {

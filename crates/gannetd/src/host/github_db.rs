@@ -105,14 +105,14 @@ pub(super) fn update_link_state(
     number: u64,
     state: &str,
     head_sha: Option<&str>,
-) -> Result<Vec<Event>> {
+) -> Result<(Vec<SessionId>, Vec<Event>)> {
     let db = open_db(shared.home())?;
     let ids: Vec<i64> = db
         .prepare("SELECT session_id FROM session_github_links WHERE repo = ?1 AND kind = ?2 AND number = ?3")?
         .query_map(params![repo, kind.as_str(), number as i64], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     db.execute(
         "UPDATE session_github_links SET state = ?4, head_sha = coalesce(?5, head_sha)
@@ -120,8 +120,40 @@ pub(super) fn update_link_state(
         params![repo, kind.as_str(), number as i64, state, head_sha],
     )?;
     drop(db);
+    let sessions: Vec<SessionId> = ids.into_iter().map(|id| SessionId(format!("w{id}"))).collect();
     let mut store = shared.store();
-    ids.into_iter().map(|id| store.session_changed(&SessionId(format!("w{id}")))).collect()
+    let events = sessions.iter().map(|s| store.session_changed(s)).collect::<Result<Vec<_>>>()?;
+    Ok((sessions, events))
+}
+
+/// Whether `session` has at least one linked pull request and every linked pull request is merged.
+pub(super) fn all_pull_links_merged(shared: &Shared, session: &SessionId) -> bool {
+    let Ok(id) = row_id(session) else { return false };
+    let Ok(db) = open_db(shared.home()) else { return false };
+    let counts: rusqlite::Result<(i64, i64)> = db.query_row(
+        "SELECT count(*), coalesce(sum(CASE WHEN lower(state) = 'merged' THEN 1 ELSE 0 END), 0)
+         FROM session_github_links WHERE session_id = ?1 AND kind = 'pull_request'",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    counts.is_ok_and(|(total, merged)| total > 0 && total == merged)
+}
+
+/// Open pull requests `(folder_repo_slug, number)` linked to `session`, so `Landings` can notice
+/// when an unwatched PR session (such as a zero-diff review worktree) has merged on GitHub.
+pub(super) fn open_pull_links(shared: &Shared, session: &SessionId) -> Vec<(String, u64)> {
+    let Ok(id) = row_id(session) else { return Vec::new() };
+    let Ok(db) = open_db(shared.home()) else { return Vec::new() };
+    let Ok(mut stmt) = db.prepare(
+        "SELECT repo, number FROM session_github_links
+         WHERE session_id = ?1 AND kind = 'pull_request' AND lower(state) = 'open'",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))) else {
+        return Vec::new();
+    };
+    rows.filter_map(rusqlite::Result::ok).collect()
 }
 
 pub(super) fn linked_sessions_map(
