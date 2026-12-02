@@ -88,29 +88,6 @@ pub fn branch_chip(
     backed(menu_chip(Some(icon(Icon::Branch, 14.0)), one_line(says).max_w(px(BRANCH_MOST)), spoken))
 }
 
-/// Compact entry chip beside the branch chip on GitHub repositories to open PRs and issues.
-pub fn github_chip(spoken: impl Fn() -> SharedString + 'static) -> ButtonElement {
-    backed(
-        nsh_base::button()
-            .h(px(tokens::small()))
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1p5()
-            .px_2()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .focus_visible(focus_ring)
-            .accessibility_label(move || Some(spoken()))
-            .child(icon(Icon::PullRequest, 14.0))
-            .child(label("GitHub", Type::Step)),
-    )
-}
-
 fn unpraised(model: &str) -> &str {
     const PRAISE: &str = "(recommended)";
     let bare = model.trim_end();

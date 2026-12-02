@@ -30,9 +30,9 @@ use crate::{
         FolderBrowser, Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PageBar, Pick, Place,
         QuotaEntry, Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting,
         WherePicker, add_menu, along_row, away_mark, bar, button, capsule, capsule_button, column_list, compact, feed,
-        file_size, following, foot_icon_button, for_form, frame, github_chip, history, home, leave_room_underneath,
-        list_head, listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang,
-        panes, path_line, pick, picture, pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted,
+        file_size, following, foot_icon_button, for_form, frame, history, home, leave_room_underneath, list_head,
+        listed as named_row, listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes,
+        path_line, pick, picture, pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted,
         result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button, stack,
         stacked, steps_aside, suggestion, tell_projects_apart, tile_row, toast, todos_card, unfolded, update_button,
         waiting, waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
@@ -1380,7 +1380,7 @@ fn branch_menu(desk: Desk) -> AnyElement {
     BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
 }
 
-fn scope(desk: Desk, gh_open: github::Open) -> impl IntoElement {
+fn scope(desk: Desk) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
         let continuing = continuing.get();
@@ -1392,22 +1392,6 @@ fn scope(desk: Desk, gh_open: github::Open) -> impl IntoElement {
         None => view().into_element(),
     });
     let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
-    let gh_project = move |host: Host| {
-        let mut gh = host.projects().into_iter().filter_map(|(p, chosen)| (chosen && p.github).then_some(p));
-        let first = gh.next()?;
-        gh.next().is_none().then_some(first)
-    };
-    let gh = when(
-        move || !continuing.get() && gh_project(desk.current()).is_some(),
-        move || {
-            github_chip(|| "Browse GitHub pull requests and issues".into()).on_press(move || {
-                let host = desk.current();
-                if let Some(project) = untracked(|| gh_project(host)) {
-                    github::open_list(host, gh_open, project.id);
-                }
-            })
-        },
-    );
     let chosen = view()
         .flex_row()
         .flex_shrink(1.0)
@@ -1415,8 +1399,7 @@ fn scope(desk: Desk, gh_open: github::Open) -> impl IntoElement {
         .items_center()
         .gap(px(CHIP_GAP))
         .child(place)
-        .child(branching(desk))
-        .child(gh);
+        .child(branching(desk));
     view()
         .flex_1()
         .flex_row()
@@ -1744,7 +1727,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .build(
                 Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
                 Some(agent(desk)),
-                Some(scope(desk, ways.gh)),
+                Some(scope(desk)),
                 (!panels_hang()).then(|| tools(desk, field)),
             )
         },
