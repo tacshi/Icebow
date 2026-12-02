@@ -2,10 +2,13 @@ use std::{rc::Rc, time::Duration};
 
 use gannet_proto::{HandedFile, Mention, Quote};
 use nsh_base::{
-    ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinks, TextViewPart,
-    TextViewParts, TextViewSelectionEvent, input, text_view, text_view::CustomNode, theme,
+    ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinkPressEvent, TextViewLinks,
+    TextViewPart, TextViewParts, TextViewSelectionEvent, input, text_view, text_view::CustomNode, theme,
 };
-use nsh_core::{ResizeMode, element::ImageSrc, element::desktop::MenuItem, platform::Os, prelude::*, time::unix_ms};
+use nsh_core::{
+    ResizeMode, element::ImageSrc, element::desktop::MenuItem, keymap::Modifiers, platform::Os, prelude::*,
+    time::unix_ms,
+};
 
 use super::{
     asking::plan_tile,
@@ -433,6 +436,11 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         )
         .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
 }
+
+/// Intercepts link presses inside Markdown prose, returning `true` when the app handled the URL
+/// itself instead of opening it in the external browser.
+#[derive(Clone)]
+pub struct OpenLink(pub Rc<dyn Fn(&str, Modifiers) -> bool>);
 
 /// The stretches of a conversation's work the person opened to their steps or folded ([`Folds`]),
 /// as whoever keeps the conversation remembers them. Provided over [`history`], they show as the
@@ -888,7 +896,19 @@ fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> 
         }
         marked.set(None);
     };
-    let shown = shown.links(TextViewLinks::Open).selectable(true);
+    let open_link = use_context::<OpenLink>();
+    let shown = shown
+        .links(TextViewLinks::Report)
+        .on_link_press(move |event: &TextViewLinkPressEvent| {
+            if event.url.starts_with('#') {
+                return;
+            }
+            let handled = open_link.as_ref().is_some_and(|open| (open.0)(&event.url, event.modifiers));
+            if !handled {
+                drop(open_url(event.url.to_string()));
+            }
+        })
+        .selectable(true);
     // iPhone and iPad have an edit menu over a selection, so Quote is in it, after Select All: the
     // selection is the outer view's, which holds the menu's items and reports what is selected.
     let in_menu = os() == Os::Ios;
