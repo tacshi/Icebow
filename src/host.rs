@@ -20,7 +20,7 @@ use crate::{
     looking::Looking,
     simulator::Simulators,
     terminal::{Shells, Start},
-    timeline::{self, Block, Going, Now},
+    timeline::{self, Block, Folds, Going, Now},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,9 +326,9 @@ pub(crate) struct Host {
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
     fleeting: Signal<HashMap<SessionId, Fleeting>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
-    /// The stretches of each session's work the person opened to their steps, by their place in
-    /// its conversation.
-    unfolded: Stored<HashMap<SessionId, Signal<Vec<usize>>>>,
+    /// The stretches of each session's work the person opened to their steps or folded, by their
+    /// place in its conversation.
+    unfolded: Stored<HashMap<SessionId, Signal<Folds>>>,
     background: Signal<Option<Background>>,
     /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
     tray: Signal<Option<SessionId>>,
@@ -862,14 +862,14 @@ impl Host {
         self.steps.with(|all| all.get(session).is_some_and(|steps| timeline::shows_pictures(steps)))
     }
 
-    /// The stretches of the session's work the person opened to their steps, by their place in
-    /// its conversation: kept while other sessions are shown, so that it shows again as they left
-    /// it.
-    pub(crate) fn unfolded(&self, session: &SessionId) -> Signal<Vec<usize>> {
+    /// The stretches of the session's work the person opened to their steps or folded, by their
+    /// place in its conversation: kept while other sessions are shown, so that it shows again as
+    /// they left it.
+    pub(crate) fn unfolded(&self, session: &SessionId) -> Signal<Folds> {
         if let Some(kept) = self.unfolded.with(|all| all.get(session).copied()) {
             return kept;
         }
-        let made = self.owner.run(|| signal(Vec::new()));
+        let made = self.owner.run(|| signal(Folds::default()));
         self.unfolded.with(|all| all.insert(session.clone(), made));
         made
     }

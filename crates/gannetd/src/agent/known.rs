@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use gannet_proto::AgentOffer;
+use gannet_proto::{AgentOffer, Fetched};
 
 use super::{
     account::{self, Account},
@@ -88,6 +88,8 @@ struct Standing {
     installed: HashMap<String, Installed>,
     offered: HashMap<String, Offered>,
     installing: HashSet<String>,
+    /// How much of its download has arrived, for each agent installing.
+    fetched: HashMap<String, Fetched>,
     trouble: HashMap<String, String>,
     looked: Option<Instant>,
     updating: bool,
@@ -149,6 +151,7 @@ impl Agents {
                 latest: latest.map(|offered| offered.version.clone()).unwrap_or_default(),
                 installable: agent.listed.is_some(),
                 installing: now.installing.contains(&agent.id),
+                fetched: now.fetched.get(&agent.id).copied(),
                 trouble: now.trouble.get(&agent.id).cloned().unwrap_or_default(),
                 signed_in: now.accounts.get(&agent.id).and_then(|account| account.signed_in),
                 account: now.accounts.get(&agent.id).map(|account| account.who.clone()).unwrap_or_default(),
@@ -233,7 +236,13 @@ impl Agents {
         });
     }
 
-    pub(crate) fn install(self: &Arc<Self>, id: &str, done: impl FnOnce() + Send + 'static) -> Result<()> {
+    /// Installs agent `id`, telling `told` as it goes and `done` once it is over.
+    pub(crate) fn install(
+        self: &Arc<Self>,
+        id: &str,
+        told: impl Fn() + Send + Sync + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) -> Result<()> {
         let Some(agent) = self.known.iter().find(|agent| agent.id == id) else {
             bail!("This host does not know an agent called {id}.")
         };
@@ -245,7 +254,7 @@ impl Agents {
         let agents = self.clone();
         tokio::spawn(async move {
             match Lists::default().offered(&listing).await {
-                Ok(Some(offered)) => agents.put_in(&id, &name, offered).await,
+                Ok(Some(offered)) => agents.put_in(&id, &name, offered, &told).await,
                 Ok(None) => agents.end(&id, Err(anyhow!("The list of agents to install no longer has {name}"))),
                 Err(why) => agents.end(&id, Err(why)),
             }
@@ -254,7 +263,9 @@ impl Agents {
         Ok(())
     }
 
-    pub(crate) fn update(self: &Arc<Self>, done: impl FnOnce() + Send + 'static) {
+    /// Updates each agent Gannet installed that is behind what is offered, telling `told` as it
+    /// goes and once it is over.
+    pub(crate) fn update(self: &Arc<Self>, told: impl Fn() + Send + Sync + 'static) {
         if std::mem::replace(&mut self.now().updating, true) {
             return;
         }
@@ -271,15 +282,16 @@ impl Agents {
                         .map(|(_, offered)| offered.clone())
                 };
                 if let Some(offered) = behind.filter(|_| agents.begin(&agent.id)) {
-                    agents.put_in(&agent.id, &agent.name, offered).await;
+                    told();
+                    agents.put_in(&agent.id, &agent.name, offered, &told).await;
                 }
             }
             agents.now().updating = false;
-            done();
+            told();
         });
     }
 
-    pub(crate) fn keep_up_to_date(self: &Arc<Self>, news: impl Fn() + Clone + Send + 'static) {
+    pub(crate) fn keep_up_to_date(self: &Arc<Self>, news: impl Fn() + Clone + Send + Sync + 'static) {
         if self.known.iter().all(|agent| agent.listed.is_none()) {
             return;
         }
@@ -312,15 +324,21 @@ impl Agents {
         now.installing.insert(id.to_owned())
     }
 
-    async fn put_in(&self, id: &str, name: &str, offered: Offered) {
+    /// Installs what is offered of agent `id`, telling `told` as more of its download arrives.
+    async fn put_in(&self, id: &str, name: &str, offered: Offered, told: &(dyn Fn() + Sync)) {
         let had = {
             let mut now = self.now();
             now.offered.insert(id.to_owned(), offered.clone());
             now.installed.get(id).cloned()
         };
+        let arrived = |fetched: Fetched| {
+            if self.now().fetched.insert(id.to_owned(), fetched) != Some(fetched) {
+                told();
+            }
+        };
         let installed = match had.filter(|had| !newer(&offered.version, &had.version)) {
             Some(had) => Ok(had),
-            None => offered.install(&self.folder.join(id), id, name).await,
+            None => offered.install(&self.folder.join(id), id, name, &arrived).await,
         };
         self.end(id, installed);
     }
@@ -328,6 +346,7 @@ impl Agents {
     fn end(&self, id: &str, installed: Result<Installed>) {
         let mut now = self.now();
         now.installing.remove(id);
+        now.fetched.remove(id);
         match installed {
             Ok(installed) => {
                 now.installed.insert(id.to_owned(), installed);

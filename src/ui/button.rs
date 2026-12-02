@@ -251,42 +251,116 @@ pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 
         .child(icon(glyph, if tokens::fingers() { 14.0 } else { 12.0 }))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Updates {
     Unheard,
     Waiting,
-    Busy,
+    Busy(Updating),
 }
 
-pub fn update_button(stands: impl Fn() -> Updates + Copy + 'static, on_press: impl Fn() + 'static) -> ButtonElement {
-    let name = move || {
-        SharedString::from(match stands() {
-            Updates::Unheard => "Check for updates",
-            Updates::Waiting => "Install updates",
-            Updates::Busy => "Updating\u{2026}",
+/// An update under way, as the foot of the list shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Updating {
+    /// What it does: "Updating Claude Code", "Checking for updates".
+    pub doing: SharedString,
+    /// How much of it is done, from 0 to 1, once that is known.
+    pub share: Option<f32>,
+    /// How far it has come, as "46%", or how much has come while its size is not known.
+    pub said: SharedString,
+}
+
+/// Where the agents' updates stand at the foot of the list: a button that looks for them, one
+/// named Update that installs those waiting, or, while they come, what is updating and a bar that
+/// fills as it does.
+pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn() + Copy + 'static) -> View {
+    let stands = computed(stands);
+    let updating =
+        move || stands.with(|stands| if let Updates::Busy(updating) = stands { Some(updating.clone()) } else { None });
+    let look = when(
+        move || stands.with(|stands| *stands == Updates::Unheard),
+        move || {
+            small_button(|| "Check for updates".into(), Placement::Top)
+                .on_press(on_press)
+                .child(icon(Icon::Refresh, 16.0))
+        },
+    );
+    let install = when(
+        move || stands.with(|stands| *stands == Updates::Waiting),
+        move || {
+            let scale = motion::press_scale(true);
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .h(px(tokens::small()))
+                .px_2()
+                .rounded(|| tokens::corner(Corner::Small))
+                .text_color(|| theme().foreground)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .hover(|s| s.bg(|| theme().muted))
+                .active(move |s| s.bg(|| theme().border).scale(scale))
+                .focus_visible(focus_ring)
+                .accessibility_label(|| Some(SharedString::from("Install updates")))
+                .on_press(on_press)
+                .child(icon(Icon::Refresh, 14.0))
+                .child(label("Update", Type::Meta).font_weight(STRONG))
+        },
+    );
+    let busy = when(move || updating().is_some(), move || update_progress(move || updating().unwrap_or_default()));
+    view().flex_1().flex_row().items_center().justify_end().min_w(px(0.0)).child(look).child(install).child(busy)
+}
+
+/// An update under way: what it does and how much has come, over a bar that fills as it comes,
+/// or glows while how much is not known.
+fn update_progress(updating: impl Fn() -> Updating + Copy + 'static) -> View {
+    let share = move || updating().share;
+    let filled = when(
+        move || share().is_some(),
+        move || {
+            view()
+                .h_full()
+                .rounded_full()
+                .bg(|| tokens::ink(Ink::Live))
+                .transition_all()
+                .duration(motion::BASE)
+                .style_with(move |s| s.w(relative(share().unwrap_or_default().max(0.02))))
+        },
+    );
+    let glowing = when(
+        move || share().is_none(),
+        || {
+            let glow = motion();
+            if !reduce_motion() {
+                let _ = glow.play(motion::glows());
+            }
+            view().w_full().h_full().rounded_full().bg(|| tokens::ink(Ink::Live)).bind_motion(&glow)
+        },
+    );
+    let said = move || updating().said;
+    let line = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(label(move || updating().doing, Type::Micro).number_of_lines(1).flex_1().min_w(px(0.0)))
+        .child(label(said, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
+    let bar =
+        view().h(px(3.0)).w_full().rounded_full().overflow_hidden().bg(|| theme().muted).child(filled).child(glowing);
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .max_w(px(220.0))
+        .gap_1()
+        .px_1()
+        .accessible(true)
+        .role(AccessibilityRole::Progressbar)
+        .label(move || {
+            let (doing, said) = (updating().doing, updating().said);
+            SharedString::from(if said.is_empty() { doing.to_string() } else { format!("{doing}, {said}") })
         })
-    };
-    let busy = move || stands() == Updates::Busy;
-    let turning = when(busy, || {
-        let turn = motion();
-        let _ = turn.play(MotionPreset::Spin);
-        view().bind_motion(&turn).size(px(16.0)).child(icon(Icon::Arc, 16.0))
-    });
-    let dot = view()
-        .absolute()
-        .top(px(5.0))
-        .right(px(5.0))
-        .size(px(6.0))
-        .rounded_full()
-        .bg(|| tokens::ink(Ink::Live))
-        .style_when(move || stands() != Updates::Waiting, |s| s.hidden());
-    small_button(name, Placement::Top)
-        .relative()
-        .disabled(busy)
-        .on_press(on_press)
-        .child(turning)
-        .child(when(move || !busy(), || icon(Icon::Refresh, 16.0)))
-        .child(dot)
+        .test_id("updating")
+        .child(line)
+        .child(bar)
 }
 
 const MESSAGE_ACT: f32 = 26.0;
@@ -483,6 +557,101 @@ impl BarButton {
             button.test_id(self.key).on_press(move || press())
         })
     }
+
+    /// Drawn as a round touch target inside a floating bottom [`capsule`].
+    fn in_capsule(self) -> impl IntoElement {
+        let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
+        when(shown, move || {
+            let scale = motion::press_scale(true);
+            let (name, press) = (copied(self.name.clone()), self.press.clone());
+            let waits = self.waits.as_ref().map(|(waits, _)| copied(waits.clone()));
+            let open = self.open.as_ref().map(|(open, _)| copied(open.clone()));
+            let dot = || {
+                view()
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(8.0))
+                    .size(px(8.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(|| theme().background)
+                    .bg(|| tokens::ink(Ink::Attention))
+            };
+            let mut button = nsh_base::button()
+                .h(px(tokens::control()))
+                .w(px(44.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_color(|| theme().foreground)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted))
+                .active(move |s| s.bg(|| theme().border).scale(scale))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || Some(name()))
+                .test_id(self.key)
+                .on_press(move || press())
+                .child(hint_on(name, Placement::Top))
+                .child(icon(self.icon, 18.0));
+            if let Some(open) = open {
+                button = button.style_when(open, |s| s.bg(|| theme().muted)).selected(open);
+            }
+            if let Some(waits) = waits {
+                button = button.child(when(waits, dot));
+            }
+            button
+        })
+    }
+}
+
+/// Bar buttons Gannet draws, gathered in one floating capsule at the bottom of the list: of glass
+/// on iOS, of the card surface frosted elsewhere.
+pub fn capsule(buttons: impl IntoIterator<Item = BarButton>) -> View {
+    let gathered = view().flex_row().items_center().gap_0p5().p_1().flex_shrink_0().rounded_full();
+    let gathered = buttons.into_iter().fold(gathered, |row, button| row.child(button.in_capsule()));
+    if os() == nsh_core::platform::Os::Ios {
+        gathered.glass_effect(nsh_core::GlassEffect::Regular)
+    } else {
+        gathered
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card.opacity(0.92))
+            .backdrop_blur(px(16.0))
+            .shadow_sm()
+    }
+}
+
+/// A standalone round primary action beside a bottom [`capsule`] (e.g. New session in a sidebar).
+pub fn capsule_primary(button: BarButton) -> impl IntoElement {
+    let shown = copied(button.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
+    when(shown, move || {
+        let scale = motion::press_scale(true);
+        let (name, press) = (copied(button.name.clone()), button.press.clone());
+        let side = tokens::control() + 8.0;
+        nsh_base::button()
+            .size(px(side))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(|| theme().primary)
+            .text_color(|| theme().primary_foreground)
+            .shadow_sm()
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+            .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).scale(scale))
+            .focus_visible(focus_ring)
+            .accessibility_label(move || Some(name()))
+            .test_id(button.key)
+            .on_press(move || press())
+            .child(hint_on(name, Placement::Top))
+            .child(icon(button.icon, 18.0))
+    })
 }
 
 fn copied<R: 'static>(f: Rc<dyn Fn() -> R>) -> impl Fn() -> R + Copy + 'static {

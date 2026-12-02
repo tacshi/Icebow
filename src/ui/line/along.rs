@@ -37,10 +37,46 @@ pub struct Along {
 }
 
 impl Along {
-    fn says(&self) -> SharedString {
-        let what = if self.shown == Shown::Session { "Pointed at" } else { "Attached" };
+    /// A file going along with what is said, or sent with it: under its name, its kind, as its
+    /// ending names it, and its size, when known.
+    pub fn file(key: SharedString, name: SharedString, bytes: Option<u64>, shown: Shown) -> Along {
+        let ending = std::path::Path::new(name.as_str()).extension();
+        let kind = ending.map_or_else(|| "File".to_owned(), |ending| ending.to_string_lossy().to_uppercase());
+        let under = match bytes {
+            Some(bytes) => format!("{kind} \u{00b7} {}", file_size(bytes)),
+            None => kind,
+        };
+        Along { key, name, under: under.into(), shown }
+    }
+
+    /// A folder going along with what is said, or sent with it.
+    pub fn folder(key: SharedString, name: SharedString) -> Along {
+        Along { key, name, under: "Folder".into(), shown: Shown::Folder }
+    }
+
+    /// What a screen reader says of it: going along with what is said, or `sent` with it.
+    fn says(&self, sent: bool) -> SharedString {
+        let what = match (&self.shown, sent) {
+            (Shown::Session, _) => "Pointed at",
+            (_, false) => "Attached",
+            (_, true) => "Sent",
+        };
         format!("{what}: {}", self.name).into()
     }
+}
+
+/// How much `bytes` hold, as a file's size is said: `12.3 MB`.
+pub fn file_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return if bytes == 1 { "1 byte".to_owned() } else { format!("{bytes} bytes") };
+    }
+    let (mut amount, mut unit) = (bytes as f64 / 1000.0, 0);
+    while amount >= 1000.0 && unit + 1 < UNITS.len() {
+        amount /= 1000.0;
+        unit += 1;
+    }
+    if amount >= 100.0 { format!("{amount:.0} {}", UNITS[unit]) } else { format!("{amount:.1} {}", UNITS[unit]) }
 }
 
 fn side() -> f32 {
@@ -136,7 +172,7 @@ pub fn along_row(
             .relative()
             .bind_motion(&arrives)
             .accessible(true)
-            .label(move || thing.with(Along::says))
+            .label(move || thing.with(|thing| thing.says(false)))
             .child(face)
             .child(off)
     };
@@ -149,7 +185,7 @@ pub fn along_row(
 pub fn went_along(all: impl Fn() -> Vec<Along> + Copy + 'static) -> impl IntoElement {
     let tile = |thing: ReadSignal<Along>, _| {
         let glyph = thing.with_untracked(|thing| thing.shown.glyph());
-        card(thing, glyph).pr_3().accessible(true).label(move || thing.with(Along::says))
+        card(thing, glyph).pr_3().accessible(true).label(move || thing.with(|thing| thing.says(true)))
     };
     when(
         move || !all().is_empty(),

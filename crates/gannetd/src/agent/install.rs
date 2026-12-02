@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use gannet_proto::Fetched;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
 use tokio::process::Command;
@@ -15,6 +16,11 @@ pub(crate) const ACP_REGISTRY: &str = "https://cdn.agentclientprotocol.com/regis
 
 const READING: Duration = Duration::from_secs(30);
 const INSTALLING: Duration = Duration::from_secs(600);
+/// How often a download is looked at while it comes, to say how much of it has.
+const WATCHED: Duration = Duration::from_millis(250);
+
+/// Who hears how much of a download has arrived, as it comes.
+pub(crate) type Arrived<'a> = &'a (dyn Fn(Fetched) + Sync);
 
 const RECEIPT: &str = "installed.json";
 
@@ -185,8 +191,14 @@ enum Checksum {
 
 impl Offered {
     /// Installs it in a folder of its version within `folder`, where a program Gannet names itself
-    /// is called `program`, and says how it runs.
-    pub(crate) async fn install(&self, folder: &Path, program: &str, called: &str) -> Result<Installed> {
+    /// is called `program`, and says how it runs; `arrived` hears how much of its download has.
+    pub(crate) async fn install(
+        &self,
+        folder: &Path,
+        program: &str,
+        called: &str,
+        arrived: Arrived<'_>,
+    ) -> Result<Installed> {
         let Some(get) = &self.get else { bail!("There is no {called} for this kind of computer to install.") };
         if self.version.is_empty()
             || self.version.starts_with('.')
@@ -200,10 +212,11 @@ impl Offered {
         tokio::fs::create_dir_all(&partial).await.context("Gannet could not make a folder for it")?;
         let fetched = match get {
             Get::Archive { download, program, args } => {
-                unpacked(download, program, &partial, called).await.map(|program| (program, args.clone()))
+                unpacked(download, program, &partial, called, arrived).await.map(|program| (program, args.clone()))
             }
             Get::Program { download, packed, args } => {
-                alone(download, packed, program, &partial, called).await.map(|program| (program, args.clone()))
+                let alone = alone(download, packed, program, &partial, called, arrived);
+                alone.await.map(|program| (program, args.clone()))
             }
             Get::Npm { package, args } => {
                 npm_install(package, program, &partial, called).await.map(|program| (program, args.clone()))
@@ -290,13 +303,30 @@ fn go_platform() -> Option<String> {
     Some(format!("{os}_{arch}{}", if musl { "_musl" } else { "" }))
 }
 
-async fn run(mut command: Command, within: Duration, who: &str) -> Result<Vec<u8>> {
+async fn run(command: Command, within: Duration, who: &str) -> Result<Vec<u8>> {
+    run_watching(command, within, who, || {}).await
+}
+
+/// Runs `command` as [`run`] does, calling `watch` now and then while it runs.
+async fn run_watching(mut command: Command, within: Duration, who: &str, watch: impl Fn()) -> Result<Vec<u8>> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let output = match tokio::time::timeout(within, command.output()).await {
-        Err(_) => bail!("{who} took longer than {} minutes", within.as_secs().div_ceil(60)),
-        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => bail!("{who} is not on this computer"),
-        Ok(Err(error)) => bail!("{who} could not start: {error}"),
-        Ok(Ok(output)) => output,
+    let child = match command.spawn() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => bail!("{who} is not on this computer"),
+        Err(error) => bail!("{who} could not start: {error}"),
+        Ok(child) => child,
+    };
+    let finished = child.wait_with_output();
+    tokio::pin!(finished);
+    let mut every = tokio::time::interval(WATCHED);
+    let ends = tokio::time::Instant::now() + within;
+    let output = loop {
+        tokio::select! {
+            output = &mut finished => break output.with_context(|| format!("{who} could not finish"))?,
+            _ = every.tick() => watch(),
+            () = tokio::time::sleep_until(ends) => {
+                bail!("{who} took longer than {} minutes", within.as_secs().div_ceil(60))
+            }
+        }
     };
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
@@ -323,9 +353,11 @@ impl Download {
         self.zipped() || name.ends_with(".tar") || name.ends_with(".tgz") || name.contains(".tar.")
     }
 
-    /// Downloads it to `to`, and keeps it only if it hashes as it should.
-    async fn fetch(&self, to: &Path, called: &str) -> Result<()> {
+    /// Downloads it to `to`, telling `arrived` how much of it has as it comes, and keeps it only if
+    /// it hashes as it should.
+    async fn fetch(&self, to: &Path, called: &str, arrived: Arrived<'_>) -> Result<()> {
         let proto = curl_proto(&self.address, self.local)?;
+        let heard = to.with_extension("headers");
         let mut curl = Command::new("curl");
         curl.args([
             "--fail",
@@ -339,11 +371,20 @@ impl Download {
             "--max-time",
         ])
         .arg(INSTALLING.as_secs().to_string())
+        .arg("--dump-header")
+        .arg(&heard)
         .arg("--output")
         .arg(to)
         .arg("--")
         .arg(&self.address);
-        run(curl, INSTALLING, "curl").await.with_context(|| format!("Gannet could not download {called}"))?;
+        let watch = || {
+            let done = std::fs::metadata(to).map_or(0, |about| about.len());
+            let of = std::fs::read_to_string(&heard).ok().and_then(|headers| size_said(&headers)).unwrap_or(0);
+            arrived(Fetched { done, of });
+        };
+        let ran = run_watching(curl, INSTALLING, "curl", watch).await;
+        let _ = tokio::fs::remove_file(&heard).await;
+        ran.with_context(|| format!("Gannet could not download {called}"))?;
         let (checksum, file) = (self.checksum.clone(), to.to_owned());
         if !tokio::task::spawn_blocking(move || checksum.matches(&file)).await?? {
             let _ = tokio::fs::remove_file(to).await;
@@ -353,9 +394,9 @@ impl Download {
     }
 
     /// Downloads the archive it is into `into`, and unpacks it there.
-    async fn unpack_into(&self, into: &Path, called: &str) -> Result<()> {
+    async fn unpack_into(&self, into: &Path, called: &str, arrived: Arrived<'_>) -> Result<()> {
         let archive = into.join(if self.zipped() { "download.zip" } else { "download.tar.gz" });
-        self.fetch(&archive, called).await?;
+        self.fetch(&archive, called, arrived).await?;
         if cfg!(target_os = "linux") && self.zipped() {
             let mut unzip = Command::new("unzip");
             unzip.args(["-q", "-o"]).arg(&archive).arg("-d").arg(into);
@@ -385,29 +426,58 @@ impl Checksum {
     }
 }
 
+/// The size of what the last response in `headers` brings, as curl writes them while it follows
+/// redirects: a block of them a response, each begun by its status line.
+fn size_said(headers: &str) -> Option<u64> {
+    let mut size = None;
+    for line in headers.lines() {
+        if line.starts_with("HTTP/") {
+            size = None;
+        } else if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            size = value.trim().parse().ok();
+        }
+    }
+    size
+}
+
 /// Downloads an archive into `into` and unpacks it there, its program at `program` inside it.
-async fn unpacked(download: &Download, program: &str, into: &Path, called: &str) -> Result<PathBuf> {
+async fn unpacked(
+    download: &Download,
+    program: &str,
+    into: &Path,
+    called: &str,
+    arrived: Arrived<'_>,
+) -> Result<PathBuf> {
     let within =
         inside(program).with_context(|| format!("The list of agents to install names no program of {called}'s"))?;
-    download.unpack_into(into, called).await?;
+    download.unpack_into(into, called, arrived).await?;
     in_place(into, &within, called)?;
     Ok(within)
 }
 
 /// Downloads a program into `into`, named `program` there, out of the archive it comes in if it
 /// comes in one.
-async fn alone(download: &Download, packed: &str, program: &str, into: &Path, called: &str) -> Result<PathBuf> {
+async fn alone(
+    download: &Download,
+    packed: &str,
+    program: &str,
+    into: &Path,
+    called: &str,
+    arrived: Arrived<'_>,
+) -> Result<PathBuf> {
     let within = PathBuf::from(format!("{program}{}", std::env::consts::EXE_SUFFIX));
     if download.packed() {
         let packed =
             inside(packed).with_context(|| format!("Gannet does not know which file is {called}'s program"))?;
-        download.unpack_into(into, called).await?;
+        download.unpack_into(into, called, arrived).await?;
         if packed != within {
             let missing = || format!("{called} was downloaded, and its program was not in it.");
             tokio::fs::rename(into.join(packed), into.join(&within)).await.with_context(missing)?;
         }
     } else {
-        download.fetch(&into.join(&within), called).await?;
+        download.fetch(&into.join(&within), called, arrived).await?;
     }
     in_place(into, &within, called)?;
     Ok(within)
@@ -490,6 +560,15 @@ async fn forget_all_but(folder: &Path, kept: &[Option<&str>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_downloads_size_is_what_the_last_response_its_redirects_led_to_says() {
+        let redirected = "HTTP/2 302\r\nlocation: https://objects.example/agent.tar.gz\r\ncontent-length: 0\r\n\r\n\
+                          HTTP/2 200\r\nContent-Type: application/gzip\r\nContent-Length: 48213\r\n\r\n";
+        assert_eq!(size_said(redirected), Some(48213));
+        assert_eq!(size_said("HTTP/2 302\r\ncontent-length: 9\r\n\r\nHTTP/2 200\r\n"), None, "not said yet");
+        assert_eq!(size_said(""), None);
+    }
 
     #[test]
     fn a_version_is_newer_by_its_numbers_and_a_release_than_what_came_before_it() {

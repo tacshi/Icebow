@@ -482,6 +482,7 @@ impl Connection {
                 Ok(json!({ "seq": seq }))
             }
             Call::Watch { session, cursor } => {
+                self.host.look_handed(&session);
                 let last = self.replay(&session, cursor).await?;
                 self.send(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }).await?;
                 self.watching.insert(session, last);

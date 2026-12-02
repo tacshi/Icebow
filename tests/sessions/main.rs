@@ -1509,6 +1509,9 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     app.press(FOLDED)?;
     app.wait_for("text:/^Attached tide notes\\.txt, chart\\.png and photos$/")?;
     app.wait_for_gone("label:Attached: tide notes.txt", GONE)?;
+    app.wait_for("label:Sent: tide notes.txt")?;
+    app.wait_for("label:Sent: photos")?;
+    assert_eq!(app.screen().count("label:Sent: chart.png")?, 0, "a picture shows as itself");
     results(&mut app)?;
     app.wait_for("label:Attached, 3 files")?;
     app.press("label:Attached, 3 files")?;

@@ -404,6 +404,10 @@ impl Host {
         self.sessions.busy_now(session)
     }
 
+    pub(crate) fn look_handed(&self, session: &SessionId) {
+        self.results.look_handed(session);
+    }
+
     pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<gannet_proto::Seq>) -> Result<Vec<Timed>> {
         self.sessions.items_after(session, cursor)
     }

@@ -18,6 +18,8 @@ pub(crate) struct Said {
     pub about: Vec<Quote>,
     pub from: Option<SharedString>,
     pub pictures: Vec<Picture>,
+    /// The files and folders sent with it that are not pictures: shown by their names.
+    pub files: Vec<HandedFile>,
     pub mentions: Vec<Mention>,
     pub at: u64,
     pub back: Option<Back>,
@@ -95,11 +97,26 @@ pub(crate) struct Attached {
     pub files: Vec<HandedFile>,
 }
 
+fn shows_as_picture(file: &HandedFile) -> bool {
+    file.place.is_empty() && is_picture(&file.name)
+}
+
+/// What a message sent, as its bubble shows it: its pictures, once this device knows where it
+/// loads them, and its other files and folders.
+fn sent<'a>(
+    attached: Option<&Attached>,
+    files: impl IntoIterator<Item = &'a HandedFile>,
+) -> (Vec<Picture>, Vec<HandedFile>) {
+    let (pictures, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| shows_as_picture(file));
+    let pictures = attached.map(|attached| attached.pictures(pictures)).unwrap_or_default();
+    (pictures, others.into_iter().cloned().collect())
+}
+
 impl Attached {
     fn pictures<'a>(&self, files: impl IntoIterator<Item = &'a HandedFile>) -> Vec<Picture> {
         files
             .into_iter()
-            .filter(|file| file.place.is_empty() && is_picture(&file.name))
+            .filter(|file| shows_as_picture(file))
             .map(|file| Picture {
                 name: file.name.clone().into(),
                 address: gannet_client::address(&self.from, file).into(),
@@ -115,9 +132,10 @@ impl Attached {
         })
     }
 
-    fn first_pictures(&self, steps: &[Step]) -> Vec<Picture> {
-        let later = |file: &&HandedFile| steps.iter().any(|step| step.files.contains(file));
-        self.pictures(self.files.iter().filter(|file| !later(file)))
+    /// The files sent with the first message: those attached that no later message sent.
+    fn first<'a>(&'a self, steps: &'a [Step]) -> impl Iterator<Item = &'a HandedFile> {
+        let later = |file: &HandedFile| steps.iter().any(|step| step.by == By::Person && step.files.contains(file));
+        self.files.iter().filter(move |file| !later(file))
     }
 }
 
@@ -169,6 +187,26 @@ impl Visual {
             .collect();
         let (wide, tall) = (*numbers.get(2)?, *numbers.get(3)?);
         (wide > 0.0 && tall > 0.0).then(|| wide / tall)
+    }
+}
+
+/// The stretches of a conversation's work the person opened to their steps or folded, by their
+/// place in it. One the person left alone shows its steps while its work goes on, and folds once
+/// it is over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Folds(Vec<(usize, bool)>);
+
+impl Folds {
+    /// Whether the stretch at `at` shows its steps, `live` while its work goes on.
+    pub(crate) fn open(&self, at: usize, live: bool) -> bool {
+        self.0.iter().find(|(kept, _)| *kept == at).map_or(live, |(_, open)| *open)
+    }
+
+    /// Folds the stretch at `at`, `live` while its work goes on, if it shows its steps, or opens it.
+    pub(crate) fn turn(&mut self, at: usize, live: bool) {
+        let open = !self.open(at, live);
+        self.0.retain(|(kept, _)| *kept != at);
+        self.0.push((at, open));
     }
 }
 
@@ -419,9 +457,10 @@ fn answered(text: &str) -> Vec<Block> {
 
 pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block> {
     let attached = now.attached.as_ref();
-    let first = first.map(|first| Said {
-        pictures: attached.map(|attached| attached.first_pictures(steps)).unwrap_or_default(),
-        ..first
+    let first = first.map(|first| {
+        let (pictures, files) =
+            attached.map(|attached| sent(Some(attached), attached.first(steps))).unwrap_or_default();
+        Said { pictures, files, ..first }
     });
     let shown = |text: &str| attached.map_or_else(|| text.to_owned(), |attached| attached.shown_in(text));
     let mut built =
@@ -436,14 +475,14 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 built.close(step.at, Stands::Done);
                 let about = step.about.clone();
                 let from = step.from.clone().map(Into::into);
-                let pictures = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
+                let (pictures, files) = sent(attached, &step.files);
                 let back = step.point.as_ref().map(|point| Back {
                     said: step.seq,
                     fork: point.fork,
                     rewind: point.rewind && now.idle,
                 });
                 let text = step.text.clone().into();
-                let said = Said { text, about, from, pictures, mentions: Vec::new(), at: step.at, back };
+                let said = Said { text, about, from, pictures, files, mentions: Vec::new(), at: step.at, back };
                 built.blocks.push(Block::Said(said));
                 built.mark(step.at);
             }
@@ -764,6 +803,19 @@ mod tests {
     }
 
     #[test]
+    fn work_left_alone_shows_its_steps_while_it_goes_on_and_folds_once_over_but_a_choice_stays() {
+        let mut folds = Folds::default();
+        assert!(folds.open(1, true), "working, its steps show");
+        assert!(!folds.open(1, false), "once over, it folds");
+        folds.turn(1, true);
+        assert!(!folds.open(1, true) && !folds.open(1, false), "folded while it worked, it stays folded");
+        folds.turn(3, false);
+        assert!(folds.open(3, false), "opened once over, it stays open");
+        folds.turn(3, false);
+        assert!(!folds.open(3, false) && folds.open(5, true));
+    }
+
+    #[test]
     fn the_step_under_way_is_not_also_in_the_open_list() {
         let work = |entries: Vec<Entry>| Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Live, busy: None };
         let running = work(vec![entry("Read"), note("Now the tests."), entry("Run the tests")]);
@@ -868,21 +920,31 @@ mod tests {
     }
 
     #[test]
-    fn each_message_shows_the_pictures_sent_with_it_and_the_first_the_rest() {
+    fn each_message_shows_what_was_sent_with_it_and_the_first_the_rest() {
         let file =
             |name: &str, at: &str| HandedFile { name: name.into(), bytes: 1, at: at.into(), place: String::new() };
+        let folder = HandedFile { name: "tides".into(), bytes: 0, at: String::new(), place: "/code/tides".into() };
         let (tide, notes, moon) = (file("tide.png", "a1"), file("notes.txt", "a1"), file("moon.jpg", "b2"));
-        let later = Step { files: vec![moon.clone()], ..step(By::Person, "And this", 20) };
-        let attached = Attached { from: "http://h/".into(), files: vec![tide, notes, moon] };
-        let blocks = build(&[later], Now { attached: Some(attached), ..Now::default() }, first());
-        let shown: Vec<Vec<String>> = blocks
+        let flash = file("flash.mov", "b2");
+        let later = Step { files: vec![moon.clone(), flash.clone()], ..step(By::Person, "And this", 20) };
+        let files = vec![tide, notes.clone(), folder.clone(), moon, flash.clone()];
+        let attached = Attached { from: "http://h/".into(), files };
+        let blocks = build(std::slice::from_ref(&later), Now { attached: Some(attached), ..Now::default() }, first());
+        let said: Vec<&Said> = blocks
             .iter()
             .filter_map(|block| match block {
-                Block::Said(said) => Some(said.pictures.iter().map(|picture| picture.address.to_string()).collect()),
+                Block::Said(said) => Some(said),
                 _ => None,
             })
             .collect();
-        assert_eq!(shown, [vec!["http://h/a1%2Ftide.png".to_owned()], vec!["http://h/b2%2Fmoon.jpg".to_owned()]]);
+        let shown = |said: &Said| said.pictures.iter().map(|picture| picture.address.to_string()).collect::<Vec<_>>();
+        assert_eq!(shown(said[0]), ["http://h/a1%2Ftide.png"]);
+        assert_eq!(said[0].files, [notes, folder], "a file and a folder go with the first message");
+        assert_eq!(shown(said[1]), ["http://h/b2%2Fmoon.jpg"]);
+        assert_eq!(said[1].files, std::slice::from_ref(&flash), "a video goes with its own message, by name");
+        let unknown = build(&[later], Now::default(), first());
+        let Block::Said(said) = &unknown[1] else { panic!("what was said") };
+        assert_eq!((said.pictures.len(), &said.files), (0, &vec![flash]), "named before pictures can load");
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub(super) struct Turn {
     thinking: String,
     titled: bool,
     busy: Option<String>,
+    /// Whether `busy` is what the turn waits for, to be told again as each command ends.
+    waits: bool,
 }
 
 const MOST_PICTURE: u64 = 16 * 1024 * 1024;
@@ -265,9 +267,10 @@ impl Turn {
                 let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
                 match own {
                     Some(own) if !ended => Some(own),
-                    Some(_) => Some(WORKING.to_owned()),
+                    Some(_) => return self.wait(),
                     None if stepped => None,
                     None if kind == "tool_call" => Some(WORKING.to_owned()),
+                    None if ended && self.waits => return self.wait(),
                     None => return None,
                 }
             }
@@ -283,15 +286,32 @@ impl Turn {
         if !matches!(self.busy.as_deref(), Some(WRITING | THINKING)) {
             return None;
         }
+        self.wait()
+    }
+
+    /// Says the turn is busy with what it waits for, and says it again as each command ends.
+    fn wait(&mut self) -> Option<Shown> {
+        let waiting = self.waiting();
+        let shown = self.become_busy(Some(waiting));
+        self.waits = true;
+        shown
+    }
+
+    /// What the turn waits for while nothing newer says what it does: the first of its commands
+    /// that still runs, by what it is for where the agent said so, as its step reads, else by the
+    /// command itself; Working… while none runs.
+    fn waiting(&self) -> String {
         let running = self.calls.values().filter(|call| call.kind == "execute" && !call.ended && call.own.is_none());
-        let waits =
-            running.min_by_key(|call| call.order).map(|call| call.title.trim()).filter(|title| !title.is_empty());
-        let busy =
-            waits.map_or_else(|| WORKING.to_owned(), |command| line(&format!("Waiting for {command} to finish"), STEP));
-        self.become_busy(Some(busy))
+        let Some(first) = running.min_by_key(|call| call.order) else { return WORKING.to_owned() };
+        match (&first.purpose, first.title.trim()) {
+            (Some(purpose), _) => line(purpose, STEP),
+            (None, "") => WORKING.to_owned(),
+            (None, command) => line(&format!("Waiting for {command} to finish"), STEP),
+        }
     }
 
     fn become_busy(&mut self, busy: Option<String>) -> Option<Shown> {
+        self.waits = false;
         (busy != self.busy).then(|| {
             self.busy.clone_from(&busy);
             Shown::Busy(busy)
@@ -1039,6 +1059,26 @@ mod tests {
         assert_eq!(turn.shown(&begun), [Shown::Busy(Some("Working in another session\u{2026}".into()))]);
         let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawInput": input });
         assert_eq!(turn.shown(&done), [Shown::Busy(Some(WORKING.into()))]);
+    }
+
+    #[test]
+    fn a_call_of_gannets_own_tool_ended_while_a_command_runs_leaves_that_command_as_what_goes_on() {
+        let mut turn = Turn::default();
+        let input = |command: &str, description: &str| json!({ "command": command, "description": description });
+        let run = |id: &str, input: Value| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": input["command"], "kind": "execute", "status": "in_progress", "rawInput": input });
+        let build = "Build the merged app and run its unit tests";
+        assert_eq!(turn.shown(&run("t1", input("cargo test -p gannet", build))), [Shown::Step(build.into())]);
+        let named = json!({ "claudeCode": { "toolName": "mcp__gannet__claim" } });
+        let claim = |id: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "mcp__gannet__claim", "kind": "other", "rawInput": { "what": "Gannet's target folder" }, "_meta": named });
+        turn.shown(&claim("t2"));
+        let ended = |id: &str| json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed" });
+        assert_eq!(turn.shown(&ended("t2")), [Shown::Busy(Some(build.into()))], "the build still runs");
+        let check = json!({ "sessionUpdate": "tool_call", "toolCallId": "t3", "title": "cargo clippy", "kind": "execute", "status": "in_progress", "rawInput": { "command": "cargo clippy" } });
+        turn.shown(&check);
+        turn.shown(&claim("t4"));
+        turn.shown(&ended("t4"));
+        assert_eq!(turn.shown(&ended("t1")), [Shown::Busy(Some("Waiting for cargo clippy to finish".into()))]);
+        assert_eq!(turn.shown(&ended("t3")), [Shown::Busy(Some(WORKING.into()))], "nothing runs any more");
     }
 
     #[test]

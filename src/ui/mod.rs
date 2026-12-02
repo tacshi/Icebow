@@ -14,8 +14,9 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    BarButton, Size, TILE, Updates, Variant, away_glyph, button, foot_icon_button, glyph_tile, small_icon_button,
-    system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
+    BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_primary, foot_icon_button,
+    glyph_tile, icon_button, small_icon_button, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
+    way_button,
 };
 pub(crate) use chip::{Running, github_chip, place_mark, running_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
@@ -25,13 +26,13 @@ pub(crate) use github::{
 };
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
-    BAR, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, fold, following, for_form, frame, group,
-    home, leave_room_underneath, list_head, listing, notice, panes, pictures, result_frame, room_above, room_below,
-    row, search_field, side_list, side_search, stack, stacked, toast, waiting,
+    BAR, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold, following, for_form, frame,
+    group, home, leave_room_underneath, list_head, listing, notice, panes, pictures, result_frame, room_above,
+    room_below, row, search_field, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
-    Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, offer_list, quotes_going,
+    Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::glides;
