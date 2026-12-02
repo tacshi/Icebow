@@ -273,7 +273,7 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
     let shown = move || shells.shown_tab();
     let full = move || shells.full();
     let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
-    let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).child(
+    let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).label("Shells").child(
         view()
             .flex_row()
             .items_center()

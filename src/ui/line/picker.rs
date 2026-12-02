@@ -145,7 +145,7 @@ where
                 .gap_0p5()
                 .child(is_desktop().then(|| muted("Where to work", Type::Meta).px_1p5().py_1p5().font_weight(STRONG)))
                 .child(none)
-                .child(scroll().max_h(px(SECTIONS)).child(view().gap_0p5().child(each(
+                .child(scroll().max_h(px(SECTIONS)).label("Where to work").child(view().gap_0p5().child(each(
                     computers,
                     |computer: &Computer| computer.key.clone(),
                     section,

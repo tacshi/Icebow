@@ -201,12 +201,13 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
         let name = move || {
             SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
         };
-        small_icon_button(Icon::Sidebar, name).mr_1().on_press(move || desk.toggle_side())
+        small_icon_button(Icon::Sidebar, name).mr_1().test_id("toggle-sessions").on_press(move || desk.toggle_side())
     });
-    let way = move |go: Go, glyph: Icon, name: &'static str| {
-        way_button(glyph, name, move || ways.can(go)).on_press(move || ways.go(go))
+    let way = move |go: Go, glyph: Icon, name: &'static str, key: &str| {
+        way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go))
     };
-    let (back, forward) = (way(Go::Back, Icon::ChevronLeft, "Back"), way(Go::Forward, Icon::ChevronRight, "Forward"));
+    let back = way(Go::Back, Icon::ChevronLeft, "Back", "go-back");
+    let forward = way(Go::Forward, Icon::ChevronRight, "Forward", "go-forward");
     let arrows = view().flex_row().items_center().mr_1().child(back).child(forward);
     // New session and Search top the list beside the open session, and are hidden with it; only a
     // window with no room for that list has them in its bar.
@@ -215,7 +216,9 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
             move || desk.has_sessions(),
             move || {
                 let named = || "Search sessions".into();
-                small_icon_button(Icon::Search, named).on_press(move || open_search(desk, finder))
+                small_icon_button(Icon::Search, named)
+                    .test_id("search-sessions")
+                    .on_press(move || open_search(desk, finder))
             },
         );
         view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field)).child(search)
@@ -224,7 +227,9 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
         move || shows_screen(host()),
         move || {
             let name = move || screen_name(host());
-            waiting_icon_button(Icon::Screen, name, move || host().asking()).on_press(move || host().look_at_screen())
+            waiting_icon_button(Icon::Screen, name, move || host().asking())
+                .test_id("look-at-screen")
+                .on_press(move || host().look_at_screen())
         },
     );
     let gear = (!panes()).then(|| {
@@ -234,10 +239,12 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
             .gap_0p5()
             .child(
                 small_icon_button(Icon::Settings, || "Settings".into())
+                    .test_id("open-settings")
                     .on_press(move || open.set(Some(settings::first(desk)))),
             )
             .child(
                 small_icon_button(Icon::PullRequest, || "GitHub".into())
+                    .test_id("open-github")
                     .on_press(move || github::open_default(desk.current(), ways.gh)),
             )
     });
@@ -275,7 +282,11 @@ fn new_session(desk: Desk, field: LineField) {
 fn new_button(desk: Desk, field: LineField) -> impl IntoElement {
     when(
         move || desk.current().has_host(),
-        move || small_icon_button(Icon::Compose, || "New session".into()).on_press(move || new_session(desk, field)),
+        move || {
+            small_icon_button(Icon::Compose, || "New session".into())
+                .test_id("new-session")
+                .on_press(move || new_session(desk, field))
+        },
     )
 }
 
@@ -445,11 +456,15 @@ fn beside(desk: Desk) -> bool {
 }
 
 fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
-    foot_icon_button(Icon::Settings, || "Settings".into()).on_press(move || open.set(Some(settings::first(desk))))
+    foot_icon_button(Icon::Settings, || "Settings".into())
+        .test_id("open-settings")
+        .on_press(move || open.set(Some(settings::first(desk))))
 }
 
 fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
-    foot_icon_button(Icon::PullRequest, || "GitHub".into()).on_press(move || github::open_default(desk.current(), gh))
+    foot_icon_button(Icon::PullRequest, || "GitHub".into())
+        .test_id("open-github")
+        .on_press(move || github::open_default(desk.current(), gh))
 }
 
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {
@@ -466,7 +481,7 @@ fn agents_update(desk: Desk) -> Option<impl IntoElement> {
                 Updates::Unheard
             }
         };
-        update_button(stands, move || own.update_agents())
+        update_button(stands, move || own.update_agents()).test_id("update-agents")
     })
 }
 
@@ -604,7 +619,8 @@ fn handed(host: Host) -> impl IntoElement {
             };
             let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
-            let list = feed(view().pt_3().child(each(files, known, file)));
+            let (glyph, called) = if attached { (Icon::Attach, "Attached") } else { (Icon::File, "Files") };
+            let list = feed(called, view().pt_3().child(each(files, known, file)));
             let body = view().flex_1().child(list).child(waits);
             let all = when(
                 move || to_save().len() > 1,
@@ -619,7 +635,6 @@ fn handed(host: Host) -> impl IntoElement {
                     })
                 },
             );
-            let (glyph, called) = if attached { (Icon::Attach, "Attached") } else { (Icon::File, "Files") };
             result_frame(glyph, called, of, move || host.close_files(), all, body)
         },
     )

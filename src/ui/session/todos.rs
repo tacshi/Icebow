@@ -132,7 +132,7 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
         move || {
             let rows =
                 each(keyed, |(at, item): &(usize, Todo)| (*at, item.text.clone()), move |item, _| row(item, live));
-            scroll().max_h(px(MOST)).child(view().px_3().pt_0p5().pb_3().gap_2().child(rows))
+            scroll().max_h(px(MOST)).label("To-dos").child(view().px_3().pt_0p5().pb_3().gap_2().child(rows))
         },
     );
     view()

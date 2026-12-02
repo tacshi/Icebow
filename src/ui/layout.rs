@@ -459,7 +459,7 @@ pub fn dialog_frame<B>(
     body: impl IntoChild<B>,
 ) -> AnyElement {
     if !is_desktop() {
-        let body = scroll().flex_1().child(body);
+        let body = scroll().flex_1().label(name).child(body);
         let rests = vec![SheetDetent::Medium, SheetDetent::Large];
         return result_sheet(name, of, on_close, None::<View>, body, rests).into_element();
     }
@@ -475,7 +475,7 @@ pub fn dialog_frame<B>(
         .shadow_xl()
         .test_id("dialog")
         .child(result_bar(None::<View>, None, name, of, close).pl(px(tokens::inset())))
-        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(body));
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name).child(body));
     let backdrop = overlay()
         .inset_0()
         .focusable(false)
@@ -517,8 +517,12 @@ pub fn side_list<H, G, D, F>(
     folds: impl IntoChild<D>,
     foot: impl IntoChild<F>,
 ) -> impl IntoElement {
-    let list =
-        scrolling().flex_1().min_h(px(0.0)).test_id("inbox").child(ends().px_2().pb_1().child(groups).child(folds));
+    let list = scrolling()
+        .flex_1()
+        .min_h(px(0.0))
+        .test_id("inbox")
+        .label("Sessions")
+        .child(ends().px_2().pb_1().child(groups).child(folds));
     let foot = view().flex_row().items_center().px_2().py_2().child(foot);
     view().flex_1().min_h(px(0.0)).child(view().px_2().child(head)).child(list).child(foot)
 }
@@ -536,6 +540,7 @@ pub fn column_list<H, G, D>(
     runs_underneath(scrolled);
     let list = scrolling()
         .test_id("feed")
+        .label("Sessions")
         .element_ref(&scrolled)
         .child(list.child(measure().child(groups)).child(measure().child(folds)));
     view().flex_1().min_h(px(0.0)).child(head).child(list)
@@ -630,10 +635,12 @@ pub fn side_search(
         .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
 }
 
-pub fn feed<M>(content: impl IntoChild<M>) -> impl IntoElement {
+/// A list that fills the page, named `name` for screen readers.
+pub fn feed<M>(name: &'static str, content: impl IntoChild<M>) -> impl IntoElement {
     let room = room_below();
     scrolling()
         .test_id("feed")
+        .label(name)
         .child(column(view().gap_3().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + room()))))
 }
 
@@ -713,6 +720,7 @@ pub fn pictures(
         .flex_1()
         .element_ref(&pager)
         .test_id("pictures")
+        .label("Pictures")
         .on_layout(move |bounds: &Bounds<Points>| {
             room.set((bounds.size.width.0, bounds.size.height.0));
             let x = Points(at.get_untracked() as f32 * bounds.size.width.0);
@@ -851,6 +859,7 @@ pub fn following<M>(
     runs_underneath(list);
     let scroll = scrolling()
         .test_id("feed")
+        .label("Conversation")
         .element_ref(&list)
         .event_throttle(50.0)
         .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
