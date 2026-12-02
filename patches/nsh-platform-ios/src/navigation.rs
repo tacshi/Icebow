@@ -1585,7 +1585,7 @@ fn make_bar_button(
             )
         }),
         BarButton::Symbol(name) => {
-            let image = UIImage::systemImageNamed(&NSString::from_str(name))?;
+            let image = system_image(name)?;
             // SAFETY: as above, with an image.
             Some(unsafe {
                 UIBarButtonItem::initWithImage_style_target_action(
@@ -1600,8 +1600,14 @@ fn make_bar_button(
     }
 }
 
-/// An SF Symbol image, or `None` when the name is unknown.
+/// An SF Symbol image, or `None` when the name is unknown. A "name" that is
+/// SVG markup (`<svg …>`) is an app's own glyph for a button SF Symbols has
+/// none for: drawn at its size in points, as a template the bar tints as it
+/// tints a symbol.
 fn system_image(name: &str) -> Option<Retained<UIImage>> {
+    if name.starts_with("<svg") {
+        return crate::image::template_svg(name.as_bytes());
+    }
     UIImage::systemImageNamed(&NSString::from_str(name))
 }
 
