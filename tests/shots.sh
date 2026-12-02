@@ -210,6 +210,14 @@ if [[ " $parts " == *" github "* ]]; then
 }
 EOF
   target/debug/gannetd add "$repo"
+  other="$home/code/harbour-lights"
+  mkdir -p "$other"
+  printf '# harbour-lights\n' > "$other/README.md"
+  git -C "$other" -c init.defaultBranch=main init --quiet
+  git -C "$other" add --all
+  git -C "$other" -c user.name=Ada -c user.email=ada@example.com commit --quiet -m first
+  git -C "$other" remote add origin https://github.com/ada/harbour-lights.git
+  target/debug/gannetd add "$other"
   nsh test --target macos tests/github-shots.test.tsx || status=$?
   gone
   [ -z "${status:-}" ] || exit "$status"

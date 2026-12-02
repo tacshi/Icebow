@@ -1,10 +1,13 @@
 import { open, test } from "nsh/test";
 
 const cases = [
-  { name: "computer-light", width: 900, height: 700, colorScheme: "light" as const },
-  { name: "computer-dark", width: 900, height: 700, colorScheme: "dark" as const },
-  { name: "phone-dark", width: 390, height: 700, colorScheme: "dark" as const },
+  { name: "computer-light", width: 900, height: 700, colorScheme: "light" as const, panes: true },
+  { name: "computer-dark", width: 900, height: 700, colorScheme: "dark" as const, panes: true },
+  { name: "phone-dark", width: 390, height: 700, colorScheme: "dark" as const, panes: false },
 ];
+
+const pull = "label:Pull request #12: Fix the Tuesday times";
+const issue = "label:Issue #18: Support dark theme >> nth=0";
 
 for (const c of cases) {
   test(`github, ${c.name}`, async () => {
@@ -15,26 +18,11 @@ for (const c of cases) {
     await app.screenshot(`out/github-${c.name}-chip.png`);
 
     await app.press("label:GitHub");
-    await app.waitFor("label:Pull request #12: Fix the Tuesday times", { timeout: 15000 });
+    await app.waitFor(pull, { timeout: 15000 });
     await app.wait(300);
     await app.screenshot(`out/github-${c.name}-pulls.png`);
 
-    await app.press("text:Issues");
-    await app.waitFor("label:Issue #18: Support dark theme", { timeout: 15000 });
-    await app.wait(300);
-    await app.screenshot(`out/github-${c.name}-issues.png`);
-
-    await app.press("label:Issue #18: Support dark theme");
-    await app.waitFor("text:Work on issue", { timeout: 15000 });
-    await app.wait(300);
-    await app.screenshot(`out/github-${c.name}-issue-detail.png`);
-
-    await app.press("label:Back to sessions");
-    await app.waitFor("text:Pull requests", { timeout: 10000 });
-    await app.press("text:Pull requests");
-    await app.waitFor("label:Pull request #12: Fix the Tuesday times", { timeout: 15000 });
-
-    await app.press("label:Pull request #12: Fix the Tuesday times");
+    await app.press(pull);
     await app.waitFor("text:Review PR", { timeout: 15000 });
     await app.wait(300);
     await app.screenshot(`out/github-${c.name}-pr-detail.png`);
@@ -43,9 +31,33 @@ for (const c of cases) {
     await app.waitFor("text:Confirm merge", { timeout: 10000 });
     await app.wait(300);
     await app.screenshot(`out/github-${c.name}-pr-merge.png`);
+    await app.press("text:Cancel");
 
-    await app.press("label:Back to sessions");
-    await app.waitFor("text:Pull requests", { timeout: 10000 });
+    if (!c.panes) {
+      await app.press("label:Back to sessions");
+      await app.waitFor(pull, { timeout: 10000 });
+    }
+    await app.press("text:Issues");
+    await app.waitFor(issue, { timeout: 15000 });
+    await app.wait(300);
+    await app.screenshot(`out/github-${c.name}-issues.png`);
+
+    await app.press(issue);
+    await app.waitFor("text:Work on issue", { timeout: 15000 });
+    await app.wait(300);
+    await app.screenshot(`out/github-${c.name}-issue-detail.png`);
+
+    if (c.panes) {
+      await app.press("label:Project: All projects");
+      await app.wait(400);
+      await app.screenshot(`out/github-${c.name}-projects.png`);
+      await app.press("label:Project: tide-tables");
+      await app.wait(600);
+      await app.screenshot(`out/github-${c.name}-one-project.png`);
+    } else {
+      await app.press("label:Back to sessions");
+      await app.waitFor(issue, { timeout: 10000 });
+    }
     await app.press("label:Back to sessions");
   });
 }

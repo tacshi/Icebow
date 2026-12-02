@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::SessionId;
+use crate::{ProjectId, SessionId};
 
 fn is_false(flag: &bool) -> bool {
     !*flag
@@ -180,6 +180,9 @@ pub struct PullSummary {
     pub linked_sessions: Vec<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_head_sha: Option<String>,
+    /// The host's project it is in, so a list across all of them knows where each one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 }
 
 /// Compact summary of an issue for browsing in a project's GitHub view.
@@ -204,6 +207,9 @@ pub struct IssueSummary {
     pub labels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_sessions: Vec<SessionId>,
+    /// The host's project it is in, so a list across all of them knows where each one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 }
 
 /// One CI check run or commit status on a pull request.
@@ -334,14 +340,18 @@ impl GitHubList {
                 let fresh = &pull.summary;
                 let listed = self.pulls.iter_mut().find(|p| same(&p.repo, p.number, &fresh.repo, fresh.number));
                 if let Some(listed) = listed {
+                    let project = listed.project.take();
                     *listed = fresh.clone();
+                    listed.project = project;
                 }
             }
             GitHubDetail::Issue(issue) => {
                 let fresh = &issue.summary;
                 let listed = self.issues.iter_mut().find(|i| same(&i.repo, i.number, &fresh.repo, fresh.number));
                 if let Some(listed) = listed {
+                    let project = listed.project.take();
                     *listed = fresh.clone();
+                    listed.project = project;
                 }
             }
         }

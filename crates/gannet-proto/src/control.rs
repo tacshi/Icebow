@@ -119,7 +119,9 @@ pub enum Call {
     OpenPr { session: SessionId, open: bool },
     #[serde(rename = "github.list")]
     GitHubList {
-        project: ProjectId,
+        /// None lists them across every project of the host on GitHub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
         kind: GitHubKind,
         #[serde(default)]
         state: String,

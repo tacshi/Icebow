@@ -22,14 +22,15 @@ pub(crate) use button::{
 pub(crate) use chip::{Running, place_mark, running_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
-    GitHubTone, gh_badge, gh_check_row, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input, gh_state,
-    gh_status, gh_thread_row,
+    GitHubTone, gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input,
+    gh_state, gh_status, gh_thread_row,
 };
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold, following,
     for_form, frame, group, home, leave_room_underneath, list_head, listing, notice, panes, pictures, result_frame,
-    room_above, room_below, row, search_field, side_list, side_search, stack, stacked, toast, waiting,
+    result_frame_with, room_above, room_below, row, search_field, side_list, side_search, stack, stacked, toast,
+    waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,

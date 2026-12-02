@@ -165,7 +165,8 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
         .child(label(move || text.clone(), Type::Meta))
 }
 
-/// One pressable PR or Issue row in the project GitHub browser.
+/// One pressable PR or Issue row in the project GitHub browser, washed while `selected` (shown
+/// beside the list); a `chevron` says it opens a page of its own (no room beside the list).
 #[allow(clippy::too_many_arguments)]
 pub fn gh_item_row(
     glyph: Icon,
@@ -175,6 +176,8 @@ pub fn gh_item_row(
     meta: SharedString,
     pills: Vec<View>,
     spoken: SharedString,
+    selected: impl Fn() -> bool + Copy + 'static,
+    chevron: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let num = SharedString::from(format!("#{number}"));
@@ -194,6 +197,8 @@ pub fn gh_item_row(
         .min_w(px(0.0))
         .child(label(move || meta.clone(), Type::Meta).text_color(|| theme().muted_foreground).number_of_lines(1))
         .children(pills);
+    let chevron = chevron
+        .then(|| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)));
     nsh_base::button()
         .w_full()
         .min_h(px(min_h))
@@ -206,13 +211,45 @@ pub fn gh_item_row(
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
+        .selected(selected)
+        .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+        .style_when(selected, |s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
         .on_press(on_press)
         .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
         .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(top).child(bottom))
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)))
+        .child(chevron)
+}
+
+/// The head of a pull request or an issue shown beside the list: its glyph, number and title,
+/// what it is of, and where it is on GitHub.
+pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: SharedString, url: String) -> View {
+    let shows = (!url.is_empty()).then(|| {
+        super::button::small_icon_button(Icon::External, || "Open on GitHub".into())
+            .on_press(move || drop(open_url(url.clone())))
+    });
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2p5()
+        .px_4()
+        .py_2p5()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(2).text_pretty())
+                .child(
+                    label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(shows)
 }
 
 /// One CI check row inside the PR detail view.

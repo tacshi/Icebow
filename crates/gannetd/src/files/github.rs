@@ -780,6 +780,7 @@ fn parse_pull_summary(v: &Value, repo: &str) -> Option<PullSummary> {
         labels: parse_labels(&v["labels"]),
         linked_sessions: Vec::new(),
         reviewed_head_sha: None,
+        project: None,
     })
 }
 
@@ -797,6 +798,7 @@ fn parse_issue_summary(v: &Value, repo: &str) -> Option<IssueSummary> {
         updated_ms: parse_iso_ms(v["updatedAt"].as_str()),
         labels: parse_labels(&v["labels"]),
         linked_sessions: Vec::new(),
+        project: None,
     })
 }
 

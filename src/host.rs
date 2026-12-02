@@ -283,7 +283,10 @@ fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
 pub(crate) struct GitHubCache {
     pub list: Option<GitHubList>,
     pub detail: Option<GitHubDetail>,
-    pub loading: bool,
+    /// The list is on its way; what was listed before stays until it comes.
+    pub list_loading: bool,
+    /// The pull request or issue opened is on its way.
+    pub detail_loading: bool,
     /// What was asked of GitHub for the pull request shown, until GitHub has done it or refused;
     /// none once the GitHub view turns to another page, which then takes no answer to it.
     pub asked: Option<GitHubAct>,
@@ -638,14 +641,14 @@ impl Host {
             Update::Branches(branches) => self.branches.set(Some(branches)),
             Update::GitHubList(list) => self.github.update(|g| {
                 g.list = Some(*list);
-                g.loading = false;
+                g.list_loading = false;
             }),
             Update::GitHubDetail(detail) => self.github.update(|g| {
                 if let Some(list) = &mut g.list {
                     list.freshen(&detail);
                 }
                 g.detail = Some(*detail);
-                g.loading = false;
+                g.detail_loading = false;
             }),
             Update::GitHubActed(detail) => {
                 if self.github.with_untracked(|g| g.asked.is_some()) {
@@ -720,7 +723,8 @@ impl Host {
                 self.trying.set(false);
                 self.adding.set(false);
                 self.github.update(|g| {
-                    g.loading = false;
+                    g.list_loading = false;
+                    g.detail_loading = false;
                     g.asked = None;
                 });
                 self.drafts.hold_for_fork(None);
