@@ -419,12 +419,48 @@ fn antigravity_hears_what_is_said_while_it_works_as_a_prompt_and_its_words_so_fa
     let (before, said, answer) =
         (at(By::AgentSaid, "Waiting for it"), at(By::Person, "Too soon"), at(By::Answer, "Carried on"));
     assert!(before.is_some() && said.is_some() && said < answer, "{steps:?}");
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
-        let Ok(Update::Sessions(sessions)) = updates.recv_timeout(left) else { continue };
-        let guessed = sessions.iter().find(|known| known.id == session).and_then(|known| known.next.clone());
-        assert_eq!(guessed, None, "Antigravity is not asked to guess the next request in its own conversation");
-    }
+    assert_eq!(offered(&updates, &session), "Commit the changes");
+    device.send("What do you remember?", &[], Some(&session), None);
+    let next = answer_of(&updates, &session, "Remembered:");
+    assert!(
+        !next.contains("most likely to send you next"),
+        "Antigravity is not asked to guess the next request in its own conversation: {next}"
+    );
+    assert!(
+        next.contains("turn 2 of a new session"),
+        "guessing on a side session did not advance the main turn count: {next}"
+    );
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_ne!(done.title, "Aside Title", "updates from the side prediction session must not rename the main session");
+    assert_eq!(offered(&updates, &session), "Run the tests again");
+}
+
+#[test]
+fn antigravity_predicts_aside_while_planning_without_leaving_plan_mode() {
+    let home = home("antigravity-plan-predict");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Look around", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    assert_eq!(offered(&updates, &session), "Run the tests again");
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "plan".into() }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && !known.chosen.is_empty()));
+    device.send("Check the notes", &[], Some(&session), None);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(
+        done.chosen.iter().any(|choice| choice.id == "mode" && choice.value == "plan"),
+        "expected mode=plan, got {:?}",
+        done.chosen
+    );
+    assert_eq!(offered(&updates, &session), "Run the tests again");
+    device.send("What mode are we in?", &[], Some(&session), None);
+    let reply = answer_of(&updates, &session, "mode plan");
+    assert!(reply.contains("mode plan"), "the side session's mode update must not touch plan mode: {reply}");
+    assert!(reply.contains("turn 3 of a new session"), "main session turn count stayed clean: {reply}");
 }
 
 #[test]

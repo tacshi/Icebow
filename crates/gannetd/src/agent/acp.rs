@@ -45,12 +45,22 @@ struct Wire {
     log: Option<std::fs::File>,
     images: bool,
     steering: Steering,
-    /// Whether Gannet may ask the agent, in its own session, for the person's likely next request:
-    /// not Antigravity, which keeps that question in its conversation as the person's own words,
-    /// and while it plans wraps it in its planning.
-    guesses: bool,
+    /// How Gannet asks the agent for the person's likely next request when it sends none of its
+    /// own: in its own session, or in a separate side session on the same wire so its own
+    /// conversation and planning stay untouched (as Antigravity needs).
+    guessing: Guessing,
     /// Answers to other requests that came while a call waited for its own, heard next.
     strays: VecDeque<(u64, Result<Value, Refused>)>,
+}
+
+/// How Gannet asks an agent for the person's likely next request when it sends none of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Guessing {
+    /// In the agent's own session.
+    InSession,
+    /// In a separate session on the same wire, given the last exchange, so the agent's main
+    /// conversation and planning stay untouched.
+    Aside,
 }
 
 /// How an agent hears what the person says while its turn runs.
@@ -217,8 +227,8 @@ impl Wire {
         let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
         let log = std::env::var_os("GANNET_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
-        let (steering, guesses, strays) = (Steering::Waits, true, VecDeque::new());
-        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steering, guesses, strays })
+        let (steering, guessing, strays) = (Steering::Waits, Guessing::InSession, VecDeque::new());
+        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steering, guessing, strays })
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -281,7 +291,7 @@ impl Wire {
         let agent = self.call("initialize", hello, HELLO).await?;
         self.images = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
         self.steering = steering(&agent);
-        self.guesses = !antigravity(&agent);
+        self.guessing = if antigravity(&agent) { Guessing::Aside } else { Guessing::InSession };
         Ok(agent)
     }
 
@@ -569,11 +579,47 @@ impl Said {
 }
 
 const OWN: Duration = Duration::from_secs(2);
+const OWN_ASIDE: Duration = Duration::from_millis(200);
 const GUESS: usize = 160;
+const ASIDE_SAID: usize = 800;
+const ASIDE_REPLIED: usize = 2000;
 
 const PREDICT: &str = "This question is from Gannet, not from the person. In one line of at most twelve words, \
 write the request this person is most likely to send you next, in their own words, as they would type it. Write \
 only that line. Use no tools.";
+
+fn trim_head(text: &str, max_chars: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push('\u{2026}');
+    out
+}
+
+fn trim_tail(text: &str, max_chars: usize) -> String {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let mut out = String::from("\u{2026}");
+    out.extend(text.chars().skip(count - max_chars));
+    out
+}
+
+fn aside_prompt(said: &str, replied: &str) -> String {
+    let asked = trim_head(said, ASIDE_SAID);
+    let answered = trim_tail(replied, ASIDE_REPLIED);
+    format!(
+        "This question is from Gannet, not from the person. Based on the latest exchange below, \
+         in one line of at most twelve words, write the request this person is most likely to send you next, \
+         in their own words, as they would type it. Write only that line. Use no tools.\n\n\
+         Person:\n{asked}\n\n\
+         Agent:\n{answered}"
+    )
+}
 
 const STEER: &str = "_session/steering";
 const REWIND: &str = "_session/rewind";
@@ -654,16 +700,27 @@ impl Speaking {
     }
 }
 
+enum Guess {
+    /// Waiting briefly before asking, in case the agent sends its own suggestion.
+    Waiting(tokio::time::Instant),
+    /// Waiting for `session/new` to open the side session (`Guessing::Aside`).
+    Opening(u64),
+    /// Waiting for the prediction `session/prompt` response.
+    Asked(u64),
+}
+
 enum Doing {
     Idle,
     Prompted { turn: u64, asked: Option<u64>, speaking: Speaking },
     OnItsOwn { turn: u64, speaking: Speaking },
-    Guessing { turn: u64, asked: Option<u64>, seen: shape::Turn, at: tokio::time::Instant },
+    Guessing { turn: u64, state: Guess, seen: shape::Turn },
 }
 
 struct Session {
     wire: Wire,
     id: String,
+    /// A separate session on the same wire used only for next-prompt predictions (`Guessing::Aside`).
+    guesser: Option<String>,
 }
 
 enum Next {
@@ -726,6 +783,13 @@ struct Runner<F> {
     /// What came before in the session, told with what the person says first to an agent that
     /// opened its session afresh.
     before: Option<Before>,
+    /// What the person last asked and what the agent last replied, carried into an aside guess.
+    last_said: String,
+    last_replied: String,
+    /// An in-flight side-session `session/new` whose guess was abandoned before it opened.
+    opening_guesser: Option<u64>,
+    /// An in-flight side-session `session/prompt` cancelled when real work resumed.
+    cancelling_guesser: Option<u64>,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -743,7 +807,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             let quiet = matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.pending.is_empty();
             let guess = match self.doing {
-                Doing::Guessing { asked: None, at, .. } => Some(at),
+                Doing::Guessing { state: Guess::Waiting(at), .. } => Some(at),
                 _ => None,
             };
             let stilled = match &self.doing {
@@ -790,21 +854,60 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.pending.clear();
         self.steering.clear();
         self.follow.clear();
+        self.opening_guesser = None;
+        self.cancelling_guesser = None;
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
             (self.did)(self.last, Did::Tasks(Vec::new()));
         }
     }
 
-    fn after(&self, turn: u64) -> Doing {
-        match self.waiting.is_empty() {
-            true => Doing::Guessing {
-                turn,
-                asked: None,
-                seen: shape::Turn::default(),
-                at: tokio::time::Instant::now() + OWN,
-            },
-            false => Doing::Idle,
+    fn aside(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.wire.guessing == Guessing::Aside)
+    }
+
+    fn after(&self, turn: u64, waiting_on_plan: bool) -> Doing {
+        if !self.waiting.is_empty() || !self.pending.is_empty() || waiting_on_plan {
+            return Doing::Idle;
+        }
+        let aside = self.aside();
+        if aside && self.last_replied.trim().is_empty() {
+            return Doing::Idle;
+        }
+        let wait = if aside { OWN_ASIDE } else { OWN };
+        Doing::Guessing {
+            turn,
+            state: Guess::Waiting(tokio::time::Instant::now() + wait),
+            seen: shape::Turn::default(),
+        }
+    }
+
+    /// Cancels or drops any in-flight guess so real work can proceed immediately when possible.
+    async fn abandon_guess(&mut self) {
+        let aside = self.aside();
+        match &self.doing {
+            Doing::Guessing { state: Guess::Waiting(_), .. } => {
+                self.doing = Doing::Idle;
+            }
+            Doing::Guessing { state: Guess::Opening(id), .. } => {
+                self.opening_guesser = Some(*id);
+                self.doing = Doing::Idle;
+            }
+            Doing::Guessing { state: Guess::Asked(id), .. } if aside => {
+                self.cancelling_guesser = Some(*id);
+                self.doing = Doing::Idle;
+                if let Some(session) = self.session.as_mut()
+                    && let Some(guesser) = session.guesser.as_deref()
+                {
+                    let _ = session.wire.notify("session/cancel", json!({ "sessionId": guesser })).await;
+                }
+            }
+            Doing::Guessing { state: Guess::Asked(_), .. } => {
+                if let Some(session) = self.session.as_mut() {
+                    let _ = session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -835,7 +938,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.offered(opened.options);
         (self.did)(turn, Did::Offers(self.options.clone()));
         (self.did)(turn, Did::Steers(opened.wire.steering != Steering::Waits));
-        self.session = Some(Session { wire: opened.wire, id: opened.id });
+        self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
         Ok(kept)
     }
 
@@ -843,11 +946,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.working() {
             return Err(refused("busy"));
         }
-        if let Doing::Guessing { asked: Some(_), .. } = self.doing
-            && let Some(session) = self.session.as_mut()
-        {
-            let _ = session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await;
-        }
+        self.abandon_guess().await;
         self.doing = Doing::Idle;
         if !self.opened().await.map_err(|why| format!("{why:#}"))? {
             return Err("The agent could not pick up this session, so it cannot go back in it.".to_owned());
@@ -913,6 +1012,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.waiting.push_front(said);
             return Ok(());
         }
+        self.last_said = said.text.clone();
         if let Some(before) = self.before.take() {
             said.text = format!("{}\n\n{}", before.text, said.text);
             if !before.files.is_empty() {
@@ -946,11 +1046,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         if self.steering.is_empty() {
             let (turn, message, plan) = (*turn, speaking.seen.message().to_owned(), speaking.proposed.take());
+            self.last_replied = message.clone();
             (self.did)(turn, Did::Finished(message));
-            if let Some(plan) = plan {
-                (self.did)(turn, ended_on(plan, &self.options, turn));
-            }
-            self.doing = self.after(turn);
+            let waiting_on_plan = if let Some(plan) = plan {
+                let ended = ended_on(plan, &self.options, turn);
+                let waiting = matches!(ended, Did::Planned { .. });
+                (self.did)(turn, ended);
+                waiting
+            } else {
+                false
+            };
+            self.doing = self.after(turn, waiting_on_plan);
         }
         Ok(())
     }
@@ -958,37 +1064,66 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn heard(&mut self, heard: Heard) -> Result<()> {
         match heard {
             Heard::Told { method, params } if method == "session/update" => {
-                self.updated(&params["update"]);
+                self.updated(params["sessionId"].as_str(), &params["update"]).await;
                 Ok(())
             }
             Heard::Asked { id, method, params, .. } if method == "session/request_permission" => {
                 self.permission(id, &params).await
             }
-            Heard::Asked { id, method, line, .. } if method == "elicitation/create" => self.elicited(id, &line).await,
+            Heard::Asked { id, method, params, line } if method == "elicitation/create" => {
+                self.elicited(id, &params, &line).await
+            }
             Heard::Asked { id, method, .. } => wire(&mut self.session)?.refuse(id, &method).await,
             Heard::Answer { id, result } => self.answered(id, result).await,
             Heard::Told { .. } => Ok(()),
         }
     }
 
-    fn updated(&mut self, update: &Value) {
-        let did = &self.did;
+    fn is_other_session(&self, params: &Value) -> bool {
+        let Some(id) = params["sessionId"].as_str() else { return false };
+        self.session.as_ref().is_some_and(|session| session.id != id)
+    }
+
+    async fn updated(&mut self, session_id: Option<&str>, update: &Value) {
+        let main = self.session.as_ref().map(|session| session.id.as_str());
+        let aside_id = self.session.as_ref().and_then(|session| session.guesser.as_deref());
+        match session_id {
+            Some(id) if aside_id == Some(id) => {
+                if let Doing::Guessing { state: Guess::Asked(_), seen, .. } = &mut self.doing {
+                    drop(seen.shown(update));
+                }
+                return;
+            }
+            Some(id) if main.is_some_and(|main| main != id) => return,
+            _ => {}
+        }
+        let aside = self.aside();
+        let can_wake = matches!(self.doing, Doing::Idle | Doing::Guessing { state: Guess::Waiting(_), .. })
+            || (aside && matches!(self.doing, Doing::Guessing { .. }));
         if let Some(shown) = self.ran.hear(update) {
-            did(self.last, Did::Ran(shown));
+            (self.did)(self.last, Did::Ran(shown));
         }
         match self.tasks.hear(update, now_ms()) {
-            Noticed::Listed => did(self.last, Did::Tasks(self.tasks.listed())),
-            Noticed::Woke(why) if matches!(self.doing, Doing::Idle | Doing::Guessing { asked: None, .. }) => {
+            Noticed::Listed => (self.did)(self.last, Did::Tasks(self.tasks.listed())),
+            Noticed::Woke(why) if can_wake => {
+                self.abandon_guess().await;
                 self.doing = Doing::OnItsOwn { turn: self.last, speaking: Speaking::default() };
-                did(self.last, Did::Woke(why));
+                (self.did)(self.last, Did::Woke(why));
             }
             Noticed::Rested => {
                 if let Doing::OnItsOwn { turn, speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                    did(turn, Did::Finished(speaking.seen.message().to_owned()));
-                    if let Some(plan) = speaking.proposed {
-                        did(turn, ended_on(plan, &self.options, turn));
-                    }
-                    self.doing = self.after(turn);
+                    let message = speaking.seen.message().to_owned();
+                    self.last_replied = message.clone();
+                    (self.did)(turn, Did::Finished(message));
+                    let waiting_on_plan = if let Some(plan) = speaking.proposed {
+                        let ended = ended_on(plan, &self.options, turn);
+                        let waiting = matches!(ended, Did::Planned { .. });
+                        (self.did)(turn, ended);
+                        waiting
+                    } else {
+                        false
+                    };
+                    self.doing = self.after(turn, waiting_on_plan);
                 }
             }
             Noticed::Woke(_) | Noticed::Nothing => {}
@@ -999,38 +1134,39 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let own = if self.choosing.is_none() { switched(&self.options, &now) } else { Vec::new() };
             self.options.clone_from(&now);
             self.allowed_while_planning &= shape::planning(&self.options).is_some();
-            did(self.last, Did::Offers(now));
+            (self.did)(self.last, Did::Offers(now));
             for (option, value) in own {
-                did(self.last, Did::Switched { option, value });
+                (self.did)(self.last, Did::Switched { option, value });
             }
         }
         if kind == "available_commands_update" {
-            did(self.last, Did::Commands(shape::commands(update)));
+            (self.did)(self.last, Did::Commands(shape::commands(update)));
         }
         if let Some(name) = shape::session_name(update) {
-            did(self.last, Did::Named(name));
+            (self.did)(self.last, Did::Named(name));
         }
         if let Some(point) = shape::point(update)
             && matches!(self.doing, Doing::Prompted { .. })
             && self.steering.is_empty()
             && let Some(of) = self.answering.take()
         {
-            did(self.last, Did::Point { of, point });
+            (self.did)(self.last, Did::Point { of, point });
         }
         match &mut self.doing {
             Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
-                speaking.heard(*turn, update, did);
+                speaking.heard(*turn, update, &self.did);
             }
-            Doing::Guessing { asked: Some(_), seen, .. } => drop(seen.shown(update)),
-            Doing::Guessing { turn, asked: None, .. } => {
+            Doing::Guessing { state: Guess::Asked(_), seen, .. } if !aside => drop(seen.shown(update)),
+            Doing::Guessing { turn, .. } => {
                 if let Some(own) = shape::predicted(update) {
-                    did(*turn, Did::Next(own));
-                    self.doing = Doing::Idle;
+                    let turn = *turn;
+                    (self.did)(turn, Did::Next(own));
+                    self.abandon_guess().await;
                 }
             }
             Doing::Idle => {
                 if let Some(own) = shape::predicted(update) {
-                    did(self.last, Did::Next(own));
+                    (self.did)(self.last, Did::Next(own));
                 }
             }
         }
@@ -1039,6 +1175,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
     /// Puts what the agent asks to the person, in a turn or after it: something it still works on
     /// on its own, such as an agent of its own in the background, may ask after the turn ends.
     async fn permission(&mut self, id: Value, params: &Value) -> Result<()> {
+        if self.is_other_session(params) {
+            let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
+            return wire(&mut self.session)?.send(cancelled).await;
+        }
         let planning = shape::planning(&self.options).is_some();
         let allowed = unasked(params, &self.allowed)
             .or_else(|| shape::allow_once(params).filter(|_| planning && self.allowed_while_planning));
@@ -1072,7 +1212,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     /// Puts the questions the agent asks as a form to the person; a form Gannet cannot show is
     /// declined, as if the person had skipped it.
-    async fn elicited(&mut self, id: Value, line: &str) -> Result<()> {
+    async fn elicited(&mut self, id: Value, params: &Value, line: &str) -> Result<()> {
+        if self.is_other_session(params) {
+            let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
+            return wire(&mut self.session)?.send(declined).await;
+        }
         self.asked_for += 1;
         let Some((request, form)) = form::asked(line, self.asked_for) else {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
@@ -1098,12 +1242,35 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn answered(&mut self, id: u64, result: Result<Value, Refused>) -> Result<()> {
+        if self.opening_guesser.take_if(|open| *open == id).is_some() {
+            if let Ok(opened) = result
+                && let Some(session) = self.session.as_mut()
+                && let Some(guess_id) = opened["sessionId"].as_str().filter(|guess_id| *guess_id != session.id)
+            {
+                session.guesser = Some(guess_id.to_owned());
+            }
+            return Ok(());
+        }
+        if self.cancelling_guesser.take_if(|asked| *asked == id).is_some() {
+            if result.is_err()
+                && let Some(session) = self.session.as_mut()
+            {
+                session.guesser = None;
+            }
+            return Ok(());
+        }
         if let Some(choosing) = self.choosing.take_if(|choosing| choosing.asked == id) {
             self.chose(choosing, result).await;
             return Ok(());
         }
         if let Some(said) = self.steering.remove(&id) {
             if result.as_ref().is_ok_and(|said| said["outcome"] == "injected") {
+                if self.last_said.is_empty() {
+                    self.last_said = said.text;
+                } else {
+                    self.last_said.push_str("\n\n");
+                    self.last_said.push_str(&said.text);
+                }
                 return self.go_on().await;
             }
             match self.doing {
@@ -1112,6 +1279,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             return self.go_on().await;
         }
+        let aside = self.aside();
         match &mut self.doing {
             Doing::Prompted { turn, asked, speaking } if *asked == Some(id) => {
                 let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
@@ -1128,9 +1296,31 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 *asked = None;
                 return self.go_on().await;
             }
-            Doing::Guessing { turn, asked: Some(asked), seen, .. } if *asked == id => {
+            Doing::Guessing { state: Guess::Opening(asked), .. } if *asked == id => {
+                let opened = result.ok().and_then(|opened| {
+                    let guess_id = opened["sessionId"].as_str()?;
+                    let session = self.session.as_mut()?;
+                    (guess_id != session.id).then(|| {
+                        session.guesser = Some(guess_id.to_owned());
+                        guess_id.to_owned()
+                    })
+                });
+                let Some(guess_id) = opened else {
+                    self.doing = Doing::Idle;
+                    return Ok(());
+                };
+                self.ask_aside(guess_id).await;
+            }
+            Doing::Guessing { turn, state: Guess::Asked(asked), seen } if *asked == id => {
                 let Ok(ended) = result else {
-                    self.lost();
+                    if aside {
+                        if let Some(session) = self.session.as_mut() {
+                            session.guesser = None;
+                        }
+                        self.doing = Doing::Idle;
+                    } else {
+                        self.lost();
+                    }
                     return Ok(());
                 };
                 let guess = seen.message().lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
@@ -1146,20 +1336,86 @@ impl<F: Fn(u64, Did)> Runner<F> {
         Ok(())
     }
 
-    async fn guess(&mut self) {
-        let Some(session) = self.session.as_mut().filter(|session| session.wire.guesses && asks_for_predictions())
-        else {
+    async fn ask_aside(&mut self, guess_id: String) {
+        let Some(session) = self.session.as_mut() else {
             self.doing = Doing::Idle;
             return;
         };
-        let prompt = json!({ "sessionId": session.id, "prompt": [{ "type": "text", "text": PREDICT }] });
+        let prompt = json!({
+            "sessionId": guess_id,
+            "prompt": [{ "type": "text", "text": aside_prompt(&self.last_said, &self.last_replied) }]
+        });
         match session.wire.request("session/prompt", prompt).await {
             Ok(id) => {
-                if let Doing::Guessing { asked, .. } = &mut self.doing {
-                    *asked = Some(id);
+                if let Doing::Guessing { state, .. } = &mut self.doing {
+                    *state = Guess::Asked(id);
                 }
             }
-            Err(_) => self.lost(),
+            Err(_) => {
+                session.guesser = None;
+                self.doing = Doing::Idle;
+            }
+        }
+    }
+
+    async fn guess(&mut self) {
+        if !asks_for_predictions() {
+            self.doing = Doing::Idle;
+            return;
+        }
+        let Some(guessing) = self.session.as_ref().map(|session| session.wire.guessing) else {
+            self.doing = Doing::Idle;
+            return;
+        };
+        match guessing {
+            Guessing::InSession => {
+                let Some(session) = self.session.as_mut() else {
+                    self.doing = Doing::Idle;
+                    return;
+                };
+                let prompt = json!({ "sessionId": session.id, "prompt": [{ "type": "text", "text": PREDICT }] });
+                match session.wire.request("session/prompt", prompt).await {
+                    Ok(id) => {
+                        if let Doing::Guessing { state, .. } = &mut self.doing {
+                            *state = Guess::Asked(id);
+                        }
+                    }
+                    Err(_) => self.lost(),
+                }
+            }
+            Guessing::Aside => {
+                if self.cancelling_guesser.is_some() {
+                    self.doing = Doing::Idle;
+                    return;
+                }
+                if let Some(open_id) = self.opening_guesser.take() {
+                    if let Doing::Guessing { state, .. } = &mut self.doing {
+                        *state = Guess::Opening(open_id);
+                    }
+                    return;
+                }
+                if let Some(guess_id) = self.session.as_ref().and_then(|session| session.guesser.clone()) {
+                    self.ask_aside(guess_id).await;
+                    return;
+                }
+                let Some(folder) = self.start.folders.first() else {
+                    self.doing = Doing::Idle;
+                    return;
+                };
+                let Some(session) = self.session.as_mut() else {
+                    self.doing = Doing::Idle;
+                    return;
+                };
+                let place = json!({ "cwd": folder, "mcpServers": [] });
+                match session.wire.request("session/new", place).await {
+                    Ok(id) => {
+                        if let Doing::Guessing { state, .. } = &mut self.doing {
+                            *state = Guess::Opening(id);
+                        }
+                    }
+                    Err(_) => self.doing = Doing::Idle,
+                }
+            }
         }
     }
 
@@ -1202,6 +1458,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         if let Some(before) = speaking.seen.said() {
                             (self.did)(*turn, did_of(before));
                         }
+                        if self.last_said.is_empty() {
+                            self.last_said = said.text.clone();
+                        } else {
+                            self.last_said.push_str("\n\n");
+                            self.last_said.push_str(&said.text);
+                        }
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         *asked = Some(session.wire.say(&session.id, &said).await?);
                         Ok(())
@@ -1242,22 +1504,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn queue(&mut self, said: Said) -> Result<()> {
         self.waiting.push_back(said);
-        match &self.doing {
-            Doing::Guessing { asked: Some(_), .. } => {
-                let session = self.session.as_mut().context("a guess is asked of an open agent")?;
-                session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await
-            }
-            Doing::Guessing { asked: None, .. } => {
-                self.doing = Doing::Idle;
-                Ok(())
-            }
-            _ => Ok(()),
+        if matches!(self.doing, Doing::Guessing { .. }) {
+            self.abandon_guess().await;
         }
+        Ok(())
     }
 
     async fn stop(&mut self) -> Result<()> {
         for said in std::mem::take(&mut self.waiting) {
             (self.did)(said.turn, Did::Stopped);
+        }
+        if matches!(self.doing, Doing::Guessing { .. }) {
+            self.abandon_guess().await;
         }
         let working = self.working();
         let Some(session) = self.session.as_mut() else { return Ok(()) };
@@ -1319,6 +1577,10 @@ pub(super) async fn run(
         stopping: false,
         allowed_while_planning: false,
         before: None,
+        last_said: String::new(),
+        last_replied: String::new(),
+        opening_guesser: None,
+        cancelling_guesser: None,
     };
     if let Err(why) = runner.go(&mut asks).await {
         let did = match unable(&why) {
@@ -1385,5 +1647,17 @@ mod tests {
         tell(&mut place, &antigravity, told);
         assert_eq!(place["_meta"], json!({ "antigravity": { "systemPrompt": { "append": told } } }));
         assert_eq!(place["systemPrompt"], appended);
+    }
+
+    #[test]
+    fn aside_prompt_keeps_utf8_boundaries_and_the_tail_of_long_replies() {
+        assert_eq!(trim_head("  hello world  ", 5), "hello\u{2026}");
+        assert_eq!(trim_head("short", 10), "short");
+        assert_eq!(trim_tail("prefix middle Want me to open a PR?", 21), "\u{2026}Want me to open a PR?");
+        assert_eq!(trim_tail("caf\u{00e9} \u{1f986} done", 6), "\u{2026}\u{1f986} done");
+        let prompt = aside_prompt("Check cargo speed", "Verification passed. Open a PR?");
+        assert!(prompt.contains("most likely to send you next"), "{prompt}");
+        assert!(prompt.contains("Person:\nCheck cargo speed"), "{prompt}");
+        assert!(prompt.contains("Agent:\nVerification passed. Open a PR?"), "{prompt}");
     }
 }
