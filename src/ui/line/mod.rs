@@ -300,7 +300,7 @@ where
                         .child(label("Use", Type::Step))
                         .into_element()
                 } else {
-                    let takes = KeyOptions { when: When::Always, over_focused: true, ..KeyOptions::default() };
+                    let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
                     handle.bind_while_focused(move || on_key_with("tab", takes, move |_| take()));
                     view().into_element()
                 }

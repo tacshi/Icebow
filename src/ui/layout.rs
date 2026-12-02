@@ -1123,7 +1123,7 @@ impl PageBar {
         Self { trail: buttons.into_iter().collect(), ..self }
     }
 
-    fn over(self, page: Screen) -> Screen {
+    fn over(self, page: NavPage) -> NavPage {
         let Self { title, title_view, lead, trail } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
         // The bar is Gannet's own background: under it, the system's would
@@ -1155,7 +1155,7 @@ impl PageBar {
     }
 }
 
-pub fn stack<O>(under: Screen, over: impl IntoChild<O>) -> impl IntoElement {
+pub fn stack<O>(under: NavPage, over: impl IntoChild<O>) -> impl IntoElement {
     nav_stack().flex_1().child(under).child(over)
 }
 
@@ -1165,7 +1165,7 @@ pub fn stacked<M>(
     bar: Option<PageBar>,
     on_back: impl Fn() + 'static,
     content: impl IntoChild<M>,
-) -> Screen {
+) -> NavPage {
     let content = view().flex_1().bg(tokens::page()).child(content);
     // Laid out under the system's bar, its top is where the bar ends.
     let content = match use_context::<Overhead>().filter(|_| bar.is_some()) {

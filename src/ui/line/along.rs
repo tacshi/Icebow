@@ -400,7 +400,7 @@ where
     when(
         move || !offers().is_empty(),
         move || {
-            let takes = KeyOptions { when: When::Always, over_focused: true, ..KeyOptions::default() };
+            let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
             let steps = KeyOptions { repeat: true, ..takes };
             field.bind_while_focused(move || {
                 on_key_with("up", steps, move |_| by(-1));

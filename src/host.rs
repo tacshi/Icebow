@@ -1133,7 +1133,7 @@ impl Host {
                 Some(Ok(place)) => {
                     let says = format!("Saved {called} to {}.", folder_name(&place));
                     if cfg!(any(target_os = "ios", target_os = "android")) {
-                        drop(share(nsh_core::share::ShareRequest::new().file(&place)));
+                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
                     }
                     (Saved::At(place), says)
                 }
@@ -1148,7 +1148,9 @@ impl Host {
     pub(crate) fn show_saved(&self, name: &str) {
         let Some(Saved::At(place)) = self.saved(name) else { return };
         if cfg!(any(target_os = "ios", target_os = "android")) {
-            drop(share(nsh_core::share::ShareRequest::new().file(place)));
+            self.task(async move {
+                let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
+            });
         } else {
             drop(reveal_path(place));
         }

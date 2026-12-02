@@ -4,10 +4,10 @@ use nsh_core::{
     element::IntoChild,
     geometry::Axis,
     keymap::When,
-    mobile::{SegmentedControlItem, segmented_control},
     platform::Os,
     prelude::*,
 };
+use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
 use super::{
     button::{

@@ -1801,7 +1801,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     if is_desktop() {
         let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
         on_key_with("escape", escape, move |_| ways.escape());
-        let first = KeyOptions { over_focused: true, ..KeyOptions::default() };
+        let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+f", first, move |_| {
             if desk.has_sessions() || beside(desk) {
                 open_search(desk, finder);
@@ -1873,7 +1873,7 @@ pub(crate) fn sessions() -> impl IntoElement {
     })));
     let ways = Ways { desk, open, gh, history: History::start(desk) };
     if is_desktop() {
-        let first = KeyOptions { over_focused: true, ..KeyOptions::default() };
+        let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));
         let mut keys = vec![("mod+[", Go::Back), ("mod+]", Go::Forward)];
         if os() != nsh_core::platform::Os::MacOs {
