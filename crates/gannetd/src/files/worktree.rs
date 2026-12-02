@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use gannet_proto::Base;
 
 use super::{
-    branch::{checked_out, trunk, trunk_base},
+    branch::{Branch, checked_out, trunk, trunk_base},
     git, out, word,
 };
 
@@ -123,23 +123,36 @@ impl Worktree {
         !self.at.is_dir() || out(git(&self.origin).args(["worktree", "remove", &self.at.to_string_lossy()])).is_ok()
     }
 
-    /// Deletes a branch Gannet made when all of it is in the trunk, and says whether it is gone: one
-    /// the person chose stays, unless they deleted it themselves.
-    pub(crate) fn forget_branch(&self) -> bool {
-        let kept = format!("refs/heads/{}", self.branch);
-        if self.made
-            && let Some(trunk) = trunk(&self.origin)
-            && let Ok(head) = word(git(&self.origin).args(["rev-parse", "--verify", &kept]))
-            && [format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}")]
-                .iter()
-                .any(|target| out(git(&self.origin).args(["merge-base", "--is-ancestor", &head, target])).is_ok())
-        {
-            let _ = out(git(&self.origin).args(["branch", "--delete", &self.branch]));
+    /// The branch Gannet made for this worktree once all of its work landed, at the commit it
+    /// landed with: none while some of it waits, nor for a branch the person chose.
+    pub(crate) async fn landed_branch(&self) -> Option<Branch> {
+        let worktree = self.clone();
+        let made = tokio::task::spawn_blocking(move || worktree.made_branch()).await.ok().flatten()?;
+        made.landed(&self.origin).await.then_some(made)
+    }
+
+    /// Deletes the branch Gannet made once it `landed`, unless work came onto it since, and says
+    /// whether it is gone: one the person chose stays, unless they deleted it themselves.
+    pub(crate) fn forget_branch(&self, landed: Option<&Branch>) -> bool {
+        if landed.is_some_and(|landed| self.made_branch().as_ref() == Some(landed)) {
+            let _ = out(git(&self.origin).args(["branch", "--delete", "--force", &self.branch]));
         }
         if let Some(parent) = self.at.parent() {
             let _ = std::fs::remove_dir(parent);
         }
+        let kept = format!("refs/heads/{}", self.branch);
         git(&self.origin).args(["show-ref", "--verify", "--quiet", &kept]).status().is_ok_and(|s| s.code() == Some(1))
+    }
+
+    /// The branch Gannet made for this worktree, at the commit it is on: none for a branch the
+    /// person chose, or one gone.
+    fn made_branch(&self) -> Option<Branch> {
+        if !self.made {
+            return None;
+        }
+        let kept = format!("refs/heads/{}", self.branch);
+        let head = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).ok()?;
+        Some(Branch { name: self.branch.clone(), head })
     }
 }
 
@@ -200,7 +213,9 @@ mod tests {
         assert_eq!(here.make_from(Base::Trunk).unwrap(), None, "it starts nowhere new");
         assert_eq!(word(git(&here.at).args(["branch", "--show-current"])).unwrap(), "tide-fix");
         assert!(here.remove());
-        assert!(!here.forget_branch(), "all of it is in main, and it stays: the person chose it");
+        let landed =
+            Branch { name: "tide-fix".into(), head: word(git(&repo).args(["rev-parse", "tide-fix"])).unwrap() };
+        assert!(!here.forget_branch(Some(&landed)), "all of it is in main, and it stays: the person chose it");
         assert_eq!(word(git(&repo).args(["branch", "--list", "tide-fix"])).unwrap(), "tide-fix");
         let there = Worktree::on(&home, "w8", "repo", repo.clone(), "staithes".into());
         there.make().unwrap();
@@ -243,7 +258,37 @@ mod tests {
         assert_eq!(word(git(&wt.at).args(["rev-parse", "HEAD"])).unwrap(), fork_sha);
         assert_eq!(word(git(&wt.at).args(["branch", "--show-current"])).unwrap(), "pr/13");
         assert!(wt.remove());
-        assert!(!wt.forget_branch(), "fork PR branch stays until the person deletes it");
+        let landed = Branch { name: "pr/13".into(), head: fork_sha };
+        assert!(!wt.forget_branch(Some(&landed)), "fork PR branch stays until the person deletes it");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_branch_gannet_made_goes_once_all_of_it_landed_and_stays_while_some_waits() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-landed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        let worktree = Worktree::of(&home, "w7", "repo", repo.clone());
+        worktree.make_from(Base::Trunk).unwrap();
+        run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "fix tuesday"]);
+        let squashed = worktree.made_branch().expect("the branch Gannet made");
+        run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "fix wednesday"]);
+        assert!(worktree.remove());
+        assert!(!worktree.forget_branch(None), "work that has not landed stays on its branch");
+        assert!(!worktree.forget_branch(Some(&squashed)), "and so does work that came after what landed");
+        let landed = worktree.made_branch().expect("the branch Gannet made");
+        assert!(worktree.forget_branch(Some(&landed)), "all of it landed, so it goes, though none of it is in main");
         let _ = std::fs::remove_dir_all(home);
     }
 }

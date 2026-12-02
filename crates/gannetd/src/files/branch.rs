@@ -81,6 +81,16 @@ impl Branch {
         .await
         .unwrap_or(false)
     }
+
+    /// Whether the work on this branch landed: in its trunk here, merged or rebased, or else in a
+    /// pull request merged on GitHub, as one squashed into the trunk is.
+    pub(crate) async fn landed(&self, folder: &Path) -> bool {
+        if self.landed_here(folder).await {
+            return true;
+        }
+        let Some(pr) = BranchPr::of(folder, &self.name).await else { return false };
+        self.merged_in(folder, &pr).await
+    }
 }
 
 fn in_its_trunk(folder: &Path, head: &str) -> bool {

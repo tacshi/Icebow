@@ -674,26 +674,35 @@ impl Sessions {
             return;
         }
         let (host, session) = (Arc::downgrade(self), session.clone());
-        tokio::task::spawn_blocking(move || {
-            let Some(host) = host.upgrade() else { return };
-            let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if host.live().contains_key(&session) {
-                return;
+        tokio::spawn(async move {
+            // What landed is asked before the worktrees are held, as GitHub may take a while to say.
+            let mut landed = HashMap::new();
+            for worktree in left {
+                if let Some(branch) = worktree.landed_branch().await {
+                    landed.insert(worktree.at, branch);
+                }
             }
-            let current = host.store().worktrees_left(&session).unwrap_or_default();
-            for worktree in &current {
+            tokio::task::spawn_blocking(move || {
+                let Some(host) = host.upgrade() else { return };
+                let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if host.live().contains_key(&session) {
                     return;
                 }
-                if !worktree.remove() {
-                    continue;
+                let current = host.store().worktrees_left(&session).unwrap_or_default();
+                for worktree in &current {
+                    if host.live().contains_key(&session) {
+                        return;
+                    }
+                    if !worktree.remove() {
+                        continue;
+                    }
+                    let gone = worktree.forget_branch(landed.get(&worktree.at));
+                    let told = host.store().cleared(worktree, gone).unwrap_or_default();
+                    for told in told {
+                        host.tell(Change::Shell(told));
+                    }
                 }
-                let gone = worktree.forget_branch();
-                let told = host.store().cleared(worktree, gone).unwrap_or_default();
-                for told in told {
-                    host.tell(Change::Shell(told));
-                }
-            }
+            });
         });
     }
 
