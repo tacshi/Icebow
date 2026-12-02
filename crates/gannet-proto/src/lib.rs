@@ -36,8 +36,8 @@ pub use session::{
     SessionSummary, Task, TaskState,
 };
 pub use settings::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Fetched, HostSettings, Instruction, OptionChoice,
-    SignIn,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, Fetched, HostSettings, Instruction,
+    OptionChoice, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

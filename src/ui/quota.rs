@@ -1,0 +1,596 @@
+//! Displays for agents' remaining quota, reset countdowns, and provider-granted reset tickets:
+//! - [`quota_strip`]: expandable at-a-glance card above the sidebar footer (or top of the phone list).
+//! - [`quota_glance`]: compact inline bar + percentage for Settings rows and the Line's Agent menu.
+//! - [`quota_details`]: full per-window breakdown with reset countdowns and tickets for Settings.
+
+use gannet_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::{
+    button::{focus_ring, small_icon_button},
+    icons::{Icon, icon, icon_of},
+    motion,
+    text::{STRONG, Type, label},
+    tokens::{self, Corner, Ink},
+};
+use crate::timeline;
+
+/// Remaining percentage at or below which quota shifts from calm live ink to attention amber.
+const LOW_THRESHOLD: u8 = 25;
+/// Maximum scrollable height for the expanded quota breakdown inside the sidebar.
+const EXPANDED_MAX_H: f32 = 280.0;
+/// Thickness of quota progress bars.
+const BAR_H: f32 = 3.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaTone {
+    Healthy,
+    Low,
+    Spent,
+    Unlimited,
+}
+
+impl QuotaTone {
+    pub fn of_window(remaining_pct: u8, spent: bool) -> Self {
+        if spent || remaining_pct == 0 {
+            Self::Spent
+        } else if remaining_pct <= LOW_THRESHOLD {
+            Self::Low
+        } else {
+            Self::Healthy
+        }
+    }
+
+    pub fn of_quota(quota: &AgentQuota) -> Self {
+        if quota.is_spent() {
+            return Self::Spent;
+        }
+        if let Some(binding) = quota.binding_window() {
+            return Self::of_window(binding.remaining_pct, false);
+        }
+        if quota.credits.as_ref().is_some_and(|credits| credits.unlimited) {
+            return Self::Unlimited;
+        }
+        Self::Healthy
+    }
+
+    fn bar_color(self) -> AdaptiveColor {
+        match self {
+            Self::Healthy => tokens::ink(Ink::Live),
+            Self::Low => tokens::ink(Ink::Attention),
+            Self::Spent => theme().destructive,
+            Self::Unlimited => theme().muted_foreground,
+        }
+    }
+
+    fn text_color(self) -> AdaptiveColor {
+        match self {
+            Self::Healthy => theme().foreground,
+            Self::Low => tokens::ink(Ink::AttentionText),
+            Self::Spent => theme().destructive,
+            Self::Unlimited => theme().muted_foreground,
+        }
+    }
+}
+
+/// One agent's quota entry shown in the expandable at-a-glance strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaEntry {
+    pub id: SharedString,
+    pub name: SharedString,
+    pub glyph: Icon,
+    pub quota: AgentQuota,
+}
+
+/// Short value text for a quota snapshot (`72%`, `Spent`, `Unlimited`).
+pub fn glance_text(quota: &AgentQuota) -> String {
+    if quota.is_spent() {
+        return "Spent".to_owned();
+    }
+    if let Some(binding) = quota.binding_window() {
+        return format!("{}%", binding.remaining_pct);
+    }
+    if let Some(credits) = &quota.credits {
+        if credits.unlimited {
+            return "Unlimited".to_owned();
+        }
+        if !credits.balance.is_empty() {
+            return credits.balance.clone();
+        }
+    }
+    String::new()
+}
+
+/// Concise subtitle for mobile native menus (`72% left`, `18% left · resets in 1h 42m`, `Spent · resets in 42m`).
+pub fn quota_subtitle(quota: &AgentQuota, now_ms: f64) -> String {
+    let mut parts = Vec::new();
+    if quota.is_spent() {
+        parts.push("Spent".to_owned());
+    } else if let Some(binding) = quota.binding_window() {
+        parts.push(format!("{}% left", binding.remaining_pct));
+    } else if let Some(credits) = &quota.credits {
+        if credits.unlimited {
+            parts.push("Unlimited".to_owned());
+        } else if !credits.balance.is_empty() {
+            parts.push(credits.balance.clone());
+        }
+    }
+    if let Some(binding) = quota.binding_window()
+        && binding.resets_at_ms > 0
+        && (quota.is_spent() || binding.remaining_pct <= LOW_THRESHOLD)
+    {
+        let when = timeline::resets_in(now_ms, binding.resets_at_ms);
+        if when != "now" {
+            parts.push(format!("resets in {when}"));
+        }
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// Spoken label for one reset-ticket summary (`2 reset tickets`, `1 reset ticket`, `0 reset tickets`).
+pub fn tickets_label(available: u32) -> String {
+    match available {
+        1 => "1 reset ticket".to_owned(),
+        n => format!("{n} reset tickets"),
+    }
+}
+
+/// Countdown phrase for a window's reset time (`Resets in 2h 14m`, `Resetting…`, or empty if unknown).
+pub fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> String {
+    if resets_at_ms == 0 {
+        return String::new();
+    }
+    match timeline::resets_in(now_ms, resets_at_ms).as_str() {
+        "now" => "Resetting\u{2026}".to_owned(),
+        left => format!("Resets in {left}"),
+    }
+}
+
+/// Reusable 3pt remaining-quota bar.
+pub fn quota_meter(remaining_pct: u8, spent: bool, width: Option<f32>) -> View {
+    let tone = QuotaTone::of_window(remaining_pct, spent);
+    let share = if spent { 0.0_f32 } else { (f32::from(remaining_pct) / 100.0).clamp(0.0, 1.0) };
+    let track = view()
+        .h(px(BAR_H))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(move || if tone == QuotaTone::Spent { theme().destructive.opacity(0.22) } else { theme().muted });
+    let track = match width {
+        Some(w) => track.w(px(w)).flex_shrink_0(),
+        None => track.w_full(),
+    };
+    let fill = (share > 0.0).then(|| {
+        view()
+            .h_full()
+            .rounded_full()
+            .bg(move || tone.bar_color())
+            .transition_all()
+            .duration(motion::BASE)
+            .ease_out()
+            .w(relative(share.max(0.03)))
+    });
+    track.child(fill)
+}
+
+/// Compact inline meter + tabular percentage (used on Settings collapsed rows and AgentMenu rows).
+pub fn quota_glance(quota: &AgentQuota) -> View {
+    let tone = QuotaTone::of_quota(quota);
+    let says = SharedString::from(glance_text(quota));
+    let bar = quota.binding_window().map(|binding| quota_meter(binding.remaining_pct, quota.is_spent(), Some(38.0)));
+    view().flex_row().flex_shrink_0().items_center().gap_1p5().child(bar).child(
+        label(says, Type::Micro)
+            .font_weight(STRONG)
+            .tabular_nums()
+            .number_of_lines(1)
+            .text_color(move || tone.text_color()),
+    )
+}
+
+/// One window row in the expanded breakdown: label, live relative reset countdown, `%`, and bar.
+fn window_row(window: &QuotaWindow, spent: bool, now_ms: f64) -> View {
+    let is_spent = spent || window.remaining_pct == 0;
+    let tone = QuotaTone::of_window(window.remaining_pct, is_spent);
+    let reset = reset_phrase(now_ms, window.resets_at_ms);
+    let pct_text = if is_spent { "Spent".to_owned() } else { format!("{}%", window.remaining_pct) };
+    let spoken = if reset.is_empty() {
+        format!("{}: {pct_text} remaining", window.label)
+    } else {
+        format!("{}: {pct_text} remaining, {reset}", window.label)
+    };
+    let top = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            label(SharedString::from(window.label.clone()), Type::Micro)
+                .flex_1()
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child((!reset.is_empty()).then(|| {
+            label(SharedString::from(reset), Type::Micro)
+                .flex_shrink_0()
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(|| theme().muted_foreground)
+        }))
+        .child(
+            label(SharedString::from(pct_text), Type::Micro)
+                .flex_shrink_0()
+                .font_weight(STRONG)
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(move || tone.text_color()),
+        );
+    view()
+        .gap_1()
+        .accessible(true)
+        .role(AccessibilityRole::Progressbar)
+        .label(SharedString::from(spoken))
+        .child(top)
+        .child(quota_meter(window.remaining_pct, is_spent, None))
+}
+
+/// Reset tickets pill/row shown in the expanded state whenever the provider reports reset tickets.
+fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool) -> View {
+    let has_any = tickets.available > 0;
+    let count = SharedString::from(tickets_label(tickets.available));
+    let expiry = (tickets.next_expires_ms > 0).then(|| {
+        let left = timeline::resets_in(now_ms, tickets.next_expires_ms);
+        SharedString::from(if left == "now" { "Expiring soon".to_owned() } else { format!("Expires in {left}") })
+    });
+    let badge = view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_1()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(move || if has_any { tokens::ink(Ink::LiveWash) } else { theme().muted.opacity(0.6) })
+        .child(
+            view()
+                .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground })
+                .child(icon(Icon::Ticket, 13.0)),
+        )
+        .child(
+            label(count, Type::Micro)
+                .font_weight(STRONG)
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground }),
+        )
+        .child(view().flex_1())
+        .child(expiry.map(|says| {
+            label(says, Type::Micro).tabular_nums().number_of_lines(1).text_color(|| theme().muted_foreground)
+        }));
+    if !detailed || tickets.items.is_empty() {
+        return badge;
+    }
+    let named_items: Vec<View> = tickets
+        .items
+        .iter()
+        .filter(|item| !item.title.is_empty() || item.expires_at_ms > 0)
+        .take(4)
+        .map(|item| {
+            let title = if item.title.is_empty() { "Reset ticket".to_owned() } else { item.title.clone() };
+            let exp = (item.expires_at_ms > 0).then(|| {
+                let left = timeline::resets_in(now_ms, item.expires_at_ms);
+                SharedString::from(if left == "now" { "Expiring".to_owned() } else { format!("Exp. {left}") })
+            });
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .child(
+                    label(SharedString::from(title), Type::Micro)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .number_of_lines(1)
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(exp.map(|e| label(e, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)))
+        })
+        .collect();
+    if named_items.is_empty() {
+        return badge;
+    }
+    view().gap_1().child(badge).child(view().gap_0p5().child(named_items))
+}
+
+fn credits_row(credits: &QuotaCredits) -> View {
+    let says = if credits.unlimited {
+        "Unlimited credits".to_owned()
+    } else if !credits.balance.is_empty() {
+        format!("Extra credits: {}", credits.balance)
+    } else {
+        "Extra credits enabled".to_owned()
+    };
+    view().child(label(SharedString::from(says), Type::Micro).text_color(|| theme().muted_foreground))
+}
+
+/// Full per-agent quota breakdown (reused inside Settings → Agents expanded body).
+pub fn quota_details(quota: &AgentQuota, now_ms: f64) -> View {
+    let windows: Vec<View> = quota.windows.iter().map(|window| window_row(window, quota.spent, now_ms)).collect();
+    let tickets = quota.reset_tickets.as_ref().map(|tickets| tickets_row(tickets, now_ms, true));
+    let credits = quota.credits.as_ref().map(credits_row);
+    let updated = (quota.checked_ms > 0).then(|| {
+        let ago = timeline::ago(now_ms, quota.checked_ms).to_lowercase();
+        label(SharedString::from(format!("Updated {ago}")), Type::Micro).text_color(|| theme().muted_foreground)
+    });
+    view().gap_2().child(view().gap_2().child(windows)).child(tickets).child(credits).child(updated)
+}
+
+/// One collapsed glance cell inside the sidebar strip.
+fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
+    let tone = QuotaTone::of_quota(&entry.quota);
+    let pct = SharedString::from(glance_text(&entry.quota));
+    let binding_pct = entry.quota.binding_window().map_or(100, |w| w.remaining_pct);
+    let spent = entry.quota.is_spent();
+    if single {
+        return view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0)))
+            .child(
+                label(entry.name.clone(), Type::Micro)
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1)
+                    .flex_shrink_0(),
+            )
+            .child(view().flex_1().min_w(px(28.0)).child(quota_meter(binding_pct, spent, None)))
+            .child(
+                label(pct, Type::Micro)
+                    .font_weight(STRONG)
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .text_color(move || tone.text_color()),
+            );
+    }
+    let head = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 13.0)))
+        .child(
+            label(pct, Type::Micro)
+                .font_weight(STRONG)
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(move || tone.text_color()),
+        );
+    view().flex_1().min_w(px(0.0)).gap_1().child(head).child(quota_meter(binding_pct, spent, None))
+}
+
+/// Spoken accessibility summary for the collapsed quota strip header.
+fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
+    let parts: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let text = glance_text(&entry.quota);
+            if text.ends_with('%') {
+                format!("{} {} left", entry.name, text)
+            } else {
+                format!("{} {}", entry.name, text)
+            }
+        })
+        .collect();
+    let toggle = if open { "Hide reset timers and tickets" } else { "Show reset timers and tickets" };
+    SharedString::from(format!("Agent quota: {}. {toggle}", parts.join(", ")))
+}
+
+/// Expandable at-a-glance quota strip.
+/// - `upward = true`: anchored above the sidebar footer (chevron points up when closed, down when open).
+/// - `upward = false`: anchored near the top of the phone/narrow session feed (chevron points right → down).
+pub fn quota_strip(
+    entries: impl Fn() -> Vec<QuotaEntry> + Copy + 'static,
+    now_ms: impl Fn() -> f64 + Copy + 'static,
+    upward: bool,
+    checking: impl Fn() -> bool + Copy + 'static,
+    on_refresh: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let open = signal(false);
+    let visible = move || !entries().is_empty();
+    when(visible, move || {
+        let chevron = move || match (upward, open.get()) {
+            (_, true) => Icon::ChevronDown,
+            (true, false) => Icon::ChevronUp,
+            (false, false) => Icon::ChevronRight,
+        };
+        let toggle = move || {
+            motion::glides();
+            open.update(|shown| *shown = !*shown);
+        };
+        let scale = motion::press_scale(false);
+        let head = nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_2p5()
+            .px_2p5()
+            .py_2()
+            .min_h(px(if tokens::fingers() { 44.0 } else { 36.0 }))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .active(move |s| s.bg(|| theme().muted).scale(scale))
+            .focus_visible(focus_ring)
+            .accessibility_label(move || Some(strip_spoken(&entries(), open.get())))
+            .on_press(toggle)
+            .test_id("quota-toggle")
+            .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_2p5().child(dynamic(move || {
+                let list = entries();
+                let single = list.len() == 1;
+                untracked(move || {
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_2p5()
+                        .child(list.iter().map(|entry| glance_cell(entry, single)).collect::<Vec<_>>())
+                })
+            })))
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+
+        let body = when(
+            move || open.get(),
+            move || {
+                let spin = motion();
+                effect(move || {
+                    if checking() && !reduce_motion() {
+                        let _ = spin.play(MotionPreset::Spin);
+                    } else {
+                        spin.stop();
+                    }
+                });
+                let sections = dynamic(move || {
+                    let list = entries();
+                    let now = now_ms();
+                    untracked(move || {
+                        let blocks: Vec<View> = list
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, entry)| {
+                                let agent_head = view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 13.0)),
+                                    )
+                                    .child(
+                                        label(entry.name.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1),
+                                    );
+                                let windows: Vec<View> = entry
+                                    .quota
+                                    .windows
+                                    .iter()
+                                    .map(|window| window_row(window, entry.quota.spent, now))
+                                    .collect();
+                                let tickets = entry.quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, false));
+                                let credits = entry.quota.credits.as_ref().map(credits_row);
+                                view()
+                                    .gap_1p5()
+                                    .style_when(
+                                        move || idx > 0,
+                                        |s| s.pt_2p5().border_t(px(1.0)).border_color(|| theme().border),
+                                    )
+                                    .child(agent_head)
+                                    .child(view().gap_1p5().child(windows))
+                                    .child(tickets)
+                                    .child(credits)
+                            })
+                            .collect();
+                        view().gap_2p5().child(blocks)
+                    })
+                });
+                let updated_text = move || {
+                    let latest = entries().iter().map(|e| e.quota.checked_ms).max().unwrap_or(0);
+                    if latest == 0 {
+                        SharedString::from("Quota")
+                    } else {
+                        let ago = timeline::ago(now_ms(), latest).to_lowercase();
+                        SharedString::from(format!("Updated {ago}"))
+                    }
+                };
+                let refresh = small_icon_button(Icon::Refresh, || "Refresh quota".into())
+                    .disabled(checking)
+                    .bind_motion(&spin)
+                    .on_press(on_refresh);
+                let foot = view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1()
+                    .border_t(px(1.0))
+                    .border_color(|| theme().border)
+                    .child(label(updated_text, Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(refresh);
+                view()
+                    .border_t(px(1.0))
+                    .border_color(|| theme().border)
+                    .child(
+                        scroll()
+                            .max_h(px(EXPANDED_MAX_H))
+                            .label("Agent quota details")
+                            .child(view().px_2p5().py_2p5().child(sections)),
+                    )
+                    .child(foot)
+            },
+        );
+
+        view()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .overflow_hidden()
+            .test_id("quota-strip")
+            .child(head)
+            .child(body)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_quota(pct: u8, resets_at_ms: u64, tickets: Option<u32>) -> AgentQuota {
+        AgentQuota {
+            checked_ms: 1_000_000,
+            windows: vec![QuotaWindow {
+                id: "5h".into(),
+                label: "5-hour".into(),
+                remaining_pct: pct,
+                window_mins: 300,
+                resets_at_ms,
+            }],
+            reset_tickets: tickets.map(|available| ResetTickets { available, ..Default::default() }),
+            credits: None,
+            spent: false,
+        }
+    }
+
+    #[test]
+    fn quota_tones_follow_remaining_thresholds() {
+        assert_eq!(QuotaTone::of_window(72, false), QuotaTone::Healthy);
+        assert_eq!(QuotaTone::of_window(26, false), QuotaTone::Healthy);
+        assert_eq!(QuotaTone::of_window(25, false), QuotaTone::Low);
+        assert_eq!(QuotaTone::of_window(1, false), QuotaTone::Low);
+        assert_eq!(QuotaTone::of_window(0, false), QuotaTone::Spent);
+        assert_eq!(QuotaTone::of_window(50, true), QuotaTone::Spent);
+    }
+
+    #[test]
+    fn tickets_label_handles_singular_and_plural() {
+        assert_eq!(tickets_label(0), "0 reset tickets");
+        assert_eq!(tickets_label(1), "1 reset ticket");
+        assert_eq!(tickets_label(3), "3 reset tickets");
+    }
+
+    #[test]
+    fn subtitle_and_reset_phrase_format_cleanly() {
+        let now = 1_000_000.0;
+        let two_hours = 1_000_000 + 2 * 3_600_000 + 14 * 60_000;
+        let healthy = sample_quota(72, two_hours, None);
+        assert_eq!(quota_subtitle(&healthy, now), "72% left");
+
+        let low = sample_quota(18, two_hours, Some(2));
+        assert_eq!(quota_subtitle(&low, now), "18% left \u{00b7} resets in 2h 14m");
+
+        let spent = sample_quota(0, two_hours, Some(1));
+        assert_eq!(quota_subtitle(&spent, now), "Spent \u{00b7} resets in 2h 14m");
+        assert_eq!(reset_phrase(now, two_hours), "Resets in 2h 14m");
+        assert_eq!(reset_phrase(now, 500_000), "Resetting\u{2026}");
+        assert_eq!(reset_phrase(now, 0), "");
+    }
+}
