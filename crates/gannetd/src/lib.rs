@@ -22,7 +22,7 @@ pub use machine::{
     editors::Editor,
     permissions::here as permissions,
     program::{Program, keep_own_bundle},
-    service::start as keep_running,
+    service::{start as keep_running, stop as stop_running},
 };
 
 #[derive(Debug, Clone)]
@@ -81,6 +81,7 @@ async fn asked_to_stop() -> Result<()> {
 
 pub async fn serve(config: Config) -> Result<()> {
     let door = gannet_link::open_locally(&config.home, gannet_link::Local::of_this_machine())?;
+    machine::service::write_pid(&config.home);
     let terminals = Arc::new(Terminals::default());
     let host = host::Host::open(
         &config.home,
@@ -101,6 +102,7 @@ pub async fn serve(config: Config) -> Result<()> {
     if let Some(link) = link {
         link.close().await;
     }
+    machine::service::remove_pid(&config.home);
     served
 }
 

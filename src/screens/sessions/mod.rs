@@ -471,11 +471,62 @@ fn agents_quota_sheet(desk: Desk, on_close: impl Fn() + Copy + 'static) -> impl 
     )
 }
 
+fn active_tunnels(desk: Desk) -> impl IntoElement {
+    let tunnels = move || -> Vec<(Host, crate::host::Tunnel)> {
+        desk.hosts()
+            .into_iter()
+            .filter(Host::elsewhere)
+            .flat_map(|host| host.tunnels().into_iter().map(move |tunnel| (host, tunnel)))
+            .collect()
+    };
+    when(
+        move || is_desktop() && !tunnels().is_empty(),
+        move || {
+            let rows = each(
+                tunnels,
+                |(host, tunnel)| format!("{}:{}", host.key(), tunnel.remote),
+                move |entry, _| {
+                    let (host, tunnel) = entry.get_untracked();
+                    let label = move || {
+                        let where_to = host.computer_name();
+                        if tunnel.local == tunnel.remote {
+                            SharedString::from(format!(":{} \u{2192} {where_to}", tunnel.remote))
+                        } else {
+                            SharedString::from(format!(":{} \u{2192} {where_to}:{}", tunnel.local, tunnel.remote))
+                        }
+                    };
+                    let url = format!("http://127.0.0.1:{}", tunnel.local);
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .py_1()
+                        .child(note(label).flex_1().min_w(px(0.0)).number_of_lines(1))
+                        .child(small_icon_button(Icon::External, || "Open in browser".into()).on_press(move || {
+                            drop(open_url(&url));
+                        }))
+                        .child(small_icon_button(Icon::Close, || "Stop tunnel".into()).on_press(move || {
+                            host.stop_forward(tunnel.remote);
+                        }))
+                },
+            );
+            view()
+                .pb_2()
+                .mb_1()
+                .border_b(px(0.5))
+                .border_color(|| nsh_base::theme().border)
+                .gap_1()
+                .child(note("Active tunnels"))
+                .child(rows)
+        },
+    )
+}
+
 fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
     let lead =
         view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
     let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
-    view().flex_1().gap_2().child(agents_quota(desk, true)).child(bar)
+    view().flex_1().gap_2().child(active_tunnels(desk)).child(agents_quota(desk, true)).child(bar)
 }
 
 fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
@@ -688,12 +739,16 @@ impl Mentions for Known {
     }
 
     fn opens_files(&self) -> bool {
-        self.said_in.as_ref().is_some_and(|(host, _)| !host.elsewhere())
+        self.said_in.as_ref().is_some_and(|(host, _)| !host.elsewhere() || is_desktop())
     }
 
     fn open_file(&self, path: &str) {
         if let Some((host, session)) = &self.said_in {
-            host.open_file(session, path);
+            if host.elsewhere() && is_desktop() {
+                self.desk.open_remote_path(*host, session, path, None, None);
+            } else {
+                host.open_file(session, path);
+            }
         }
     }
 }
@@ -883,9 +938,14 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
             None::<View>,
         )
         .into_element(),
-        Showing::Unpaired => notice(
-            "Pair with your computer",
-            SharedString::from(if scans() {
+        Showing::Unpaired => {
+            let asking = desk.asking_mode();
+            let title = if asking { "How will you use Gannet here?" } else { "Pair with your computer" };
+            let about = if asking {
+                "Connect to a computer that already runs Gannet, or start a local host on this one. You can change \
+                 this anytime in Settings \u{2192} General."
+                    .to_owned()
+            } else if scans() {
                 format!(
                     "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the \
                      code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
@@ -895,15 +955,38 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
                 "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows. On another network, paste its long code instead."
                     .to_owned()
-            }),
-            pairing(
-                host.pairing(),
-                move || host.pairing_now(),
-                move || host.pair(),
-                move |text: &str| host.given(text),
-            ),
-        )
-        .into_element(),
+            };
+            let local_option = is_desktop().then(|| {
+                let label = if asking { "Start local host" } else { "Start local host instead" };
+                let hint = if asking {
+                    "Or run agents directly on this computer\u{2019}s folders."
+                } else {
+                    "You can also run a local host on this computer."
+                };
+                view()
+                    .mt_5()
+                    .pt_4()
+                    .border_t(px(1.0))
+                    .border_color(|| nsh_base::theme().border)
+                    .gap_2()
+                    .items_start()
+                    .child(note(hint))
+                    .child(row_button(label).on_press(move || desk.set_local_host(true)))
+            });
+            notice(
+                title,
+                SharedString::from(about),
+                view()
+                    .child(pairing(
+                        host.pairing(),
+                        move || host.pairing_now(),
+                        move || host.pair(),
+                        move |text: &str| host.given(text),
+                    ))
+                    .child(local_option),
+            )
+            .into_element()
+        }
         Showing::Unreachable => notice(
             "Your computer is out of reach",
             "This device is paired with a computer that does not answer. It may be asleep, or on another network. \
@@ -1882,6 +1965,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     if !(is_desktop() && panes()) {
         desk.end_glance();
     }
+    let over_desk = move |part: fn(Desk, Host) -> AnyElement| {
+        dynamic(move || {
+            let host = desk.current();
+            untracked(|| part(desk, host))
+        })
+    };
     let over = move |part: fn(Host) -> AnyElement| {
         dynamic(move || {
             let host = speaks_to.get();
@@ -1906,7 +1995,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }))
         .child(over(|host| result(host).into_element()))
         .child(over(|host| review::review(host).into_element()))
-        .child(over(|host| file::screen(host).into_element()))
+        .child(over_desk(|desk, host| file::screen(desk, host).into_element()))
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
         .child(dynamic(move || {
@@ -2014,12 +2103,32 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             if let Some(session) = host.open_session() {
                 if browser && !host.elsewhere() {
                     host.open_file(&session.id, url);
+                } else if browser && host.elsewhere() && is_desktop() {
+                    desk.open_remote_path(host, &session.id, url, None, None);
                 } else {
                     host.read_file(&session.id, url);
                 }
                 return true;
             }
             return false;
+        }
+        if host.elsewhere()
+            && is_desktop()
+            && desk.prefs().preview_tunnels()
+            && let Some((remote_port, rest)) = parse_localhost_url(url)
+        {
+            if !host.settings().is_some_and(|settings| settings.allow_tunnels) {
+                let name = host.computer_name();
+                host.say(format!(
+                    "Turn on \u{201c}Allow localhost previews\u{201d} in {name}\u{2019}s Settings \u{2192} General to \
+                     preview its local servers here."
+                ));
+                return true;
+            }
+            if let Some(local_port) = host.forward_port(remote_port) {
+                drop(open_url(format!("http://127.0.0.1:{local_port}{rest}")));
+            }
+            return true;
         }
         !browser && github::open_url_in_app(host, gh, url)
     })));
@@ -2062,6 +2171,21 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         false => whole,
     };
     whole.child(for_form(move || screen(desk, open, ways)))
+}
+
+fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
+    let trimmed = url.trim();
+    let after = trimmed.strip_prefix("http://")?;
+    let (authority, rest) = match after.find(['/', '?', '#']) {
+        Some(at) => (&after[..at], &after[at..]),
+        None => (after, ""),
+    };
+    let port_str = authority
+        .strip_prefix("localhost:")
+        .or_else(|| authority.strip_prefix("127.0.0.1:"))
+        .or_else(|| authority.strip_prefix("[::1]:"))?;
+    let port: u16 = port_str.parse().ok()?;
+    (port >= 1024).then(|| (port, rest.to_owned()))
 }
 
 #[cfg(test)]
@@ -2135,5 +2259,18 @@ mod tests {
         let added = keep_order(&mut kept, vec!["gannet", "build", "tides"], |name| *name);
         assert_eq!(added, ["gannet", "tides", "build"], "one just added, ranked first, comes first");
         assert_eq!(kept, ["gannet", "tides", "build"]);
+    }
+
+    #[test]
+    fn localhost_urls_extract_port_and_path_for_remote_tunneling() {
+        assert_eq!(parse_localhost_url("http://localhost:3000"), Some((3000, String::new())));
+        assert_eq!(
+            parse_localhost_url("http://127.0.0.1:5173/app?tab=1#top"),
+            Some((5173, "/app?tab=1#top".to_owned()))
+        );
+        assert_eq!(parse_localhost_url("http://[::1]:8080/api"), Some((8080, "/api".to_owned())));
+        assert_eq!(parse_localhost_url("https://localhost:3000"), None);
+        assert_eq!(parse_localhost_url("http://localhost:80"), None);
+        assert_eq!(parse_localhost_url("http://example.com:3000"), None);
     }
 }

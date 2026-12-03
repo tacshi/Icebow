@@ -23,7 +23,7 @@ impl Gate for OnLink {
     }
 
     fn opens(&self, device: &DeviceId, port: u16) -> bool {
-        self.0.trusts(device) && self.0.serves(port)
+        self.0.trusts(device) && (self.0.serves(port) || (port >= 1024 && self.0.allows_tunnels()))
     }
 }
 

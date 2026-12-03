@@ -16,7 +16,7 @@ use nsh_core::{file_dialog::OpenDialog, platform::Appearance, prelude::*};
 use crate::{
     drafts::Drafts,
     host::{Host, Place, Pointed, Shared, device_name, off_thread},
-    prefs::Prefs,
+    prefs::{LocalHost, Prefs, RemoteEditor},
     stage::{Stage, should_park_side},
     timeline::naming,
 };
@@ -342,6 +342,15 @@ fn keep_host_running() -> Result<(), String> {
     Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
 }
 
+fn stop_host_running() {
+    let Some(program) = daemon() else { return };
+    let mut stop = std::process::Command::new(&program);
+    stop.arg("stop").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut stop, CREATE_NO_WINDOW);
+    let _ = stop.output();
+}
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -368,7 +377,7 @@ pub(crate) struct Desk {
     glancing: Signal<bool>,
     searched: Signal<Option<String>>,
     home: Stored<PathBuf>,
-    own: bool,
+    own: Signal<bool>,
     pairing: Signal<bool>,
     met: Stored<HashMap<HostId, Instant>>,
     starting: Signal<Starting>,
@@ -386,14 +395,30 @@ impl Desk {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let home = keeps(phone);
         drop(KEPT.set(home.clone()));
-        let own = !phone && std::env::var_os("GANNET_REMOTE").is_none();
-        let first = if own { Place::Here(home.clone()) } else { Place::Elsewhere { home: home.clone(), code: None } };
         let shared = Shared::new();
         let prefs = Prefs::start(home.clone());
+        let own_now = prefs.local_host() == LocalHost::On;
+        let initial_hosts = if own_now {
+            vec![Host::start(Place::Here(home.clone()), shared)]
+        } else if gannet_link::paired(&home) {
+            vec![Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared)]
+        } else {
+            let paired: Vec<Host> = gannet_link::others(&home)
+                .into_iter()
+                .filter(|folder| gannet_link::paired(folder))
+                .map(|folder| Host::start(Place::Elsewhere { home: folder, code: None }, shared))
+                .collect();
+            if paired.is_empty() {
+                vec![Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared)]
+            } else {
+                paired
+            }
+        };
+        let shown = initial_hosts[0].place().home().clone();
         let stage = Stage::new(prefs);
         let desk = Self {
-            hosts: signal(vec![Host::start(first, shared)]),
-            shown: signal(home.clone()),
+            hosts: signal(initial_hosts),
+            shown: signal(shown),
             shared,
             drafts: shared.drafts(),
             unfolded: signal(Vec::new()),
@@ -401,7 +426,7 @@ impl Desk {
             glancing: signal(false),
             searched: signal(None),
             home: stored(home.clone()),
-            own,
+            own: signal(own_now),
             pairing: signal(false),
             met: stored(HashMap::new()),
             starting: signal(Starting::Idle),
@@ -426,13 +451,21 @@ impl Desk {
         });
         let pasted = home.join(PASTED);
         drop(spawn(async move { off_thread(move || clear_pasted(&pasted)).await }));
-        if own {
-            effect(move || match desk.first().link() {
+        effect(move || {
+            let Some(own) = desk.own() else { return };
+            match own.link() {
                 Link::NoHost if desk.starting.get_untracked() == Starting::Idle => desk.start_host(),
                 Link::Connected if desk.starting.get_untracked() != Starting::Idle => desk.starting.set(Starting::Idle),
                 _ => {}
-            });
-        }
+            }
+        });
+        effect(move || {
+            if desk.prefs.local_host() == LocalHost::Ask
+                && desk.hosts.with(|all| all.iter().any(|host| host.elsewhere() && host.has_host()))
+            {
+                untracked(|| desk.prefs.set_local_host(false));
+            }
+        });
         desk.look();
         spawn(async move {
             loop {
@@ -455,7 +488,8 @@ impl Desk {
     }
 
     pub(crate) fn start_host(&self) {
-        let (starting, own) = (self.starting, self.first());
+        let Some(own) = self.own() else { return };
+        let starting = self.starting;
         starting.set(Starting::Asked);
         let asks = async move {
             let cut_short = || Err("Starting it was cut short.".to_owned());
@@ -492,7 +526,72 @@ impl Desk {
     }
 
     pub(crate) fn own(&self) -> Option<Host> {
-        self.own.then(|| self.first())
+        self.own.get().then(|| self.hosts.with(|all| all.iter().copied().find(|host| !host.elsewhere()))).flatten()
+    }
+
+    /// True on a fresh desktop install before the user chooses client-only vs local host.
+    pub(crate) fn asking_mode(&self) -> bool {
+        self.prefs.local_host() == LocalHost::Ask && !self.hosts.with(|all| all.iter().any(Host::has_host))
+    }
+
+    /// Turns this computer's local `gannetd` host on or off at runtime.
+    pub(crate) fn set_local_host(&self, on: bool) {
+        self.prefs.set_local_host(on);
+        let was = self.own.get_untracked();
+        if on == was {
+            return;
+        }
+        let home = self.home.get();
+        if on {
+            let current_empty = untracked(|| !self.current().has_host());
+            let local = self.owner.run(|| Host::start(Place::Here(home.clone()), self.shared));
+            let mut dropped = Vec::new();
+            self.hosts.update(|all| {
+                all.retain(|host| {
+                    let placeholder = host.elsewhere() && !host.has_host();
+                    if placeholder {
+                        dropped.push(*host);
+                    }
+                    !placeholder
+                });
+                all.insert(0, local);
+            });
+            for host in dropped {
+                host.end();
+            }
+            self.own.set(true);
+            if current_empty {
+                self.shown.set(home);
+            }
+        } else {
+            let mut removed = Vec::new();
+            self.hosts.update(|all| {
+                all.retain(|host| {
+                    if !host.elsewhere() {
+                        removed.push(*host);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if all.is_empty() {
+                    all.push(
+                        self.owner
+                            .run(|| Host::start(Place::Elsewhere { home: home.clone(), code: None }, self.shared)),
+                    );
+                }
+            });
+            for host in removed {
+                host.end();
+            }
+            self.own.set(false);
+            self.starting.set(Starting::Idle);
+            let next = self.hosts.with_untracked(|all| all[0].place().home().clone());
+            if self.shown.get_untracked() == home {
+                self.shown.set(next);
+            }
+            self.owner.run(|| drop(spawn(async move { off_thread(stop_host_running).await })));
+        }
     }
 
     pub(crate) fn devices(&self) -> Vec<gannet_proto::Device> {
@@ -982,11 +1081,36 @@ impl Desk {
     }
 
     fn look(&self) {
+        let mut added_first = None;
         for folder in self.home.with(|home| gannet_link::others(home)) {
             if gannet_link::paired(&folder) && !self.has(&folder) {
                 let shared = self.shared;
-                let host = self.owner.run(|| Host::start(Place::Elsewhere { home: folder, code: None }, shared));
+                let host =
+                    self.owner.run(|| Host::start(Place::Elsewhere { home: folder.clone(), code: None }, shared));
                 self.hosts.update(|all| all.push(host));
+                if added_first.is_none() {
+                    added_first = Some(folder);
+                }
+            }
+        }
+        if let Some(first_added) = added_first {
+            let mut dropped = Vec::new();
+            self.hosts.update(|all| {
+                if all.len() > 1 {
+                    all.retain(|host| {
+                        let placeholder = host.elsewhere() && !host.has_host();
+                        if placeholder {
+                            dropped.push(*host);
+                        }
+                        !placeholder
+                    });
+                }
+            });
+            for host in dropped {
+                host.end();
+            }
+            if untracked(|| !self.current().has_host()) {
+                self.shown.set(first_added);
             }
         }
         let let_go: Vec<Host> = self
@@ -1020,7 +1144,8 @@ impl Desk {
     }
 
     fn introduce(&self, via: Host, computer: Computer, first: bool) {
-        let (desk, home, own, by, called) = (*self, self.home.get(), self.own, via.place().host(), device_name());
+        let (desk, home, own, by, called) =
+            (*self, self.home.get(), self.own.get_untracked(), via.place().host(), device_name());
         let vouches = via.host_name_kept().unwrap_or_else(|| "The computer this device sees".into());
         let meets = async move {
             let name = computer.name.clone();
@@ -1067,12 +1192,12 @@ impl Desk {
 
     pub(crate) fn add(&self, code: &str, joined: impl FnOnce() + 'static) {
         let first = self.first();
-        if !self.own && !first.has_host() {
+        let own = self.own.get_untracked();
+        if !own && !first.has_host() {
             self.show(&first);
             return first.try_code(code);
         }
-        let (desk, code, home, hosts, called) =
-            (*self, code.trim().to_owned(), self.home.get(), self.own, device_name());
+        let (desk, code, home, hosts, called) = (*self, code.trim().to_owned(), self.home.get(), own, device_name());
         self.pairing.set(true);
         let pairs = async move {
             let answer = off_thread(move || gannet_client::join(&home, &code, &called, hosts)).await;
@@ -1097,8 +1222,85 @@ impl Desk {
     }
 
     pub(crate) fn pairing(&self) -> bool {
-        self.pairing.get() || (!self.own && !self.first().has_host() && self.first().trying())
+        self.pairing.get() || (!self.own.get() && !self.first().has_host() && self.first().trying())
     }
+
+    /// Tooltip/label describing how a file on `host` will open on this desktop.
+    pub(crate) fn remote_open_label(&self, host: Host) -> SharedString {
+        if !host.elsewhere() || !is_desktop() {
+            return "Open in editor".into();
+        }
+        let editor = self.prefs.remote_editor();
+        let has_ssh = host.host_id().and_then(|id| self.prefs.ssh_host(&id.0)).is_some();
+        match (editor, has_ssh) {
+            (RemoteEditor::LocalCopy, _) | (_, false) => "Open local copy".into(),
+            (editor, true) => format!("Open in {} (SSH)", editor.name()).into(),
+        }
+    }
+
+    /// Opens a file on a paired remote `host` using the desktop's configured local IDE over SSH,
+    /// falling back to a temporary local copy (when `fallback_text` is provided) or Gannet's
+    /// in-app file viewer.
+    pub(crate) fn open_remote_path(
+        &self,
+        host: Host,
+        session: &SessionId,
+        raw_path: &str,
+        line: Option<u32>,
+        fallback_text: Option<&str>,
+    ) {
+        if !host.elsewhere() || !is_desktop() {
+            host.open_file(session, raw_path);
+            return;
+        }
+        let (path, parsed_line) = split_remote_target(raw_path);
+        let line = line.or(parsed_line);
+        let editor = self.prefs.remote_editor();
+        let ssh = host.host_id().and_then(|id| self.prefs.ssh_host(&id.0));
+        if let Some(ssh) = ssh
+            && let Some(uri) = editor.ssh_uri(&ssh, path, line)
+        {
+            drop(open_url(&uri));
+            return;
+        }
+        if let Some(text) = fallback_text {
+            match write_local_copy(&host.computer_name(), path, text) {
+                Ok(local) => drop(open_path(local)),
+                Err(why) => host.say(format!("Could not save local copy: {why}")),
+            }
+            return;
+        }
+        host.read_file(session, raw_path);
+    }
+}
+
+fn split_remote_target(raw: &str) -> (&str, Option<u32>) {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    let (path, frag) = match trimmed.split_once('#') {
+        Some((path, frag)) => (path, Some(frag)),
+        None => (trimmed, None),
+    };
+    let line = frag.and_then(|frag| {
+        let rest = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l'))?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok().filter(|&n| n > 0)
+    });
+    (path, line)
+}
+
+fn write_local_copy(computer: &str, remote_path: &str, text: &str) -> Result<PathBuf, std::io::Error> {
+    let host_dir: String =
+        computer.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect();
+    let host_dir = if host_dir.is_empty() { "remote".to_owned() } else { host_dir };
+    let name = remote_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("file.txt");
+    let safe_name: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    let dir = std::env::temp_dir().join("gannet-remote").join(host_dir);
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(safe_name);
+    std::fs::write(&target, text)?;
+    Ok(target)
 }
 
 fn is_quota_link(link: &str) -> bool {

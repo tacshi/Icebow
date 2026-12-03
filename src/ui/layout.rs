@@ -1228,7 +1228,9 @@ impl PageBar {
         let page = page
             .header_visible(move || !squeezed())
             .title(title)
-            .header_style_with(move |s| s.bg(ground).text_color(|| theme().foreground).tint_color(|| theme().foreground))
+            .header_style_with(move |s| {
+                s.bg(ground).text_color(|| theme().foreground).tint_color(|| theme().foreground)
+            })
             .header_shadow_visible(false);
         let page = match title_view {
             Some(view) => page.header_title(view),

@@ -10,7 +10,7 @@ use nsh_core::{ModalPresentation, platform::Os, prelude::*};
 use crate::{
     desk::Desk,
     host::Host,
-    prefs::AppIcon,
+    prefs::{AppIcon, RemoteEditor},
     presence,
     scanner::scans,
     timeline,
@@ -49,7 +49,7 @@ pub(crate) fn first(desk: Desk) -> &'static str {
 
 /// The part Settings shows first where there is room for one beside the list.
 fn opening(desk: Desk) -> &'static str {
-    if desk.own().is_some() { GENERAL } else { APPEARANCE }
+    if is_desktop() || desk.own().is_some() { GENERAL } else { APPEARANCE }
 }
 
 /// How wide the list of parts is beside the part shown (a wide tablet).
@@ -59,13 +59,13 @@ fn parts(desk: Desk) -> Vec<Part> {
     let own = desk.own().is_some();
     let part = |key, name, glyph, under, holds| Part { key, name, glyph, under, holds };
     let mut parts = Vec::new();
-    if own {
+    if is_desktop() || own {
         parts.push(part(
             GENERAL,
             "General",
             Icon::Sliders,
             None,
-            "computer name sleep keep awake power menu bar tray icon downloads files saved folder",
+            "local host client remote mode computer name sleep keep awake power menu bar tray icon downloads files saved folder",
         ));
     }
     parts.push(part(APPEARANCE, "Appearance", Icon::Contrast, None, "theme light dark system app icon look colours"));
@@ -111,29 +111,110 @@ fn wake_status(mode: KeepAwake, awake_now: bool, active: usize) -> SharedString 
     }
 }
 
-fn general(desk: Desk, own: Host) -> impl IntoElement {
-    let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
-    let named =
-        kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
-    let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
-    let awake_now = move || own.settings().is_some_and(|settings| settings.awake_now);
-    let active_sessions = move || {
-        own.sessions()
-            .into_iter()
-            .filter(|s| {
-                matches!(s.state, SessionState::Running | SessionState::Waiting) || s.tasks.iter().any(timeline::live)
-            })
-            .count()
-    };
-    let modes = vec![("off", "Off"), ("while_busy", "While busy"), ("always", "Always")];
-    let sleep_control =
-        segmented_words("Keep awake", modes, move || keep_awake().as_str(), move |mode| own.set("keep_awake", mode));
-    let sleep = view()
-        .child(setting("Keep awake", "Display may still sleep.", sleep_control))
-        .child(rule())
-        .child(status_note(awake_now, move || wake_status(keep_awake(), awake_now(), active_sessions())));
+fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
+    let local_host = is_desktop().then(|| {
+        let about = move || -> SharedString {
+            if desk.own().is_some() {
+                "Runs Gannet\u{2019}s host here so you can work on local folders too.".into()
+            } else {
+                "Client only. Sessions run on your paired computers; no local host runs here.".into()
+            }
+        };
+        group_of(
+            "This computer",
+            setting(
+                "Run local host",
+                about,
+                toggle("Run local host", move || desk.own().is_some(), move |on| desk.set_local_host(on)),
+            ),
+        )
+    });
+
+    let host_groups = own.map(|own| {
+        let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
+        let named =
+            kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
+        let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
+        let awake_now = move || own.settings().is_some_and(|settings| settings.awake_now);
+        let active_sessions = move || {
+            own.sessions()
+                .into_iter()
+                .filter(|s| {
+                    matches!(s.state, SessionState::Running | SessionState::Waiting)
+                        || s.tasks.iter().any(timeline::live)
+                })
+                .count()
+        };
+        let modes = vec![("off", "Off"), ("while_busy", "While busy"), ("always", "Always")];
+        let sleep_control = segmented_words(
+            "Keep awake",
+            modes,
+            move || keep_awake().as_str(),
+            move |mode| own.set("keep_awake", mode),
+        );
+        let sleep = view()
+            .child(setting("Keep awake", "Display may still sleep.", sleep_control))
+            .child(rule())
+            .child(status_note(awake_now, move || wake_status(keep_awake(), awake_now(), active_sessions())));
+        let allow_tunnels = move || own.settings().is_some_and(|settings| settings.allow_tunnels);
+        let tunnels = group_of(
+            "Paired computers",
+            setting(
+                "Allow localhost previews",
+                "Lets paired computers tunnel local dev servers (ports 1024+) running on this machine into their browser.",
+                toggle(
+                    "Allow localhost previews",
+                    allow_tunnels,
+                    move |on| own.set("allow_tunnels", if on { "true" } else { "false" }),
+                ),
+            ),
+        );
+        view().child(group_of("Name", spaced(named))).child(group_of("Sleep", sleep)).child(tunnels)
+    });
 
     let prefs = desk.prefs();
+    let remote_tools = is_desktop().then(|| {
+        let choices = move || {
+            RemoteEditor::ALL
+                .into_iter()
+                .map(|editor| Pick {
+                    key: editor.key().into(),
+                    name: editor.name().into(),
+                    about: editor.about().into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let choose = move |key: &SharedString| {
+            if let Some(editor) = RemoteEditor::from_key(key) {
+                prefs.set_remote_editor(editor);
+            }
+        };
+        group_of(
+            "Opening remote work",
+            view()
+                .child(setting(
+                    "Local editor",
+                    "Opens files from paired computers over SSH (configure SSH host under Computers), or as a local copy.",
+                    pick(
+                        || "Local editor".into(),
+                        choices,
+                        move || SharedString::from(prefs.remote_editor().key()),
+                        choose,
+                    ),
+                ))
+                .child(rule())
+                .child(setting(
+                    "Preview remote servers locally",
+                    "Tunnel localhost URLs from paired computers over Gannet\u{2019}s link into this browser.",
+                    toggle(
+                        "Preview remote servers locally",
+                        move || prefs.preview_tunnels(),
+                        move |on| prefs.set_preview_tunnels(on),
+                    ),
+                )),
+        )
+    });
+
     let tray = matches!(os(), Os::MacOs | Os::Windows).then(|| {
         let (group_name, row_name) =
             if os() == Os::MacOs { ("Menu bar", "Show in menu bar") } else { ("System tray", "Show in system tray") };
@@ -149,8 +230,9 @@ fn general(desk: Desk, own: Host) -> impl IntoElement {
 
     let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::host::downloads())));
     view()
-        .child(group_of("Name", spaced(named)))
-        .child(group_of("Sleep", sleep))
+        .child(local_host)
+        .child(host_groups)
+        .child(remote_tools)
         .child(tray)
         .child(group_of("Files", setting("Saved to Downloads", "", downloads)))
 }
@@ -874,7 +956,24 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 .child(says.flex_1().min_w(px(0.0)))
                 .child(first)
         });
-        view().child(listed(Icon::Computer, name, state, move || host.connected(), end)).child(asks)
+        let ssh_field = (host.elsewhere() && is_desktop()).then(|| {
+            let prefs = desk.prefs();
+            when(
+                move || host.has_host(),
+                move || {
+                    let value = move || {
+                        host.host_id().and_then(|id| prefs.ssh_host(&id.0)).map(SharedString::from).unwrap_or_default()
+                    };
+                    let field = kept_field("SSH host", value, "mac-studio or user@studio.local", true, move |ssh| {
+                        if let Some(id) = host.host_id() {
+                            prefs.set_ssh_host(&id.0, &ssh);
+                        }
+                    });
+                    view().pl(px(40.0)).pb_2().child(field)
+                },
+            )
+        });
+        view().child(listed(Icon::Computer, name, state, move || host.connected(), end)).child(asks).child(ssh_field)
     };
     let add = add_computer(desk, move || open.set(None));
     view().gap_2().child(view().child(each(seen, |host: &Host| host.place().home().clone(), row))).child(add)
@@ -1040,7 +1139,7 @@ fn about(desk: Desk) -> impl IntoElement {
 
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
-        (GENERAL, Some(own)) => general(desk, own).into_element(),
+        (GENERAL, own) => general(desk, own).into_element(),
         (AGENT, _) => agent(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
@@ -1062,6 +1161,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
             let shown = move || open.get().filter(|part| *part != LIST).unwrap_or_else(|| first(desk));
             let body = dynamic(move || {
                 let part = shown();
+                let _own = desk.own();
                 untracked(|| body(desk, open, part))
             });
             settings_frame(parts(desk), shown, move |part| open.set(Some(part)), move || open.set(None), body)
