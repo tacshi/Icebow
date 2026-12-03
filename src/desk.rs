@@ -756,21 +756,20 @@ impl Desk {
     }
 
     pub(crate) fn open(&self, home: &std::path::Path, session: &SessionId) {
-        let host = self.hosts.get_untracked().into_iter().find(|host| host.place().home() == home);
-        if let Some(host) = host.filter(|host| !host.open_session().is_some_and(|open| open.id == *session)) {
-            self.toggle(&host, session);
+        if let Some(host) = self.hosts.get_untracked().into_iter().find(|host| host.place().home() == home) {
+            self.open_on(&host, session);
         }
     }
 
-    /// Opens `session`, or closes it when it is open. While Glance shows, it ends on the session
-    /// chosen, the open one too.
-    pub(crate) fn toggle(&self, host: &Host, session: &SessionId) {
+    /// Opens `session` on `host`, ending Glance if it is showing, and keeping `session` open if it
+    /// is already shown.
+    pub(crate) fn open_on(&self, host: &Host, session: &SessionId) {
         batch(|| {
             if self.glancing.get_untracked() {
                 self.glancing.set(false);
-                if untracked(|| self.current() == *host && host.is_open(session)) {
-                    return;
-                }
+            }
+            if untracked(|| self.current() == *host && host.is_open(session)) {
+                return;
             }
             for other in self.hosts.get_untracked() {
                 if other != *host {
@@ -778,7 +777,7 @@ impl Desk {
                 }
             }
             self.show(host);
-            host.toggle(session);
+            host.open(session);
         });
     }
 

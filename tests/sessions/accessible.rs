@@ -45,3 +45,29 @@ fn on_a_mac_assistive_tools_find_the_sessions_the_conversation_the_bar_and_the_l
     assert!(!app.screen().selected("id:session-w2")?, "only the open session's row is selected");
     Ok(())
 }
+
+#[test]
+fn clicking_the_open_session_keeps_it_open_and_mod_n_starts_a_new_one() -> Result<(), String> {
+    let bench = Bench::new("keep-open");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "The first thing")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    assert!(app.screen().selected("id:session-w1")?);
+    app.press("id:session-w1")?;
+    app.wait_for(FOLDED)?;
+    assert!(app.screen().selected("id:session-w1")?, "clicking the open session keeps it selected");
+    assert_eq!(
+        app.screen().count("text:/^\u{200b}?Say what you want/")?,
+        0,
+        "clicking the open session stays in its detail view"
+    );
+    app.press_key("mod+n")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
+    assert!(!app.screen().selected("id:session-w1")?);
+    app.press("id:session-w1")?;
+    app.wait_for(FOLDED)?;
+    assert!(app.screen().selected("id:session-w1")?);
+    Ok(())
+}

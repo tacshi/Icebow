@@ -112,7 +112,7 @@ fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
         if !is_desktop() {
             dismiss_keyboard();
         }
-        desk.toggle(&host, &id());
+        desk.open_on(&host, &id());
     };
     let row = SessionRow(face(host, of)).listed(&key, move || host.is_open(&id()), open, move || host.settle(&id()));
     acted_on(host, id, row)

@@ -1702,6 +1702,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 open_search(desk, finder);
             }
         });
+        on_key_with("mod+n", first, move |_| {
+            if untracked(|| desk.current().has_host() && !ways.over()) {
+                new_session(desk, field, composing);
+            }
+        });
         if panes() {
             on_key_with("mod+shift+\\", first, move |_| desk.glance());
         }
