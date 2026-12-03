@@ -74,24 +74,29 @@ pub(super) fn over(desk: Desk, pane: impl IntoElement) -> View {
 }
 
 /// The tiles of Glance while it shows, kept in their places, each one's session followed.
-fn tiles(desk: Desk) -> Signal<Vec<Key>> {
-    let tiles = signal(Vec::new());
+fn tiles(desk: Desk) -> Memo<Vec<Key>> {
     let was = Cell::new(false);
-    effect(move || {
+    let kept = stored(Vec::new());
+    let tiles = computed(move || {
         let on = desk.glancing();
         let opening = on && !was.replace(on);
         if !on {
-            return;
+            return kept.get();
         }
         let listed = desk.sessions();
         let all: Vec<Seen> = listed.iter().map(|listed| (listed.key(), &listed.session)).collect();
+        let now = if opening { wanted(&all) } else { placed(&kept.get(), &all) };
+        kept.replace(now.clone());
+        now
+    });
+    effect(move || {
+        if !desk.glancing() {
+            return;
+        }
+        let now = tiles.get();
         untracked(|| {
-            let now = if opening { wanted(&all) } else { placed(&tiles.get(), &all) };
-            for listed in listed.iter().filter(|listed| now.contains(&listed.key())) {
+            for listed in desk.sessions().into_iter().filter(|listed| now.contains(&listed.key())) {
                 listed.host.follow(&listed.session.id);
-            }
-            if tiles.with(|tiles| *tiles != now) {
-                tiles.set(now);
             }
         });
     });

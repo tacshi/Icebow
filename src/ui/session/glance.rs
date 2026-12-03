@@ -168,6 +168,7 @@ where
         let all = tiles();
         let from = open().filter(|key| all.contains(key));
         let at = from.as_ref().and_then(|key| all.iter().position(|one| one == key));
+        zoom.reset();
         sinking.reset();
         scrolled.set(0.0);
         opened_on.replace(all.clone());
@@ -189,11 +190,18 @@ where
         let at = open().and_then(|key| all.iter().position(|one| *one == key));
         let grid = Grid::of(pane_frame().width);
         let leaving = at.map(|at| grid.frame(at, scrolled.get_untracked()));
-        under.set(false);
-        let _ = match leaving.filter(|frame| in_sight(*frame, pane_frame().height)) {
-            Some(frame) => zoom.play(motion::grows_from(motion::onto(pane_frame(), frame))),
-            None => zoom.play(motion::comes_up()),
+        let spec = match leaving.filter(|frame| in_sight(*frame, pane_frame().height)) {
+            Some(frame) => motion::grows_from(motion::onto(pane_frame(), frame)),
+            None => motion::comes_up(),
         };
+        zoom.reset();
+        if !reduce_motion() {
+            for (channel, start) in spec.start_values() {
+                zoom.value(channel).set(start);
+            }
+        }
+        under.set(false);
+        let _ = zoom.play(spec);
         let gone = sinking.play(motion::tiles_sink());
         drop(spawn(async move {
             if gone.await && !up.get_untracked() {

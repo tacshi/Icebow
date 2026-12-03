@@ -1,6 +1,13 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
-use nsh_core::MountItem;
+use nsh_core::{
+    MountItem,
+    animation::{AnimValues, Animator},
+};
 
 use super::*;
 
@@ -202,5 +209,102 @@ fn hiding_the_list_while_glancing_lays_the_tiles_out_again_across_the_room_it_le
         one.is_some() && one == two && two == three
     })?;
     assert_eq!(app.screen().count(TILES)?, 1, "Glance stays");
+    Ok(())
+}
+
+/// Follows the app's native animations to inspect a view's settled motion values.
+struct Motions {
+    animator: Animator,
+    bound: HashSet<u32>,
+    epoch: Instant,
+}
+
+impl Motions {
+    fn watch(app: &mut Headless) -> Arc<Mutex<Self>> {
+        let state =
+            Arc::new(Mutex::new(Self { animator: Animator::default(), bound: HashSet::new(), epoch: Instant::now() }));
+        let kept = state.clone();
+        app.observe(move |_, batch| {
+            let mut state = kept.lock().unwrap();
+            let now = state.epoch.elapsed().as_secs_f64();
+            for item in &batch.items {
+                if let MountItem::AnimationBindings { id, bindings } = item {
+                    if bindings.is_empty() {
+                        state.bound.remove(id);
+                    } else {
+                        state.bound.insert(*id);
+                    }
+                }
+                state.animator.apply(item);
+            }
+            state.animator.tick(now);
+        });
+        state
+    }
+
+    fn settled(&mut self, id: u32) -> Option<AnimValues> {
+        let now = self.epoch.elapsed().as_secs_f64();
+        let mut copy = self.animator.clone();
+        copy.tick(now);
+        copy.tick(now + 2.0);
+        let mut found = None;
+        copy.write(|view| (view == id).then_some(view), |_, values, _| found = Some(values));
+        found
+    }
+
+    fn pane_of(&self, screen: &nsh_testing::Screen, leaf: u32) -> Option<u32> {
+        let nodes = screen.layout_nodes();
+        let parent = |id: u32| nodes.iter().find(|node| node.id == id).map(|node| node.parent);
+        std::iter::successors(Some(leaf), |&id| parent(id).filter(|&up| up != nsh_core::ROOT_ID))
+            .find(|id| self.bound.contains(id))
+    }
+}
+
+#[test]
+fn opening_a_done_session_from_glance_returns_the_pane_to_rest() -> Result<(), String> {
+    let bench = Bench::new("glance-done-open");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    let motions = Motions::watch(&mut app);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Tidy the notes")?;
+    app.wait_for("id:inbox >> text:/^Done$/")?;
+    app.press("label:New session")?;
+    say(&mut app, "Read it slowly")?;
+    app.wait_for("id:inbox >> text:/^Read it slowly$/")?;
+    let pane = motions
+        .lock()
+        .unwrap()
+        .pane_of(app.screen(), app.screen().id("id:feed")?)
+        .ok_or("the pane is bound to Glance's motion")?;
+    app.press(GLANCE)?;
+    app.wait_for(&tile("Read it slowly"))?;
+    // Opening Glance from a working session shrinks the pane into its tile (off-center).
+    let shrunk = motions.lock().unwrap().settled(pane).ok_or("pane motion values")?;
+    assert!(
+        shrunk.transform[0].unwrap_or(0.0).abs() > 1.0 || shrunk.transform[1].unwrap_or(0.0).abs() > 1.0,
+        "shrinking into the tile translates the pane, got {:?}",
+        shrunk.transform
+    );
+    // Opening a done session (which has no tile in Glance) must return the pane to rest, not leave
+    // the tile's translation behind.
+    app.press("id:inbox >> text:/^Tidy the notes$/")?;
+    app.wait_for_gone(TILES, GONE)?;
+    let at_rest = |values: AnimValues| {
+        assert_eq!(values.opacity, Some(1.0), "pane opacity returns to 1");
+        assert_eq!(values.transform[0], Some(0.0), "translateX resets to 0");
+        assert_eq!(values.transform[1], Some(0.0), "translateY resets to 0");
+        assert_eq!(values.transform[5], Some(1.0), "scaleX returns to 1");
+        assert_eq!(values.transform[6], Some(1.0), "scaleY returns to 1");
+    };
+    at_rest(motions.lock().unwrap().settled(pane).ok_or("pane motion values")?);
+    // Starting a new session from Glance (also with no tile) likewise returns the pane to rest.
+    app.press("id:inbox >> text:/^Read it slowly$/")?;
+    app.press(GLANCE)?;
+    app.wait_for(&tile("Read it slowly"))?;
+    app.press("label:New session")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.wait_for("Say what you want")?;
+    at_rest(motions.lock().unwrap().settled(pane).ok_or("pane motion values")?);
     Ok(())
 }
