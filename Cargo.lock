@@ -1734,6 +1734,7 @@ dependencies = [
  "getrandom 0.3.4",
  "httparse",
  "jpeg-encoder",
+ "libc",
  "portable-pty",
  "reqwest",
  "ring",

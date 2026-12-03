@@ -97,7 +97,7 @@ impl Sessions {
             let paused =
                 Paused { agent: choice.clone(), name: name.clone(), why: why.clone(), since_ms: now_ms(), until_ms };
             if let Err(why) = host.keep_paused(&session, Some(&paused)) {
-                eprintln!("gannetd: {} was not kept as waiting for its agent: {why:#}", session.0);
+                crate::host_log!("{} was not kept as waiting for its agent: {why:#}", session.0);
             }
             let _ = host.asking.end(&session, SessionState::Stopped, &why);
             host.wait_for(name);
@@ -178,7 +178,7 @@ impl Sessions {
                         }
                     }
                     Ok(Some(_)) => {}
-                    Err(why) => eprintln!("gannetd: {name} could not be tried: {why:#}"),
+                    Err(why) => crate::host_log!("{name} could not be tried: {why:#}"),
                 }
             }
         });
@@ -191,7 +191,7 @@ impl Sessions {
         }
         for (session, _) in self.paused(Some(name)) {
             if let Err(why) = self.go_on(&session, name) {
-                eprintln!("gannetd: {} did not go on once {name} could work: {why:#}", session.0);
+                crate::host_log!("{} did not go on once {name} could work: {why:#}", session.0);
             }
         }
     }
