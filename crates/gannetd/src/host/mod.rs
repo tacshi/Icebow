@@ -530,6 +530,10 @@ impl Host {
         self.results.serves(port)
     }
 
+    pub(crate) fn allows_tunnels(&self) -> bool {
+        self.setup.allow_tunnels()
+    }
+
     pub(crate) fn settings(&self) -> HostSettings {
         self.setup.settings()
     }

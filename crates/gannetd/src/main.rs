@@ -520,6 +520,7 @@ async fn main() -> std::process::ExitCode {
         [command, called] if command == "name" => Some(name(called)),
         [command] if command == "invite" => Some(invite()),
         [command] if command == "start" => Some(gannetd::keep_running().map_err(|why| format!("{why:#}"))),
+        [command] if command == "stop" => Some(gannetd::stop_running().map_err(|why| format!("{why:#}"))),
         _ => None,
     };
     if let Some(told) = told {

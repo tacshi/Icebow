@@ -10,6 +10,16 @@ use anyhow::{Context, Result};
 const SHELL_ANSWERS: std::time::Duration = std::time::Duration::from_secs(5);
 
 const LOG: &str = "host.log";
+const PID: &str = "gannetd.pid";
+
+pub fn write_pid(home: &Path) {
+    let _ = std::fs::create_dir_all(home);
+    let _ = std::fs::write(home.join(PID), std::process::id().to_string());
+}
+
+pub fn remove_pid(home: &Path) {
+    let _ = std::fs::remove_file(home.join(PID));
+}
 
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -31,6 +41,39 @@ pub fn start() -> Result<String> {
     let process = detached(&program, &home, &path)?;
     Ok(format!("Started Gannet's host (process {process})."))
 }
+
+pub fn stop() -> Result<String> {
+    let home = gannet_link::home();
+    #[cfg(target_os = "macos")]
+    if as_service() {
+        launchd::stop()?;
+    }
+    let pid = std::fs::read_to_string(home.join(PID))
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|&pid| pid > 0 && pid != std::process::id());
+    if let Some(pid) = pid {
+        terminate_pid(pid);
+    }
+    remove_pid(&home);
+    Ok("Stopped Gannet's host.".to_owned())
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) {
+    let _ = Command::new("/bin/kill").args(["-TERM", &pid.to_string()]).output();
+}
+
+#[cfg(windows)]
+fn terminate_pid(pid: u32) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/F"]);
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
+    let _ = cmd.output();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn terminate_pid(_pid: u32) {}
 
 #[cfg(target_os = "macos")]
 fn as_service() -> bool {
@@ -152,6 +195,17 @@ mod launchd {
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok("Gannet's host is running, and starts again at each login.".to_owned())
+    }
+
+    pub(super) fn stop() -> Result<()> {
+        let domain = format!("gui/{}", user_id()?);
+        let _ = launchctl(&["bootout", &format!("{domain}/{LABEL}")]);
+        if let Ok(file) = agent_file()
+            && file.is_file()
+        {
+            let _ = std::fs::remove_file(&file);
+        }
+        Ok(())
     }
 
     fn agent_file() -> Result<PathBuf> {

@@ -39,6 +39,7 @@ const AGENT: &str = "agent";
 const COMMAND: &str = "command";
 const GUARDIAN: &str = "guardian";
 const KEEP_AWAKE: &str = "keep_awake";
+const ALLOW_TUNNELS: &str = "allow_tunnels";
 /// The person's words in place of a piece of what Gannet tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
 /// A piece of what Gannet tells agents that the person turned off, by its id.
@@ -439,7 +440,12 @@ impl Setup {
             guardian: self.guardian(),
             keep_awake: self.keep_awake(),
             awake_now: self.wake.active(),
+            allow_tunnels: self.allow_tunnels(),
         }
+    }
+
+    pub(super) fn allow_tunnels(&self) -> bool {
+        self.store().setting(ALLOW_TUNNELS).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
     pub(super) fn guardian(&self) -> bool {
@@ -704,6 +710,11 @@ impl Setup {
                 self.store().set(AGENT, value)
             }
             COMMAND => self.store().set(COMMAND, value),
+            ALLOW_TUNNELS => match value {
+                "true" | "1" | "on" => self.store().set(ALLOW_TUNNELS, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(ALLOW_TUNNELS),
+                other => bail!("Allow tunnels must be on or off, not {other}."),
+            },
             RELAYS => self.set_relays(value),
             _ => bail!("This host has no setting called {key}. It may need updating."),
         }

@@ -254,6 +254,21 @@ impl Client {
             shared.look_again();
         });
     }
+
+    /// Opens a local loopback port forwarding to `remote_port` on this host, returning the local port.
+    pub fn forward(&self, remote_port: u16) -> Result<u16, String> {
+        match &self.host {
+            Host::Here(_) => Ok(remote_port),
+            Host::Linked { .. } => {
+                self.shared.doors.to(remote_port).map_err(|why| format!("Could not forward port {remote_port}: {why}"))
+            }
+        }
+    }
+
+    /// Stops forwarding `remote_port` on this host.
+    pub fn stop_forward(&self, remote_port: u16) {
+        self.shared.doors.close(remote_port);
+    }
 }
 
 impl Drop for Client {
