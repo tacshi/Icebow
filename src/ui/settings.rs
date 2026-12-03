@@ -102,20 +102,15 @@ pub fn grouped_page<M>(content: impl IntoChild<M>) -> impl IntoElement {
         .child(view().px(px(tokens::inset())).pt_2().pb_8().child(content))
 }
 
-/// The card a group of settings is in: the system's on a phone or a tablet, and on a computer one
-/// with an edge, its rows apart by lines ([`rule`]).
+/// The card a group of settings is in: the system's on a phone or a tablet. On a computer the rows
+/// sit on the page under their group's name, apart by lines ([`rule`]).
 fn card<M>(rows: impl IntoChild<M>) -> View {
+    let rows = view().child(rows);
     if grouped() {
-        return view().px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(tokens::grouped_card).child(rows);
+        rows.px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(tokens::grouped_card)
+    } else {
+        rows
     }
-    view()
-        .px_4()
-        .py_1()
-        .rounded(|| tokens::corner(Corner::Large))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .child(rows)
 }
 
 /// What a group holds other than rows of settings, with room around it in a computer's card: the
@@ -125,12 +120,12 @@ pub fn spaced<M>(content: impl IntoChild<M>) -> View {
     if grouped() { room } else { room.py_2() }
 }
 
-/// The line between two rows of a card, from edge to edge on a computer.
+/// The line between two rows of a card.
 pub fn rule() -> View {
     if grouped() {
         return view().h(px(0.5)).bg(|| theme().border);
     }
-    view().h(px(1.0)).mx(px(-16.0)).bg(|| theme().border)
+    view().h(px(1.0)).bg(|| theme().border)
 }
 
 /// Settings on a computer: over the window, which is dimmed around it, with the parts listed
@@ -350,7 +345,7 @@ pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M
         let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
         return view().mt_6().gap_1p5().child(name).child(card(rows));
     }
-    view().mb_8().gap_3().child(label(name, Type::Title).font_weight(STRONG)).child(card(rows))
+    view().mb_8().gap_1().child(label(name, Type::Title).font_weight(STRONG)).child(card(rows))
 }
 
 pub fn setting<C>(
