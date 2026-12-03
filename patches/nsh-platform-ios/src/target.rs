@@ -444,15 +444,18 @@ define_class!(
 
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
-            if recognizer.isKindOfClass(UITapGestureRecognizer::class())
-                && self.ivars().tap_start.borrow().is_some()
-            {
-                return self
-                    .still_tap(
-                        recognizer.locationInView(None),
-                        objc2_quartz_core::CACurrentMediaTime(),
-                    )
-                    .into();
+            if recognizer.isKindOfClass(UITapGestureRecognizer::class()) {
+                if self.ivars().held.get() {
+                    return false.into();
+                }
+                if self.ivars().tap_start.borrow().is_some() {
+                    return self
+                        .still_tap(
+                            recognizer.locationInView(None),
+                            objc2_quartz_core::CACurrentMediaTime(),
+                        )
+                        .into();
+                }
             }
             self.pan_should_begin(recognizer)
         }
@@ -685,9 +688,9 @@ fn on_input(view: &UIView) -> bool {
     false
 }
 
-/// Whether something under the touch handles it: a pressable, a control
-/// or an input.
-fn handles_touches(view: &UIView) -> bool {
+/// Whether something under the touch handles taps: a control, an input, or a
+/// press recognizer that takes taps (not only long presses or pressed styles).
+fn handles_touches(touch: &UITouch, view: &UIView) -> bool {
     let mut current = Some(view.retain());
     while let Some(v) = current {
         if v.isKindOfClass(UIControl::class())
@@ -697,9 +700,11 @@ fn handles_touches(view: &UIView) -> bool {
             return true;
         }
         if let Some(recognizers) = v.gestureRecognizers()
-            && recognizers
-                .iter()
-                .any(|r| r.isEnabled() && r.isKindOfClass(PressRecognizer::class()))
+            && recognizers.iter().any(|r| {
+                r.isEnabled()
+                    && r.downcast_ref::<PressRecognizer>()
+                        .is_some_and(|r| r.handles_tap(touch, &v))
+            })
         {
             return true;
         }
@@ -1100,7 +1105,7 @@ impl EventTarget {
         };
         match self.keyboard_tap(&view) {
             Some(KeyboardTaps::Never) => !on_input(&view),
-            Some(KeyboardTaps::Handled) => !handles_touches(&view),
+            Some(KeyboardTaps::Handled) => !handles_touches(touch, &view),
             Some(KeyboardTaps::Always) | None => false,
         }
     }

@@ -726,6 +726,7 @@ fn said(
         .gap_2()
         .rounded(|| tokens::corner(Corner::Largest))
         .bg(|| theme().muted)
+        .on_long_press(move || shown.update(|shown| *shown = !*shown))
         .child(each(about, |quote: &Quote| quote.words.clone(), move |quote, _| sent_quote(quote, on_look)))
         .child(quotable(
             words::reading(text_view(), move || kept_lines(&words()).into(), Vec::new(), Fill::Bubble)
@@ -740,7 +741,6 @@ fn said(
         .items_end()
         .gap_1p5()
         .pt_1()
-        .on_long_press(move || shown.update(|shown| *shown = !*shown))
         .child(when(
             move || from().is_some(),
             move || {
