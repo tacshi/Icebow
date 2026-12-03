@@ -52,6 +52,13 @@ impl Doors {
         Ok(local)
     }
 
+    pub fn close(&self, remote: u16) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(door) = open.remove(&remote) {
+            door.task.abort();
+        }
+    }
+
     pub fn reopen(&self) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         open.retain(|remote, door| {

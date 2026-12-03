@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use nsh_core::prelude::*;
 
@@ -8,6 +11,112 @@ const PIN: &str = "pin";
 const STAGE_WIDTH: &str = "stage_width";
 const STAGE_SPLIT: &str = "stage_split";
 const TRAY: &str = "tray";
+const LOCAL_HOST: &str = "local_host";
+const REMOTE_EDITOR: &str = "remote_editor";
+const SSH_HOST: &str = "ssh_host";
+const PREVIEW_TUNNELS: &str = "preview_tunnels";
+
+/// Which local editor opens files and folders from paired remote computers on desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RemoteEditor {
+    #[default]
+    Cursor,
+    VsCode,
+    Zed,
+    LocalCopy,
+}
+
+impl RemoteEditor {
+    pub(crate) const ALL: [RemoteEditor; 4] =
+        [RemoteEditor::Cursor, RemoteEditor::VsCode, RemoteEditor::Zed, RemoteEditor::LocalCopy];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            RemoteEditor::Cursor => "cursor",
+            RemoteEditor::VsCode => "vscode",
+            RemoteEditor::Zed => "zed",
+            RemoteEditor::LocalCopy => "local_copy",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|editor| editor.key() == key)
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            RemoteEditor::Cursor => "Cursor",
+            RemoteEditor::VsCode => "VS Code",
+            RemoteEditor::Zed => "Zed",
+            RemoteEditor::LocalCopy => "Local copy",
+        }
+    }
+
+    pub(crate) fn about(self) -> &'static str {
+        match self {
+            RemoteEditor::Cursor => "Opens remote files and folders in Cursor over SSH.",
+            RemoteEditor::VsCode => "Opens remote files and folders in VS Code over SSH.",
+            RemoteEditor::Zed => "Opens remote files and folders in Zed over SSH.",
+            RemoteEditor::LocalCopy => "Saves a temporary copy locally and opens it in your default app.",
+        }
+    }
+
+    /// Builds a remote-SSH URI for `remote_path` on `ssh_host`, with an optional 1-based line number.
+    pub(crate) fn ssh_uri(self, ssh_host: &str, remote_path: &str, line: Option<u32>) -> Option<String> {
+        let host = ssh_host.trim();
+        let path = remote_path.trim();
+        if host.is_empty() || !path.starts_with('/') {
+            return None;
+        }
+        let encoded_path = encode_uri_path(path);
+        let suffix = line.map(|l| format!(":{l}")).unwrap_or_default();
+        match self {
+            RemoteEditor::Cursor => {
+                Some(format!("cursor://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
+            }
+            RemoteEditor::VsCode => {
+                Some(format!("vscode://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
+            }
+            RemoteEditor::Zed => Some(format!("zed://ssh/{host}{encoded_path}{suffix}")),
+            RemoteEditor::LocalCopy => None,
+        }
+    }
+}
+
+fn encode_uri_host(host: &str) -> String {
+    let mut out = String::with_capacity(host.len());
+    for byte in host.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'@' | b':') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn encode_uri_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~' | b'+') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether this desktop runs a local `gannetd` host or works as a client to paired computers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalHost {
+    /// Fresh desktop install: ask whether to connect to another computer or run locally.
+    Ask,
+    /// Client-only mode: no local host runs.
+    Off,
+    /// Local host runs on this computer alongside any paired computers.
+    On,
+}
 
 fn named(look: Appearance) -> &'static str {
     match look {
@@ -25,6 +134,10 @@ struct Chosen {
     stage_width: Option<f32>,
     stage_split: Option<f32>,
     tray_icon: bool,
+    local_host: Option<bool>,
+    remote_editor: RemoteEditor,
+    ssh_hosts: HashMap<String, String>,
+    preview_tunnels: bool,
 }
 
 impl Default for Chosen {
@@ -36,6 +149,10 @@ impl Default for Chosen {
             stage_width: None,
             stage_split: None,
             tray_icon: true,
+            local_host: None,
+            remote_editor: RemoteEditor::default(),
+            ssh_hosts: HashMap::new(),
+            preview_tunnels: true,
         }
     }
 }
@@ -78,6 +195,19 @@ impl Chosen {
                 }
                 (TRAY, "off" | "false" | "0") => chosen.tray_icon = false,
                 (TRAY, "on" | "true" | "1") => chosen.tray_icon = true,
+                (LOCAL_HOST, "off" | "false" | "0") => chosen.local_host = Some(false),
+                (LOCAL_HOST, "on" | "true" | "1") => chosen.local_host = Some(true),
+                (REMOTE_EDITOR, editor) => chosen.remote_editor = RemoteEditor::from_key(editor).unwrap_or_default(),
+                (SSH_HOST, pair) => {
+                    if let Some((host_id, ssh)) = pair.split_once('\t')
+                        && !host_id.trim().is_empty()
+                        && !ssh.trim().is_empty()
+                    {
+                        chosen.ssh_hosts.insert(host_id.trim().to_owned(), ssh.trim().to_owned());
+                    }
+                }
+                (PREVIEW_TUNNELS, "off" | "false" | "0") => chosen.preview_tunnels = false,
+                (PREVIEW_TUNNELS, "on" | "true" | "1") => chosen.preview_tunnels = true,
                 _ => {}
             }
         }
@@ -98,6 +228,20 @@ impl Chosen {
         }
         if !self.tray_icon {
             out.push_str(&format!("{TRAY}=off\n"));
+        }
+        if let Some(on) = self.local_host {
+            out.push_str(&format!("{LOCAL_HOST}={}\n", if on { "on" } else { "off" }));
+        }
+        if self.remote_editor != RemoteEditor::default() {
+            out.push_str(&format!("{REMOTE_EDITOR}={}\n", self.remote_editor.key()));
+        }
+        let mut ssh: Vec<(&String, &String)> = self.ssh_hosts.iter().collect();
+        ssh.sort_by(|a, b| a.0.cmp(b.0));
+        for (host_id, target) in ssh {
+            out.push_str(&format!("{SSH_HOST}={host_id}\t{target}\n"));
+        }
+        if !self.preview_tunnels {
+            out.push_str(&format!("{PREVIEW_TUNNELS}=off\n"));
         }
         let _ = std::fs::write(folder.join("prefs"), out);
     }
@@ -215,11 +359,79 @@ impl Prefs {
         self.keep(|chosen| chosen.tray_icon = shown);
     }
 
+    pub(crate) fn local_host(&self) -> LocalHost {
+        let explicit = self.chosen.with(|chosen| chosen.local_host);
+        self.folder.with(|folder| resolve_local_host(folder, explicit))
+    }
+
+    pub(crate) fn set_local_host(&self, on: bool) {
+        self.keep(|chosen| chosen.local_host = Some(on));
+    }
+
+    pub(crate) fn remote_editor(&self) -> RemoteEditor {
+        self.chosen.with(|chosen| chosen.remote_editor)
+    }
+
+    pub(crate) fn set_remote_editor(&self, editor: RemoteEditor) {
+        self.keep(|chosen| chosen.remote_editor = editor);
+    }
+
+    pub(crate) fn ssh_host(&self, host_id: &str) -> Option<String> {
+        self.chosen.with(|chosen| chosen.ssh_hosts.get(host_id).cloned())
+    }
+
+    pub(crate) fn set_ssh_host(&self, host_id: &str, ssh: &str) {
+        let host_id = host_id.trim().to_owned();
+        if host_id.is_empty() {
+            return;
+        }
+        let ssh = ssh.trim().to_owned();
+        self.keep(|chosen| {
+            if ssh.is_empty() {
+                chosen.ssh_hosts.remove(&host_id);
+            } else {
+                chosen.ssh_hosts.insert(host_id, ssh);
+            }
+        });
+    }
+
+    pub(crate) fn preview_tunnels(&self) -> bool {
+        self.chosen.with(|chosen| chosen.preview_tunnels)
+    }
+
+    pub(crate) fn set_preview_tunnels(&self, on: bool) {
+        self.keep(|chosen| chosen.preview_tunnels = on);
+    }
+
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
         self.chosen.update(change);
         let chosen = self.chosen.get_untracked();
         self.folder.with(|folder| chosen.write(folder));
     }
+}
+
+fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {
+    if cfg!(any(target_os = "ios", target_os = "android")) || std::env::var_os("GANNET_REMOTE").is_some() {
+        return LocalHost::Off;
+    }
+    match explicit {
+        Some(true) => LocalHost::On,
+        Some(false) => LocalHost::Off,
+        None => infer_local_host(folder),
+    }
+}
+
+fn infer_local_host(folder: &Path) -> LocalHost {
+    if folder.join("host.key").is_file() {
+        return LocalHost::On;
+    }
+    if gannet_link::paired(folder) {
+        return LocalHost::Off;
+    }
+    if folder.join("prefs").is_file() || !gannet_link::others(folder).is_empty() {
+        return LocalHost::On;
+    }
+    LocalHost::Ask
 }
 
 #[cfg(test)]
@@ -243,8 +455,20 @@ mod tests {
         for look in [Appearance::Dark, Appearance::Light, Appearance::System] {
             for icon in AppIcon::ALL {
                 let pinned = vec![("claude-agent-acp".to_owned(), "opus".to_owned())];
-                let entry =
-                    Chosen { look, icon, pinned, stage_width: Some(460.0), stage_split: Some(0.62), tray_icon: false };
+                let mut ssh_hosts = HashMap::new();
+                ssh_hosts.insert("studio-1".to_owned(), "mac-studio".to_owned());
+                let entry = Chosen {
+                    look,
+                    icon,
+                    pinned,
+                    stage_width: Some(460.0),
+                    stage_split: Some(0.62),
+                    tray_icon: false,
+                    local_host: Some(false),
+                    remote_editor: RemoteEditor::Zed,
+                    ssh_hosts,
+                    preview_tunnels: false,
+                };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
             }
@@ -259,6 +483,10 @@ mod tests {
                 stage_width: None,
                 stage_split: None,
                 tray_icon: true,
+                local_host: None,
+                remote_editor: RemoteEditor::Cursor,
+                ssh_hosts: HashMap::new(),
+                preview_tunnels: true,
             }
         );
         std::fs::write(
@@ -268,5 +496,37 @@ mod tests {
         .unwrap();
         assert_eq!(Chosen::read(&folder), Chosen::default());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn fresh_folder_asks_while_existing_host_defaults_on() {
+        let folder = std::env::temp_dir().join(format!("gannet-prefs-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(infer_local_host(&folder), LocalHost::Ask);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("host.json"), "{}").unwrap();
+        assert_eq!(infer_local_host(&folder), LocalHost::Off);
+        std::fs::write(folder.join("host.key"), "key").unwrap();
+        assert_eq!(infer_local_host(&folder), LocalHost::On);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn remote_editor_builds_ssh_uris_for_cursor_vscode_and_zed() {
+        assert_eq!(
+            RemoteEditor::Cursor.ssh_uri("mac-studio", "/Users/me/app/src/lib.rs", Some(42)).as_deref(),
+            Some("cursor://vscode-remote/ssh-remote+mac-studio/Users/me/app/src/lib.rs:42")
+        );
+        assert_eq!(
+            RemoteEditor::VsCode.ssh_uri("user@studio.local", "/Users/me/my app/main.rs", None).as_deref(),
+            Some("vscode://vscode-remote/ssh-remote+user@studio.local/Users/me/my%20app/main.rs")
+        );
+        assert_eq!(
+            RemoteEditor::Zed.ssh_uri("mac-studio", "/Users/me/app", None).as_deref(),
+            Some("zed://ssh/mac-studio/Users/me/app")
+        );
+        assert_eq!(RemoteEditor::LocalCopy.ssh_uri("mac-studio", "/Users/me/app", None), None);
+        assert_eq!(RemoteEditor::Cursor.ssh_uri("", "/Users/me/app", None), None);
+        assert_eq!(RemoteEditor::Cursor.ssh_uri("mac-studio", "relative/path.rs", None), None);
     }
 }

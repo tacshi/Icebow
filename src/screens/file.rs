@@ -7,6 +7,7 @@ use gannet_proto::{HandedFile, ShownFile};
 use nsh_core::prelude::*;
 
 use crate::{
+    desk::Desk,
     host::Host,
     ui::{Icon, note, reading_document, result_frame, small_icon_button, small_icon_button_of, waiting},
 };
@@ -81,7 +82,7 @@ fn resolved_markdown(file: &ShownFile, from: Option<&str>) -> String {
 
 /// The open file's page: Markdown artifacts rendered as prose with embedded pictures and quoting;
 /// code and plain text rendered with syntax highlighting.
-pub(super) fn screen(host: Host) -> impl IntoElement {
+pub(super) fn screen(desk: Desk, host: Host) -> impl IntoElement {
     when(
         move || host.opened_file().is_some(),
         move || {
@@ -125,18 +126,30 @@ pub(super) fn screen(host: Host) -> impl IntoElement {
                 },
             );
             let open_editor = when(
-                move || open().and_then(|open| open.loaded).is_some_and(|loaded| loaded.can_open),
                 move || {
-                    small_icon_button(Icon::External, || "Open in editor".into()).on_press(move || {
+                    open()
+                        .and_then(|open| open.loaded)
+                        .is_some_and(|loaded| loaded.can_open || (host.elsewhere() && is_desktop()))
+                },
+                move || {
+                    small_icon_button(Icon::External, move || desk.remote_open_label(host)).on_press(move || {
                         if let Some(open) = untracked(open) {
-                            let target = match open.loaded {
-                                Some(loaded) => match loaded.lines {
-                                    Some((start, _)) => format!("{}#L{start}", loaded.path),
-                                    None => loaded.path,
-                                },
-                                None => open.path,
+                            let (target, line, text) = match open.loaded {
+                                Some(loaded) => {
+                                    let line = loaded.lines.map(|(start, _)| start);
+                                    let target = match line {
+                                        Some(start) => format!("{}#L{start}", loaded.path),
+                                        None => loaded.path,
+                                    };
+                                    (target, line, Some(loaded.text))
+                                }
+                                None => (open.path, None, None),
                             };
-                            host.open_file(&open.session, &target);
+                            if host.elsewhere() && is_desktop() {
+                                desk.open_remote_path(host, &open.session, &target, line, text.as_deref());
+                            } else {
+                                host.open_file(&open.session, &target);
+                            }
                         }
                     })
                 },

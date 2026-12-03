@@ -292,6 +292,9 @@ pub struct HostSettings {
     /// Whether this host is actively holding an OS wake assertion right now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awake_now: bool,
+    /// Whether paired devices may tunnel unprivileged localhost ports (e.g. dev servers) on this host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_tunnels: bool,
 }
 
 /// One piece of what Gannet tells each agent it starts on a host, after the agent's own system
