@@ -236,6 +236,67 @@ fn gathered(shown: Vec<(usize, Entry)>) -> Vec<(usize, Line)> {
     lines
 }
 
+/// Splits trailing file line-change stats (`+N -M`, `+N`, or `-M`) from a step's label so they
+/// can be drawn with tabular diff colors without changing the wire format.
+fn split_step_changes(text: &str) -> (&str, Option<&str>, Option<&str>) {
+    let digits = |part: &str, sign: char| {
+        part.strip_prefix(sign).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let is_file_edit = |head: &str| {
+        ["Edit ", "Write ", "Append ", "Create ", "Update ", "File "].iter().any(|verb| head.starts_with(verb))
+    };
+    let Some((before_last, last)) = text.rsplit_once(' ') else {
+        return (text, None, None);
+    };
+    if digits(last, '-') {
+        if let Some((head, prev)) = before_last.rsplit_once(' ')
+            && digits(prev, '+')
+            && !head.is_empty()
+        {
+            return (head, Some(prev), Some(last));
+        }
+        if !before_last.is_empty() && is_file_edit(before_last) {
+            return (before_last, None, Some(last));
+        }
+    } else if digits(last, '+') && !before_last.is_empty() && is_file_edit(before_last) {
+        return (before_last, Some(last), None);
+    }
+    (text, None, None)
+}
+
+fn diff_badges(words: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
+    let added = move || {
+        let whole = words();
+        split_step_changes(&whole).1.map(|part| SharedString::from(part.to_owned())).unwrap_or_default()
+    };
+    let removed = move || {
+        let whole = words();
+        split_step_changes(&whole).2.map(|part| SharedString::from(part.to_owned())).unwrap_or_default()
+    };
+    when(
+        move || {
+            let whole = words();
+            let (_, a, r) = split_step_changes(&whole);
+            a.is_some() || r.is_some()
+        },
+        move || {
+            view()
+                .flex_row()
+                .items_baseline()
+                .flex_shrink_0()
+                .gap_1()
+                .child(when(
+                    move || !added().is_empty(),
+                    move || label(added, Type::Meta).tabular_nums().text_color(|| tokens::ink(Ink::Success)),
+                ))
+                .child(when(
+                    move || !removed().is_empty(),
+                    move || label(removed, Type::Meta).tabular_nums().text_color(|| theme().destructive),
+                ))
+        },
+    )
+}
+
 fn lines(
     all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
@@ -285,6 +346,11 @@ fn lines(
                 _ => SharedString::default(),
             })
         };
+        let base = move || {
+            let whole = words();
+            let (head, added, removed) = split_step_changes(&whole);
+            if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
+        };
         view()
             .bind_motion(&arrives)
             .flex_row()
@@ -296,7 +362,18 @@ fn lines(
                     .items_center()
                     .child(view().size(px(5.0)).mb_0p5().rounded_full().bg(|| theme().border)),
             )
-            .child(label(words, Type::Step).flex_1().min_w(px(0.0)).text_color(|| theme().muted_foreground))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_baseline()
+                    .gap_1p5()
+                    .child(
+                        label(base, Type::Step).flex_shrink(1.0).min_w(px(0.0)).text_color(|| theme().muted_foreground),
+                    )
+                    .child(diff_badges(words)),
+            )
             .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
             .into_element()
     };
@@ -421,6 +498,11 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         if from == 0 { SharedString::default() } else { lasted((now.get() as u64).saturating_sub(from)).into() }
     };
     let doing = move || stretch().doing().unwrap_or_else(|| "Working\u{2026}".into());
+    let base = move || {
+        let whole = doing();
+        let (head, added, removed) = split_step_changes(&whole);
+        if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
+    };
     view()
         .flex_row()
         .items_center()
@@ -429,12 +511,13 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         .test_id("live-work")
         .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
         .child(
-            label(doing, Type::Step)
+            label(base, Type::Step)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .number_of_lines(1)
                 .text_color(|| theme().foreground),
         )
+        .child(diff_badges(doing))
         .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
 }
 
@@ -1252,5 +1335,14 @@ mod tests {
         assert!(quoting.active(), "still active while another passage is being quoted");
         second.set(false);
         assert!(!quoting.active());
+    }
+
+    #[test]
+    fn step_line_change_stats_split_without_touching_commands() {
+        assert_eq!(split_step_changes("Edit src/main.rs +12 -4"), ("Edit src/main.rs", Some("+12"), Some("-4")));
+        assert_eq!(split_step_changes("Write notes.md +8"), ("Write notes.md", Some("+8"), None));
+        assert_eq!(split_step_changes("Edit old.rs -3"), ("Edit old.rs", None, Some("-3")));
+        assert_eq!(split_step_changes("Read scripts/publish.sh"), ("Read scripts/publish.sh", None, None));
+        assert_eq!(split_step_changes("Run git log -5"), ("Run git log -5", None, None));
     }
 }

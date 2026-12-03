@@ -1,5 +1,6 @@
+use gannet_proto::Key;
 use nsh_base::{input, theme};
-use nsh_core::{AutoFill, ObjectPosition, element::ImageSrc, prelude::*};
+use nsh_core::{AutoFill, KeyCapture, KeyEvent, ObjectPosition, element::ImageSrc, prelude::*};
 
 use crate::ui::{button::commit_icon_button, icons::Icon, motion, tokens};
 
@@ -45,30 +46,86 @@ fn share(pictures: Signal<Pictures>, room: Size<Points>, at: Point<Points>) -> O
     Some((x, y))
 }
 
-/// The computer's screen, pressed where it shows. Each new picture loads out of
-/// sight and takes the place of the one shown once it has loaded, so the screen
-/// never goes blank between two pictures, whatever the platform keeps of the
-/// one before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteKey {
+    Text(String),
+    Key(Key),
+}
+
+/// Maps a hardware key press on the remote screen view to either a printable character or a
+/// control key to forward to the remote computer. Ignores Cmd/Ctrl shortcuts so local window
+/// shortcuts stay local.
+pub fn remote_key(event: &KeyEvent) -> Option<RemoteKey> {
+    if event.modifiers.cmd || event.modifiers.ctrl {
+        return None;
+    }
+    match event.key.as_str() {
+        "Enter" => Some(RemoteKey::Key(Key::Return)),
+        "Backspace" => Some(RemoteKey::Key(Key::Delete)),
+        "Tab" => Some(RemoteKey::Key(Key::Tab)),
+        "ArrowLeft" => Some(RemoteKey::Key(Key::Left)),
+        "ArrowRight" => Some(RemoteKey::Key(Key::Right)),
+        "ArrowUp" => Some(RemoteKey::Key(Key::Up)),
+        "ArrowDown" => Some(RemoteKey::Key(Key::Down)),
+        key => {
+            let mut chars = key.chars();
+            let first = chars.next()?;
+            (chars.next().is_none() && !first.is_control()).then(|| RemoteKey::Text(key.to_owned()))
+        }
+    }
+}
+
+/// The computer's screen, pressed where it shows and accepting direct hardware keyboard input
+/// while `take_keys` is true. Each new picture loads out of sight and takes the place of the one
+/// shown once it has loaded, so the screen never goes blank between two pictures, whatever the
+/// platform keeps of the one before.
 pub fn screen_picture(
     source: impl Fn() -> SharedString + Copy + 'static,
     on_press: impl Fn(f64, f64) + Copy + 'static,
+    on_type: impl Fn(String) + Copy + 'static,
+    on_key: impl Fn(Key) + Copy + 'static,
+    take_keys: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let room = signal(Size::<Points>::default());
     let pictures = pictures_of(source);
+    let surface = element_ref();
+    let taking = computed(take_keys);
+    effect(move || {
+        if taking.get() {
+            surface.focus();
+        }
+    });
     let pressed = move |press: &PressEvent| {
+        if taking.get_untracked() {
+            surface.focus();
+        }
         if let Some((x, y)) = share(pictures, room.get_untracked(), press.position) {
             on_press(x, y);
         }
     };
+    let keyed = move |event: &KeyEvent| {
+        if !taking.get_untracked() {
+            return;
+        }
+        match remote_key(event) {
+            Some(RemoteKey::Text(text)) => on_type(text),
+            Some(RemoteKey::Key(key)) => on_key(key),
+            None => {}
+        }
+    };
     view()
+        .element_ref(&surface)
         .flex_1()
         .min_h(px(0.0))
         .bg(|| theme().muted)
         .accessible(true)
         .role(AccessibilityRole::Button)
         .label("The computer\u{2019}s screen")
+        .focusable(move || taking.get())
+        .capture_keys(move || if taking.get() { KeyCapture::All } else { KeyCapture::None })
         .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
         .on_press(pressed)
+        .on_key_down(keyed)
         .child(places(pictures))
 }
 
@@ -153,14 +210,17 @@ impl Pictures {
 
 const SECRET: f32 = 360.0;
 
-/// A line for words to type on another computer, its password most often: hidden as they are
-/// typed, and sent with Return or with the arrow at its end, which `acts` names. It takes the
-/// keys as it shows.
+/// A line for words to type on another computer: masked for its lock-screen password, or plain
+/// letters when typing into a window on it. Sent with Return or with the arrow at its end, which
+/// `acts` names; when empty and `on_empty_return` is given, pressing Return sends a Return key.
+/// It takes the keys as it shows.
 pub fn secret_field(
     name: &'static str,
     invites: impl IntoReactive<String>,
     acts: impl Fn() -> &'static str + 'static,
+    masked: impl Fn() -> bool + Copy + 'static,
     on_send: impl Fn(String) + Copy + 'static,
+    on_empty_return: Option<impl Fn() + Copy + 'static>,
 ) -> View {
     let typed = signal(String::new());
     let send = move || {
@@ -168,14 +228,16 @@ pub fn secret_field(
         if !text.is_empty() {
             on_send(text);
             typed.set(String::new());
+        } else if let Some(empty_return) = on_empty_return {
+            empty_return();
         }
     };
     let field = input()
         .value(move || typed.get())
         .on_change(move |text: &str| typed.set(text.to_owned()))
         .on_submit(move |_: &str| send())
-        .masked(true)
-        .auto_fill(AutoFill::Password)
+        .masked(masked)
+        .auto_fill(move || if masked() { AutoFill::Password } else { AutoFill::Off })
         .auto_capitalize(AutoCapitalize::None)
         .auto_correct(false)
         .auto_focus(true)
@@ -191,9 +253,10 @@ pub fn secret_field(
     let go = commit_icon_button(|| Icon::Onward, acts).disabled(move || typed.with(String::is_empty)).on_press(send);
     view()
         .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
         .items_center()
         .gap_1()
-        .w_full()
         .max_w(px(SECRET))
         .pr_1()
         .rounded_full()
@@ -276,5 +339,78 @@ mod tests {
         assert_eq!(showing(&pictures).as_deref(), Some("first"));
         arrived(&mut pictures, "second");
         assert_eq!(showing(&pictures).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn hardware_keys_forward_letters_and_control_keys_but_not_local_shortcuts() {
+        let mut a = KeyEvent::default();
+        a.key = "a".into();
+        assert_eq!(remote_key(&a), Some(RemoteKey::Text("a".into())));
+
+        let mut upper = KeyEvent::default();
+        upper.key = "A".into();
+        upper.modifiers.shift = true;
+        assert_eq!(remote_key(&upper), Some(RemoteKey::Text("A".into())));
+
+        let mut space = KeyEvent::default();
+        space.key = " ".into();
+        assert_eq!(remote_key(&space), Some(RemoteKey::Text(" ".into())));
+
+        let mut enter = KeyEvent::default();
+        enter.key = "Enter".into();
+        assert_eq!(remote_key(&enter), Some(RemoteKey::Key(Key::Return)));
+
+        let mut back = KeyEvent::default();
+        back.key = "Backspace".into();
+        assert_eq!(remote_key(&back), Some(RemoteKey::Key(Key::Delete)));
+
+        let mut cmd_w = KeyEvent::default();
+        cmd_w.key = "w".into();
+        cmd_w.modifiers.cmd = true;
+        assert_eq!(remote_key(&cmd_w), None);
+
+        let mut shift_only = KeyEvent::default();
+        shift_only.key = "Shift".into();
+        assert_eq!(remote_key(&shift_only), None);
+    }
+
+    #[test]
+    fn screen_picture_forwards_direct_letter_and_control_key_presses() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ScreenSurface() -> impl IntoElement {
+            let events = signal(String::new());
+            crate::app_window().id("screen").open(true).content(move || {
+                let surface = screen_picture(
+                    || SharedString::default(),
+                    |_, _| {},
+                    move |text| events.update(|log| log.push_str(&text)),
+                    move |key| {
+                        let tag = match key {
+                            Key::Return => "[ret]",
+                            Key::Delete => "[del]",
+                            Key::Tab => "[tab]",
+                            _ => "[key]",
+                        };
+                        events.update(|log| log.push_str(tag));
+                    },
+                    || true,
+                )
+                .test_id("remote-screen");
+                view().size_full().child(surface).child(text(move || format!("typed:{}", events.get())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ScreenSurface>());
+        config.environment.os = Os::Linux;
+        config.viewport = Size::new(Points(1024.0), Points(768.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:remote-screen").unwrap();
+        app.press("id:remote-screen").unwrap();
+        app.press_keys(&["p", "a", "s", "s", "backspace", "enter"]).unwrap();
+        app.wait_for("text:typed:pass[del][ret]").unwrap();
     }
 }
