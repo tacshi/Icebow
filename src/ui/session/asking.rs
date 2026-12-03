@@ -6,7 +6,7 @@ use nsh_base::{ButtonElement, input, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::focus_ring,
+    button::{focus_ring, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -122,6 +122,14 @@ impl Answers {
 
     fn write(&self, question: &str, text: &str) {
         self.change(question, |answer| text.clone_into(&mut answer.written));
+    }
+
+    /// Leaves `question` unanswered: nothing picked, nothing written.
+    fn clear(&self, question: &str) {
+        self.change(question, |answer| {
+            answer.picked.clear();
+            answer.written.clear();
+        });
     }
 
     /// Whether anything is picked or written yet.
@@ -260,15 +268,72 @@ fn question_block(question: Question, answers: Answers, asked_above: bool) -> Vi
     view().gap_2().child(header).child(asks).child(view().gap_1p5().children(options)).child(own).child(hint)
 }
 
-/// The questions an agent asks, one under another. With a single question, the card's title asks
-/// it, so it is not said again.
+/// The questions an agent asks. With a single question, the card's title asks it, so it is not
+/// said again; with several, they come one at a time, with a way to step between them and to
+/// skip one.
 pub fn questions_form(questions: &[Question], answers: Answers, title: &str) -> View {
     let alone = questions.len() == 1;
+    let at = signal(0usize);
     let blocks: Vec<View> = questions
         .iter()
-        .map(|question| question_block(question.clone(), answers, alone && question.text == title))
+        .enumerate()
+        .map(|(n, question)| {
+            let block = question_block(question.clone(), answers, alone && question.text == title);
+            if alone { block } else { block.style_when(move || at.get() != n, |s| s.hidden()) }
+        })
         .collect();
-    view().gap_4().test_id("questions").children(blocks)
+    let pager = (!alone).then(|| pager(questions, answers, at));
+    view().gap_3().test_id("questions").child(pager).children(blocks)
+}
+
+/// Where the person is among several questions, `‹ m/n ›`, and Skip, which leaves the question
+/// unanswered and goes on to the next; a question that must be answered has none, nor the last.
+fn pager(questions: &[Question], answers: Answers, at: Signal<usize>) -> View {
+    let count = questions.len();
+    let asked = stored(questions.iter().map(|q| (q.id.clone(), q.required)).collect::<Vec<_>>());
+    let last = move || at.get() + 1 == count;
+    let step = |glyph: Icon, name: &'static str, ends: fn(usize, usize) -> bool, by: fn(usize) -> usize| {
+        let stuck = move || ends(at.get(), count);
+        small_icon_button(glyph, move || name.into())
+            .disabled(stuck)
+            .style_when(stuck, |s| s.opacity(0.35))
+            .on_press(move || at.update(|n| *n = by(*n).min(count - 1)))
+    };
+    let back = step(Icon::ChevronLeft, "Previous question", |n, _| n == 0, |n| n.saturating_sub(1));
+    let next = step(Icon::ChevronRight, "Next question", |n, count| n + 1 == count, |n| n + 1);
+    let place = label(move || SharedString::from(format!("{}/{count}", at.get() + 1)), Type::Meta)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(|| theme().muted_foreground);
+    let skippable = move || !last() && !asked.get()[at.get()].1;
+    let skip = move || {
+        nsh_base::button()
+            .px_2()
+            .py_1()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .focus_visible(focus_ring)
+            .accessibility_label("Skip this question")
+            .on_press(move || {
+                let n = at.get_untracked();
+                answers.clear(&asked.get()[n].0);
+                at.set((n + 1).min(count - 1));
+            })
+            .child(label("Skip", Type::Step).font_weight(FontWeight::MEDIUM))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .test_id("question-pager")
+        .child(back)
+        .child(place)
+        .child(next)
+        .child(view().flex_1())
+        .child(when(skippable, skip))
 }
 
 #[cfg(test)]
