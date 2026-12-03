@@ -15,11 +15,12 @@ use crate::{
     scanner::scans,
     timeline,
     ui::{
-        AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired,
-        Part, Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, corner, danger_row_button, file_size,
-        glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, mono, note,
-        pairing, panes, pick, quota_details, row_button, rule, scope_pick, segmented, segmented_words, setting,
-        settings_frame, settings_list, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways, workings,
+        AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
+        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, corner,
+        danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words,
+        label, listed, mono, note, pairing, panes, pick, quota_details, row_button, rule, scope_pick, segmented,
+        segmented_words, setting, settings_frame, settings_list, spaced, stack, stacked, status_note, swatches,
+        tile_row, toggle, ways, workings,
     },
 };
 
@@ -32,7 +33,7 @@ const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const PROJECTS: &str = "projects";
 pub(crate) const PAIRED: &str = "paired";
-const ABOUT: &str = "about";
+pub(crate) const ABOUT: &str = "about";
 
 /// The sheet's first page, the parts of Settings listed.
 const LIST: &str = "list";
@@ -1306,7 +1307,29 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
                 let _own = desk.own();
                 untracked(|| body(desk, open, part))
             });
-            settings_frame(parts(desk), shown, move |part| open.set(Some(part)), move || open.set(None), body)
+            let host_status = move || {
+                let host = desk.own().unwrap_or_else(|| desk.current());
+                match host.settings() {
+                    Some(settings) => HostStatus {
+                        name: SharedString::from(settings.name),
+                        detail: SharedString::from(format!("Running \u{00b7} {}", settings.build)),
+                        online: true,
+                    },
+                    None if host.has_host() => {
+                        HostStatus { name: host.computer_name(), detail: "Reconnecting\u{2026}".into(), online: false }
+                    }
+                    None => HostStatus { name: "Host".into(), detail: "Not running".into(), online: false },
+                }
+            };
+            settings_frame(
+                parts(desk),
+                shown,
+                move |part| open.set(Some(part)),
+                move || open.set(None),
+                host_status,
+                move || open.set(Some(ABOUT)),
+                body,
+            )
         },
     )
     .into_element()

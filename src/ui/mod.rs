@@ -25,13 +25,12 @@ pub(crate) use github::{
     GH_READING, GitHubTone, gh_badge, gh_check_row, gh_detail_foot, gh_detail_head, gh_item_row, gh_merge_summary,
     gh_meta_pill, gh_search_input, gh_session_link, gh_state, gh_status, gh_thread_row,
 };
-pub(crate) use icons::{Icon, icon_of};
+pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold, following,
     for_form, frame, group, home, home_around_line, leave_room_underneath, list_head, listing_some, notice, panes,
     pictures, result_frame, result_frame_expandable, result_frame_with, room_above, room_below, row, search_field,
-    side_list, side_search,
-    stack, stacked, toast, waiting,
+    side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
@@ -53,7 +52,7 @@ pub(crate) use session::{
     turn::{OpenLink, Quoting, Unfolded, history, printout, reading, reading_document},
 };
 pub(crate) use settings::{
-    AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances,
+    AgentRow, Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances,
     danger_row_button, group_of, grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button,
     rule, scope_pick, segmented, segmented_words, setting, settings_frame, settings_list, spaced, status_note,
     swatches, toggle, ways, workings,

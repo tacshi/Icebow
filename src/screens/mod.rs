@@ -1,9 +1,11 @@
+mod activity;
 mod background;
 mod file;
 mod github;
 mod history;
 mod looking;
 mod notices;
+mod palette;
 mod requests;
 mod review;
 mod sessions;
