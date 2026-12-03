@@ -49,6 +49,8 @@ struct Wire {
     /// own: in its own session, or in a separate side session on the same wire so its own
     /// conversation and planning stay untouched (as Antigravity needs).
     guessing: Guessing,
+    /// Whether the connected agent is Antigravity (`agy`).
+    antigravity: bool,
     /// Answers to other requests that came while a call waited for its own, heard next.
     strays: VecDeque<(u64, Result<Value, Refused>)>,
 }
@@ -228,7 +230,18 @@ impl Wire {
         let log = std::env::var_os("GANNET_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
         let (steering, guessing, strays) = (Steering::Waits, Guessing::InSession, VecDeque::new());
-        Ok(Self { _child: child, stdin, lines, next_id: 1, log, images: false, steering, guessing, strays })
+        Ok(Self {
+            _child: child,
+            stdin,
+            lines,
+            next_id: 1,
+            log,
+            images: false,
+            steering,
+            guessing,
+            antigravity: false,
+            strays,
+        })
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -291,7 +304,8 @@ impl Wire {
         let agent = self.call("initialize", hello, HELLO).await?;
         self.images = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
         self.steering = steering(&agent);
-        self.guessing = if antigravity(&agent) { Guessing::Aside } else { Guessing::InSession };
+        self.antigravity = antigravity(&agent);
+        self.guessing = if self.antigravity { Guessing::Aside } else { Guessing::InSession };
         Ok(agent)
     }
 
@@ -497,9 +511,10 @@ fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)
 }
 
 /// The agent's own "this once" to answer what it asks with, when the person need not be asked: a
-/// call of Gannet's own tool, or a command the person let it run without asking.
-fn unasked<'a>(params: &'a Value, allowed: &Allowed) -> Option<&'a Value> {
-    if tool::auto_allow(&params["toolCall"]).is_none() && !allowed.lets(params) {
+/// call of Gannet's own tool, a command the person let it run without asking, or (when `routine`
+/// is true) a routine non-destructive git / GitHub PR workflow command.
+fn unasked<'a>(params: &'a Value, allowed: &Allowed, routine: bool) -> Option<&'a Value> {
+    if tool::auto_allow(&params["toolCall"]).is_none() && !allowed.lets(params, routine) {
         return None;
     }
     shape::allow_once(params)
@@ -1180,7 +1195,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return wire(&mut self.session)?.send(cancelled).await;
         }
         let planning = shape::planning(&self.options).is_some();
-        let allowed = unasked(params, &self.allowed)
+        let auto_routine = !planning
+            && (self.session.as_ref().is_some_and(|session| session.wire.antigravity)
+                || always::asks_once_only(params));
+        let allowed = unasked(params, &self.allowed, auto_routine)
             .or_else(|| shape::allow_once(params).filter(|_| planning && self.allowed_while_planning));
         if let Some(yes) = allowed {
             let outcome = json!({ "outcome": "selected", "optionId": yes });

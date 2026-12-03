@@ -659,6 +659,35 @@ fn an_agent_that_asks_only_this_once_gets_gannets_always_and_alike_commands_run_
     assert_eq!(answer_of(&updates, &session, "I was told allow."), "I was told allow.", "it outlasts the host");
 }
 
+#[test]
+fn antigravity_runs_routine_commit_push_and_pr_create_without_asking_but_still_asks_before_merge_or_force_push() {
+    let (_home, _host, device, updates, storefront) = bench("routine-git-pr");
+    let run = "Run these as Antigravity asks:\n\
+               git add -A && git commit -m \"Ship feature\"\n\
+               git push -u origin HEAD\n\
+               gh pr create --title \"Ship feature\" --body \"Summary\"\n\
+               gh pr merge 12\n\
+               git push --force origin HEAD";
+    device.send(run, std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let merge = asked(&updates, &session);
+    assert_eq!(merge.what.as_deref(), Some("gh pr merge 12"), "commit/push/pr create ran unasked");
+    assert!(device.choose(&session, &merge.id, "deny"));
+    let force = until(&updates, |update| match update {
+        Update::Sessions(all) => all
+            .iter()
+            .find(|known| known.id == session)
+            .and_then(|known| known.request.clone())
+            .filter(|asked| asked.what.as_deref() == Some("git push --force origin HEAD")),
+        _ => None,
+    });
+    assert!(device.choose(&session, &force.id, "deny"));
+    assert_eq!(
+        ended(&updates, &session, SessionState::Done).says,
+        "I was told allow, then allow, then allow, then deny, then deny."
+    );
+}
+
 /// A session set to plan mode, whose agent then asks to carry out its plan in its second turn.
 fn propose(device: &Client, updates: &Receiver<Update>, project: &Project) -> (SessionId, Request) {
     device.send("Look around", std::slice::from_ref(&project.id), None, None);
