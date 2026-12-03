@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     forks INTEGER NOT NULL DEFAULT 0,
     pr_watch TEXT,
     allowed TEXT,
-    paused TEXT
+    paused TEXT,
+    agents TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -299,8 +300,24 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch, paused
+    pr_watch, paused, agents
     FROM sessions";
+
+fn agents_from(kept: Option<String>) -> Vec<String> {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
+}
+
+/// Appends `agent` to the session's ordered history of agents, deduplicating earlier mentions so
+/// the most recent agent always sits last.
+fn push_agent(mut history: Vec<String>, agent: &str) -> Vec<String> {
+    let agent = agent.trim();
+    if agent.is_empty() {
+        return history;
+    }
+    history.retain(|seen| !seen.eq_ignore_ascii_case(agent));
+    history.push(agent.to_owned());
+    history
+}
 
 fn summed(files: &[HandedFile]) -> Option<Handed> {
     (!files.is_empty()).then(|| Handed { files: files.len() as u32, bytes: files.iter().map(|file| file.bytes).sum() })
@@ -308,6 +325,8 @@ fn summed(files: &[HandedFile]) -> Option<Handed> {
 
 fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     let projects: Option<String> = row.get(5)?;
+    let agent: String = row.get(14)?;
+    let agents = push_agent(agents_from(row.get(28)?), &agent);
     Ok(SessionSummary {
         id: SessionId(format!("w{}", row.get::<_, i64>(0)?)),
         title: row.get(1)?,
@@ -337,7 +356,8 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
                 })
             })
             .collect(),
-        agent: row.get(14)?,
+        agent,
+        agents,
         since_ms: row.get::<_, i64>(15)? as u64,
         archived: row.get(16)?,
         turns: row.get::<_, i64>(17)? as u64,
@@ -559,6 +579,7 @@ impl Store {
                 ("pr_watch", "TEXT"),
                 ("allowed", "TEXT"),
                 ("paused", "TEXT"),
+                ("agents", "TEXT"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
@@ -575,7 +596,9 @@ impl Store {
             tx.execute_batch(
                 "UPDATE sessions SET created_ms = coalesce(
                      (SELECT min(at_ms) FROM items WHERE items.session_id = sessions.id), since_ms, updated_ms)
-                 WHERE created_ms = 0",
+                 WHERE created_ms = 0;
+                 UPDATE sessions SET agents = json_array(agent)
+                 WHERE agents IS NULL AND agent IS NOT NULL AND agent != ''",
             )?;
             add_column(&tx, "devices", "given", "TEXT")?;
             tx.commit()?;
@@ -678,10 +701,12 @@ impl Store {
     pub(crate) fn start(&mut self, title: &str, says: &str, projects: &[Project], taken: Taken<'_>) -> Result<Event> {
         let tx = self.db.transaction()?;
         let now = now_ms();
+        let agents = push_agent(Vec::new(), taken.agent);
+        let kept_agents = (!agents.is_empty()).then(|| serde_json::to_string(&agents)).transpose()?;
         tx.execute(
-            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops, created_ms)
-             VALUES (?1, ?1, 'running', ?2, ?3, 1, ?4, ?3, ?5, ?6, ?3)",
-            params![title, says, now, taken.agent, taken.choice, taken.hops],
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms)
+             VALUES (?1, ?1, 'running', ?2, ?3, 1, ?4, ?5, ?3, ?6, ?7, ?3)",
+            params![title, says, now, taken.agent, kept_agents, taken.choice, taken.hops],
         )?;
         let id = tx.last_insert_rowid();
         for (position, project) in projects.iter().enumerate() {
@@ -716,12 +741,17 @@ impl Store {
     ) -> Result<Option<(Timed, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
+        let prior: Option<String> =
+            tx.query_row("SELECT agents FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let history = push_agent(agents_from(prior), taken.agent);
+        let kept_agents = (!history.is_empty()).then(|| serde_json::to_string(&history)).transpose()?;
         let place = tx
             .query_row(
                 "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
-                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, archived = 0, hops = ?5, paused = NULL
+                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
+                 hops = ?5, paused = NULL
                  WHERE id = ?1 AND state IN ('done', 'stopped') RETURNING items",
-                params![id, says, now_ms(), taken.agent, taken.hops],
+                params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
                 seq,
             )
             .optional()?;
@@ -1445,9 +1475,9 @@ impl Store {
         let tx = self.db.transaction()?;
         let now = now_ms();
         let made = tx.execute(
-            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, since_ms, agent_choice, hops,
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops,
                  created_ms, agent_session, forks, items, attached)
-             SELECT title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7
+             SELECT title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, agents, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7
              FROM sessions WHERE id = ?1",
             params![
                 source,
@@ -2177,6 +2207,36 @@ mod tests {
         assert!(store.branches_seen(seen(Some("tide-fix"))).unwrap().is_none());
         assert!(store.branches_seen(seen(None)).unwrap().is_some(), "a HEAD that cannot be read is told too");
         assert_eq!(store.projects().unwrap()[0].branch, None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_session_tracks_agents_that_ran_turns_in_order_and_deduplicates() {
+        let (folder, mut store) = fresh("agents-history");
+        let Event::Session { session, .. } = store
+            .start("Switch providers", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 })
+            .unwrap()
+        else {
+            panic!("expected session");
+        };
+        assert_eq!(session.agents, vec!["Claude Code"]);
+
+        store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+        let said = Item::Said { delivery: None, text: "Take over".into(), about: Vec::new(), from: None, files: Vec::new() };
+        store
+            .again(&session.id, said.clone(), "Starting", Taken { agent: "Antigravity", choice: "agy-acp", hops: 0 }, None)
+            .unwrap();
+        assert_eq!(store.summary(&session.id).unwrap().unwrap().agents, vec!["Claude Code", "Antigravity"]);
+
+        store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+        store
+            .again(&session.id, said, "Starting", Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+            .unwrap();
+        assert_eq!(
+            store.summary(&session.id).unwrap().unwrap().agents,
+            vec!["Antigravity", "Claude Code"],
+            "returning to an earlier agent moves it to the end without duplicating"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

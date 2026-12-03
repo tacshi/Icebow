@@ -163,6 +163,17 @@ fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> A
     move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
 }
 
+fn session_agents(session: &SessionSummary) -> Vec<SharedString> {
+    if !session.agents.is_empty() {
+        return session.agents.iter().cloned().map(SharedString::from).collect();
+    }
+    if session.agent.is_empty() {
+        Vec::new()
+    } else {
+        vec![SharedString::from(session.agent.clone())]
+    }
+}
+
 pub(super) fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn() -> Face + Copy {
     move || {
         let session = of();
@@ -172,7 +183,7 @@ pub(super) fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static)
             id: session.id.0.clone().into(),
             title: session.title.clone().into(),
             computer: host.computer_name(),
-            agent: session.agent.clone().into(),
+            agents: session_agents(&session),
             when: when_line(&session, host.now_ms()),
             settles: acts(&session).iter().any(|act| act.key == SETTLE),
             recedes: resting(&session) && (session.settled || session.archived),
@@ -237,6 +248,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         chosen: Vec::new(),
         held: Vec::new(),
         agent: String::new(),
+        agents: Vec::new(),
         since_ms: 0,
         turns: 0,
         archived: false,
