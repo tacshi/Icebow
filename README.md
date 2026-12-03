@@ -38,6 +38,8 @@ scripts/run-ios.sh              # a development build on iPhones and iPads: list
                                 # with this Mac and asks which, and finds the signing identity
                                 # and a profile that covers app.capyvibe.gannet itself
 scripts/run-simulator.sh        # the same in the iOS simulator, the booted one or one named
+scripts/run-apk.sh              # a debug-signed APK on the Android devices adb sees: lists them
+                                # and asks which, and builds only the ABIs they run
 ```
 
 On Windows, in PowerShell:
