@@ -80,6 +80,7 @@ pub enum Icon {
     Star,
     StarFilled,
     Gauge,
+    WrapText,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -276,6 +277,9 @@ impl Icon {
                 r#"<polygon fill="currentColor" points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>"#
             }
             Icon::Gauge => r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>"#,
+            Icon::WrapText => {
+                r#"<line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/>"#
+            }
         }
     }
 

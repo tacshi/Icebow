@@ -13,7 +13,7 @@ use crate::{
     host::Host,
     ui::{
         Corner, Icon, Ink, Pick, Size, Type, Variant, button, compact, corner, ink, label, note, open_in, panes, pick,
-        result_frame, segmented, segmented_words, small_icon_button, waiting,
+        result_frame, result_frame_expandable, segmented, segmented_words, small_icon_button, waiting,
     },
 };
 
@@ -24,30 +24,79 @@ const ONE_TURN: &str = "turn";
 const ALL_FILES_KEY: &str = "__all__";
 const SIDEBAR_W: f32 = 244.0;
 
+#[derive(Clone, Copy)]
+struct ChangesState {
+    at: Signal<usize>,
+    selected_file: Signal<Option<String>>,
+    filter_text: Signal<String>,
+    viewed: Signal<HashSet<String>>,
+    sidebar_open: Signal<bool>,
+    commenting: Signal<Option<DiffLineRange>>,
+    comment_text: Signal<String>,
+}
+
+impl ChangesState {
+    fn new() -> Self {
+        Self {
+            at: signal(0_usize),
+            selected_file: signal(None),
+            filter_text: signal(String::new()),
+            viewed: signal(HashSet::new()),
+            sidebar_open: signal(true),
+            commenting: signal(None),
+            comment_text: signal(String::new()),
+        }
+    }
+}
+
 pub(super) fn result(host: Host) -> impl IntoElement {
     when(
         move || host.shown().is_some(),
         move || {
-            let of = move || host.shown().and_then(|shown| host.session(&shown.session));
-            let files = move || {
-                of().and_then(|session| session.changes).map(|changes| tray::files_in(&changes)).unwrap_or_default()
+            let state = ChangesState::new();
+            let build = move |full_screen: Option<bool>| {
+                let of = move || host.shown().and_then(|shown| host.session(&shown.session));
+                let files = move || {
+                    of().and_then(|session| session.changes).map(|changes| tray::files_in(&changes)).unwrap_or_default()
+                };
+                let shown = move || host.shown();
+                let places = move || {
+                    let openers = shown().map(|shown| shown.openers).unwrap_or_default();
+                    openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
+                };
+                let chosen = move || shown().and_then(|shown| shown.opener).map(SharedString::from);
+                let elsewhere = when(
+                    move || !places().is_empty(),
+                    move || open_in(places, chosen, move |opener: &SharedString| host.open_in(opener)),
+                );
+                let page = view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(when(move || host.patched().is_none(), || waiting("Opening\u{2026}")))
+                    .child(when(move || host.patched().is_some(), move || changed(host, state)));
+                match full_screen {
+                    Some(full) => result_frame_expandable(
+                        Icon::Changes,
+                        "Changes",
+                        files,
+                        move || host.close_result(),
+                        full,
+                        move || host.set_changes_full_screen(!full),
+                        elsewhere,
+                        page,
+                    ),
+                    None => result_frame(Icon::Changes, "Changes", files, move || host.close_result(), elsewhere, page),
+                }
             };
-            let shown = move || host.shown();
-            let places = move || {
-                let openers = shown().map(|shown| shown.openers).unwrap_or_default();
-                openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
-            };
-            let chosen = move || shown().and_then(|shown| shown.opener).map(SharedString::from);
-            let elsewhere = when(
-                move || !places().is_empty(),
-                move || open_in(places, chosen, move |opener: &SharedString| host.open_in(opener)),
-            );
-            let page = view()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(when(move || host.patched().is_none(), || waiting("Opening\u{2026}")))
-                .child(when(move || host.patched().is_some(), move || changed(host)));
-            result_frame(Icon::Changes, "Changes", files, move || host.close_result(), elsewhere, page)
+            if is_desktop() {
+                build(None)
+            } else {
+                dynamic(move || {
+                    let full = host.changes_full_screen();
+                    untracked(move || build(Some(full)))
+                })
+                .into_element()
+            }
         },
     )
 }
@@ -134,17 +183,14 @@ fn viewed_key(project_at: u32, path: &str) -> String {
     format!("{project_at}:{path}")
 }
 
-fn changed(host: Host) -> impl IntoElement {
+fn changed(host: Host, state: ChangesState) -> impl IntoElement {
     let patched = computed(move || host.patched());
     let beside = move || host.side_by_side().unwrap_or(!compact());
+    let wrap = move || host.wrap_lines().unwrap_or(compact());
     let all_turns = move || patched.with(|p| p.as_ref().is_some_and(|p| p.all_turns));
     let current_turn = move || patched.with(|p| p.as_ref().map(|p| p.turn));
 
-    let at = signal(0_usize);
-    let selected_file: Signal<Option<String>> = signal(None);
-    let filter_text = signal(String::new());
-    let viewed: Signal<HashSet<String>> = signal(HashSet::new());
-    let sidebar_open = signal(true);
+    let ChangesState { at, selected_file, filter_text, viewed, sidebar_open, commenting, comment_text } = state;
 
     let projects = move || patched.with(|p| p.as_ref().map(|p| p.projects.clone()).unwrap_or_default());
     let place = move || -> Option<PatchedProject> {
@@ -261,6 +307,13 @@ fn changed(host: Host) -> impl IntoElement {
         },
     );
 
+    let wrap_toggle = small_icon_button(Icon::WrapText, move || {
+        if wrap() { "Turn off line wrap".into() } else { "Wrap long lines".into() }
+    })
+    .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+    .selected(wrap)
+    .on_press(move || host.set_wrap_lines(!wrap()));
+
     let ways = vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")];
     let laid = segmented(
         "How the changes are laid out",
@@ -295,6 +348,7 @@ fn changed(host: Host) -> impl IntoElement {
         .child(turn_pick)
         .child(project_pick)
         .child(view().flex_1())
+        .child(wrap_toggle)
         .child(laid);
 
     // Desktop file sidebar
@@ -585,8 +639,6 @@ fn changed(host: Host) -> impl IntoElement {
     );
 
     let layout = move || if beside() { DiffLayout::Split } else { DiffLayout::Unified };
-    let commenting: Signal<Option<DiffLineRange>> = signal(None);
-    let comment_text: Signal<String> = signal(String::new());
     let index = computed(move || place().map(|p| diff_comment::PatchIndex::parse(&p.text)).unwrap_or_default());
     let annotations = move || {
         commenting
@@ -680,7 +732,7 @@ fn changed(host: Host) -> impl IntoElement {
     let shown_diff = diff_view()
         .patch(move || place().map(|p| SharedString::from(p.text)))
         .layout(layout)
-        .soft_wrap(true)
+        .soft_wrap(wrap)
         .annotations(annotations)
         .render_annotation(comment_box)
         .render_add_annotation(add_button)
