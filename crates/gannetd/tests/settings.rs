@@ -960,9 +960,7 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
         sessions.iter().any(|known| known.id == mid && known.state == SessionState::Done && known.agent == "Quill")
     });
     assert!(own.does(Call::SwitchAgent { session: mid.clone(), agent: "Ink".into() }));
-    sessions_when(&updates, |sessions| {
-        sessions.iter().any(|known| known.id == mid && known.agent == "Ink")
-    });
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == mid && known.agent == "Ink"));
     assert!(own.send("continue", &[], Some(&mid), None));
     let handoff = until(&updates, |update| match update {
         Update::Message { session, text, .. } if *session == mid && text.contains("continue") => Some(text.clone()),
