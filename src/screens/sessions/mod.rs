@@ -1766,9 +1766,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     let listening = signal(false);
+    let starting = signal(false);
+    let voice_level = signal(0.0_f32);
     cleanup(move || {
-        if listening.get_untracked() {
+        if listening.get_untracked() || starting.get_untracked() {
             listening.set(false);
+            starting.set(false);
+            voice_level.set(0.0);
             voice::stop();
         }
     });
@@ -1776,20 +1780,31 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let line = when(show_line, move || {
         let on_talk: Option<Box<dyn Fn()>> = voice::available().then(|| {
             Box::new(move || {
-                if listening.get_untracked() {
+                if listening.get_untracked() || starting.get_untracked() {
                     listening.set(false);
+                    starting.set(false);
+                    voice_level.set(0.0);
                     voice::stop();
                     return;
                 }
                 let prefix = desk.draft().get_untracked();
                 match voice::start() {
                     Ok(mut events) => {
-                        listening.set(true);
+                        starting.set(true);
+                        voice_level.set(0.0);
                         let draft = desk.draft();
                         spawn(async move {
                             while let Some(event) = events.recv().await {
                                 match event {
-                                    voice::Event::Started => listening.set(true),
+                                    voice::Event::Started => {
+                                        starting.set(false);
+                                        listening.set(true);
+                                    }
+                                    voice::Event::Level(level) => {
+                                        if listening.get_untracked() {
+                                            voice_level.set(level);
+                                        }
+                                    }
                                     voice::Event::Partial(spoken) => {
                                         if listening.get_untracked() {
                                             draft.set(voice::merge_dictation(&prefix, &spoken));
@@ -1798,20 +1813,28 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                                     voice::Event::Final(spoken) => {
                                         draft.set(voice::merge_dictation(&prefix, &spoken));
                                         listening.set(false);
+                                        starting.set(false);
+                                        voice_level.set(0.0);
                                         break;
                                     }
                                     voice::Event::Stopped => {
                                         listening.set(false);
+                                        starting.set(false);
+                                        voice_level.set(0.0);
                                         break;
                                     }
                                     voice::Event::Error(why) => {
                                         listening.set(false);
+                                        starting.set(false);
+                                        voice_level.set(0.0);
                                         host().say(why);
                                         break;
                                     }
                                 }
                             }
                             listening.set(false);
+                            starting.set(false);
+                            voice_level.set(0.0);
                         });
                     }
                     Err(why) => host().say(why),
@@ -1831,14 +1854,17 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             field,
             ready: move || host().can_send(),
             on_send: move |text: String| {
-                if listening.get_untracked() {
+                if listening.get_untracked() || starting.get_untracked() {
                     listening.set(false);
+                    starting.set(false);
+                    voice_level.set(0.0);
                     voice::stop();
                 }
                 desk.send(text);
             },
             on_talk,
             talking: voice::available().then_some(listening),
+            voice_level: voice::available().then_some(voice_level),
             stop: Some(Stop {
                 going: Box::new(going),
                 on_stop: Box::new(move || {
