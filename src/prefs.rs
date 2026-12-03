@@ -224,15 +224,11 @@ impl Chosen {
                 (NOTIFICATIONS, "on" | "true" | "1") => chosen.notifications = true,
                 (QUOTA_STRIP, "off" | "false" | "0") => chosen.quota_strip = false,
                 (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
-                (UNREAD, key) if !key.is_empty() => {
-                    if !chosen.unread.iter().any(|existing| existing == key) {
-                        chosen.unread.push(key.to_owned());
-                    }
+                (UNREAD, key) if !key.is_empty() && !chosen.unread.iter().any(|existing| existing == key) => {
+                    chosen.unread.push(key.to_owned());
                 }
-                (MUTED, key) if !key.is_empty() => {
-                    if !chosen.muted.iter().any(|existing| existing == key) {
-                        chosen.muted.push(key.to_owned());
-                    }
+                (MUTED, key) if !key.is_empty() && !chosen.muted.iter().any(|existing| existing == key) => {
+                    chosen.muted.push(key.to_owned());
                 }
                 _ => {}
             }
@@ -281,7 +277,10 @@ impl Chosen {
         for key in &self.muted {
             out.push_str(&format!("{MUTED}={key}\n"));
         }
-        let _ = std::fs::write(folder.join("prefs"), out);
+        let tmp = folder.join("prefs.tmp");
+        if std::fs::write(&tmp, out).is_ok() {
+            let _ = std::fs::rename(&tmp, folder.join("prefs"));
+        }
     }
 }
 

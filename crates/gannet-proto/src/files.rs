@@ -91,8 +91,17 @@ impl HandedFile {
         let (at, name) = unescaped(address.strip_prefix(KEPT)?)?
             .split_once('/')
             .map(|(at, name)| (at.to_owned(), name.to_owned()))?;
-        (!name.is_empty() && !name.contains('/')).then_some(Self { name, bytes: 0, at, place: String::new() })
+        (is_safe_segment(&at) && is_safe_segment(&name)).then_some(Self { name, bytes: 0, at, place: String::new() })
     }
+}
+
+fn is_safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.contains('/')
+        && !segment.contains('\\')
+        && !segment.contains('\0')
 }
 
 /// `text` with each picture its Markdown shows, outside code, pointed where `change` says for the

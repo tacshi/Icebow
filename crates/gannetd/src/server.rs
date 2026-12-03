@@ -330,6 +330,9 @@ impl Connection {
             });
         }
         let mut in_flight: tokio::task::JoinSet<(u64, Result<Value>)> = tokio::task::JoinSet::new();
+        let mut in_flight_ids: std::collections::HashMap<tokio::task::Id, u64> = std::collections::HashMap::new();
+        const MAX_IN_FLIGHT: usize = 64;
+        let mut listing_open = true;
         loop {
             tokio::select! {
                 reach = &mut told, if telling => {
@@ -339,12 +342,22 @@ impl Connection {
                     }
                 }
                 answered = in_flight.join_next(), if !in_flight.is_empty() => {
-                    if let Some(Ok((id, answered))) = answered {
-                        let answer = match answered {
-                            Ok(value) => Answer::Ok(value),
-                            Err(why) => Answer::Error(why.to_string()),
-                        };
-                        self.send(&Frame::Res { id, answer }).await?;
+                    match answered {
+                        Some(Ok((id, answered))) => {
+                            in_flight_ids.retain(|_, req_id| *req_id != id);
+                            let answer = match answered {
+                                Ok(value) => Answer::Ok(value),
+                                Err(why) => Answer::Error(why.to_string()),
+                            };
+                            self.send(&Frame::Res { id, answer }).await?;
+                        }
+                        Some(Err(err)) => {
+                            if let Some(id) = in_flight_ids.remove(&err.id()) {
+                                let answer = Answer::Error("The host stopped while handling that request.".into());
+                                self.send(&Frame::Res { id, answer }).await?;
+                            }
+                        }
+                        None => {}
                     }
                 }
                 incoming = Self::next(&mut self.read, &mut self.reader) => match incoming? {
@@ -352,11 +365,17 @@ impl Connection {
                     Incoming::Asked { id, call } => {
                         self.check_access()?;
                         if self.spawns(&call) {
-                            let (host, device, errands, screen) =
-                                (self.host.clone(), self.device.clone(), self.errands.clone(), self.screen());
-                            in_flight.spawn(async move {
-                                (id, Self::answer_async(host, device, errands, screen, *call).await)
-                            });
+                            if in_flight.len() >= MAX_IN_FLIGHT {
+                                let answer = Answer::Error("Too many requests in flight; try again shortly.".into());
+                                self.send(&Frame::Res { id, answer }).await?;
+                            } else {
+                                let (host, device, errands, screen) =
+                                    (self.host.clone(), self.device.clone(), self.errands.clone(), self.screen());
+                                let handle = in_flight.spawn(async move {
+                                    (id, Self::answer_async(host, device, errands, screen, *call).await)
+                                });
+                                in_flight_ids.insert(handle.id(), id);
+                            }
                         } else {
                             let answer = match self.answer(*call).await {
                                 Ok(value) => Answer::Ok(value),
@@ -378,10 +397,10 @@ impl Connection {
                         self.send(&output).await?;
                     }
                 }
-                listed = listing.recv() => match listed {
+                listed = listing.recv(), if listing_open => match listed {
                     Ok(terminals) => self.listed(terminals).await?,
                     Err(RecvError::Lagged(_)) => self.listed(self.terminals.list()).await?,
-                    Err(RecvError::Closed) => {}
+                    Err(RecvError::Closed) => listing_open = false,
                 },
                 change = changes.recv() => match change {
                     Ok(change) => self.pass_on(change).await?,
@@ -430,6 +449,7 @@ impl Connection {
                 | Call::StartJob { .. }
                 | Call::JobStatus { .. }
                 | Call::StopJob { .. }
+                | Call::Attach { .. }
         )
     }
 
@@ -521,53 +541,10 @@ impl Connection {
                 self.errands()?;
                 self.host.answer(call, self.device.as_ref()).await
             }
-            Call::Need { session, permission, why, wait } => {
-                self.errands()?;
-                Ok(json!({ "told": permit::need(&self.host, &session, &permission, &why, wait).await? }))
-            }
-            Call::Permissions {} => Ok(json!({ "permissions": permissions::stand(self.host.program()).await })),
-            Call::Allow { permission } => {
-                if self.screen() == Screen::Elsewhere {
-                    bail!("What the system allows is asked for on the host's own screen.")
-                }
-                permissions::ask(permission).await?;
-                Ok(json!({ "permissions": permissions::stand(self.host.program()).await }))
-            }
-            Call::Errand { session, computer, text, to, folders, agent, wait } => {
-                let errands = self.errands()?;
-                let asked = Asked { computer, to, folders, agent, text };
-                let errand = errands.ask(&self.host, &session, asked)?;
-                Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
-            }
-            Call::Survey {} => {
-                self.errands()?;
-                Ok(json!({ "computers": errand::survey(&self.host).await }))
-            }
-            Call::AwaitErrand { errand, wait } => {
-                Ok(json!({ "errand": self.errands()?.standing(&errand, wait).await? }))
-            }
-            Call::RunOnComputer { session, computer, command, folder, shell, sync, artifacts, timeout_secs, wait } => {
-                let errands = self.errands()?;
-                let asked = AskedJob { computer, command, folder, shell, sync, artifacts, timeout_secs };
-                let job = errands.ask_job(&self.host, &session, asked)?;
-                Ok(json!({ "remote_job": errands.job_standing(&job, wait).await? }))
-            }
-            Call::AwaitRemoteJob { job, wait } => {
-                Ok(json!({ "remote_job": self.errands()?.job_standing(&job, wait).await? }))
-            }
-            Call::StopRemoteJob { job } => Ok(json!({ "remote_job": self.errands()?.stop_job(&job).await? })),
-            Call::Claim { session, what, why, wait } => {
-                let asking = self.errands()?.asking(&session);
-                Ok(json!({ "told": self.host.claim(&session, &what, &why, wait, &asking).await? }))
-            }
             Call::ReleaseClaim { session, what } => {
                 self.errands()?;
                 Ok(json!({ "told": self.host.release_claim(&session, what.as_deref())? }))
             }
-            Call::Look { display, view, width } => self.on_screen(Act::Look { display, view, width })?.await,
-            Call::Click { display, x, y } => self.on_screen(Act::Click { display, x, y })?.await,
-            Call::Type { text } => self.on_screen(Act::Type(text))?.await,
-            Call::Press { key } => self.on_screen(Act::Press(key))?.await,
             Call::Terminals {} => Ok(json!({ "terminals": self.terminals.list() })),
             Call::ReadTerminal { session, terminal, tail_lines } => {
                 let told = self.terminals.read(session.as_ref(), terminal.as_ref(), tail_lines)?;
@@ -625,13 +602,6 @@ impl Connection {
     async fn listed(&mut self, terminals: Vec<Shell>) -> Result<()> {
         self.following.forget_closed(&terminals);
         self.send(&Frame::Terminals { terminals }).await
-    }
-
-    fn on_screen(&self, act: Act) -> Result<impl Future<Output = Result<Value>> + use<>> {
-        if self.screen() == Screen::Own {
-            bail!("A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself.")
-        }
-        Ok(async move { Ok(screen::act(act).await?.map_or(Value::Null, |picture| json!({ "picture": picture }))) })
     }
 
     fn screen(&self) -> Screen {

@@ -189,7 +189,10 @@ impl Host {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
-            Call::Send(said) => Ok(sessions.send(&said, screen)?.answer()),
+            Call::Send(said) => {
+                let sessions = sessions.clone();
+                Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
+            }
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
             Call::SwitchAgent { session, agent } => sessions.switch_agent(&session, &agent).map(done),
@@ -200,7 +203,10 @@ impl Host {
                 }
                 Ok(Value::Null)
             }
-            Call::Attach { id, name, at, data } => sessions.attach(id.as_deref(), &name, at, &data.0),
+            Call::Attach { id, name, at, data } => {
+                let sessions = sessions.clone();
+                tokio::task::spawn_blocking(move || sessions.attach(id.as_deref(), &name, at, &data.0)).await?
+            }
             Call::Settle { session } => sessions.settle_seen(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
             Call::Choose { session, request, choice } => sessions.choose(&session, &request, &choice).map(done),

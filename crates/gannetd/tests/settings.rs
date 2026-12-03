@@ -183,9 +183,9 @@ fn a_session_keeps_the_agent_it_began_with_whatever_settings_say_later() {
         })
     };
     let absent = refused(with("Look", "Absent"));
-    assert_eq!(absent, "Absent is not installed on this computer. Installed on it: Quill, Wren.");
+    assert_eq!(absent, "Absent is not installed on this computer. Enabled on it: Quill, Wren.");
     let unknown = refused(with("Look", "Gemini"));
-    assert_eq!(unknown, "This computer has no agent called Gemini. Installed on it: Quill, Wren.");
+    assert_eq!(unknown, "This computer has no agent called Gemini. Enabled on it: Quill, Wren.");
     let mut again = with("Look", "Wren");
     if let Call::Send(said) = &mut again {
         said.session = Some(first.id.clone());
@@ -341,7 +341,7 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
         [("compact", "Sum up the session so far", ""), ("review", "Review the changes", "what to review")]
     );
     assert!(own.does(set("option:model", "large")));
-    assert_eq!(settings(&updates).options[0].chosen, "large");
+    settings_where(&updates, |settings| settings.options.first().is_some_and(|o| o.chosen == "large"));
     assert!(own.does(set("option:model", "enormous")));
     let refused = |updates: &std::sync::mpsc::Receiver<Update>| {
         until(updates, |update| match update {
@@ -362,7 +362,7 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     assert!(own.does(Call::Settings {}));
     assert_eq!(settings(&updates).options[0].current, "large");
     assert!(own.does(set("option:mode", "plan")));
-    settings(&updates);
+    settings_where(&updates, |settings| settings.options.get(1).is_some_and(|o| o.chosen == "plan"));
     assert!(own.send("A new one", &[], None, None));
     let new = until(&updates, |update| match update {
         Update::Message { text, .. } if text.contains("turn 1") => Some(text.clone()),
@@ -370,7 +370,7 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     });
     assert!(new.ends_with("Set to: model large, mode plan."), "{new}");
     assert!(own.does(set("option:model", "")));
-    assert_eq!(settings(&updates).options[0].chosen, "");
+    settings_where(&updates, |settings| settings.options.first().is_some_and(|o| o.chosen.is_empty()));
 }
 
 #[test]

@@ -539,36 +539,47 @@ impl Host {
     }
 
     fn forget(&self) {
-        self.sessions.set(Vec::new());
-        self.projects.set(Vec::new());
-        self.chosen.set(Vec::new());
-        self.agent.set(None);
-        self.branching.set(None);
-        self.branches.set(None);
-        self.adding.set(false);
-        self.listing.set(None);
-        self.found.set(None);
-        self.patched.set(None);
-        self.steps.set(HashMap::new());
-        self.fleeting.set(HashMap::new());
-        self.sent_along.set(HashMap::new());
-        self.unfolded.with(HashMap::clear);
-        self.background.set(None);
-        self.open_as(None);
-        self.shown.set(None);
-        self.reviewing.set(None);
-        self.files.set(None);
-        self.saved.set(HashMap::new());
-        self.settings.set(None);
-        self.updating.set(None);
-        self.permissions.set(None);
-        self.looking.set(None);
-        self.asking.set(false);
-        self.home.set(None);
-        self.shows_screen.set(false);
-        self.devices.set(Vec::new());
-        self.computers.set(Vec::new());
-        self.invited.set(None);
+        batch(|| {
+            self.sessions.set(Vec::new());
+            self.projects.set(Vec::new());
+            self.chosen.set(Vec::new());
+            self.agent.set(None);
+            self.branching.set(None);
+            self.branches.set(None);
+            self.chooses_branches.set(false);
+            self.github.set(GitHubCache::default());
+            self.adding.set(false);
+            self.listing.set(None);
+            self.found.set(None);
+            self.patched.set(None);
+            self.steps.set(HashMap::new());
+            self.fleeting.set(HashMap::new());
+            self.sent_along.set(HashMap::new());
+            self.unfolded.with(HashMap::clear);
+            self.background.set(None);
+            self.tray.set(None);
+            self.open_as(None);
+            self.outgoing.with(HashMap::clear);
+            self.shown.set(None);
+            self.reviewing.set(None);
+            self.opened_file.set(None);
+            self.files.set(None);
+            self.saved.set(HashMap::new());
+            self.settings.set(None);
+            self.checking_agents.set(false);
+            self.updating.set(None);
+            self.permissions.set(None);
+            self.looking.set(None);
+            self.asking.set(false);
+            self.pushes.set(false);
+            self.host_name.set(None);
+            self.home.set(None);
+            self.shows_screen.set(false);
+            self.devices.set(Vec::new());
+            self.computers.set(Vec::new());
+            self.invited.set(None);
+            self.tunnels.set(Vec::new());
+        });
     }
 
     fn hear(&self, update: Update) {
@@ -609,7 +620,9 @@ impl Host {
                 if back {
                     self.ask(Call::Settings {});
                     self.ask(Call::Computers {});
-                    for session in self.sent_along.with_untracked(|all| all.keys().cloned().collect::<Vec<_>>()) {
+                    if let Some(session) = self.open.get_untracked()
+                        && self.sent_along.with_untracked(|all| all.contains_key(&session))
+                    {
                         self.ask(Call::Attached { session });
                     }
                 }
@@ -630,9 +643,20 @@ impl Host {
                 let writing = |id: &SessionId| {
                     sessions.iter().any(|session| session.id == *id && session.state == SessionState::Running)
                 };
+                let known = |id: &SessionId| sessions.iter().any(|session| session.id == *id);
                 if self.fleeting.with_untracked(|all| all.keys().any(|id| !writing(id))) {
                     self.fleeting.update(|all| all.retain(|id, _| writing(id)));
                 }
+                if self.steps.with_untracked(|all| all.keys().any(|id| !known(id))) {
+                    self.steps.update(|all| all.retain(|id, _| known(id)));
+                }
+                if self.sent_along.with_untracked(|all| all.keys().any(|id| !known(id))) {
+                    self.sent_along.update(|all| all.retain(|id, _| known(id)));
+                }
+                if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !known(id))) {
+                    self.saved.update(|all| all.retain(|(id, _, _), _| known(id)));
+                }
+                self.unfolded.with(|all| all.retain(|id, _| known(id)));
                 self.sessions.set(sessions);
                 if more {
                     self.ask(Call::Settings {});
@@ -714,6 +738,9 @@ impl Host {
                 if g.check_log_loading.as_ref() == Some(&key) {
                     g.check_log_loading = None;
                 }
+                if g.check_logs.len() >= 16 && !g.check_logs.contains_key(&key) {
+                    g.check_logs.clear();
+                }
                 g.check_logs.insert(key, log);
             }),
             Update::GitHubPullFiles { repo, number, head, files } => self.github.update(|g| {
@@ -721,6 +748,9 @@ impl Host {
                 g.pull_files_errors.remove(&key);
                 if g.pull_files_loading.as_ref() == Some(&key) {
                     g.pull_files_loading = None;
+                }
+                if g.pull_files.len() >= 16 && !g.pull_files.contains_key(&key) {
+                    g.pull_files.clear();
                 }
                 g.pull_files.insert(key, files);
             }),
@@ -2259,12 +2289,20 @@ fn decode_svg_data_uri(src: &str) -> Option<Vec<u8>> {
 fn svg_to_png(svg_bytes: &[u8], bg: [u8; 3]) -> Result<Vec<u8>, String> {
     const SCALE: f32 = 3.0;
     const PAD_PT: f32 = 24.0;
+    const MAX_SIDE: u32 = 8192;
     let raster = nsh_core::svg::rasterize_scaled(svg_bytes, SCALE)
         .map_err(|why| format!("That sketch could not be rendered as PNG: {why}"))?;
     let pad = (PAD_PT * SCALE).round() as u32;
     let out_w = raster.width.saturating_add(pad * 2);
     let out_h = raster.height.saturating_add(pad * 2);
-    let mut rgb = vec![0u8; (out_w as usize) * (out_h as usize) * 3];
+    if out_w > MAX_SIDE || out_h > MAX_SIDE {
+        return Err("That sketch is too large to render as PNG.".to_owned());
+    }
+    let len = (out_w as usize)
+        .checked_mul(out_h as usize)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| "That sketch is too large to render as PNG.".to_owned())?;
+    let mut rgb = vec![0u8; len];
     for px in rgb.as_chunks_mut::<3>().0 {
         *px = bg;
     }

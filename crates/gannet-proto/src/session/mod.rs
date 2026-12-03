@@ -64,7 +64,7 @@ impl Question {
     pub fn answer_error(&self, answer: Option<&QuestionAnswer>) -> Option<&'static str> {
         let words = answer.map_or("", |a| a.written.trim());
         let picks = answer.map_or(&[][..], |a| a.picked.as_slice());
-        if self.required && picks.is_empty() && (words.is_empty() || !self.options.is_empty()) {
+        if self.required && picks.is_empty() && (words.is_empty() || (!self.own && !self.options.is_empty())) {
             return Some("An answer is required.");
         }
         if (!self.many && picks.len() > 1) || picks.iter().any(|v| !self.options.iter().any(|o| o.value == *v)) {

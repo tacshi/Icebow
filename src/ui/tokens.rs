@@ -175,8 +175,10 @@ pub fn panes() -> bool {
     across() >= 820.0
 }
 
+pub const WIDE_STAGE_BREAKPOINT: f32 = 1180.0;
+
 pub fn wide_stage() -> bool {
-    across() >= crate::stage::WIDE_STAGE_BREAKPOINT
+    across() >= WIDE_STAGE_BREAKPOINT
 }
 
 pub fn across_width() -> f32 {

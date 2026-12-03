@@ -288,9 +288,15 @@ mod tests {
         let (first, second, third) =
             (simulator("emulator-5554"), simulator("emulator-5556"), simulator("emulator-5558"));
         assert_eq!(newest_started(&[], &[first.clone(), second.clone()]), None);
-        assert_eq!(newest_started(&[first.clone()], &[first.clone(), second.clone()]), Some(second.id.clone()));
-        assert_eq!(newest_started(&[first.clone(), second.clone()], &[second.clone()]), None);
-        assert_eq!(newest_started(&[second.clone()], &[first.clone(), second, third.clone()]), Some(third.id));
+        assert_eq!(
+            newest_started(std::slice::from_ref(&first), &[first.clone(), second.clone()]),
+            Some(second.id.clone())
+        );
+        assert_eq!(newest_started(&[first.clone(), second.clone()], std::slice::from_ref(&second)), None);
+        assert_eq!(
+            newest_started(std::slice::from_ref(&second), &[first.clone(), second.clone(), third.clone()]),
+            Some(third.id)
+        );
     }
 
     #[test]

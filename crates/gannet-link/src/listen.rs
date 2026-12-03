@@ -42,6 +42,9 @@ pub type Reached = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
 
 const RELAY_WAIT: Duration = Duration::from_secs(6);
 const OPEN_WAIT: Duration = Duration::from_secs(10);
+const UNTRUSTED_IDLE: Duration = Duration::from_secs(30);
+const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
+const UNTRUSTED_CONNECTIONS: usize = 32;
 const UNTRUSTED_STREAMS: usize = 4;
 const TRUSTED_STREAMS: usize = 128;
 
@@ -116,6 +119,7 @@ impl Listening {
 struct Door {
     gate: Arc<dyn Gate>,
     linked: Linked,
+    untrusted: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for Door {
@@ -127,11 +131,36 @@ impl std::fmt::Debug for Door {
 impl ProtocolHandler for Door {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let device = DeviceId(carrier::name_of(connection.remote_id()));
+        let trusted = self.gate.trusts(&device);
+        let _untrusted_permit = if trusted {
+            None
+        } else {
+            let Ok(permit) = self.untrusted.clone().try_acquire_owned() else {
+                connection.close(0u32.into(), b"busy");
+                return Ok(());
+            };
+            Some(permit)
+        };
         let id = connection.stable_id();
-        self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
-        let cap = if self.gate.trusts(&device) { TRUSTED_STREAMS } else { UNTRUSTED_STREAMS };
+        if trusted {
+            self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
+        }
+        let cap = if trusted { TRUSTED_STREAMS } else { UNTRUSTED_STREAMS };
         let limit = Arc::new(tokio::sync::Semaphore::new(cap));
-        while let Ok((send, recv)) = connection.accept_bi().await {
+        loop {
+            let accepted = if trusted || self.gate.trusts(&device) {
+                connection.accept_bi().await.ok()
+            } else {
+                match tokio::time::timeout(UNTRUSTED_IDLE, connection.accept_bi()).await {
+                    Ok(Ok(streams)) => Some(streams),
+                    Ok(Err(_)) => None,
+                    Err(_) => {
+                        connection.close(0u32.into(), b"idle");
+                        None
+                    }
+                }
+            };
+            let Some((send, recv)) = accepted else { break };
             let Ok(permit) = limit.clone().try_acquire_owned() else {
                 connection.close(0u32.into(), b"too many streams");
                 break;
@@ -142,7 +171,9 @@ impl ProtocolHandler for Door {
                 let _ = door.stream(&connection, device, send, recv).await;
             });
         }
-        self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        if trusted {
+            self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        }
         Ok(())
     }
 }
@@ -196,7 +227,10 @@ impl Door {
                     bail!("that port is not open to this device");
                 }
                 let mut result =
-                    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.context("nothing answers on that port")?;
+                    tokio::time::timeout(LOCAL_CONNECT_WAIT, TcpStream::connect((Ipv4Addr::LOCALHOST, port)))
+                        .await
+                        .context("timed out reaching that port")?
+                        .context("nothing answers on that port")?;
                 let mut device = tokio::io::join(recv, send);
                 tokio::io::copy_bidirectional(&mut result, &mut device).await?;
                 Ok(())
@@ -227,7 +261,9 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
         offers: Arc::default(),
         connections: Arc::default(),
     };
-    let router = Router::builder(endpoint).accept(ALPN, Door { gate, linked: linked.clone() }).spawn();
+    let door =
+        Door { gate, linked: linked.clone(), untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)) };
+    let router = Router::builder(endpoint).accept(ALPN, door).spawn();
     Ok(Listening { linked, router })
 }
 

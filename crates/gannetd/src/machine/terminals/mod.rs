@@ -228,11 +228,18 @@ fn only(command: &str) -> [String; 2] {
     ["-c".to_owned(), command.to_owned()]
 }
 
+fn is_valid_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else { return false };
+    (first.is_ascii_alphabetic() || first == b'_') && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// A program, its arguments and what is set for it, as one line of the shell a terminal runs.
 pub(crate) fn line_of(argv: &[String], env: &std::collections::BTreeMap<String, String>) -> String {
+    let valid_env = env.iter().filter(|(key, _)| is_valid_env_key(key));
     if cfg!(windows) {
         let quoted = |word: &str| format!("'{}'", word.replace('\'', "''"));
-        let set = env.iter().map(|(key, value)| format!("$env:{key}={}; ", quoted(value)));
+        let set = valid_env.map(|(key, value)| format!("$env:{key}={}; ", quoted(value)));
         let words = argv.iter().map(|word| quoted(word)).collect::<Vec<_>>().join(" ");
         return format!("{}& {words}", set.collect::<String>());
     }
@@ -240,7 +247,7 @@ pub(crate) fn line_of(argv: &[String], env: &std::collections::BTreeMap<String, 
         !word.is_empty() && word.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_./:=@%+,".contains(letter))
     };
     let quoted = |word: &str| if plain(word) { word.to_owned() } else { format!("'{}'", word.replace('\'', "'\\''")) };
-    let set = env.iter().map(|(key, value)| format!("{key}={} ", quoted(value)));
+    let set = valid_env.map(|(key, value)| format!("{key}={} ", quoted(value)));
     format!("{}{}", set.collect::<String>(), argv.iter().map(|word| quoted(word)).collect::<Vec<_>>().join(" "))
 }
 

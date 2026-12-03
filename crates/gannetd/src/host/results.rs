@@ -67,7 +67,7 @@ fn parse_line_fragment(frag: &str) -> Option<(u32, u32)> {
 /// Directories outside a session's project folders that agents legitimately write user-facing
 /// artifacts into (such as Antigravity's `brain/` walkthroughs and plans, Claude's plans, and
 /// this session's handed/received folders).
-fn extra_readable_roots(gannet_home: &Path, user_home: Option<&Path>, session: &SessionId) -> Vec<PathBuf> {
+pub(super) fn extra_readable_roots(gannet_home: &Path, user_home: Option<&Path>, session: &SessionId) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = user_home {
         roots.push(home.join(".gemini").join("antigravity-cli").join("brain"));
@@ -519,9 +519,11 @@ impl Results {
             }
             let bytes = std::fs::read(&file)?;
             let read = file.to_string_lossy();
-            let kept = attached::keep_shown(self.shared.home(), session, mime, &bytes, Some(&read))?
-                .or(attached::keep_shown(self.shared.home(), session, mime, &bytes, None)?)
-                .context("That image could not be prepared to display.")?;
+            let kept = match attached::keep_shown(self.shared.home(), session, mime, &bytes, Some(&read))? {
+                Some(kept) => kept,
+                None => attached::keep_shown(self.shared.home(), session, mime, &bytes, None)?
+                    .context("That image could not be prepared to display.")?,
+            };
             return Ok(ShownFile {
                 name: name.clone(),
                 path: display_path,
@@ -535,8 +537,15 @@ impl Results {
         }
         let (text, cut) = read_utf8_capped(&file, MAX_READ_FILE)?;
         let markdown = is_markdown_file(&file);
-        let text =
-            if markdown { attached::keep_pictures_in(self.shared.home(), session, file.parent(), &text) } else { text };
+        let text = if markdown {
+            let mut roots = folders;
+            roots.extend(extra);
+            roots.push(self.shared.home().join("attached"));
+            roots.push(std::env::temp_dir());
+            attached::keep_pictures_in(self.shared.home(), session, file.parent(), &roots, &text)
+        } else {
+            text
+        };
         let language = if markdown { String::new() } else { language_for(&file).to_owned() };
         Ok(ShownFile { name, path: display_path, text, markdown, language, cut, lines, can_open })
     }

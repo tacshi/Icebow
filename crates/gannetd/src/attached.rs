@@ -160,24 +160,35 @@ const MOST_SHOWN: u64 = 16 * 1024 * 1024;
 /// The agent's words with each picture they show from a file of this computer's kept beside the
 /// session, as a picture a tool gives back is, and pointed at there: another device cannot load
 /// this computer's files, and the file may change or go once shown. `folder` is where the words'
-/// own paths begin.
-pub(crate) fn keep_pictures_in(home: &Path, session: &SessionId, folder: Option<&Path>, text: &str) -> String {
+/// own paths begin; only files inside `allowed_roots` (canonicalized) are copied.
+pub(crate) fn keep_pictures_in(
+    home: &Path,
+    session: &SessionId,
+    folder: Option<&Path>,
+    allowed_roots: &[PathBuf],
+    text: &str,
+) -> String {
+    let roots: Vec<PathBuf> = allowed_roots.iter().filter_map(|r| std::fs::canonicalize(r).ok()).collect();
     let mut kept: Vec<(String, String)> = Vec::new();
     gannet_proto::change_pictures(text, |address| {
         if let Some((_, again)) = kept.iter().find(|(was, _)| was == address) {
             return Some(again.clone());
         }
         let path = picture_at(address, folder)?;
-        let kind = match path.extension()?.to_string_lossy().to_lowercase().as_str() {
+        let canonical = std::fs::canonicalize(&path).ok()?;
+        if !roots.iter().any(|root| canonical.starts_with(root)) {
+            return None;
+        }
+        let kind = match canonical.extension()?.to_string_lossy().to_lowercase().as_str() {
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
             "gif" => "image/gif",
             "webp" => "image/webp",
             _ => return None,
         };
-        std::fs::metadata(&path).ok().filter(|about| about.is_file() && about.len() <= MOST_SHOWN)?;
-        let bytes = std::fs::read(&path).ok()?;
-        let read = path.to_string_lossy();
+        std::fs::metadata(&canonical).ok().filter(|about| about.is_file() && about.len() <= MOST_SHOWN)?;
+        let bytes = std::fs::read(&canonical).ok()?;
+        let read = canonical.to_string_lossy();
         let file = match shown_already(home, session, &bytes) {
             Some(file) => file,
             None => match keep_shown(home, session, kind, &bytes, Some(&read)).ok()? {

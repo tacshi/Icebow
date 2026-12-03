@@ -26,11 +26,29 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Relays {
     Public,
     Own(String),
     Off,
+}
+
+impl std::fmt::Debug for Relays {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Relays::Public => out.write_str("Public"),
+            Relays::Off => out.write_str("Off"),
+            Relays::Own(own) => {
+                if let Some((scheme, rest)) = own.split_once("://")
+                    && let Some((_, at)) = rest.split_once('@')
+                {
+                    write!(out, "Own({scheme}://<redacted>@{at})")
+                } else {
+                    write!(out, "Own({own})")
+                }
+            }
+        }
+    }
 }
 
 impl Relays {
@@ -65,7 +83,7 @@ impl Relays {
 }
 
 fn relay(place: &str) -> Option<(RelayUrl, Option<&str>)> {
-    let (scheme, rest) = place.split_once("://").filter(|(scheme, _)| scheme.starts_with("http"))?;
+    let (scheme, rest) = place.split_once("://").filter(|(scheme, _)| matches!(*scheme, "http" | "https"))?;
     let (token, at) = match rest.split_once('@') {
         Some((token, at)) if !token.is_empty() && !token.contains('/') => (Some(token), at),
         _ => (None, rest),

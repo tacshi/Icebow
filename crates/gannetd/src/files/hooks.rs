@@ -33,10 +33,12 @@ struct WorktreeHooks {
 
 /// Copies untracked/ignored files matched by `.worktreeinclude` from `origin` into the freshly
 /// created worktree `at`, without clobbering files already present in `at`.
+/// Only reads `.worktreeinclude` from `origin` (never from `at`, which may hold an untrusted branch).
 pub(super) fn copy_included(origin: &Path, at: &Path) -> Result<()> {
-    let include =
-        [origin.join(".worktreeinclude"), at.join(".worktreeinclude")].into_iter().find(|path| path.is_file());
-    let Some(include) = include else { return Ok(()) };
+    let include = origin.join(".worktreeinclude");
+    if !include.is_file() {
+        return Ok(());
+    }
 
     let listed = out(git(origin).args(["ls-files", "--others", "--ignored", "-z", "--exclude-from"]).arg(&include))
         .with_context(|| format!("could not read .worktreeinclude matches in {}", origin.display()))?;
@@ -75,9 +77,10 @@ fn is_safe_relative(path: &Path) -> bool {
     has_normal
 }
 
-fn load_hooks(origin: &Path, at: &Path) -> Result<Option<(PathBuf, WorktreeHooks)>> {
-    let candidates =
-        [at.join("gannet.json"), origin.join("gannet.json"), at.join("paseo.json"), origin.join("paseo.json")];
+/// Loads worktree hooks only from the trusted source checkout `origin`, never from `at`,
+/// so an untrusted branch, PR, or agent edit inside a worktree cannot inject shell commands.
+fn load_hooks(origin: &Path) -> Result<Option<(PathBuf, WorktreeHooks)>> {
+    let candidates = [origin.join("gannet.json"), origin.join("paseo.json")];
     let Some(path) = candidates.into_iter().find(|candidate| candidate.is_file()) else {
         return Ok(None);
     };
@@ -90,13 +93,13 @@ fn load_hooks(origin: &Path, at: &Path) -> Result<Option<(PathBuf, WorktreeHooks
 
 /// Runs `worktree.setup` commands sequentially inside `at` after creation.
 pub(super) fn run_setup(origin: &Path, at: &Path, branch: &str) -> Result<()> {
-    let Some((_, hooks)) = load_hooks(origin, at)? else { return Ok(()) };
+    let Some((_, hooks)) = load_hooks(origin)? else { return Ok(()) };
     run_all("setup", &hooks.setup, origin, at, branch, SETUP_TIMEOUT)
 }
 
 /// Runs `worktree.teardown` commands sequentially inside `at` before removal.
 pub(super) fn run_teardown(origin: &Path, at: &Path, branch: &str) -> Result<()> {
-    let Some((_, hooks)) = load_hooks(origin, at)? else { return Ok(()) };
+    let Some((_, hooks)) = load_hooks(origin)? else { return Ok(()) };
     run_all("teardown", &hooks.teardown, origin, at, branch, TEARDOWN_TIMEOUT)
 }
 

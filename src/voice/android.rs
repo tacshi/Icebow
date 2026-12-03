@@ -118,12 +118,23 @@ fn post_to_main(task: impl FnOnce(&mut JNIEnv<'_>) + Send + 'static) {
         })?;
         let looper = env.call_static_method("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", &[])?.l()?;
         let handler = env.new_object("android/os/Handler", "(Landroid/os/Looper;)V", &[JValue::Object(&looper)])?;
-        let ok =
-            env.call_method(&handler, "post", "(Ljava/lang/Runnable;)Z", &[JValue::Object(runnable.as_obj())])?.z()?;
-        if ok {
-            if let Ok(mut slot) = holder.lock() {
-                *slot = Some(runnable);
+        let runnable_ref = env.new_local_ref(runnable.as_obj())?;
+        // Store the proxy before posting so the main looper cannot run and miss it.
+        if let Ok(mut slot) = holder.lock() {
+            *slot = Some(runnable);
+        }
+        let posted = env.call_method(&handler, "post", "(Ljava/lang/Runnable;)Z", &[JValue::Object(&runnable_ref)]);
+        let ok = match posted {
+            Ok(val) => val.z().unwrap_or(false),
+            Err(err) => {
+                if let Ok(mut slot) = holder.lock() {
+                    slot.take();
+                }
+                return Err(err);
             }
+        };
+        if !ok && let Ok(mut slot) = holder.lock() {
+            slot.take();
         }
         Ok(())
     });

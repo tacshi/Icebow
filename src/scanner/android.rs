@@ -383,7 +383,7 @@ impl Scanner {
                     let answer = futures_executor::block_on(asked);
                     let Some(shared) = shared.upgrade() else { return };
                     if matches!(answer.as_deref(), Ok([Permission::Granted])) {
-                        Scanner::grant(&shared);
+                        Scanner::grant_on_main(&shared);
                     } else if !shared.state().stopped {
                         shared.tell("refused");
                     }
@@ -401,6 +401,39 @@ impl Scanner {
         shared.state().granted = true;
         let _ = nsh::with_env(|env| {
             shared.start(env);
+            Ok(())
+        });
+    }
+
+    /// Runs `grant` on Android's main Looper so `TextureView.setTransform()` is invoked on the UI thread.
+    fn grant_on_main(shared: &Arc<Shared>) {
+        let shared_cb = Arc::clone(shared);
+        let holder: Arc<Mutex<Option<Proxy>>> = Arc::new(Mutex::new(None));
+        let holder_cb = Arc::clone(&holder);
+        let _ = nsh::with_env(|env| {
+            let runnable = proxy::implement(env, &["java.lang.Runnable"], move |env, method, _args| {
+                if method == "run" {
+                    shared_cb.state().granted = true;
+                    shared_cb.start(env);
+                    if let Ok(mut slot) = holder_cb.lock() {
+                        slot.take();
+                    }
+                }
+                Ok(None)
+            })?;
+            let looper =
+                env.call_static_method("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", &[])?.l()?;
+            let handler = env.new_object("android/os/Handler", "(Landroid/os/Looper;)V", &[JValue::Object(&looper)])?;
+            let runnable_ref = env.new_local_ref(runnable.as_obj())?;
+            if let Ok(mut slot) = holder.lock() {
+                *slot = Some(runnable);
+            }
+            let posted = env.call_method(&handler, "post", "(Ljava/lang/Runnable;)Z", &[JValue::Object(&runnable_ref)]);
+            if !matches!(posted.and_then(|v| v.z()), Ok(true))
+                && let Ok(mut slot) = holder.lock()
+            {
+                slot.take();
+            }
             Ok(())
         });
     }

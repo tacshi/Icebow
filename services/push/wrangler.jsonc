@@ -4,7 +4,7 @@
   "name": "gannet-push",
   "main": "src/index.js",
   "compatibility_date": "2026-11-25",
-  "workers_dev": true,
+  "workers_dev": false,
   "routes": [{ "pattern": "gannet-push.capyvibe.app", "custom_domain": true }],
   "observability": { "enabled": true },
   "vars": {

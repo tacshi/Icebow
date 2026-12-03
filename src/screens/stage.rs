@@ -35,6 +35,7 @@ fn dragged(
     view: View,
     from: impl Fn() + 'static,
     by: impl Fn(Point<Points>) + 'static,
+    on_done: impl Fn() + 'static,
     on_double_tap: impl Fn() + 'static,
 ) -> View {
     let last_tap = Rc::new(Cell::new(0.0_f64));
@@ -55,6 +56,7 @@ fn dragged(
         })
         .on_responder_release(move |_: &ResponderEvent| {
             if moved_any.get() {
+                on_done();
                 return;
             }
             let now = unix_ms();
@@ -473,9 +475,10 @@ fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field
                 let total = room.get_untracked();
                 if total > 0.0 {
                     let next_top = began.get_untracked() + moved.y.0;
-                    stage.set_split_ratio(clamp_split_ratio(next_top / total, total));
+                    stage.preview_split_ratio(clamp_split_ratio(next_top / total, total));
                 }
             },
+            move || stage.commit_split_ratio(),
             move || stage.reset_split_ratio(),
         )
     };
@@ -559,8 +562,9 @@ pub(crate) fn docked(
                 let next = began.get_untracked() - moved.x.0;
                 let side_up = untracked(|| side_visible() && wide_stage());
                 let clamped = clamp_stage_width(next, untracked(across_width), side_up, untracked(min_surface));
-                stage.set_width(clamped);
+                stage.preview_width(clamped);
             },
+            move || stage.commit_width(),
             move || stage.reset_width(),
         )
     };

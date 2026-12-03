@@ -190,10 +190,10 @@ fn apply_state(hwnd: HWND, state: TrayState) {
             ..Default::default()
         };
         copy_tip(&mut nid.szTip, &state.header);
-        unsafe {
-            let _ = Shell_NotifyIconW(if local.added { NIM_MODIFY } else { NIM_ADD }, &nid);
+        let ok = unsafe { Shell_NotifyIconW(if local.added { NIM_MODIFY } else { NIM_ADD }, &nid).as_bool() };
+        if ok {
+            local.added = true;
         }
-        local.added = true;
         local.state = Some(state);
     });
 }
@@ -248,7 +248,9 @@ fn show_menu(hwnd: HWND) {
                     add_item(sub, check, keep_awake_label(mode), TrayAction::SetKeepAwake(mode));
                 }
                 let parent = wide(&format!("Keep awake: {}", keep_awake_label(state.keep_awake)));
-                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(parent.as_ptr()));
+                if AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(parent.as_ptr())).is_err() {
+                    let _ = DestroyMenu(sub);
+                }
             }
         }
 
@@ -334,7 +336,7 @@ fn run_loop() {
         }
         let _ = PostMessageW(Some(hwnd), WM_TRAY_UPDATE, WPARAM(0), LPARAM(0));
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

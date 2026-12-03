@@ -137,8 +137,14 @@ impl Offers {
         Ok((password(false, &digits), offer.secret.clone()))
     }
 
-    fn is_active(&self, secret: &str) -> bool {
-        self.offered().as_ref().is_some_and(|offer| offer.secret == secret && offer.until > Instant::now())
+    /// Atomically consumes the active offer if it still matches `secret` and has not expired.
+    fn claim(&self, secret: &str) -> bool {
+        let mut offered = self.offered();
+        if offered.as_ref().is_some_and(|offer| offer.secret == secret && offer.until > Instant::now()) {
+            *offered = None;
+            return true;
+        }
+        false
     }
 
     fn tried(&self, secret: &str, paired: bool) -> u8 {
@@ -199,8 +205,8 @@ impl Offers {
         let mut given = [0; 32];
         let heard = tokio::time::timeout(PATIENCE, recv.read_exact(&mut given)).await;
         let proved = matches!(heard, Ok(Ok(_))) && proves(&key, DEVICE, &given);
-        let reach = if proved && self.is_active(&secret) { admit().await } else { None };
-        let left = self.tried(&secret, reach.is_some());
+        let (reach, left) =
+            if proved && self.claim(&secret) { (admit().await, 0) } else { (None, self.tried(&secret, false)) };
         match reach {
             Some(reach) => {
                 send.write_all(&[1]).await?;

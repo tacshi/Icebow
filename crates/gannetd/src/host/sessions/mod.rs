@@ -1492,7 +1492,12 @@ impl Sessions {
     /// session, so that each device shows them.
     fn pictures_kept(&self, session: &SessionId, text: &str) -> String {
         let folders = self.folders(session).unwrap_or_default();
-        attached::keep_pictures_in(self.shared.home(), session, folders.first().map(PathBuf::as_path), text)
+        let user_home = crate::projects::home_dir();
+        let mut roots = folders.clone();
+        roots.extend(super::results::extra_readable_roots(self.shared.home(), user_home.as_deref(), session));
+        roots.push(self.shared.home().join("attached"));
+        roots.push(std::env::temp_dir());
+        attached::keep_pictures_in(self.shared.home(), session, folders.first().map(PathBuf::as_path), &roots, text)
     }
 
     fn busy(&self, session: &SessionId, change: impl FnOnce(&mut Busy)) {

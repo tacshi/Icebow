@@ -162,6 +162,10 @@ impl Drop for Wire {
 }
 
 impl Wire {
+    fn apply_system_prompt(&self, place: &mut Value, told: &str) {
+        self.dialect.apply_system_prompt(place, told);
+    }
+
     /// Starts the agent with `env` beside Gannet's own variables.
     fn start(command: &[String], folder: Option<&Path>, env: &[(&str, OsString)]) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
@@ -396,7 +400,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         }
         over = Some("The agent could not pick up its earlier session, so it is starting over".to_owned());
     }
-    wire.dialect.apply_system_prompt(&mut place, &start.told);
+    wire.apply_system_prompt(&mut place, &start.told);
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
     let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
     if let Ok(mode) = std::env::var("GANNET_MODE") {
@@ -1463,9 +1467,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         *asked = Some(session.wire.say(&session.id, &said).await?);
                         Ok(())
                     }
-                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt))
-                        if !self.stopping && self.pending.is_empty() =>
-                    {
+                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !self.stopping && self.pending.is_empty() => {
                         self.steer_on_its_own(said).await
                     }
                     (Doing::Prompted { asked: Some(_), .. }, _) if !self.stopping && !self.pending.is_empty() => {

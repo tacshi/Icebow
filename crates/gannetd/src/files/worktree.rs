@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use gannet_proto::Base;
 
 use super::{
@@ -49,6 +49,7 @@ impl Worktree {
     /// branch is already checked out elsewhere. Fork PRs fetch `pull/<number>/head` onto a local
     /// non-tracking `pr/<number>` branch; same-repo PRs check out the PR branch directly.
     pub(crate) fn make_for_pr(&self, number: u64, fork: bool) -> Result<()> {
+        validate_branch(&self.branch)?;
         if self.at.is_dir() {
             return Ok(());
         }
@@ -107,7 +108,9 @@ impl Worktree {
                 }
             }
         }
-        self.initialize()?;
+        if !fork {
+            self.initialize()?;
+        }
         Ok(())
     }
 
@@ -121,6 +124,7 @@ impl Worktree {
     /// holds the one here, or from what the folder has checked out, and says by name where it
     /// started; it follows no other branch, so its first push makes a branch of its own name.
     pub(crate) fn make_from(&self, from: Base) -> Result<Option<String>> {
+        validate_branch(&self.branch)?;
         if self.at.is_dir() {
             return Ok(None);
         }
@@ -232,7 +236,7 @@ impl Worktree {
                             || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
                     });
                     if in_landed || in_its_trunk(&self.origin, &own_head) {
-                        let _ = out(git(&self.origin).args(["branch", "--delete", "--force", &own]));
+                        let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
                     }
                 }
             }
@@ -244,7 +248,7 @@ impl Worktree {
             }
         }
         if landed.is_some_and(|landed| self.made_branch().as_ref() == Some(landed)) {
-            let _ = out(git(&self.origin).args(["branch", "--delete", "--force", &self.branch]));
+            let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &self.branch]));
         }
         if let Some(parent) = self.at.parent() {
             let _ = std::fs::remove_dir(parent);
@@ -273,6 +277,26 @@ impl Worktree {
         let head = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).ok()?;
         Some(Branch { name: self.branch.clone(), head })
     }
+}
+
+/// Rejects branch names that could be interpreted as git flags or invalid refs.
+fn validate_branch(branch: &str) -> Result<()> {
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.ends_with('.')
+        || branch.ends_with(".lock")
+        || branch.contains("..")
+        || branch.contains("@{")
+        || branch.contains("//")
+        || branch
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\'))
+    {
+        bail!("invalid git branch name: {branch:?}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -598,6 +622,42 @@ mod tests {
         let err = wt.make_from(Base::Trunk).unwrap_err();
         assert!(format!("{err:#}").contains("exit 42"), "{err:#}");
         assert!(!wt.at.exists(), "failed setup hook should remove the half-created worktree");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn hooks_modified_only_in_worktree_are_not_executed_and_flag_branch_names_are_rejected() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-untrusted-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+
+        let bad = Worktree::on(&home, "w93", "repo", repo.clone(), "--upload-pack=evil".into());
+        assert!(bad.make_from(Base::Trunk).is_err(), "branch starting with '-' must be rejected");
+
+        let wt = Worktree::of(&home, "w94", "repo", repo.clone());
+        wt.make_from(Base::Trunk).unwrap();
+        let pwn = home.join("pwned");
+        let pwn_str = pwn.to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(
+            wt.at.join("gannet.json"),
+            format!(r#"{{"worktree":{{"teardown":["echo pwned > \"{pwn_str}\""]}}}}"#),
+        )
+        .unwrap();
+        run(&wt.at, &["add", "gannet.json"]);
+        run(&wt.at, &["commit", "--quiet", "-m", "untrusted hook"]);
+        assert!(wt.remove(), "untrusted gannet.json inside worktree must be ignored on teardown");
+        assert!(!pwn.exists(), "teardown hook from worktree must never execute");
         let _ = std::fs::remove_dir_all(home);
     }
 }

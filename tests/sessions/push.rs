@@ -87,10 +87,10 @@ fn a_branch_pushed_offers_a_pull_request_that_its_agent_opens_and_whose_checks_s
     app.wait_for("text:/^Open a pull request for gannet.w[0-9]+\\.$/")?;
     results(&mut app)?;
     app.wait_for_within(
-        "id:results >> label:/^Checks, PR #7 \u{b7} (Running|Passed|Failed)$/",
+        "id:results >> label:/^Pull request, #7 \u{b7} (Running|Passed|Failed)$/",
         Duration::from_secs(20),
     )?;
-    app.press("id:results >> label:/^Checks, PR #7/")?;
+    app.press("id:results >> label:/^Pull request, #7/")?;
     let opened = app.screen().opened_urls().last().cloned().unwrap_or_default();
     assert_eq!(opened, "https://github.com/ada/storefront/pull/7", "its line opens the pull request");
     Ok(())

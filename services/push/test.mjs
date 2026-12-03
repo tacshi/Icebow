@@ -75,8 +75,12 @@ test("what is not a notice is refused before APNs hears of it", async () => {
     [post({ token: "not hex", sandbox: true, payload }), 400],
     [post({ token, payload }), 400],
     [post({ token, sandbox: true, payload: { alert: "no aps" } }), 400],
+    [post({ token, sandbox: true, payload: { aps: null } }), 400],
+    [post({ token, sandbox: true, payload: { aps: [] } }), 400],
+    [post({ token, sandbox: true, payload: [] }), 400],
     [post({ token, sandbox: true, payload: { aps: { alert: "x".repeat(5000) } } }), 400],
     [post({ token, sandbox: true, payload, collapse: "c".repeat(65) }), 400],
+    [post({ token, sandbox: true, payload, collapse: "bad\r\nheader" }), 400],
     [post(null), 400],
     [post({ token, sandbox: true, payload }, "/"), 404],
     [post(undefined, "/v1/push", "GET"), 405],
@@ -85,4 +89,24 @@ test("what is not a notice is refused before APNs hears of it", async () => {
     assert.equal((await service.fetch(request, env)).status, status);
   }
   assert.equal(sent.length, 0);
+});
+
+test("when PUSH_TOKEN is configured, requests must present a matching bearer token", async () => {
+  const authed = { ...env, PUSH_TOKEN: "secret-push-token" };
+  const sent = apns(200);
+  assert.equal((await service.fetch(post({ token, sandbox: true, payload }), authed)).status, 401);
+  const wrong = new Request("https://push.test/v1/push", {
+    method: "POST",
+    headers: { authorization: "Bearer wrong-token" },
+    body: JSON.stringify({ token, sandbox: true, payload }),
+  });
+  assert.equal((await service.fetch(wrong, authed)).status, 401);
+  assert.equal(sent.length, 0);
+  const ok = new Request("https://push.test/v1/push", {
+    method: "POST",
+    headers: { authorization: "Bearer secret-push-token" },
+    body: JSON.stringify({ token, sandbox: true, payload }),
+  });
+  assert.equal((await service.fetch(ok, authed)).status, 200);
+  assert.equal(sent.length, 1);
 });

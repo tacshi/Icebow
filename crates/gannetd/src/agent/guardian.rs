@@ -42,8 +42,7 @@ pub(super) enum Classification {
 const READ_ONLY_PROGRAMS: &[&str] = &[
     "ls", "ll", "pwd", "cat", "head", "tail", "wc", "file", "stat", "which", "where", "type", "rg", "grep", "egrep",
     "fgrep", "ag", "fd", "tree", "jq", "yq", "diff", "cmp", "sort", "uniq", "cut", "tr", "echo", "printf", "date",
-    "uname", "whoami", "printenv", "du", "df", "ps", "lsof", "basename", "dirname", "realpath", "readlink", "true",
-    "false",
+    "uname", "whoami", "du", "df", "ps", "lsof", "basename", "dirname", "realpath", "readlink", "true", "false",
 ];
 
 const HARD_GATED_PROGRAMS: &[&str] = &[
@@ -94,7 +93,6 @@ const SAFE_JS_BINARIES: &[&str] = &[
     "astro",
     "next",
     "vite",
-    "tsx",
 ];
 
 const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh"];
@@ -125,7 +123,7 @@ pub(super) fn classify(params: &Value, allowed_roots: &[PathBuf]) -> Classificat
     let call = &params["toolCall"];
     let kind = call["kind"].as_str().unwrap_or("");
     if kind == "execute" {
-        return classify_execute(params);
+        return classify_execute(params, allowed_roots);
     }
     if matches!(kind, "read" | "search" | "edit" | "write") {
         return classify_file_tool(call, kind, allowed_roots);
@@ -133,7 +131,7 @@ pub(super) fn classify(params: &Value, allowed_roots: &[PathBuf]) -> Classificat
     Classification::Ambiguous
 }
 
-fn classify_execute(params: &Value) -> Classification {
+fn classify_execute(params: &Value, allowed_roots: &[PathBuf]) -> Classification {
     let Some(line) = always::command_line(params) else { return Classification::HardGate };
     let Some(commands) = always::commands(line) else {
         // Contains subshells, unsafe redirects, `sudo`/`sh`/`xargs`/`eval`, or unparsed syntax.
@@ -142,7 +140,7 @@ fn classify_execute(params: &Value) -> Classification {
     if commands.is_empty() {
         return Classification::HardGate;
     }
-    if commands.iter().any(|cmd| is_hard_gated_command(cmd)) {
+    if commands.iter().any(|cmd| is_hard_gated_command(cmd) || touches_disallowed_path(cmd, allowed_roots)) {
         return Classification::HardGate;
     }
     let has_substantive = commands.iter().any(|cmd| !always::is_cd(cmd));
@@ -150,6 +148,81 @@ fn classify_execute(params: &Value) -> Classification {
         return Classification::Safe(compact_summary(line));
     }
     Classification::Ambiguous
+}
+
+/// Checks whether a read/inspection shell command references a sensitive path or escapes `allowed_roots`.
+fn touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> bool {
+    let Some(raw_prog) = command.first() else { return false };
+    let prog = base_program(raw_prog);
+    let inspects_paths = matches!(
+        prog,
+        "cat"
+            | "head"
+            | "tail"
+            | "wc"
+            | "file"
+            | "stat"
+            | "rg"
+            | "grep"
+            | "egrep"
+            | "fgrep"
+            | "ag"
+            | "fd"
+            | "find"
+            | "ls"
+            | "ll"
+            | "tree"
+            | "jq"
+            | "yq"
+            | "diff"
+            | "cmp"
+            | "sort"
+            | "uniq"
+            | "cut"
+            | "du"
+            | "realpath"
+            | "readlink"
+            | "sed"
+    );
+    if !inspects_paths {
+        return false;
+    }
+    let roots: Vec<PathBuf> = allowed_roots
+        .iter()
+        .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| normalize_lexical(root)))
+        .collect();
+    for arg in command.iter().skip(1) {
+        let candidate = if let Some((_, rhs)) = arg.split_once('=') {
+            if arg.starts_with('-') { rhs } else { arg.as_str() }
+        } else if arg.starts_with('-') {
+            continue;
+        } else {
+            arg.as_str()
+        };
+        if candidate.is_empty() {
+            continue;
+        }
+        if candidate.starts_with('~') {
+            return true;
+        }
+        let path = Path::new(candidate);
+        if is_sensitive_path(path) {
+            return true;
+        }
+        let has_parent = path.components().any(|c| matches!(c, Component::ParentDir));
+        if path.is_absolute() || has_parent {
+            if roots.is_empty() {
+                return true;
+            }
+            let resolved = resolve_target_path(candidate, &roots[0]).unwrap_or_else(|| {
+                if path.is_absolute() { normalize_lexical(path) } else { normalize_lexical(&roots[0].join(path)) }
+            });
+            if is_sensitive_path(&resolved) || !roots.iter().any(|root| resolved.starts_with(root)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn classify_file_tool(call: &Value, kind: &str, allowed_roots: &[PathBuf]) -> Classification {
@@ -310,10 +383,12 @@ fn is_hard_gated_command(command: &[String]) -> bool {
                     | "--upload-file"
             )
         }),
-        "find" => command
-            .iter()
-            .skip(1)
-            .any(|a| matches!(a.as_str(), "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fls")),
+        "find" => command.iter().skip(1).any(|a| {
+            matches!(
+                a.as_str(),
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fprint0" | "-fls"
+            )
+        }),
         "sed" => command
             .iter()
             .skip(1)
@@ -390,9 +465,12 @@ fn is_safe_command(command: &[String]) -> bool {
         return true;
     }
     match prog {
-        "find" => !args
-            .iter()
-            .any(|a| matches!(a.as_str(), "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fls")),
+        "find" => !args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fprint0" | "-fls"
+            )
+        }),
         "sed" => {
             !args.iter().any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("--in-place="))
                 && args.iter().any(|a| a == "-n" || a == "--quiet" || a == "--silent")
@@ -450,18 +528,39 @@ fn is_safe_command(command: &[String]) -> bool {
             ),
             _ => false,
         },
-        "uv" => matches!(sub, Some("run" | "sync" | "test" | "--version")),
+        "uv" => match sub {
+            Some("sync" | "test" | "--version") => true,
+            Some("run") => matches!(
+                command.get(2).map(String::as_str),
+                Some("pytest" | "ruff" | "mypy" | "pyright" | "black" | "flake8")
+            ),
+            _ => false,
+        },
         "go" => {
             matches!(sub, Some("test" | "vet" | "build" | "fmt" | "list" | "version" | "env"))
                 || (sub == Some("mod")
                     && matches!(command.get(2).map(String::as_str), Some("tidy" | "verify" | "graph")))
         }
         "make" => args.iter().all(|a| {
-            a.starts_with('-')
-                || matches!(
-                    a.as_str(),
-                    "test" | "check" | "format" | "check-format" | "lint" | "build" | "help" | "structure" | "pr"
-                )
+            matches!(
+                a.as_str(),
+                "-j" | "-k"
+                    | "-n"
+                    | "-s"
+                    | "--silent"
+                    | "--no-print-directory"
+                    | "--dry-run"
+                    | "--keep-going"
+                    | "test"
+                    | "check"
+                    | "format"
+                    | "check-format"
+                    | "lint"
+                    | "build"
+                    | "help"
+                    | "structure"
+                    | "pr"
+            ) || a.strip_prefix("-j").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         }),
         "just" => matches!(sub, Some("test" | "check" | "lint" | "fmt" | "format" | "build" | "--list")),
         "swift" => matches!(sub, Some("test" | "build" | "--version")),
@@ -618,7 +717,12 @@ mod tests {
             "wrangler deploy",
             "echo hi > outside.txt",
             "find . -name '*.tmp' -delete",
+            "find . -fprintf /tmp/out hi",
+            "find . -fprint0 /tmp/out",
             "sed -i '' 's/a/b/g' foo.txt",
+            "cat ~/.ssh/id_rsa",
+            "cat /etc/passwd",
+            "rg secret ../outside.txt",
         ] {
             assert_eq!(classify(&exec_req(cmd), &roots), Classification::HardGate, "expected HardGate for `{cmd}`");
         }
@@ -627,8 +731,18 @@ mod tests {
     #[test]
     fn ambiguous_commands_escalate_without_classifier() {
         let roots = vec![PathBuf::from("/tmp/repo")];
-        assert_eq!(classify(&exec_req("python3 scripts/custom_tool.py"), &roots), Classification::Ambiguous);
-        assert_eq!(classify(&exec_req("curl -s http://localhost:3000/health"), &roots), Classification::Ambiguous);
+        for cmd in [
+            "python3 scripts/custom_tool.py",
+            "curl -s http://localhost:3000/health",
+            "printenv",
+            "uv run rm -rf /",
+            "tsx -e \"console.log(1)\"",
+            "npx tsx script.ts",
+            "make --eval='$(shell id)'",
+            "make -f /tmp/evil.mk test",
+        ] {
+            assert_eq!(classify(&exec_req(cmd), &roots), Classification::Ambiguous, "expected Ambiguous for `{cmd}`");
+        }
     }
 
     #[test]

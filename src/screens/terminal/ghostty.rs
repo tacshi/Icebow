@@ -29,6 +29,7 @@ struct Kept {
 
 struct Ghostty {
     term: Terminal,
+    max_scrollback: usize,
     events: Vec<TerminalEmulatorEvent>,
     kept: RefCell<Kept>,
 }
@@ -38,28 +39,33 @@ impl Ghostty {
         let options = Options { cols: size.cols, rows: size.rows, max_scrollback: scrollback * BYTES_A_LINE };
         let mut term = Terminal::new(options).ok()?;
         term.set_scrollback_max_lines(Some(scrollback)).ok()?;
-        Some(Self { term, events: Vec::new(), kept: RefCell::default() })
+        Some(Self { term, max_scrollback: scrollback, events: Vec::new(), kept: RefCell::default() })
     }
 
     fn scrolled_off(&self) -> usize {
         self.term.scrollback_rows().unwrap_or(0)
     }
 
-    fn forget_screen(&self, _history_before: usize) {
+    fn forget_screen(&self, history_before: usize) {
         let mut kept = self.kept.borrow_mut();
-        kept.history.clear();
         kept.screen.clear();
+        let history_now = self.scrolled_off();
+        if history_now < history_before || (self.max_scrollback > 0 && history_now >= self.max_scrollback) {
+            kept.history.clear();
+        }
     }
 
     fn read(&self, index: usize) -> TerminalLine {
         let (Ok(cols), Ok(y)) = (self.term.cols(), u32::try_from(index)) else { return TerminalLine::default() };
         let mut glyphs = ['\0'; 16];
+        let mut scratch = String::with_capacity(16);
         let mut runs: Vec<TerminalRun> = Vec::new();
         for x in 0..cols {
-            let Some((text, style)) = self.cell(x, y, &mut glyphs) else { continue };
+            scratch.clear();
+            let Some(style) = self.cell(x, y, &mut glyphs, &mut scratch) else { continue };
             match runs.last_mut() {
-                Some(last) if last.style == style => last.text.push_str(&text),
-                _ => runs.push(TerminalRun::new(text, style)),
+                Some(last) if last.style == style => last.text.push_str(&scratch),
+                _ => runs.push(TerminalRun::new(scratch.clone(), style)),
             }
         }
         if let Some(last) = runs.last_mut().filter(|last| last.style == TerminalStyle::default()) {
@@ -69,29 +75,29 @@ impl Ghostty {
         TerminalLine::new(runs)
     }
 
-    fn cell(&self, x: u16, y: u32, glyphs: &mut [char]) -> Option<(String, TerminalStyle)> {
+    fn cell(&self, x: u16, y: u32, glyphs: &mut [char], out: &mut String) -> Option<TerminalStyle> {
         let at = self.term.grid_ref(Point::Screen(PointCoordinate { x, y })).ok()?;
         let cell = at.cell().ok()?;
         if matches!(cell.wide().ok()?, CellWide::SpacerTail | CellWide::SpacerHead) {
             return None;
         }
-        let text = match at.graphemes(glyphs) {
-            Ok(0) => " ".to_owned(),
-            Ok(n) => glyphs[..n].iter().collect(),
+        match at.graphemes(glyphs) {
+            Ok(0) => out.push(' '),
+            Ok(n) => out.extend(glyphs[..n].iter().copied()),
             Err(_) => {
                 let mut wide = ['\0'; 64];
                 match at.graphemes(&mut wide) {
-                    Ok(0) => " ".to_owned(),
-                    Ok(n) => wide[..n].iter().collect(),
-                    Err(_) => "\u{FFFD}".to_owned(),
+                    Ok(0) => out.push(' '),
+                    Ok(n) => out.extend(wide[..n].iter().copied()),
+                    Err(_) => out.push('\u{FFFD}'),
                 }
             }
-        };
+        }
         let mut style = at.style().unwrap_or_default();
         if style.bg_color == StyleColor::None {
             style.bg_color = erased_with(cell);
         }
-        Some((text, style_of(style)))
+        Some(style_of(style))
     }
 }
 

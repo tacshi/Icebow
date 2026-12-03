@@ -23,7 +23,7 @@ pub(crate) const DEFAULT_STAGE_WIDTH: f32 = 460.0;
 /// Minimum width preserved for the conversation column beside a docked Stage.
 pub(crate) const MIN_CHAT_WIDTH: f32 = 420.0;
 /// Minimum width of a window where Inbox + Chat + Stage can all coexist without auto-parking Inbox.
-pub(crate) const WIDE_STAGE_BREAKPOINT: f32 = 1180.0;
+pub(crate) use crate::ui::WIDE_STAGE_BREAKPOINT;
 /// Width of the left Inbox sidebar (mirrors `layout::INBOX`).
 pub(crate) const INBOX_WIDTH: f32 = 300.0;
 /// Default fraction of Stage height given to the top surface when split vertically.
@@ -388,9 +388,9 @@ pub(crate) struct Shown {
 
 impl Shown {
     pub(crate) fn new(stage: Stage, on_screen: Memo<bool>) -> Self {
-        let last_open = stored(stage.state.get_untracked());
+        let last_open = stored(stage.snapshot());
         effect(move || {
-            stage.state.with(|s| {
+            stage.with_state(|s| {
                 if s.is_open() {
                     last_open.replace(s.clone());
                 }
@@ -403,7 +403,7 @@ impl Shown {
         if !self.stage.is_open() && self.on_screen.get() {
             self.last_open.with(|s| f(s))
         } else {
-            self.stage.state.with(f)
+            self.stage.with_state(f)
         }
     }
 
@@ -618,10 +618,22 @@ impl Stage {
         self.bump_focus();
     }
 
-    pub(crate) fn set_width(&self, width: f32) {
+    fn snapshot(&self) -> StageState {
+        self.state.get_untracked()
+    }
+
+    fn with_state<R>(&self, f: impl FnOnce(&StageState) -> R) -> R {
+        self.state.with(f)
+    }
+
+    pub(crate) fn preview_width(&self, width: f32) {
         let clamped = width.clamp(MIN_STAGE_WIDTH, 1600.0).round();
         self.state.update(|s| s.width = clamped);
-        self.prefs.set_stage_width(Some(clamped));
+    }
+
+    pub(crate) fn commit_width(&self) {
+        let width = self.state.with_untracked(|s| s.width);
+        self.prefs.set_stage_width(Some(width));
     }
 
     pub(crate) fn reset_width(&self) {
@@ -629,10 +641,14 @@ impl Stage {
         self.prefs.set_stage_width(None);
     }
 
-    pub(crate) fn set_split_ratio(&self, ratio: f32) {
+    pub(crate) fn preview_split_ratio(&self, ratio: f32) {
         let clamped = (ratio.clamp(0.2, 0.8) * 100.0).round() / 100.0;
         self.state.update(|s| s.split_ratio = clamped);
-        self.prefs.set_stage_split(Some(clamped));
+    }
+
+    pub(crate) fn commit_split_ratio(&self) {
+        let ratio = self.state.with_untracked(|s| s.split_ratio);
+        self.prefs.set_stage_split(Some(ratio));
     }
 
     pub(crate) fn reset_split_ratio(&self) {

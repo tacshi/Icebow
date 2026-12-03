@@ -196,6 +196,15 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     if !active.as_bool() {
         return Err(error_message(err, "Could not activate the microphone."));
     }
+    struct SessionGuard<'a>(&'a AnyObject, bool);
+    impl Drop for SessionGuard<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                deactivate_session(self.0);
+            }
+        }
+    }
+    let mut session_guard = SessionGuard(session, true);
 
     let recognizer_cls = AnyClass::get(c"SFSpeechRecognizer").ok_or("Speech recognition is unavailable.")?;
     let recognizer: Option<Retained<AnyObject>> = unsafe {
@@ -342,6 +351,7 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         return Err(error_message(err, "Could not start listening from the microphone."));
     }
 
+    session_guard.1 = false;
     let _ = tx.send(Event::Started);
     ACTIVE.with_borrow_mut(|slot| {
         *slot = Some(Active { generation, _recognizer: recognizer, engine, request, task, tx });

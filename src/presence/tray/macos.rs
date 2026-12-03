@@ -62,6 +62,9 @@ impl TrayTarget {
 struct Controller {
     item: Retained<NSStatusItem>,
     target: Retained<TrayTarget>,
+    /// Retained across menu rebuilds so an already-open menu's items keep dispatching
+    /// against the action list they were built with.
+    prev_target: Option<Retained<TrayTarget>>,
     last_tone: Option<TrayTone>,
     last_state: Option<TrayState>,
 }
@@ -255,7 +258,7 @@ fn apply_on_main(mtm: MainThreadMarker, state: TrayState) {
             let bar = NSStatusBar::systemStatusBar();
             let item = bar.statusItemWithLength(NSVariableStatusItemLength);
             let target = TrayTarget::new(mtm);
-            Controller { item, target, last_tone: None, last_state: None }
+            Controller { item, target, prev_target: None, last_tone: None, last_state: None }
         });
 
         if controller.last_state.as_ref() == Some(&state) {
@@ -272,8 +275,10 @@ fn apply_on_main(mtm: MainThreadMarker, state: TrayState) {
             button.setToolTip(Some(&NSString::from_str(&state.header)));
         }
 
-        let menu = build_menu(mtm, &controller.target, &state);
+        let next_target = TrayTarget::new(mtm);
+        let menu = build_menu(mtm, &next_target, &state);
         controller.item.setMenu(Some(&menu));
+        controller.prev_target = Some(std::mem::replace(&mut controller.target, next_target));
         controller.last_state = Some(state);
     });
 }

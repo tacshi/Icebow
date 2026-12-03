@@ -129,8 +129,8 @@ fn present(
         // instead of re-encoding them first; HEIC photos are converted to upright JPEGs by
         // `nsh_platform_ios::prepare_image`.
         let _: () = msg_send![&config, setPreferredAssetRepresentationMode: 1isize];
-        let ordered: bool = msg_send![&config, respondsToSelector: objc2::sel!(setSelection:)];
-        if ordered {
+        let ordered: Bool = msg_send![&config, respondsToSelector: objc2::sel!(setSelection:)];
+        if ordered.as_bool() {
             let _: () = msg_send![&config, setSelection: 1isize];
         }
         let alloc: Allocated<AnyObject> = msg_send![picker_class, alloc];

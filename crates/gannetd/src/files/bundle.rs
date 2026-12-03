@@ -141,9 +141,12 @@ fn unpack_fresh_clone(home: &Path, job_id: &str, bundle: &Path, head: &str) -> R
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null());
     out(&mut clone).context("Could not clone git bundle.")?;
-    if !head.trim().is_empty() {
-        out(git(&work).args(["checkout", "--detach", head.trim()]))
-            .context("Could not check out bundled HEAD commit.")?;
+    let head = head.trim();
+    if !head.is_empty() {
+        if !((head.len() == 40 || head.len() == 64) && head.bytes().all(|b| b.is_ascii_hexdigit())) {
+            bail!("Invalid git commit hash: {head:?}");
+        }
+        out(git(&work).args(["checkout", "--detach", head])).context("Could not check out bundled HEAD commit.")?;
     }
     Ok(work)
 }
@@ -234,6 +237,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(wt2.join("hello.txt")).unwrap(), "v3-dirty\n");
         assert_eq!(std::fs::read(wt2.join("target").join("warm.o")).unwrap(), b"cached-object");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unpack_rejects_non_hex_head_ref() {
+        let root = temp_dir("bad-head");
+        let src = root.join("src");
+        let staged = root.join("staged");
+        let home = root.join("home");
+        init_repo(&src);
+        let packed = pack(&src, &staged).unwrap();
+        let err = unpack(&home, "j-bad", None, &packed.bundle, None, "--force").unwrap_err();
+        assert!(format!("{err:#}").contains("Invalid git commit hash"), "{err:#}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
