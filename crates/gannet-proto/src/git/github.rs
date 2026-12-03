@@ -244,6 +244,29 @@ pub struct ReviewThread {
     pub resolved: bool,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub updated_ms: u64,
+    /// Full chronological comments in this thread; empty when sent by an older daemon, in which
+    /// case `(author, body, updated_ms)` holds the latest comment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<GitHubComment>,
+}
+
+impl ReviewThread {
+    /// Returns the chronological comments in this thread, falling back to the single latest
+    /// comment when sent by an older daemon that did not populate [`Self::comments`].
+    pub fn entries(&self) -> Vec<GitHubComment> {
+        if !self.comments.is_empty() {
+            return self.comments.clone();
+        }
+        if self.body.is_empty() && self.author.is_empty() {
+            return Vec::new();
+        }
+        vec![GitHubComment {
+            id: self.id.clone(),
+            author: self.author.clone(),
+            body: self.body.clone(),
+            updated_ms: self.updated_ms,
+        }]
+    }
 }
 
 /// A conversation comment on an issue or pull request.
@@ -311,6 +334,21 @@ pub struct IssueDetail {
     pub body: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<GitHubComment>,
+}
+
+/// One changed file in a pull request, with its diff stats and unified patch when available.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
+    /// Unified diff patch ready for rendering; empty for binary or oversized files omitted by GitHub.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub patch: String,
 }
 
 /// Response from `github.list`.
@@ -520,5 +558,32 @@ mod tests {
         assert_eq!(wire["action"], "merge");
         assert_eq!(wire["expected_head_sha"], "deadbeef");
         assert_eq!(serde_json::from_value::<GitHubApproval>(wire).unwrap(), merge);
+    }
+
+    #[test]
+    fn review_thread_entries_returns_full_thread_or_falls_back_to_latest() {
+        let legacy = ReviewThread {
+            id: "rc1".into(),
+            path: "src/lib.rs".into(),
+            line: Some(12),
+            author: "ada".into(),
+            body: "Nit: rename".into(),
+            resolved: false,
+            updated_ms: 1000,
+            comments: Vec::new(),
+        };
+        assert_eq!(legacy.entries().len(), 1);
+        assert_eq!(legacy.entries()[0].body, "Nit: rename");
+
+        let full = ReviewThread {
+            comments: vec![
+                GitHubComment { id: "rc1".into(), author: "ada".into(), body: "First".into(), updated_ms: 1000 },
+                GitHubComment { id: "rc2".into(), author: "bob".into(), body: "Fixed".into(), updated_ms: 2000 },
+            ],
+            ..legacy
+        };
+        assert_eq!(full.entries().len(), 2);
+        assert_eq!(full.entries()[0].body, "First");
+        assert_eq!(full.entries()[1].body, "Fixed");
     }
 }

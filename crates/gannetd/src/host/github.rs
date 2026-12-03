@@ -265,6 +265,44 @@ impl GitHub {
         files::github::revert_pr(&self.project_folder(project)?, number).await
     }
 
+    /// Posts a conversation comment on a pull request or issue and returns its refreshed detail.
+    pub(super) async fn comment(
+        &self,
+        project: &ProjectId,
+        kind: GitHubKind,
+        number: u64,
+        body: &str,
+    ) -> Result<GitHubDetail> {
+        let folder = self.project_folder(project)?;
+        files::github::post_comment(&folder, kind, number, body).await?;
+        self.detail(project, kind, number)
+            .await
+            .with_context(|| format!("Comment posted on #{number}, but GitHub did not say how it is now."))
+    }
+
+    /// Reads the trimmed failing CI log tail for a pull request check in `project`.
+    pub(super) async fn check_log(
+        &self,
+        project: &ProjectId,
+        commit: &str,
+        check: &str,
+        url: &str,
+        tail_lines: Option<u32>,
+    ) -> Result<String> {
+        let folder = self.project_folder(project)?;
+        files::github::check_logs(&folder, commit, check, url, tail_lines).await
+    }
+
+    /// Lists changed files and unified diffs for PR `number` in `project`.
+    pub(super) async fn pull_files(
+        &self,
+        project: &ProjectId,
+        number: u64,
+    ) -> Result<(String, Vec<gannet_proto::PullFile>)> {
+        let folder = self.project_folder(project)?;
+        files::github::pull_files(&folder, number).await
+    }
+
     /// PR `number` of `project` as GitHub has it once what was `done` to it is done.
     pub(super) async fn after(&self, project: &ProjectId, number: u64, done: &str) -> Result<GitHubDetail> {
         let now = self.detail(project, GitHubKind::PullRequest, number).await;

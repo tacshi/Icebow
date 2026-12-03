@@ -289,6 +289,18 @@ impl Host {
                 let opened = format!("PR #{reverting} is opened to revert it");
                 Ok(json!({ "acted": self.github.after(&project, reverting, &opened).await? }))
             }
+            Call::GitHubComment { project, kind, number, body } => {
+                let updated = self.github.comment(&project, kind, number, &body).await?;
+                Ok(json!({ "acted": updated }))
+            }
+            Call::GitHubCheckLog { project, commit, check, url, tail_lines } => {
+                let log = self.github.check_log(&project, &commit, &check, &url, tail_lines).await?;
+                Ok(json!({ "check_log": { "commit": commit, "check": check, "log": log } }))
+            }
+            Call::GitHubPullFiles { project, number } => {
+                let (repo, files) = self.github.pull_files(&project, number).await?;
+                Ok(json!({ "pull_files": { "repo": repo, "number": number, "files": files } }))
+            }
             Call::GitHubReview { project, number, verdict, body, expected_head_sha, session } => {
                 let folder = self.github.project_folder(&project)?;
                 let sha = self

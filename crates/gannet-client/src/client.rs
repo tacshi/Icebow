@@ -699,6 +699,24 @@ impl Keeper {
                 {
                     (self.hear)(Update::GitHubActed(Box::new(acted)));
                 }
+                let check_log = &value["check_log"];
+                if let (Some(commit), Some(check), Some(log)) =
+                    (check_log["commit"].as_str(), check_log["check"].as_str(), check_log["log"].as_str())
+                {
+                    (self.hear)(Update::GitHubCheckLog {
+                        commit: commit.to_owned(),
+                        check: check.to_owned(),
+                        log: log.to_owned(),
+                    });
+                }
+                let pull_files = &value["pull_files"];
+                if let (Some(repo), Some(number), Ok(files)) = (
+                    pull_files["repo"].as_str(),
+                    pull_files["number"].as_u64(),
+                    serde_json::from_value(pull_files["files"].clone()),
+                ) {
+                    (self.hear)(Update::GitHubPullFiles { repo: repo.to_owned(), number, files });
+                }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     (self.hear)(Update::Computers(computers));
                 }
