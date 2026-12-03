@@ -497,9 +497,7 @@ fn stage_inner(desk: Desk, stage: Stage, panes_active: bool, field: LineField) -
             .right(px(0.0))
             .top(move || px(top_height() - GRIP / 2.0))
             .h(px(GRIP))
-            .transition_colors()
-            .duration(INSTANT)
-            .hover(|s| s.bg(|| theme().ring))
+            .cursor(Cursor::RowResize)
             .test_id("stage-split-resize");
         dragged(
             handle,
@@ -581,9 +579,7 @@ pub(crate) fn docked(
             .top(px(0.0))
             .bottom(px(0.0))
             .w(px(GRIP))
-            .transition_colors()
-            .duration(INSTANT)
-            .hover(|s| s.bg(|| theme().ring))
+            .cursor(Cursor::ColResize)
             .test_id("stage-resize");
         dragged(
             handle,
