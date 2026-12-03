@@ -687,6 +687,12 @@ pub(super) fn allow_once(params: &Value) -> Option<&Value> {
     Some(&yes["optionId"])
 }
 
+/// The agent's choice that denies what it asks, this once.
+pub(super) fn reject_once(params: &Value) -> Option<&Value> {
+    let no = params["options"].as_array()?.iter().find(|option| option["kind"] == "reject_once")?;
+    Some(&no["optionId"])
+}
+
 /// What the agent asks while it plans, with Gannet's choice to allow all it asks until it is done
 /// planning after its own "allow", when it offers no "always" of its own.
 pub(super) fn while_planning(mut request: Request) -> Request {

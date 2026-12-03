@@ -3,6 +3,7 @@ mod acp;
 mod always;
 mod browser;
 mod form;
+mod guardian;
 mod install;
 mod known;
 mod out;
@@ -88,6 +89,8 @@ pub(crate) struct Start {
     /// What came before in the session, for an agent that opens a session of its own afresh in it:
     /// told before what the person says first.
     pub before: Option<Before>,
+    /// Whether Guardian auto-review approves low-risk local commands and workspace edits.
+    pub guardian: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -358,8 +358,37 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
             None => host.install(key),
         }
     };
+    let guardian_choices = move || {
+        vec![
+            Pick {
+                key: "false".into(),
+                name: "Ask".into(),
+                about: "Ask on your devices for commands the agent has not allowed.".into(),
+            },
+            Pick {
+                key: "true".into(),
+                name: "Auto-review".into(),
+                about: "Auto-approve safe local builds, tests, reads and workspace edits; always ask on destructive or outward actions.".into(),
+            },
+        ]
+    };
+    let guardian = setting(
+        "Guardian",
+        "Auto-approve low-risk local dev commands on new sessions so mobile runs stay unblocked, while keeping hard gates on merges, force-pushes, and deletions.",
+        pick(
+            || "Guardian".into(),
+            guardian_choices,
+            move || SharedString::from(if settings().guardian { "true" } else { "false" }),
+            move |value: &SharedString| host.set("guardian", value),
+        ),
+    );
     let rows = move || agent_rows(&settings(), changes);
-    view().gap_3().child(none).child(head).child(agent_list(rows, act, move |key| agent_body(host, open, key, changes)))
+    view()
+        .gap_3()
+        .child(none)
+        .child(head)
+        .child(guardian)
+        .child(agent_list(rows, act, move |key| agent_body(host, open, key, changes)))
 }
 
 fn unheard(agent: &str, asking: bool, why: &str) -> String {

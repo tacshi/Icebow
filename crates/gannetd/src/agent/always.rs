@@ -127,7 +127,7 @@ pub(super) fn offer(params: &Value, request: &mut Request) -> Option<Offered> {
 }
 
 /// The command line a request asks to run, as the agent puts it in the call it asks about.
-fn command_line(params: &Value) -> Option<&str> {
+pub(super) fn command_line(params: &Value) -> Option<&str> {
     let call = &params["toolCall"];
     if call["kind"] != "execute" {
         return None;
@@ -140,11 +140,11 @@ fn is_subcommand(word: &str) -> bool {
         && word.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-fn program_name(program: &str) -> &str {
+pub(super) fn program_name(program: &str) -> &str {
     program.strip_suffix(".exe").or_else(|| program.strip_suffix(".EXE")).unwrap_or(program)
 }
 
-fn is_cd(command: &[String]) -> bool {
+pub(super) fn is_cd(command: &[String]) -> bool {
     command.first().map(String::as_str) == Some("cd")
         && command.len() <= 2
         && command.get(1).is_none_or(|arg| !arg.starts_with('-'))
@@ -157,7 +157,7 @@ fn is_force_flag(arg: &str) -> bool {
         || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('f'))
 }
 
-fn is_git_push_unsafe(arg: &str) -> bool {
+pub(super) fn is_git_push_unsafe(arg: &str) -> bool {
     is_force_flag(arg)
         || matches!(arg, "-d" | "--delete" | "--mirror" | "--prune")
         || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('d'))
@@ -165,7 +165,7 @@ fn is_git_push_unsafe(arg: &str) -> bool {
         || arg.starts_with(':')
 }
 
-fn is_git_branch_destructive(arg: &str) -> bool {
+pub(super) fn is_git_branch_destructive(arg: &str) -> bool {
     matches!(arg, "-d" | "-D" | "--delete" | "-f" | "--force" | "-M" | "--move")
         || (arg.starts_with('-')
             && !arg.starts_with("--")
@@ -177,7 +177,7 @@ fn is_git_branch_destructive(arg: &str) -> bool {
 /// that should run without an approval prompt when the agent asks only for this once.
 /// Destructive or approval-gated actions (`gh pr merge`, `gh pr review`, `gh pr close`, `gh api`,
 /// `git push --force`, `git reset`, `git clean`, `git branch -D`) always return `false`.
-fn is_routine_git_or_gh(command: &[String]) -> bool {
+pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
     let Some(program) = command.first().map(|word| program_name(word)) else { return false };
     match program {
         "git" => {
@@ -365,7 +365,7 @@ impl Reading {
 /// The commands a line runs, each as its words, or None when the line does what its words alone
 /// do not tell: runs a command it builds as it goes, writes to a file, sets what a command sees,
 /// or has a command whose program is one of those or is not named plainly.
-fn commands(line: &str) -> Option<Vec<Vec<String>>> {
+pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
     let chars: Vec<char> = line.chars().collect();
     let mut reading = Reading::default();
     let mut at = 0;

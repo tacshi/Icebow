@@ -10,7 +10,7 @@ use gannetd::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: gannetd [serve | start | ls | run | send | wait | logs | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: gannetd [serve | start | ls | run | send | wait | logs | guardian <on|off> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Gannet app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
@@ -20,6 +20,7 @@ const USAGE: &str = "usage: gannetd [serve | start | ls | run | send | wait | lo
   send        send a follow-up prompt: [--wait] [--timeout <secs>] [--json] <session> <prompt>
   wait        wait for a session's turn to finish: [--timeout <secs>] [--json] <session>
   logs        print a session's conversation log: [--json] <session>
+  guardian    turn Guardian auto-review on or off for low-risk commands: <on|off>
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device: 8 digits for one on this network, and a long
               code for a computer on another. Either works once, for five minutes
@@ -373,6 +374,22 @@ fn logs_cmd(args: &[String]) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
+fn guardian_cmd(value: &str) -> Result<String, String> {
+    let normalized = match value {
+        "on" | "true" | "1" => "true",
+        "off" | "false" | "0" => "false",
+        other => return Err(format!("usage: gannetd guardian <on|off> (got {other})")),
+    };
+    ask(Call::Set { key: "guardian".to_owned(), value: normalized.to_owned() }, |update| match update {
+        gannet_client::Update::Settings(settings) => Some(if settings.guardian {
+            "Guardian auto-review is on for new sessions.".to_owned()
+        } else {
+            "Guardian auto-review is off.".to_owned()
+        }),
+        _ => None,
+    })
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     gannetd::keep_own_bundle();
@@ -389,6 +406,7 @@ async fn main() -> std::process::ExitCode {
         [command, rest @ ..] if command == "send" => Some(send_cmd(rest)),
         [command, rest @ ..] if command == "wait" => Some(wait_cmd(rest)),
         [command, rest @ ..] if command == "logs" => Some(logs_cmd(rest)),
+        [command, state] if command == "guardian" => Some(guardian_cmd(state)),
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {

@@ -34,6 +34,7 @@ use crate::{
 const RELAYS: &str = "relays";
 const AGENT: &str = "agent";
 const COMMAND: &str = "command";
+const GUARDIAN: &str = "guardian";
 /// The person's words in place of a piece of what Gannet tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
 /// The person's own words, told agents after Gannet's.
@@ -351,7 +352,12 @@ impl Setup {
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
             instructions: told::listed(&theirs, self.shared.home()),
             own_words: theirs.own().to_owned(),
+            guardian: self.guardian(),
         }
+    }
+
+    pub(super) fn guardian(&self) -> bool {
+        self.store().setting(GUARDIAN).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
     pub(super) fn look_for_agents(self: &Arc<Self>) {
@@ -540,6 +546,13 @@ impl Setup {
         }
         if key.starts_with(INSTRUCTION) || key == OWN_WORDS {
             return self.set_words(key, value);
+        }
+        if key == GUARDIAN {
+            return match value {
+                "true" | "1" | "on" => self.store().set(GUARDIAN, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(GUARDIAN),
+                other => bail!("Guardian must be on or off, not {other}."),
+            };
         }
         if let Some(id) = key.strip_prefix(AGENT_DISABLED) {
             if !self.agents.knows(id) {

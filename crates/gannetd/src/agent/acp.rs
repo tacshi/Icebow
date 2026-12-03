@@ -18,7 +18,7 @@ use tokio::{
 use super::{
     Ask, Before, Browser, Did, Start,
     always::{self, Allowed},
-    form,
+    form, guardian,
     out::{self, Out},
     ran::Ran,
     shape,
@@ -1204,6 +1204,31 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
             let allowed = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(allowed).await;
+        }
+        if self.start.guardian && !planning {
+            let mut roots = self.start.folders.clone();
+            roots.push(self.start.outbox.clone());
+            roots.push(self.start.inbox.clone());
+            roots.push(self.start.attached.clone());
+            match guardian::review(params, &roots).await {
+                guardian::Verdict::Allow(summary) => {
+                    if let Some(yes) = shape::allow_once(params) {
+                        (self.did)(self.last, Did::Step(format!("Guardian allowed: {summary}")));
+                        let outcome = json!({ "outcome": "selected", "optionId": yes });
+                        let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+                        return wire(&mut self.session)?.send(reply).await;
+                    }
+                }
+                guardian::Verdict::Deny(reason) => {
+                    if let Some(no) = shape::reject_once(params) {
+                        (self.did)(self.last, Did::Step(format!("Guardian blocked: {reason}")));
+                        let outcome = json!({ "outcome": "selected", "optionId": no });
+                        let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+                        return wire(&mut self.session)?.send(reply).await;
+                    }
+                }
+                guardian::Verdict::Ask => {}
+            }
         }
         self.asked_for += 1;
         let mut request = shape::request(params, self.asked_for);

@@ -253,6 +253,10 @@ pub struct HostSettings {
     /// The person's own words, told each agent after Gannet's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub own_words: String,
+    /// Whether Guardian auto-review approves low-risk local dev commands and workspace edits
+    /// without interrupting the person, while keeping hard gates on destructive/outward actions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guardian: bool,
 }
 
 /// One piece of what Gannet tells each agent it starts on a host, after the agent's own system

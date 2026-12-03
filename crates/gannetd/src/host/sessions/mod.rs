@@ -1168,6 +1168,7 @@ impl Sessions {
             browser: browser.clone(),
             told,
             before,
+            guardian: self.setup.guardian(),
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
