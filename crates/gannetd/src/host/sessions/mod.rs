@@ -702,8 +702,9 @@ impl Sessions {
             let named = match named {
                 Ok(named) => named,
                 Err(why) => {
-                    self.asking.end(session, SessionState::Stopped, &format!("{why:#}"))?;
-                    return Err(why);
+                    let detail = format!("{why:#}");
+                    self.asking.end(session, SessionState::Stopped, &detail)?;
+                    bail!("{detail}");
                 }
             };
             let apart = self.store().work_apart(session, place.position, &worktree)?;
@@ -1049,7 +1050,7 @@ impl Sessions {
             let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let worktrees = self.store().worktrees(session)?;
             for worktree in worktrees {
-                worktree.make()?;
+                worktree.make().map_err(|why| anyhow::anyhow!("{why:#}"))?;
             }
         }
         let live = self.live().get(session).map(|agent| agent.name.clone()).filter(|name| !name.is_empty());
