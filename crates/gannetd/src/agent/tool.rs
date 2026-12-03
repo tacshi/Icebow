@@ -301,8 +301,8 @@ fn tools() -> Value {
         {
             "name": WATCH_PR,
             "description": "Watches a pull request for CI failures, merge conflicts, new review comments, and \
-                            ready-to-merge state. Surfaces offer cards by default; set auto_wake=true to \
-                            automatically wake this session on CI failures, conflicts, or new comments.",
+                            ready-to-merge state. Automatically wakes this session on merge conflicts; surfaces \
+                            offer cards for CI failures and review comments unless auto_wake=true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

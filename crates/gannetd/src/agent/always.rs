@@ -20,6 +20,33 @@ const UNTOLD: &str = "sudo doas su env xargs eval exec command builtin nohup tim
     declare typeset local readonly alias unalias hash enable shopt setopt unsetopt emulate function coproc if elif \
     then else for while until do case select";
 
+/// `gh` command groups whose second word names the actual action (as `gh pr create` vs `gh pr merge`),
+/// so allowing one action never silently allows a dangerous sibling like `gh pr merge`.
+const GH_GROUPS: &[&str] = &[
+    "pr",
+    "issue",
+    "run",
+    "repo",
+    "release",
+    "workflow",
+    "project",
+    "gist",
+    "label",
+    "secret",
+    "variable",
+    "cache",
+    "codespace",
+    "auth",
+];
+
+/// Whether the agent asked about this call with only a one-time allow (no "always" of its own),
+/// as Antigravity does.
+pub(super) fn asks_once_only(params: &Value) -> bool {
+    let Some(options) = params["options"].as_array() else { return false };
+    options.iter().any(|option| option["kind"] == "allow_once")
+        && !options.iter().any(|option| option["kind"] == "allow_always")
+}
+
 /// The words of the commands the person let the session's agent run without asking: each the
 /// start of such a command.
 pub(super) type Prefixes = Vec<Vec<String>>;
@@ -46,11 +73,23 @@ impl Allowed {
         Self(prefixes)
     }
 
-    /// Whether what the agent asks is a command line the person let it run without asking.
-    pub(super) fn lets(&self, params: &Value) -> bool {
+    /// Whether what the agent asks is a command line the person let it run without asking, or
+    /// (when `routine` is true) a routine non-destructive git / GitHub PR workflow command.
+    pub(super) fn lets(&self, params: &Value, routine: bool) -> bool {
         let Some(commands) = command_line(params).and_then(commands) else { return false };
-        let allowed = |command: &Vec<String>| self.0.iter().any(|prefix| command.starts_with(prefix));
-        !commands.is_empty() && commands.iter().all(allowed)
+        if commands.is_empty() {
+            return false;
+        }
+        let by_user = |command: &Vec<String>| self.0.iter().any(|prefix| command.starts_with(prefix));
+        if commands.iter().all(by_user) {
+            return true;
+        }
+        if !routine {
+            return false;
+        }
+        let has_routine = commands.iter().any(|command| is_routine_git_or_gh(command));
+        has_routine
+            && commands.iter().all(|command| by_user(command) || is_routine_git_or_gh(command) || is_cd(command))
     }
 
     /// The person chose `choice` on the request `offered` was put on: when it was Gannet's
@@ -96,15 +135,111 @@ fn command_line(params: &Value) -> Option<&str> {
     ["CommandLine", "command"].iter().find_map(|key| call["rawInput"][key].as_str())
 }
 
+fn is_subcommand(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_lowercase())
+        && word.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn program_name(program: &str) -> &str {
+    program.strip_suffix(".exe").or_else(|| program.strip_suffix(".EXE")).unwrap_or(program)
+}
+
+fn is_cd(command: &[String]) -> bool {
+    command.first().map(String::as_str) == Some("cd")
+        && command.len() <= 2
+        && command.get(1).is_none_or(|arg| !arg.starts_with('-'))
+}
+
+fn is_force_flag(arg: &str) -> bool {
+    matches!(arg, "-f" | "--force" | "--force-with-lease" | "--force-if-includes")
+        || arg.starts_with("--force-with-lease=")
+        || arg.starts_with("--force-if-includes=")
+        || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('f'))
+}
+
+fn is_git_push_unsafe(arg: &str) -> bool {
+    is_force_flag(arg)
+        || matches!(arg, "-d" | "--delete" | "--mirror" | "--prune")
+        || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('d'))
+        || arg.starts_with('+')
+        || arg.starts_with(':')
+}
+
+fn is_git_branch_destructive(arg: &str) -> bool {
+    matches!(arg, "-d" | "-D" | "--delete" | "-f" | "--force" | "-M" | "--move")
+        || (arg.starts_with('-')
+            && !arg.starts_with("--")
+            && arg[1..].chars().any(|c| matches!(c, 'd' | 'D' | 'f' | 'M')))
+}
+
+/// Whether `command` is a routine, non-destructive git or GitHub PR workflow command (e.g.
+/// staging, committing, non-force pushing, merging base to resolve conflicts, creating/viewing PRs)
+/// that should run without an approval prompt when the agent asks only for this once.
+/// Destructive or approval-gated actions (`gh pr merge`, `gh pr review`, `gh pr close`, `gh api`,
+/// `git push --force`, `git reset`, `git clean`, `git branch -D`) always return `false`.
+fn is_routine_git_or_gh(command: &[String]) -> bool {
+    let Some(program) = command.first().map(|word| program_name(word)) else { return false };
+    match program {
+        "git" => {
+            let mut at = 1;
+            while let Some(arg) = command.get(at).map(String::as_str) {
+                match arg {
+                    "-C" => {
+                        if command.get(at + 1).is_none() {
+                            return false;
+                        }
+                        at += 2;
+                    }
+                    "--no-pager" | "-P" | "--paginate" => at += 1,
+                    _ => break,
+                }
+            }
+            let Some(sub) = command.get(at).map(String::as_str) else { return false };
+            let args = &command[at + 1..];
+            match sub {
+                "status" | "diff" | "log" | "show" | "rev-parse" | "rev-list" | "symbolic-ref" | "merge-base"
+                | "ls-files" | "ls-tree" | "cat-file" | "describe" | "shortlog" | "blame" | "grep" | "add"
+                | "commit" | "fetch" | "merge" => true,
+                "remote" => args.is_empty() || matches!(args[0].as_str(), "-v" | "--verbose" | "show" | "get-url"),
+                "branch" => !args.iter().any(|arg| is_git_branch_destructive(arg)),
+                "stash" => {
+                    args.is_empty() || matches!(args[0].as_str(), "list" | "show" | "push" | "save" | "pop" | "apply")
+                }
+                "pull" => !args.iter().any(|arg| is_force_flag(arg)),
+                "push" => !args.iter().any(|arg| is_git_push_unsafe(arg)),
+                "switch" | "checkout" => {
+                    !args.iter().any(|arg| matches!(arg.as_str(), "-f" | "--force" | "--discard-changes" | "--"))
+                }
+                _ => false,
+            }
+        }
+        "gh" => {
+            let Some(group) = command.get(1).map(String::as_str) else { return false };
+            let action = command.get(2).map(String::as_str);
+            matches!(
+                (group, action),
+                ("pr", Some("create" | "edit" | "ready" | "view" | "list" | "diff" | "checks" | "status"))
+                    | ("issue", Some("view" | "list" | "status"))
+                    | ("run", Some("view" | "list" | "watch"))
+                    | ("repo", Some("view"))
+                    | ("auth", Some("status"))
+                    | ("status", _)
+            )
+        }
+        _ => false,
+    }
+}
+
 /// The start of each command a line runs, once each, or None when there is one Gannet cannot tell.
 fn prefixes(line: &str) -> Option<Prefixes> {
     let mut all: Prefixes = Vec::new();
     for command in commands(line)? {
-        let subcommand = command.get(1).filter(|word| {
-            word.starts_with(|c: char| c.is_ascii_lowercase())
-                && word.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-        });
-        let prefix: Vec<String> = command.iter().take(1).chain(subcommand).cloned().collect();
+        let subcommand = command.get(1).filter(|word| is_subcommand(word));
+        let action = subcommand
+            .filter(|sub| program_name(&command[0]) == "gh" && GH_GROUPS.contains(&sub.as_str()))
+            .and_then(|_| command.get(2))
+            .filter(|word| is_subcommand(word));
+        let prefix: Vec<String> = command.iter().take(1).chain(subcommand).chain(action).cloned().collect();
         if !all.contains(&prefix) {
             all.push(prefix);
         }
@@ -254,7 +389,7 @@ fn commands(line: &str) -> Option<Vec<Vec<String>>> {
             '`' => return None,
             '$' if next == Some('(') => return None,
             '#' if reading.word.is_none() => return None,
-            ' ' | '\t' => reading.end_word()?,
+            ' ' | '\t' | '\r' => reading.end_word()?,
             '\n' | ';' | '(' | ')' => reading.end_command()?,
             '|' => {
                 reading.end_command()?;
@@ -391,12 +526,12 @@ mod tests {
         let (_, offered) = offered("gh api a --jq '.content' | base64 -d | head -n 180");
         let offered = offered.expect("Gannet offers its always");
         let mut allowed = Allowed::new(Vec::new());
-        assert!(!allowed.lets(&asks("gh api b | head")));
+        assert!(!allowed.lets(&asks("gh api b | head"), false));
         assert_eq!(allowed.chose(&offered, "allow"), None, "this once allows nothing more");
         assert_eq!(allowed.chose(&offered, ALWAYS).map(|kept| kept.len()), Some(3));
         let later = ["gh api b", "gh api 'repos/x?recursive=1' --jq '.tree[] | .path' 2>&1 | head -n 200", "head x"];
         for lets in later {
-            assert!(allowed.lets(&asks(lets)), "{lets}");
+            assert!(allowed.lets(&asks(lets), false), "{lets}");
         }
         for asks_again in [
             "gh pr merge 3",
@@ -406,12 +541,74 @@ mod tests {
             "gh api $(cat which)",
             "",
         ] {
-            assert!(!allowed.lets(&asks(asks_again)), "{asks_again}");
+            assert!(!allowed.lets(&asks(asks_again), false), "{asks_again}");
         }
         let mut edit = asks("gh api b");
         edit["toolCall"]["kind"] = json!("edit");
-        assert!(!allowed.lets(&edit), "only a command line is let through");
+        assert!(!allowed.lets(&edit, false), "only a command line is let through");
         let kept = Allowed::new(vec![vec!["gh".into(), "api".into()]]);
-        assert!(kept.lets(&asks("gh api c")), "what was allowed before goes on being allowed");
+        assert!(kept.lets(&asks("gh api c"), false), "what was allowed before goes on being allowed");
+    }
+
+    #[test]
+    fn routine_git_and_pr_commands_run_unasked_while_destructive_or_merge_actions_still_ask() {
+        let allowed = Allowed::new(Vec::new());
+        let create_pr = "gh pr create --title \"Page multi-question cards one at a time with Skip\" --body \
+                         \"Displays multi-question agent cards.\n\n- Adds a pager row (\\`< m/n >\\`).\n- Updates \
+                         \\`tests/sessions/asking.rs\\`.\"";
+        for routine in [
+            create_pr,
+            "gh pr edit 12 --title 'Updated'",
+            "gh pr ready 12",
+            "gh pr view 12",
+            "gh pr checks 12",
+            "gh pr diff 12",
+            "gh issue view 18",
+            "gh run view 77",
+            "git status",
+            "git add -A && git commit -m \"Fix paging\" && git push -u origin HEAD",
+            "git.exe -C repo fetch origin && git merge origin/main && git push origin HEAD",
+            "cd repo && git add .\r\ngit commit -m 'Done'\r\ngh.exe pr create --title 'Done' --body 'Body'",
+            "git switch -c feat/paging",
+            "git branch --show-current",
+        ] {
+            assert!(allowed.lets(&asks(routine), true), "should auto-allow: {routine}");
+            assert!(!allowed.lets(&asks(routine), false), "should not auto-allow when disabled: {routine}");
+        }
+        for must_ask in [
+            "gh pr merge 12",
+            "gh pr review 12 --approve",
+            "gh pr close 12",
+            "gh api repos/ada/gannet/pulls",
+            "gh repo delete ada/gannet",
+            "git push --force origin main",
+            "git push -f origin main",
+            "git push --force-with-lease origin feat",
+            "git push --force-with-lease=feat:abc origin feat",
+            "git push -fu origin feat",
+            "git push origin +HEAD:main",
+            "git push origin :old-branch",
+            "git push --delete origin old-branch",
+            "git reset --hard HEAD~1",
+            "git clean -fd",
+            "git branch -D old-branch",
+            "git checkout -- src/main.rs",
+            "git rebase main",
+            "git commit -m 'ok' && gh pr merge 12",
+            "gh pr create --title $(whoami)",
+            "gh pr create --title 'x' > out.txt",
+            "cd repo",
+        ] {
+            assert!(!allowed.lets(&asks(must_ask), true), "must still ask: {must_ask}");
+        }
+        assert_eq!(starts("gh pr merge 3"), Some(vec!["gh pr merge".into()]));
+        assert_eq!(starts("gh pr comment 3 --body hi"), Some(vec!["gh pr comment".into()]));
+        assert!(asks_once_only(&asks("gh pr merge 3")));
+        let mut with_always = asks("gh pr create --title x");
+        with_always["options"] = json!([
+            { "optionId": "allow-once", "name": "Yes", "kind": "allow_once" },
+            { "optionId": "allow-always", "name": "Yes, always", "kind": "allow_always" }
+        ]);
+        assert!(!asks_once_only(&with_always));
     }
 }

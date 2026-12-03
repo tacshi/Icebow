@@ -2,8 +2,9 @@
 //! - For pushes to trunk: offers to watch CI.
 //! - For feature branches: follows open PR checks or offers to open a PR.
 //! - For watched PRs: polls a single batched GraphQL snapshot for CI failures, checks awaiting
-//!   approval, merge conflicts, new review comments, and ready-to-merge state, surfacing one-tap
-//!   offer cards by default or auto-waking the session when opted in.
+//!   approval, merge conflicts, new review comments, and ready-to-merge state. Merge conflicts
+//!   always auto-wake the session without an offer card; other actionable events surface one-tap
+//!   offer cards by default or auto-wake the session when opted in.
 
 use std::{
     collections::HashMap,
@@ -94,6 +95,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.seen_awaiting_approval.clear();
         next.state.wake_count = 0;
         next.state.conflicts = false;
+        next.conflict_woken = false;
         next.state.ready_to_merge = false;
         next.ready_announced = false;
         next.state.pending_offer = None;
@@ -126,11 +128,16 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         events.push(PrWatchEvent::ChecksAwaitingApproval { checks: newly_awaiting, url });
     }
 
-    // 2. Merge conflicts
+    // 2. Merge conflicts (always auto-resolved; keep emitting until a wake actually runs for this head)
     let conflicting = snap.mergeable == Mergeability::Conflicting;
-    if conflicting && !next.state.conflicts {
-        next.state.wake_count = 0;
+    if conflicting && !next.conflict_woken {
+        if !next.state.conflicts {
+            next.state.wake_count = 0;
+        }
         events.push(PrWatchEvent::Conflicting { base: snap.base_branch.clone() });
+    }
+    if !conflicting {
+        next.conflict_woken = false;
     }
     next.state.conflicts = conflicting;
 
@@ -205,7 +212,7 @@ fn auto_wake_prompt(pr: u64, events: &[PrWatchEvent]) -> Option<(String, bool)> 
                 comment_only = false;
                 parts.push(format!(
                     "PR #{pr} now has merge conflicts with `{base}`. Merge `origin/{base}` (do not force-push), \
-                     resolve the conflicts preserving intent, run tests, and push."
+                     resolve the conflicts preserving intent without asking questions, run tests, and push."
                 ));
             }
             PrWatchEvent::NewComments(remarks) => {
@@ -242,15 +249,6 @@ fn offer_from_events(pr: u64, events: &[PrWatchEvent]) -> Option<(PrOffer, Strin
                 format!("CI failed on PR #{pr}: {}", failed.join(", "))
             };
             return Some((PrOffer::FixCi { failed: failed.clone(), url: url.clone() }, says, ci::FIX));
-        }
-    }
-    for event in events {
-        if let PrWatchEvent::Conflicting { base } = event {
-            return Some((
-                PrOffer::ResolveConflicts { base: base.clone() },
-                format!("PR #{pr} has merge conflicts with {base}"),
-                "Resolve conflicts",
-            ));
         }
     }
     for event in events {
@@ -675,16 +673,28 @@ impl CiWatch {
             return;
         }
 
-        // Check if auto-wake should fire for actionable non-merge events.
+        // Clear any stale conflict offer card from before conflicts became auto-resolved.
+        if matches!(next.state.pending_offer, Some(PrOffer::ResolveConflicts { .. })) {
+            next.state.pending_offer = None;
+        }
+
+        // Merge conflicts always wake the session automatically without an offer card; other
+        // actionable events wake only when auto_wake is opted in.
+        let wake_events: Vec<PrWatchEvent> = if next.state.auto_wake {
+            events.clone()
+        } else {
+            events.iter().filter(|e| matches!(e, PrWatchEvent::Conflicting { .. })).cloned().collect()
+        };
         let mut wake_text = None;
-        if next.state.auto_wake
-            && let Some((prompt, comment_only)) = auto_wake_prompt(snap.number, &events)
-        {
+        if let Some((prompt, comment_only)) = auto_wake_prompt(snap.number, &wake_events) {
             let idle = self.store().summary(session).ok().flatten().is_some_and(|s| s.state == SessionState::Done);
             let under_limit = !comment_only || next.state.wake_count < PR_WATCH_WAKE_LIMIT;
             if idle && under_limit {
                 if comment_only {
                     next.state.wake_count = next.state.wake_count.saturating_add(1);
+                }
+                if wake_events.iter().any(|e| matches!(e, PrWatchEvent::Conflicting { .. })) {
+                    next.conflict_woken = true;
                 }
                 next.state.pending_offer = None;
                 wake_text = Some(prompt);
@@ -850,15 +860,15 @@ mod tests {
     fn an_offer_handed_to_the_agent_is_not_offered_again_until_the_pull_request_changes() {
         let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
         let mut s = snap("sha1");
-        s.mergeable = Mergeability::Conflicting;
         s.checks.push(CheckItem {
             name: "clippy".into(),
             status: "completed".into(),
             conclusion: "failure".into(),
+            url: "https://gh/r/1".into(),
             ..Default::default()
         });
         let (mut offered, events) = evaluate_pr_watch(&seeded, &s);
-        let (offer, _, _) = offer_from_events(42, &events).expect("a failure and a conflict are offered");
+        let (offer, _, _) = offer_from_events(42, &events).expect("a failing check is offered");
         assert!(matches!(offer, PrOffer::FixCi { .. }));
         offered.state.pending_offer = Some(offer);
 
@@ -870,10 +880,46 @@ mod tests {
         assert!(events.is_empty(), "nothing new to offer: {events:?}");
         assert_eq!(again.state.pending_offer, None);
 
-        // The agent's push still conflicts: that is news, and offered again.
+        // The agent's push still fails CI: that is news, and offered again.
+        let mut pushed = snap("sha2");
+        pushed.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            url: "https://gh/r/2".into(),
+            ..Default::default()
+        });
+        let (_, events) = evaluate_pr_watch(&again, &pushed);
+        assert!(matches!(offer_from_events(42, &events), Some((PrOffer::FixCi { .. }, _, _))));
+    }
+
+    #[test]
+    fn merge_conflicts_never_produce_an_offer_card_and_stay_pending_until_woken() {
+        let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+        let mut s = snap("sha1");
+        s.mergeable = Mergeability::Conflicting;
+
+        let (mut rec, events) = evaluate_pr_watch(&seeded, &s);
+        assert!(events.iter().any(|e| matches!(e, PrWatchEvent::Conflicting { base } if base == "main")));
+        assert_eq!(offer_from_events(42, &events), None, "conflicts must never surface an offer card");
+        let (prompt, comment_only) = auto_wake_prompt(42, &events).expect("conflicts produce a wake prompt");
+        assert!(!comment_only);
+        assert!(prompt.contains("without asking questions"), "{prompt}");
+
+        // While the session was busy, conflict_woken stayed false so the next poll still emits it.
+        let (_, deferred) = evaluate_pr_watch(&rec, &s);
+        assert!(deferred.iter().any(|e| matches!(e, PrWatchEvent::Conflicting { .. })));
+
+        // Once the wake fires, the same head SHA is not woken again.
+        rec.conflict_woken = true;
+        let (after_wake, quiet) = evaluate_pr_watch(&rec, &s);
+        assert!(quiet.is_empty(), "same head should not re-wake: {quiet:?}");
+
+        // Pushing a new commit that still conflicts wakes again.
         let mut pushed = snap("sha2");
         pushed.mergeable = Mergeability::Conflicting;
-        let (_, events) = evaluate_pr_watch(&again, &pushed);
-        assert!(matches!(offer_from_events(42, &events), Some((PrOffer::ResolveConflicts { .. }, _, _))));
+        let (rec2, events2) = evaluate_pr_watch(&after_wake, &pushed);
+        assert!(!rec2.conflict_woken);
+        assert!(events2.iter().any(|e| matches!(e, PrWatchEvent::Conflicting { .. })));
     }
 }

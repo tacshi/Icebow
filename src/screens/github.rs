@@ -415,7 +415,7 @@ pub(crate) fn pr_conflict_prompt(detail: &PullDetail) -> String {
     format!(
         "Resolve merge conflicts on GitHub PR #{}: {} ({} -> {})\nURL: {}\n\n\
          Merge `origin/{}` into this branch (do not rebase or force-push), resolve every conflict preserving \
-         the PR's intent and newer trunk changes, run the relevant build/tests, and push.",
+         the PR's intent and newer trunk changes without asking questions, run the relevant build/tests, and push.",
         s.number, s.title, s.head_branch, s.base_branch, s.url, s.base_branch,
     )
 }
@@ -1156,7 +1156,13 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
 }
 
 pub(super) fn offer_banner(host: Host, gh: Open, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl IntoElement {
-    let watch_offer = computed(move || of().pr_watch.and_then(|w| w.pending_offer.map(|offer| (w.number, offer))));
+    let watch_offer = computed(move || {
+        of().pr_watch.and_then(|w| {
+            w.pending_offer
+                .filter(|offer| !matches!(offer, PrOffer::ResolveConflicts { .. }))
+                .map(|offer| (w.number, offer))
+        })
+    });
     when(
         move || watch_offer.with(Option::is_some),
         move || {
@@ -1167,12 +1173,6 @@ pub(super) fn offer_banner(host: Host, gh: Open, of: impl Fn() -> SessionSummary
                     if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
                     "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
                     "Fix CI",
-                ),
-                PrOffer::ResolveConflicts { base } => (
-                    format!("PR #{pr_num} has merge conflicts"),
-                    format!("Conflicting with {base}"),
-                    "Ask the agent to merge the base branch, resolve conflicts, test, and push.".to_owned(),
-                    "Resolve conflicts",
                 ),
                 PrOffer::AddressComments { count, preview } => (
                     if *count == 1 {
@@ -1196,7 +1196,7 @@ pub(super) fn offer_banner(host: Host, gh: Open, of: impl Fn() -> SessionSummary
                     "Review and confirm merge with head-commit safety check.".to_owned(),
                     "Review & Merge",
                 ),
-                PrOffer::Unknown => return view().into_element(),
+                PrOffer::ResolveConflicts { .. } | PrOffer::Unknown => return view().into_element(),
             };
             let act_offer = offer.clone();
             let act = button(Variant::Primary, Size::Sm, primary_label).on_press(move || {
