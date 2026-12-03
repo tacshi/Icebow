@@ -1712,7 +1712,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             let visit = move |session: &SessionId| desk.open(host.place().home(), session);
             untracked(|| terminal::panel(host, visit, field).into_element())
         }))
-        .child(over(|host| simulator::panel(host.simulators(), terminal::stands(host.shells())).into_element()))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| simulator::panel(host.simulators(), terminal::stands(host.shells()), field).into_element())
+        }))
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
