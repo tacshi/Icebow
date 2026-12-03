@@ -1,3 +1,4 @@
+use gannet_proto::Key;
 use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
 
 use crate::{
@@ -20,11 +21,11 @@ fn says(looking: &Looking) -> SharedString {
     } else if looking.locked() {
         "It is locked. Type its password, and it unlocks.".into()
     } else if looking.asked() && !looking.whole() {
-        "Its system is asking. Tap the button you choose, as you would at the computer.".into()
+        "Its system is asking. Tap or type as you would at the computer.".into()
     } else if looking.asked() {
-        "Its system is asking, somewhere on its screen. Tap as you would at the computer.".into()
+        "Its system is asking, somewhere on its screen. Tap or type as you would at the computer.".into()
     } else {
-        "Nothing is asking now. Tap as you would at the computer.".into()
+        "Nothing is asking now. Tap or type as you would at the computer.".into()
     }
 }
 
@@ -63,14 +64,25 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
                     move || sees() && !looking().locked(),
                     move || {
                         small_icon_button(Icon::Keyboard, || "Type on it".into())
+                            .style_when(
+                                move || typing.get(),
+                                |s| s.bg(|| nsh_base::theme().muted).text_color(|| nsh_base::theme().foreground),
+                            )
                             .on_press(move || typing.update(|typing| *typing = !*typing))
                     },
                 ))
                 .child(when(sees, move || {
                     small_icon_button(Icon::Expand, || "Full screen".into()).on_press(move || full.set(true))
                 }));
-            let picture =
-                when(sees, move || screen_picture(move || looking().source(), move |x, y| host.press_screen(x, y)));
+            let picture = when(sees, move || {
+                screen_picture(
+                    move || looking().source(),
+                    move |x, y| host.press_screen(x, y),
+                    move |text| host.type_on_screen(text),
+                    move |key| host.press_key_on_screen(key),
+                    move || !full.get() && !looking().locked() && !typing.get(),
+                )
+            });
             let offer = when(
                 move || face.offered.get(),
                 move || {
@@ -99,6 +111,7 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
                 .gap_3()
                 .px_2p5()
                 .py_2()
+                .pb_keyboard()
                 .child(picture)
                 .child(offer)
                 .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))
@@ -124,12 +137,34 @@ fn typed_in(
             if locked() { format!("{} is locked", name()).into() } else { format!("Type on {}", name()).into() }
         };
         let glyph = icon_of(move || if locked() { Icon::Lock } else { Icon::Keyboard }, 14.0);
-        let invites = move || if locked() { "Its password".to_owned() } else { "What to type, then Return".to_owned() };
+        let invites = move || if locked() { "Its password".to_owned() } else { "Type letters to send".to_owned() };
         let acts = move || if locked() { "Unlock" } else { "Type it" };
-        let field = secret_field("Type on the computer", invites, acts, move |text| {
-            face.typed(&text, untracked(locked));
-            host.type_on_screen(text);
-        });
+        let field = secret_field(
+            "Type on the computer",
+            invites,
+            acts,
+            locked,
+            move |text| {
+                let is_locked = untracked(locked);
+                face.typed(&text, is_locked);
+                if is_locked {
+                    host.type_and_return_on_screen(text);
+                } else {
+                    host.type_on_screen(text);
+                }
+            },
+            Some(move || {
+                if !untracked(locked) {
+                    host.press_key_on_screen(Key::Return);
+                }
+            }),
+        );
+        let controls = view().flex_row().items_center().justify_center().gap_2().w_full().child(field).child(when(
+            move || !locked(),
+            move || {
+                button(Variant::Default, Size::Sm, "Return").on_press(move || host.press_key_on_screen(Key::Return))
+            },
+        ));
         let face_id = when(
             move || face.kept.get() && locked(),
             move || button(Variant::Default, Size::Sm, "Unlock with Face ID").on_press(move || face.unlock()),
@@ -147,7 +182,7 @@ fn typed_in(
                     .child(glyph)
                     .child(label(heading, Type::Step).number_of_lines(1)),
             )
-            .child(field)
+            .child(controls)
             .child(face_id)
     })
 }
@@ -193,13 +228,19 @@ fn full_screen(
         }
         full.set(false);
     };
-    let picture = screen_picture(move || looking().source(), move |x, y| host.press_screen(x, y))
-        .bg(|| nsh_base::theme().background.opacity(0.0));
+    let picture = screen_picture(
+        move || looking().source(),
+        move |x, y| host.press_screen(x, y),
+        move |text| host.type_on_screen(text),
+        move |key| host.press_key_on_screen(key),
+        move || !looking().locked() && !typing.get(),
+    )
+    .bg(|| nsh_base::theme().background.opacity(0.0));
     let under = view()
         .absolute()
         .left_0()
         .right_0()
-        .bottom(px(24.0))
+        .bottom(move || px(24.0 + keyboard_height().0))
         .items_center()
         .px_4()
         .pointer_events(PointerEvents::BoxNone)
@@ -276,7 +317,7 @@ impl FaceId {
             match off_thread(move || unlock::recall(&computer, "Unlock your computer")).await {
                 Some(Ok(Some(password))) => {
                     if face.host.looking().is_some() {
-                        face.host.type_on_screen(password);
+                        face.host.type_and_return_on_screen(password);
                     }
                 }
                 Some(Err(why)) => face.host.say(why),

@@ -497,13 +497,16 @@ fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
 fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
     let kit = as_typed();
     let schema = kit.schema().clone();
-    let enters: Vec<BoxCommand> =
-        kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
-    let mut plugins = vec![keymap(vec![
-        ("Enter".to_owned(), counts(returned)),
-        ("Shift-Enter".to_owned(), chain_commands(enters)),
-        ("Mod-u".to_owned(), counts(chose_files)),
-    ])];
+    let mut bindings = vec![("Mod-u".to_owned(), counts(chose_files))];
+    if os() == nsh_core::platform::Os::Ios {
+        bindings.push(("Mod-Enter".to_owned(), counts(returned)));
+    } else {
+        let enters: Vec<BoxCommand> =
+            kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
+        bindings.push(("Enter".to_owned(), counts(returned)));
+        bindings.push(("Shift-Enter".to_owned(), chain_commands(enters)));
+    }
+    let mut plugins = vec![keymap(bindings)];
     plugins.extend(markdown(MarkdownOptions::default()));
     plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))

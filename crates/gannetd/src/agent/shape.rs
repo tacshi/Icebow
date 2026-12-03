@@ -25,10 +25,13 @@ pub(super) enum Shown {
 
 #[derive(Default)]
 struct Call {
+    name: String,
     title: String,
     own: Option<String>,
     kind: String,
     purpose: Option<String>,
+    changes: Option<(usize, usize)>,
+    append: bool,
     shown: bool,
     read: Option<String>,
     pictured: usize,
@@ -190,6 +193,120 @@ fn antigravity_purpose(update: &Value) -> Option<Option<&'static str>> {
     }
 }
 
+/// The verb for a file operation whose ACP title says only `File …`, as Antigravity's does.
+fn file_verb(call: &Call) -> Option<&'static str> {
+    match call.name.as_str() {
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" => Some("Read"),
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => Some("Edit"),
+        "write_file" | "write_to_file" => Some(if call.append { "Append" } else { "Write" }),
+        "delete_file" | "remove_file" => Some("Delete"),
+        "move_file" | "rename_file" => Some("Move"),
+        "list_dir" | "find_by_name" | "grep_search" => Some("Search"),
+        _ => match call.kind.as_str() {
+            "read" => Some("Read"),
+            "edit" => Some("Edit"),
+            "delete" => Some("Delete"),
+            "move" => Some("Move"),
+            "search" => Some("Search"),
+            _ => None,
+        },
+    }
+}
+
+fn lines_of(text: &str) -> Vec<&str> {
+    if text.is_empty() { Vec::new() } else { text.lines().collect() }
+}
+
+/// Counts `(added, removed)` lines between `old` and `new`, ignoring unchanged prefix/suffix
+/// context lines and computing line-level LCS on the changed middle.
+fn line_changes(old: &str, new: &str) -> (usize, usize) {
+    let old = lines_of(old);
+    let new = lines_of(new);
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let old = &old[prefix..];
+    let new = &new[prefix..];
+    let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count();
+    let old = &old[..old.len() - suffix];
+    let new = &new[..new.len() - suffix];
+    if old.is_empty() || new.is_empty() {
+        return (new.len(), old.len());
+    }
+    if old.len().saturating_mul(new.len()) > 250_000 {
+        return (new.len(), old.len());
+    }
+    let (rows, cols) = if old.len() <= new.len() { (new, old) } else { (old, new) };
+    let mut prev = vec![0usize; cols.len() + 1];
+    let mut curr = vec![0usize; cols.len() + 1];
+    for a in rows {
+        for (j, b) in cols.iter().enumerate() {
+            curr[j + 1] = if a == b { prev[j] + 1 } else { prev[j + 1].max(curr[j]) };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+        curr.fill(0);
+    }
+    let common = prev[cols.len()];
+    (new.len() - common, old.len() - common)
+}
+
+/// `(added, removed)` line counts carried by a file-editing tool call, from ACP `diff` content
+/// blocks or from the tool's `rawInput` (`Target`/`Replacement`, `Edits`, `old_string`/`new_string`,
+/// or whole-file `Content`).
+fn diff_changes(update: &Value, name: &str, kind: &str) -> Option<(usize, usize)> {
+    if let Some(parts) = update["content"].as_array() {
+        let (mut added, mut removed, mut found) = (0, 0, false);
+        for part in parts {
+            if part["type"] == "diff"
+                && let Some(new) = part["newText"].as_str()
+            {
+                let old = part["oldText"].as_str().unwrap_or("");
+                let (a, r) = line_changes(old, new);
+                added += a;
+                removed += r;
+                found = true;
+            }
+        }
+        if found {
+            return Some((added, removed));
+        }
+    }
+    let input = &update["rawInput"];
+    for (list, old_key, new_key) in [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string")] {
+        if let Some(edits) = input[list].as_array().filter(|edits| !edits.is_empty()) {
+            let (mut added, mut removed, mut any) = (0, 0, false);
+            for edit in edits {
+                if let (Some(old), Some(new)) = (edit[old_key].as_str(), edit[new_key].as_str()) {
+                    let (a, r) = line_changes(old, new);
+                    added += a;
+                    removed += r;
+                    any = true;
+                }
+            }
+            if any {
+                return Some((added, removed));
+            }
+        }
+    }
+    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string")] {
+        if let (Some(old), Some(new)) = (input[old_key].as_str(), input[new_key].as_str()) {
+            return Some(line_changes(old, new));
+        }
+    }
+    let writes = matches!(name, "write_file" | "write_to_file" | "Write") || kind == "edit";
+    if writes && let Some(content) = input["Content"].as_str().or_else(|| input["content"].as_str()) {
+        return Some((lines_of(content).len(), 0));
+    }
+    None
+}
+
+fn changes_suffix(changes: Option<(usize, usize)>) -> String {
+    match changes {
+        Some((added, removed)) if added > 0 && removed > 0 => format!("+{added} -{removed}"),
+        Some((added, 0)) if added > 0 => format!("+{added}"),
+        Some((0, removed)) if removed > 0 => format!("-{removed}"),
+        _ => String::new(),
+    }
+}
+
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
     if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
@@ -198,9 +315,21 @@ fn step(call: &Call) -> Option<String> {
     let words = match (&call.purpose, call.kind.as_str()) {
         (Some(purpose), _) => purpose.clone(),
         (None, "execute") => format!("Run {title}"),
-        (None, _) => title.to_owned(),
+        (None, _) => match title.strip_prefix("File ").map(str::trim).filter(|rest| !rest.is_empty()) {
+            Some(rest) => match file_verb(call) {
+                Some(verb) => format!("{verb} {rest}"),
+                None => title.to_owned(),
+            },
+            None => title.to_owned(),
+        },
     };
-    Some(line(&words, STEP))
+    let suffix = changes_suffix(call.changes);
+    if suffix.is_empty() || words.ends_with(&suffix) {
+        Some(line(&words, STEP))
+    } else {
+        let head = line(&words, STEP.saturating_sub(suffix.len() + 1));
+        Some(format!("{head} {suffix}"))
+    }
 }
 
 impl Turn {
@@ -408,11 +537,20 @@ impl Turn {
                 if call.own.is_none() {
                     call.own = super::tool::own(update).map(str::to_owned);
                 }
+                if let Some(name) = update["name"].as_str() {
+                    name.clone_into(&mut call.name);
+                }
                 if let Some(of) = update["kind"].as_str() {
                     of.clone_into(&mut call.kind);
                 }
                 if let Some(title) = update["title"].as_str() {
                     title.clone_into(&mut call.title);
+                }
+                if update["rawInput"]["Append"] == true {
+                    call.append = true;
+                }
+                if let Some(changes) = diff_changes(update, &call.name, &call.kind) {
+                    call.changes = Some(changes);
                 }
                 let described =
                     ["description", "toolSummary"].into_iter().find_map(|key| update["rawInput"][key].as_str());
@@ -424,7 +562,9 @@ impl Turn {
                     Some(None) => call.shown = true,
                     None => {}
                 }
-                if let Some(read) = update["rawInput"]["file_path"].as_str() {
+                if let Some(read) =
+                    ["file_path", "Path", "path"].into_iter().find_map(|k| update["rawInput"][k].as_str())
+                {
                     call.read = Some(read.to_owned());
                 }
                 let named = update["title"].is_string()
@@ -1319,7 +1459,64 @@ mod tests {
         let walkthrough = json!({ "sessionUpdate": "tool_call", "toolCallId": "call_9", "name": "write_file", "status": "completed",
             "kind": "edit", "title": "File walkthrough.md",
             "rawInput": { "ArtifactMetadata": { "RequestFeedback": false, "UserFacing": true }, "Content": "Done." } });
-        assert_eq!(Turn::default().shown(&walkthrough)[0], Shown::Step("File walkthrough.md".to_owned()));
+        assert_eq!(Turn::default().shown(&walkthrough)[0], Shown::Step("Write walkthrough.md +1".to_owned()));
+    }
+
+    #[test]
+    fn antigravity_file_operations_show_their_verb_and_line_changes() {
+        let mut turn = Turn::default();
+        let read = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "read_file",
+            "status": "in_progress", "kind": "read", "title": "File scripts/publish.sh",
+            "rawInput": { "Path": "/repo/scripts/publish.sh" }
+        });
+        assert_eq!(turn.shown(&read), [Shown::Step("Read scripts/publish.sh".to_owned())]);
+
+        let edit = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c2", "name": "edit_file",
+            "status": "in_progress", "kind": "edit", "title": "File src/main.rs",
+            "rawInput": {
+                "Path": "/repo/src/main.rs",
+                "Target": "fn main() {\n    old_line();\n}\n",
+                "Replacement": "fn main() {\n    new_one();\n    new_two();\n}\n"
+            }
+        });
+        assert_eq!(turn.shown(&edit), [Shown::Step("Edit src/main.rs +2 -1".to_owned())]);
+
+        let multi = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c3", "name": "edit_file",
+            "status": "in_progress", "kind": "edit", "title": "File src/lib.rs",
+            "rawInput": {
+                "Path": "/repo/src/lib.rs",
+                "Edits": [
+                    { "Target": "a\nb\n", "Replacement": "a\nb\nc\n" },
+                    { "Target": "x\ny\n", "Replacement": "x\n" }
+                ]
+            }
+        });
+        assert_eq!(turn.shown(&multi), [Shown::Step("Edit src/lib.rs +1 -1".to_owned())]);
+
+        let append = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c4", "name": "write_file",
+            "status": "in_progress", "kind": "edit", "title": "File notes.md",
+            "rawInput": { "Path": "/repo/notes.md", "Append": true, "Content": "line 1\nline 2\n" }
+        });
+        assert_eq!(turn.shown(&append), [Shown::Step("Append notes.md +2".to_owned())]);
+
+        let delete = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c5", "name": "delete_file",
+            "status": "in_progress", "kind": "delete", "title": "File old.rs",
+            "rawInput": { "Path": "/repo/old.rs" }
+        });
+        assert_eq!(turn.shown(&delete), [Shown::Step("Delete old.rs".to_owned())]);
+
+        let diff_content = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c6", "name": "write_file",
+            "status": "completed", "kind": "edit", "title": "File Cargo.toml",
+            "rawInput": { "Path": "/repo/Cargo.toml", "Overwrite": true, "Content": "a\nb\nc\n" },
+            "content": [{ "type": "diff", "path": "Cargo.toml", "oldText": "a\nold\nc\n", "newText": "a\nb\nc\n" }]
+        });
+        assert_eq!(turn.shown(&diff_content), [Shown::Step("Write Cargo.toml +1 -1".to_owned())]);
     }
 
     #[test]

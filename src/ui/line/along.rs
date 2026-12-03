@@ -407,11 +407,15 @@ where
             field.bind_while_focused(move || {
                 on_key_with("up", steps, move |_| by(-1));
                 on_key_with("down", steps, move |_| by(1));
-                on_key_with("tab", takes, move |_| {
+                let accept = move || {
                     if let Some(offer) = offers().get(chosen()).or(offers().first()) {
                         on_pick(&offer.key);
                     }
-                });
+                };
+                on_key_with("tab", takes, move |_| accept());
+                if os() == Os::Ios {
+                    on_key_with("enter", takes, move |_| accept());
+                }
             });
             view().pb_1p5().gap_0p5().border_b_1().border_color(|| theme().border).child(each(
                 offers,

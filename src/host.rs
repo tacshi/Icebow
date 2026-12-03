@@ -1463,7 +1463,17 @@ impl Host {
 
     pub(crate) fn type_on_screen(&self, text: String) {
         self.ask(Call::Type { text });
+        self.look_in(LOOK_AFTER);
+    }
+
+    pub(crate) fn type_and_return_on_screen(&self, text: String) {
+        self.ask(Call::Type { text });
         self.ask(Call::Press { key: Key::Return });
+        self.look_in(LOOK_AFTER);
+    }
+
+    pub(crate) fn press_key_on_screen(&self, key: Key) {
+        self.ask(Call::Press { key });
         self.look_in(LOOK_AFTER);
     }
 

@@ -348,6 +348,8 @@ where
         let offer = when(
             move || ghost().is_some(),
             move || {
+                let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
+                handle.bind_while_focused(move || on_key_with("tab", takes, move |_| take()));
                 if fingers {
                     nsh_base::button()
                         .h(px(tokens::small()))
@@ -359,8 +361,6 @@ where
                         .child(label("Use", Type::Step))
                         .into_element()
                 } else {
-                    let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
-                    handle.bind_while_focused(move || on_key_with("tab", takes, move |_| take()));
                     view().into_element()
                 }
             },
@@ -567,5 +567,67 @@ mod tests {
                 "width={width}: send ({send:?}) overflowed line ({line:?})"
             );
         }
+    }
+
+    #[test]
+    fn on_ipad_tab_accepts_a_suggestion_and_enter_adds_a_new_line_instead_of_sending() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn IpadLine() -> impl IntoElement {
+            let draft = signal(String::new());
+            let sent = signal(String::new());
+            let field = LineField::default();
+            field.focus();
+            let line = Line {
+                draft,
+                quotes: signal(Vec::new()),
+                predicts: || Some(SharedString::from("Run the tests")),
+                asks: || "Say what you want\u{2026}",
+                field,
+                ready: || true,
+                on_send: move |words| sent.set(words),
+                on_talk: None,
+                stop: None,
+                over: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+            }
+            .build(None::<View>, None::<View>, None::<View>);
+            view()
+                .w_full()
+                .p_4()
+                .child(line)
+                .child(text(move || format!("focused:{}", field.is_focused())))
+                .child(text(move || format!("draft:{}", draft.get().replace('\n', "|"))))
+                .child(text(move || format!("sent:{}", sent.get())))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<IpadLine>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(1024.0), Points(768.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:line").unwrap();
+        app.wait_for("text:focused:true").unwrap();
+
+        // Tab on Magic Keyboard accepts the ghost suggestion on iPad.
+        app.press_key("tab").unwrap();
+        app.wait_for("text:draft:Run the tests").unwrap();
+        app.wait_for("text:sent:").unwrap();
+
+        // Enter on iOS inserts a new line instead of sending.
+        app.press_key("enter").unwrap();
+        app.press_keys(&["n", "o", "w"]).unwrap();
+        app.wait_for("text:draft:Run the tests|now").unwrap();
+        app.wait_for("text:sent:").unwrap();
+
+        // Pressing Send still sends the multiline draft.
+        app.press("label:Send").unwrap();
+        app.wait_for("text:sent:Run the tests\nnow").unwrap();
     }
 }
