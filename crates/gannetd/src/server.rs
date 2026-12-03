@@ -301,8 +301,8 @@ impl Connection {
             host.present(device, true);
             Present(&host, device)
         });
-        if device.is_some() && host.asking() {
-            self.send(&Frame::Asking { asking: true }).await?;
+        if device.is_some() {
+            self.send(&Frame::Asking { asking: host.asking() }).await?;
         }
         self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
         let (tell, mut told) = tokio::sync::oneshot::channel();
@@ -669,6 +669,9 @@ impl Connection {
             let snapshot: Event = self.host.snapshot()?;
             self.shell = Some(snapshot.seq());
             self.send(&Frame::Event(snapshot)).await?;
+        }
+        if self.device.is_some() {
+            self.send(&Frame::Asking { asking: self.host.asking() }).await?;
         }
         for (session, heard) in self.watching.clone() {
             let last = self.replay(&session, Some(heard)).await?;

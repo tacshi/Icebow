@@ -553,6 +553,10 @@ impl Host {
                 }
                 let known = link != Link::Connecting;
                 let let_go = link == Link::Unpaired;
+                if !back {
+                    // Whatever the computer's system was asking may be answered before the link is back.
+                    self.asking.set(false);
+                }
                 self.link.set(link);
                 if let_go {
                     self.forget();
