@@ -214,12 +214,22 @@ Name one in GANNET_IOS_SIGN_IDENTITY."
     found="$(find_profile "$APP_ID.notices")"
     NOTICES_PROFILE="${found%%$'\t'*}"
   fi
+  WIDGETS_PROFILE="${GANNET_IOS_WIDGETS_PROFILE:-}"
+  if [[ -z "$WIDGETS_PROFILE" ]]; then
+    found="$(find_profile "$APP_ID.widgets")"
+    WIDGETS_PROFILE="${found%%$'\t'*}"
+  fi
   echo "Signing as: $IDENTITY"
   echo "Profile: $(basename "$PROFILE")"
   if [[ -n "$NOTICES_PROFILE" ]]; then
     echo "Notice extension's profile: $(basename "$NOTICES_PROFILE")"
   else
     echo "No profile for $APP_ID.notices: notices pushed to this build show only that a session has news."
+  fi
+  if [[ -n "$WIDGETS_PROFILE" ]]; then
+    echo "Widgets extension's profile: $(basename "$WIDGETS_PROFILE")"
+  else
+    echo "No profile for $APP_ID.widgets: quota widgets are left out of this build."
   fi
 }
 
@@ -238,6 +248,9 @@ echo "Building $APP_NAME $VERSION for iOS"
 nsh_package ios "$PACKAGE" --sign "$IDENTITY" --profile "$PROFILE"
 if [[ -n "$NOTICES_PROFILE" ]]; then
   quiet bash "$ROOT/scripts/ios-notices.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY" "$NOTICES_PROFILE"
+fi
+if [[ -n "$WIDGETS_PROFILE" ]]; then
+  quiet bash "$ROOT/scripts/ios-widgets.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY" "$WIDGETS_PROFILE"
 fi
 quiet bash "$ROOT/scripts/ios-icons.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY"
 

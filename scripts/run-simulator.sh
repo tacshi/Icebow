@@ -18,6 +18,7 @@ PACKAGE="$OUT/nsh/ios-simulator"
 echo "Building $APP_NAME $VERSION for the iOS simulator"
 nsh_package ios-simulator "$PACKAGE"
 quiet bash "$ROOT/scripts/ios-notices.sh" "$PACKAGE/$APP_NAME.app" -
+quiet bash "$ROOT/scripts/ios-widgets.sh" "$PACKAGE/$APP_NAME.app" -
 quiet bash "$ROOT/scripts/ios-icons.sh" "$PACKAGE/$APP_NAME.app" -
 echo "Installing on $SIMULATOR"
 quiet xcrun simctl install "$SIMULATOR" "$PACKAGE/$APP_NAME.app"

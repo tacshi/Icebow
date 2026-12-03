@@ -1,5 +1,5 @@
 use gannet_proto::{AgentQuota, Instruction};
-use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, tab, tabs, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, switch, tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
@@ -390,6 +390,57 @@ fn described(about: impl IntoReactive<SharedString>) -> impl IntoElement {
 
 pub fn note(says: impl IntoReactive<SharedString>) -> Text {
     label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground)
+}
+
+/// An inline toggle switch styled with Gannet's semantic tokens.
+pub fn toggle(
+    name: &'static str,
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_change: impl Fn(bool) + Copy + 'static,
+) -> impl IntoElement {
+    switch()
+        .checked(checked)
+        .on_change(move |value: &bool| on_change(*value))
+        .accessibility_label(name)
+        .rounded_full()
+        .focus_visible(focus_ring)
+        .track_style(move |s| {
+            s.w(px(40.0))
+                .h(px(22.0))
+                .p(px(2.0))
+                .rounded_full()
+                .bg(move || if checked() { tokens::ink(Ink::Live) } else { theme().muted })
+                .border_1()
+                .border_color(move || if checked() { tokens::ink(Ink::Live) } else { theme().border })
+                .transition_colors()
+        })
+        .thumb_style(move |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .rounded_full()
+                .bg(|| theme().card)
+                .shadow_sm()
+                .translate_x(move || if checked() { px(18.0) } else { px(0.0) })
+                .transition_transform()
+        })
+}
+
+/// A calm live status line inside a Settings card (e.g. active Keep awake assertion).
+pub fn status_note(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReactive<SharedString>) -> View {
+    view()
+        .py_2p5()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            view()
+                .w(px(7.0))
+                .h(px(7.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(move || if live() { tokens::ink(Ink::Live) } else { theme().border }),
+        )
+        .child(label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground))
 }
 
 pub fn segmented(

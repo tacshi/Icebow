@@ -99,6 +99,7 @@ impl Host {
     /// prompts, for changes that landed, for CI and for branches switched in its projects.
     pub(crate) fn begin(self: &Arc<Self>) {
         self.setup.keep_agents_up_to_date();
+        self.watch_wake();
         self.pushes.watch();
         self.pairing.disown_later();
         self.watch_prompts();
@@ -121,6 +122,29 @@ impl Host {
         );
         branches::watch(&self.shared);
         self.simulators.watch();
+    }
+
+    fn watch_wake(self: &Arc<Self>) {
+        self.setup.sync_wake();
+        let mut heard = self.shared.listen();
+        let host = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let check = match heard.recv().await {
+                    Ok(Change::Shell(_) | Change::Busy { .. } | Change::Settings) => true,
+                    Ok(_) => false,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                if !check {
+                    continue;
+                }
+                let Some(host) = host.upgrade() else { return };
+                if host.setup.sync_wake() {
+                    host.shared.tell(Change::Settings);
+                }
+            }
+        });
     }
 
     fn watch_prompts(self: &Arc<Self>) {
@@ -162,7 +186,9 @@ impl Host {
             Call::TaskOutput { session, task } => sessions.task_output(&session, &task),
             Call::StopTask { session, task } => sessions.stop_task(&session, &task).map(done),
             Call::Find { session, projects, query } => sessions.find(session.as_ref(), &projects, query).await,
-            Call::Patch { session, turn } => sessions.patched(&session, turn).await,
+            Call::Patch { session, turn, all_turns, project, file } => {
+                results.patched(&session, turn, all_turns, project, file).await
+            }
             Call::Draw { session, title, svg } => sessions.draw(&session, &title, &svg),
             Call::Busy { session, text, call } => {
                 sessions.tool_busy(&session, text, call);

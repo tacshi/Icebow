@@ -1211,7 +1211,8 @@ impl Host {
     pub(crate) fn open_changes(&self, session: &SessionId) {
         self.shown.set(Some(Shown { session: session.clone(), loaded: false, openers: Vec::new(), opener: None }));
         self.patched.set(None);
-        let asked = self.ask(Call::Patch { session: session.clone(), turn: None });
+        let asked =
+            self.ask(Call::Patch { session: session.clone(), turn: None, all_turns: false, project: None, file: None });
         if !asked || !self.ask(Call::Open { session: session.clone() }) {
             self.shown.set(None);
             self.say("The host did not hear that.");
@@ -1223,9 +1224,9 @@ impl Host {
         self.patched.get().filter(|patched| patched.session == shown.session)
     }
 
-    pub(crate) fn show_turn(&self, turn: u64) {
+    pub(crate) fn show_patch(&self, turn: Option<u64>, all_turns: bool, project: Option<u32>, file: Option<String>) {
         let Some(shown) = self.shown.get_untracked() else { return };
-        if !self.ask(Call::Patch { session: shown.session, turn: Some(turn) }) {
+        if !self.ask(Call::Patch { session: shown.session, turn, all_turns, project, file }) {
             self.say("The host did not hear that.");
         }
     }

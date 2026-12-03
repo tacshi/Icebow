@@ -366,11 +366,8 @@ impl StageState {
         if self.open_order.len() <= 1 || !self.is_open() {
             return;
         }
-        let current = self
-            .primary
-            .as_ref()
-            .and_then(|id| self.open_order.iter().position(|open| open == id))
-            .unwrap_or(0);
+        let current =
+            self.primary.as_ref().and_then(|id| self.open_order.iter().position(|open| open == id)).unwrap_or(0);
         let len = self.open_order.len() as isize;
         let next = (current as isize + by).rem_euclid(len) as usize;
         let chosen = self.open_order[next].clone();
@@ -654,9 +651,8 @@ impl Stage {
             return None;
         }
         let surfaces = self.surfaces();
-        let can_split = |id: &SurfaceId| {
-            surfaces.iter().find(|s| &s.spec().id == id).is_some_and(|s| s.spec().can_split_bottom)
-        };
+        let can_split =
+            |id: &SurfaceId| surfaces.iter().find(|s| &s.spec().id == id).is_some_and(|s| s.spec().can_split_bottom);
         if let Some(other) = open.iter().find(|id| **id != primary && can_split(id)) {
             return Some(other.clone());
         }

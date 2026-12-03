@@ -33,13 +33,13 @@ pub use permission::{Permission, Permissions};
 pub use screen::{Area, Display, Key, Picture, Prompt};
 pub use session::notice;
 pub use session::{
-    Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, Handed, Held, Numeric, Opener, Patched,
-    PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request, SessionState,
-    SessionSummary, Task, TaskState,
+    Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, FileChangeKind, Handed, Held, Numeric,
+    Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer,
+    Request, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, Fetched, HostSettings, Instruction,
-    OptionChoice, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn,
+    KeepAwake, OptionChoice, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

@@ -2,14 +2,17 @@
 //! each behind a door of its own, and opened in the person's editor.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use anyhow::{Context, Result, bail};
-use gannet_proto::{HandedFile, Opener, SessionId, ShownFile};
+use gannet_proto::{
+    FileChangeKind, HandedFile, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, SessionId, ShownFile,
+};
+use serde_json::{Value, json};
 
 use super::shared::{Change, Screen, Shared};
 use crate::{
@@ -17,7 +20,7 @@ use crate::{
     files::{self, How},
     machine::editors::Editor,
     router::{self, Told},
-    store::Store,
+    store::{Kept, Store},
 };
 
 /// File `path` of `folders` (from the first, as words name it), and the folder it is in; `None`
@@ -371,7 +374,91 @@ impl Results {
         self.editors.iter().find(|editor| Some(&editor.id) == chosen.as_ref()).or(self.editors.first())
     }
 
-    fn landing(repository: &crate::store::Kept, after: &str, file: &str) -> (PathBuf, Option<u32>) {
+    /// What a session changed, as diffs: one turn or all of them, each project with its changed
+    /// files, and the whole patch or only the one file asked for.
+    pub(super) async fn patched(
+        &self,
+        session: &SessionId,
+        turn: Option<u64>,
+        all_turns: bool,
+        project: Option<u32>,
+        file: Option<String>,
+    ) -> Result<Value> {
+        let kept = self.store().kept(session, None)?;
+        let mut turns: Vec<PatchedTurn> = Vec::new();
+        for (number, _) in &kept {
+            if turns.last().is_none_or(|known| known.turn != *number) {
+                let said = self.store().said(session, *number).unwrap_or_default();
+                turns.push(PatchedTurn { turn: *number, said });
+            }
+        }
+        let latest = turns.first().map(|known| known.turn).context("That session has changed no files.")?;
+        let chosen = turn.filter(|asked| turns.iter().any(|known| known.turn == *asked)).unwrap_or(latest);
+        let places: Vec<Kept> = if all_turns {
+            // `kept` is ordered by turn DESC, position ASC:
+            // first entry per position has latest `after`; last entry has earliest `before`.
+            let mut merged: BTreeMap<u32, Kept> = BTreeMap::new();
+            for (_, place) in kept {
+                merged
+                    .entry(place.position)
+                    .and_modify(|existing| {
+                        existing.before = place.before.clone();
+                    })
+                    .or_insert(place);
+            }
+            merged.into_values().collect()
+        } else {
+            kept.into_iter().filter(|(number, _)| *number == chosen).map(|(_, place)| place).collect()
+        };
+        let projects = tokio::task::spawn_blocking(move || {
+            let patched = |place: Kept| {
+                let after = place.after.as_deref()?;
+                let changed = files::changed(&place.path, &place.before, after).unwrap_or_default();
+                let listed: Vec<PatchedFile> = changed
+                    .into_iter()
+                    .map(|item| PatchedFile {
+                        path: item.path,
+                        kind: match item.how {
+                            files::How::Added => FileChangeKind::Added,
+                            files::How::Changed => FileChangeKind::Changed,
+                            files::How::Removed => FileChangeKind::Removed,
+                        },
+                        added: item.lines.map(|(a, _)| a),
+                        removed: item.lines.map(|(_, r)| r),
+                    })
+                    .collect();
+                let target_file = match (&file, project) {
+                    (Some(path), None) => Some(path.as_str()),
+                    (Some(path), Some(at)) if at == place.position => Some(path.as_str()),
+                    _ => None,
+                };
+                let (text, cut, loaded_file) = match target_file {
+                    Some(path) => {
+                        let (text, cut) = files::diff(&place.path, &place.before, after, path).ok()?;
+                        (text, cut, Some(path.to_owned()))
+                    }
+                    None if file.is_some() && project.is_some() => (String::new(), false, None),
+                    None => {
+                        let (text, cut) = files::patch(&place.path, &place.before, after).ok()?;
+                        (text, cut, None)
+                    }
+                };
+                Some(PatchedProject {
+                    at: place.position,
+                    name: place.name,
+                    text,
+                    cut,
+                    files: listed,
+                    file: loaded_file,
+                })
+            };
+            places.into_iter().filter_map(patched).collect::<Vec<_>>()
+        })
+        .await?;
+        Ok(json!({ "patched": Patched { session: session.clone(), turn: chosen, all_turns, turns, projects } }))
+    }
+
+    fn landing(repository: &Kept, after: &str, file: &str) -> (PathBuf, Option<u32>) {
         let line = files::diff(&repository.path, &repository.before, after, file)
             .ok()
             .and_then(|(shown, _)| files::first_change(&shown));

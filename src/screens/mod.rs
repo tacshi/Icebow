@@ -22,5 +22,6 @@ pub(crate) fn start(show: impl Fn() + Copy + 'static) -> crate::desk::Desk {
     let desk = crate::desk::Desk::start();
     crate::ui::tell_projects_apart(move || desk.project_names());
     notices::watch(desk, show);
+    crate::presence::watch(desk, show);
     desk
 }

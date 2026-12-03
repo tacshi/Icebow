@@ -24,6 +24,8 @@ use crate::{
 const OFFERED: usize = 6;
 const PASTED: &str = "pasted";
 const PASTED_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
+/// The link the quota widgets open (packaging/ios/widgets): Gannet shows the Quota sheet.
+const QUOTA_LINK: &str = "gannet1://quota";
 
 fn numbered(name: String, taken: &[String]) -> String {
     let (stem, ending) = match name.rsplit_once('.') {
@@ -374,6 +376,8 @@ pub(crate) struct Desk {
     stage: Stage,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
+    open_settings: Signal<Option<Option<&'static str>>>,
+    open_quota: Signal<bool>,
     owner: Owner,
 }
 
@@ -405,6 +409,8 @@ impl Desk {
             stage,
             asked: signal(None),
             offered: signal(0),
+            open_settings: signal(None),
+            open_quota: signal(false),
             owner: Owner::current(),
         };
         effect(move || {
@@ -438,7 +444,11 @@ impl Desk {
         spawn(async move {
             loop {
                 let link = next_url_scheme_open().await;
-                desk.first().opened(link);
+                if is_quota_link(&link) {
+                    desk.request_quota();
+                } else {
+                    desk.first().opened(link);
+                }
             }
         });
         desk
@@ -814,6 +824,42 @@ impl Desk {
         });
     }
 
+    pub(crate) fn go_home(&self) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            for host in self.hosts.get_untracked() {
+                host.close_session();
+            }
+        });
+    }
+
+    pub(crate) fn request_settings(&self, section: Option<&'static str>) {
+        self.open_settings.set(Some(section));
+    }
+
+    pub(crate) fn take_settings_request(&self) -> Option<Option<&'static str>> {
+        let requested = self.open_settings.get();
+        if requested.is_some() {
+            self.open_settings.set(None);
+        }
+        requested
+    }
+
+    pub(crate) fn request_quota(&self) {
+        self.open_quota.set(true);
+    }
+
+    pub(crate) fn take_quota_request(&self) -> bool {
+        if self.open_quota.get() {
+            self.open_quota.set(false);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn draft(&self) -> Signal<String> {
         self.drafts.draft()
     }
@@ -1055,6 +1101,13 @@ impl Desk {
     }
 }
 
+fn is_quota_link(link: &str) -> bool {
+    let link = link.trim().trim_end_matches('/');
+    let Some(head) = link.get(..QUOTA_LINK.len()) else { return false };
+    head.eq_ignore_ascii_case(QUOTA_LINK)
+        && link.as_bytes().get(QUOTA_LINK.len()).is_none_or(|b| matches!(b, b'?' | b'/' | b'#'))
+}
+
 #[cfg(test)]
 mod tests {
     use nsh_core::prelude::PastedFile;
@@ -1077,6 +1130,15 @@ mod tests {
             github_repo: None,
             added_ms,
         }
+    }
+
+    #[test]
+    fn quota_link_opens_the_quota_sheet() {
+        assert!(super::is_quota_link("gannet1://quota"));
+        assert!(super::is_quota_link("gannet1://quota/"));
+        assert!(super::is_quota_link("GANNET1://QUOTA?source=widget"));
+        assert!(!super::is_quota_link("gannet1://quotas"));
+        assert!(!super::is_quota_link("gannet1://pair/abc"));
     }
 
     #[test]

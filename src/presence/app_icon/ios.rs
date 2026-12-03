@@ -3,7 +3,7 @@ use objc2::MainThreadMarker;
 use objc2_foundation::NSString;
 use objc2_ui_kit::UIApplication;
 
-use super::AppIcon;
+use crate::prefs::AppIcon;
 
 pub(super) fn offered() -> bool {
     let Some(app) = std::env::current_exe().ok().and_then(|program| program.parent().map(|app| app.to_owned())) else {

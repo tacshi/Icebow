@@ -1322,7 +1322,13 @@ tue,05:03
     common::eventually(|| (!tree.exists()).then_some(()));
     assert_eq!(git(&repo, &["branch", "--list", &branch]), branch, "work not yet in main keeps its branch");
     let patched = common::eventually(|| {
-        assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+        assert!(device.does(Call::Patch {
+            session: session.clone(),
+            turn: None,
+            all_turns: false,
+            project: None,
+            file: None,
+        }));
         let patched = until(&updates, |update| match update {
             Update::Patched(patched) if patched.session == session => Some(patched.clone()),
             _ => None,
@@ -1547,7 +1553,13 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     assert_eq!(git(&repo, &["status", "--porcelain"]), "M tides.csv\n?? mine.txt\n?? notes.txt");
     assert_eq!(git(&repo, &["for-each-ref", "--format=%(refname)", "refs/gannet"]).lines().count(), 4);
 
-    assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: None,
+        all_turns: false,
+        project: None,
+        file: None,
+    }));
     let patched = until(&updates, |update| match update {
         Update::Patched(patched) if patched.session == session => Some(patched.clone()),
         _ => None,
@@ -1555,9 +1567,29 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     assert_eq!((patched.turn, patched.turns.iter().map(|turn| turn.turn).collect::<Vec<_>>()), (2, vec![2]));
     let place = &patched.projects[0];
     assert_eq!((place.name.as_str(), place.cut), ("tide-tables", false));
+    assert_eq!(place.files.len(), 2);
     assert!(place.text.contains("diff --git a/tides.csv b/tides.csv"), "{}", place.text);
     assert!(place.text.contains("+++ b/notes.txt"), "{}", place.text);
     assert!(!place.text.contains("mine.txt"), "what was there before the turn is not its change");
+
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: Some(2),
+        all_turns: false,
+        project: Some(place.at),
+        file: Some("tides.csv".into()),
+    }));
+    let single = until(&updates, |update| match update {
+        Update::Patched(patched)
+            if patched.session == session && patched.projects[0].file.as_deref() == Some("tides.csv") =>
+        {
+            Some(patched.clone())
+        }
+        _ => None,
+    });
+    assert!(single.projects[0].text.contains("diff --git a/tides.csv b/tides.csv"));
+    assert!(!single.projects[0].text.contains("notes.txt"), "single-file diff includes only the selected file");
+    assert_eq!(single.projects[0].files.len(), 2, "file list stays complete while viewing a single file");
 
     device.open_changes(&session);
     let (openers, opener) = until(&updates, |update| match update {
@@ -1591,13 +1623,33 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     });
     assert_eq!(later.into_iter().find(|known| known.id == session).unwrap().changes.unwrap().files, 2);
     ended(&updates, &session, SessionState::Done);
-    assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: None,
+        all_turns: false,
+        project: None,
+        file: None,
+    }));
     let latest = until(&updates, |update| match update {
         Update::Patched(patched) if patched.session == session && patched.turn == 3 => Some(patched.clone()),
         _ => None,
     });
     let said: Vec<_> = latest.turns.iter().map(|turn| turn.said.as_str()).collect();
     assert_eq!(said, ["And note it again", "Please note it"]);
+
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: None,
+        all_turns: true,
+        project: None,
+        file: None,
+    }));
+    let cumulative = until(&updates, |update| match update {
+        Update::Patched(patched) if patched.session == session && patched.all_turns => Some(patched.clone()),
+        _ => None,
+    });
+    assert!(cumulative.all_turns);
+    assert_eq!(cumulative.projects[0].files.len(), 2);
 }
 
 #[test]
@@ -1662,4 +1714,23 @@ fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes
     assert!(device.settle(&s2));
     common::eventually(|| git(&repo, &["branch", "--list", &branch2]).is_empty().then_some(()));
     common::eventually(|| (git(&repo, &["rev-parse", "HEAD"]) == head2).then_some(()));
+}
+
+#[test]
+fn a_running_session_keeps_the_host_awake_until_it_stops() {
+    let (_home, _host, device, updates, storefront) = bench("awake-while-busy");
+    let awake = |wanted: bool| {
+        assert!(device.does(Call::Settings {}));
+        until(&updates, |update| match update {
+            Update::Settings(settings) if settings.awake_now == wanted => Some(()),
+            _ => None,
+        })
+    };
+    awake(false);
+    device.send("slow", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Running);
+    awake(true);
+    assert!(device.does(Call::Stop { session }));
+    awake(false);
 }
