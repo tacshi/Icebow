@@ -7,8 +7,8 @@ use gannet_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 
-pub(crate) use self::layout::{Across, Divider, Rect, Slot, TabHead, Way};
-use self::layout::{PaneId, Tabs, in_scope};
+pub(crate) use self::layout::{Across, Divider, PaneId, Rect, Slot, TabHead, Way};
+use self::layout::{Tabs, in_scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -73,6 +73,7 @@ pub(crate) struct Shells {
     opens_as: Signal<Mode>,
     float: Signal<Option<(f32, f32)>>,
     focus_tick: Signal<u64>,
+    labels: Signal<HashMap<PaneId, SharedString>>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
     pending: Stored<HashMap<PaneId, Waiting>>,
 }
@@ -106,6 +107,7 @@ impl Shells {
             opens_as: signal(Mode::Float),
             float: signal(None),
             focus_tick: signal(0),
+            labels: signal(HashMap::new()),
             feeds: stored(HashMap::new()),
             pending: stored(HashMap::new()),
         }
@@ -241,6 +243,27 @@ impl Shells {
         opening
     }
 
+    pub(crate) fn open_as(&self, start: Start, full: bool) {
+        let mode = if full { Mode::Full } else { Mode::Float };
+        self.opens_as.set(mode);
+        self.open(start);
+    }
+
+    pub(crate) fn label(&self, pane: PaneId) -> Option<SharedString> {
+        self.labels.with(|labels| labels.get(&pane).cloned())
+    }
+
+    pub(crate) fn rename_tab(&self, pane: PaneId, name: String) {
+        let trimmed = name.trim();
+        self.labels.update(|labels| {
+            if trimmed.is_empty() {
+                labels.remove(&pane);
+            } else {
+                labels.insert(pane, SharedString::from(trimmed.to_owned()));
+            }
+        });
+    }
+
     fn open(&self, start: Start) {
         self.show();
         if self.tabs.with_untracked(Tabs::is_empty) {
@@ -351,6 +374,7 @@ impl Shells {
             self.ask(Call::CloseTerminal { terminal: shell });
         }
         self.pending.with(|pending| pending.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
+        self.labels.update(|labels| labels.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
         if self.tabs.with_untracked(Tabs::is_empty) {
             self.close();
         }

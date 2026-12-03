@@ -34,6 +34,7 @@ pub(super) struct Bars {
     pub gh: github::Open,
     pub composing: Signal<bool>,
     pub quota: Signal<bool>,
+    pub terminal_host: Signal<Option<Host>>,
 }
 
 impl Bars {
@@ -94,7 +95,9 @@ impl Bars {
                     press: Rc::new(move || sims.toggle()),
                 });
             }
-            let shells = host.shells();
+            let term_host = self.terminal_host.get().unwrap_or(host);
+            let shells = term_host.shells();
+            let start = if term_host == host { host.shell_start() } else { crate::terminal::Start::default() };
             items.push(BarAction {
                 key: terminal::KEY,
                 icon: Icon::Terminal,
@@ -102,15 +105,19 @@ impl Bars {
                 name: terminal::name(shells),
                 checked: shells.is_open(),
                 press: Rc::new(move || {
-                    shells.toggle(host.shell_start());
+                    shells.toggle(start.clone());
                 }),
             });
             items
         };
+        let term_host = self.terminal_host;
         BarButton::menu("computer-tools", Icon::Screen, "display", name, actions)
             .shown_when(move || host().has_host())
             .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
-            .open_while(move || host().simulators().is_open() || host().shells().is_open(), "display")
+            .open_while(
+                move || host().simulators().is_open() || term_host.get().unwrap_or_else(host).shells().is_open(),
+                "display",
+            )
     }
 
     fn settings(self) -> BarButton {
@@ -253,8 +260,14 @@ impl Bars {
     /// The tools that open the simulator and the terminal of the computer spoken to (tablets).
     fn tools(self) -> [BarButton; 2] {
         let host = move || self.desk.current();
+        let term_host = self.terminal_host;
+        let active_term = move || term_host.get().unwrap_or_else(host);
+        let start = move || {
+            let h = active_term();
+            if h == host() { h.shell_start() } else { crate::terminal::Start::default() }
+        };
         let simulator = simulator::bar_button(move || host().simulators());
-        [simulator, terminal::bar_button(move || host().shells(), move || host().shell_start())]
+        [simulator, terminal::bar_button(move || active_term().shells(), start)]
     }
 
     pub(super) fn session(self, host: Host, id: SessionId) -> PageBar {

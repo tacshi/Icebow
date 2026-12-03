@@ -39,6 +39,12 @@ pub struct AgentOffer {
     /// Current quota windows, reset timers, and reset tickets for this agent, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<AgentQuota>,
+    /// Whether the person turned this agent off in Gannet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    /// Whether this agent supports signing out from Gannet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_sign_out: bool,
 }
 
 /// How much quota an agent has left, its reset timers, and any reset tickets its provider gave.

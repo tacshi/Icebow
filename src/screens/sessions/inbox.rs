@@ -167,11 +167,7 @@ fn session_agents(session: &SessionSummary) -> Vec<SharedString> {
     if !session.agents.is_empty() {
         return session.agents.iter().cloned().map(SharedString::from).collect();
     }
-    if session.agent.is_empty() {
-        Vec::new()
-    } else {
-        vec![SharedString::from(session.agent.clone())]
-    }
+    if session.agent.is_empty() { Vec::new() } else { vec![SharedString::from(session.agent.clone())] }
 }
 
 pub(super) fn face(host: Host, of: impl Fn() -> SessionSummary + Copy + 'static) -> impl Fn() -> Face + Copy {

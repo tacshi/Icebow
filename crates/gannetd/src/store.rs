@@ -2222,9 +2222,16 @@ mod tests {
         assert_eq!(session.agents, vec!["Claude Code"]);
 
         store.settle(&session.id, SessionState::Done, "Done.").unwrap();
-        let said = Item::Said { delivery: None, text: "Take over".into(), about: Vec::new(), from: None, files: Vec::new() };
+        let said =
+            Item::Said { delivery: None, text: "Take over".into(), about: Vec::new(), from: None, files: Vec::new() };
         store
-            .again(&session.id, said.clone(), "Starting", Taken { agent: "Antigravity", choice: "agy-acp", hops: 0 }, None)
+            .again(
+                &session.id,
+                said.clone(),
+                "Starting",
+                Taken { agent: "Antigravity", choice: "agy-acp", hops: 0 },
+                None,
+            )
             .unwrap();
         assert_eq!(store.summary(&session.id).unwrap().unwrap().agents, vec!["Claude Code", "Antigravity"]);
 

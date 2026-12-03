@@ -1,11 +1,14 @@
+use std::collections::HashMap;
+
 use gannet_proto::{Cells, SessionId, Shell, TerminalId};
-use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, popover, theme};
-use nsh_core::{keymap::When, platform::Os, prelude::*};
+use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, theme};
+use nsh_core::{keymap::When, platform::Os, prelude::*, time::unix_ms};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
 
 use crate::{
+    desk::Desk,
     host::Host,
     terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
     ui::{
@@ -43,19 +46,73 @@ fn clipped(command: &str) -> String {
     }
 }
 
-fn tab_title(shell: Option<&Shell>, panes: usize) -> SharedString {
-    let named = match shell {
+fn tab_base_name(shell: Option<&Shell>) -> String {
+    match shell {
         None => "Starting\u{2026}".to_owned(),
         Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, folder_name(&shell.folder)),
         Some(Shell { command: Some(command), .. }) => clipped(command),
-        Some(shell) => folder_name(&shell.folder),
-    };
-    let ended = shell.is_some_and(|shell| shell.ended.is_some());
-    match (panes, ended) {
-        (1, false) => named.into(),
-        (1, true) => format!("{named} (ended)").into(),
-        (n, _) => format!("{named} +{}", n - 1).into(),
+        Some(shell) => {
+            let name = folder_name(&shell.folder);
+            if name.is_empty() { "Shell".to_owned() } else { name }
+        }
     }
+}
+
+fn format_tab_title(base: &str, panes: usize, ended: bool) -> SharedString {
+    match (panes, ended) {
+        (1, false) => base.to_owned().into(),
+        (1, true) => format!("{base} (ended)").into(),
+        (n, _) => format!("{base} +{}", n - 1).into(),
+    }
+}
+
+/// Computes distinct titles for all tabs: custom labels stay as given, while multiple tabs
+/// sharing the same automatic base name are numbered (`Gannet 1`, `Gannet 2`, ...).
+fn disambiguate_titles(entries: &[(Option<SharedString>, String, usize, bool)]) -> Vec<SharedString> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (custom, base, ..) in entries {
+        if custom.is_none() {
+            *counts.entry(base.as_str()).or_default() += 1;
+        }
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    entries
+        .iter()
+        .map(|(custom, base, panes, ended)| {
+            if let Some(custom) = custom {
+                return format_tab_title(custom, *panes, *ended);
+            }
+            let total = counts.get(base.as_str()).copied().unwrap_or(0);
+            if total > 1 {
+                let index = seen.entry(base.as_str()).or_default();
+                *index += 1;
+                format_tab_title(&format!("{base} {index}"), *panes, *ended)
+            } else {
+                format_tab_title(base, *panes, *ended)
+            }
+        })
+        .collect()
+}
+
+fn tab_title(shell: Option<&Shell>, panes: usize) -> SharedString {
+    let named = tab_base_name(shell);
+    let ended = shell.is_some_and(|shell| shell.ended.is_some());
+    format_tab_title(&named, panes, ended)
+}
+
+fn resolved_titles(shells: Shells) -> Vec<SharedString> {
+    let heads = shells.heads();
+    let entries: Vec<(Option<SharedString>, String, usize, bool)> = heads
+        .iter()
+        .map(|head| {
+            let shell = head.shell.as_ref().and_then(|id| shells.shell(id));
+            let custom = shells.label(head.first);
+            let base = tab_base_name(shell.as_ref());
+            let ended = shell.is_some_and(|s| s.ended.is_some());
+            (custom, base, head.panes, ended)
+        })
+        .collect();
+    disambiguate_titles(&entries)
 }
 
 pub(crate) fn toggle_keys(
@@ -133,13 +190,32 @@ pub(crate) fn name(shells: Shells) -> SharedString {
     }
 }
 
-fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
+const DOUBLE_TAP_MS: f64 = 400.0;
+
+fn tab(
+    shells: Shells,
+    head: ReadSignal<TabHead>,
+    shown: impl Fn() -> usize + Copy + 'static,
+    titles: Memo<Vec<SharedString>>,
+) -> impl IntoElement {
+    let pane_id = head.get_untracked().first;
     let at = move || head.get().at;
     let selected = move || shown() == at();
     let title = move || {
-        let head = head.get();
-        let shell = head.shell.as_ref().and_then(|id| shells.shell(id));
-        tab_title(shell.as_ref(), head.panes)
+        let index = at();
+        titles.with(|all| all.get(index).cloned()).unwrap_or_else(|| {
+            let head = head.get();
+            let shell = head.shell.as_ref().and_then(|id| shells.shell(id));
+            tab_title(shell.as_ref(), head.panes)
+        })
+    };
+    let editing = signal(false);
+    let draft = signal(String::new());
+    let last_tap = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
+    let commit = move || {
+        shells.rename_tab(pane_id, draft.get_untracked());
+        editing.set(false);
+        shells.refocus();
     };
     let close = move || {
         foot_icon_button(Icon::Close, || "Close this tab".into())
@@ -148,6 +224,28 @@ fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Co
     };
     let pinned = move || head.get().pinned;
     let glyph = move || if pinned() { Icon::Agent } else { Icon::Terminal };
+    let content = dynamic(move || {
+        if editing.get() {
+            let commit_enter = commit;
+            return input()
+                .value(move || draft.get())
+                .on_change(move |text: &str| draft.set(text.to_owned()))
+                .on_submit(move |_: &str| commit_enter())
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        editing.set(false);
+                        shells.refocus();
+                    }
+                })
+                .auto_focus(true)
+                .placeholder("Tab label")
+                .w(px(110.0))
+                .h(px(HEAD - 12.0))
+                .text_size(px(12.0))
+                .into_element();
+        }
+        label(title, Type::Meta).number_of_lines(1).flex_shrink(1.0).into_element()
+    });
     nsh_base::button()
         .flex_row()
         .items_center()
@@ -161,11 +259,24 @@ fn tab(shells: Shells, head: ReadSignal<TabHead>, shown: impl Fn() -> usize + Co
         .style_when(selected, |s| s.bg(|| theme().muted))
         .hover(|s| s.text_color(|| theme().foreground))
         .accessibility_label(move || Some(title()))
-        .on_press(move || shells.show_tab(at()))
+        .on_press(move || {
+            let now = unix_ms();
+            let was_selected = untracked(selected);
+            if !was_selected {
+                shells.show_tab(at());
+                last_tap.set(now);
+            } else if !untracked(pinned) && !editing.get_untracked() && now - last_tap.get() <= DOUBLE_TAP_MS {
+                draft.set(shells.label(pane_id).map(|s| s.to_string()).unwrap_or_else(|| untracked(title).to_string()));
+                editing.set(true);
+                last_tap.set(0.0);
+            } else {
+                last_tap.set(now);
+            }
+        })
         .style_when(pinned, |s| s.pr_2p5())
         .child(icon_of(glyph, 12.0))
-        .child(label(title, Type::Meta).number_of_lines(1).flex_shrink(1.0))
-        .child(when(move || !pinned(), close))
+        .child(content)
+        .child(when(move || !pinned() && !editing.get(), close))
 }
 
 /// The agents of other sessions, kept out of the tabs: choosing one opens its session, and with it
@@ -266,10 +377,118 @@ fn agent_items(agents: &[Shell], name: impl Fn(&Shell) -> SharedString) -> Vec<M
     vec![MenuButtonItem::section("Agents of other sessions", agents.iter().filter_map(item))]
 }
 
-fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
+/// Picker at the leading end of the terminal bar so the person can open or switch to a shell on
+/// any paired computer without opening a repo or session there first.
+fn machine_picker(desk: Desk, active: Host, on_pick: impl Fn(Host) + Copy + 'static) -> impl IntoElement {
+    let listed = signal(false);
+    let computers =
+        move || desk.hosts().into_iter().filter(|host| host.has_host() || *host == active).collect::<Vec<_>>();
+    let active_name = move || active.computer_name();
+    let row = move |host: ReadSignal<Host>, _| {
+        let host = host.get_untracked();
+        let chosen = host == active;
+        let name = move || host.computer_name();
+        let here = move || host.connected();
+        let state = move || -> SharedString { if here() { SharedString::default() } else { "Away".into() } };
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(HEAD - 2.0))
+            .rounded(|| corner(Corner::Small))
+            .hover(|s| s.bg(|| theme().muted))
+            .accessibility_label(move || Some(name()))
+            .on_press(move || {
+                listed.set(false);
+                on_pick(host);
+            })
+            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Computer, 13.0)))
+            .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+            .child(when(
+                move || !state().is_empty(),
+                move || label(state, Type::Micro).text_color(|| theme().muted_foreground),
+            ))
+            .child(when(
+                move || chosen,
+                || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
+            ))
+    };
+    let list = move || {
+        view()
+            .w(px(220.0))
+            .p_1p5()
+            .gap_0p5()
+            .rounded(|| corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .child(label("Computer", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+            .child(each(computers, |host: &Host| host.key(), row))
+    };
+    let pick_by_key = move |key: &str| {
+        if let Some(target) = computers().into_iter().find(|host| host.key().as_ref() == key) {
+            on_pick(target);
+        }
+    };
+    let trigger = move || {
+        let trigger = nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(HEAD - 8.0))
+            .px_2()
+            .max_w(px(150.0))
+            .rounded(|| corner(Corner::Small))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .text_color(|| theme().foreground)
+            .hover(|s| s.bg(|| theme().muted))
+            .accessibility_label(move || Some(SharedString::from(format!("Terminal computer: {}", active_name()))))
+            .child(icon_of(|| Icon::Computer, 12.0))
+            .child(label(active_name, Type::Meta).number_of_lines(1).flex_shrink(1.0))
+            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 11.0)));
+        if !is_desktop() {
+            let items = move || {
+                let entries = computers().into_iter().map(|host| {
+                    let name = host.computer_name();
+                    let label = if host.connected() { name } else { format!("{name} (Away)").into() };
+                    MenuButtonItem::new(host.key(), label).checked(host == active)
+                });
+                vec![MenuButtonItem::section("Computer", entries).single_selection(true)]
+            };
+            return system_menu(|| "Choose computer".into(), items, pick_by_key, trigger).into_element();
+        }
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::Start)
+            .offset(px(6.0))
+            .margin(px(8.0))
+            .trigger(trigger)
+            .child(dynamic(list))
+            .into_element()
+    };
+    when(move || desk.several(), trigger)
+}
+
+fn head(
+    desk: Desk,
+    host: Host,
+    on_pick: impl Fn(Host) + Copy + 'static,
+    visit: impl Fn(&SessionId) + Copy + 'static,
+) -> impl IntoElement {
     let shells = host.shells();
-    let start = move || host.shell_start();
+    let start = move || if host == desk.current() { host.shell_start() } else { Start::default() };
     let heads = move || shells.heads();
+    let titles = computed(move || resolved_titles(shells));
     let shown = move || shells.shown_tab();
     let full = move || shells.full();
     let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
@@ -278,7 +497,7 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
             .flex_row()
             .items_center()
             .gap_1()
-            .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown)))
+            .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown, titles)))
             .child(tool(Icon::Plus, "New shell").on_press(move || shells.new_tab(start()))),
     );
     let resize = move || {
@@ -296,6 +515,7 @@ fn head(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoEle
         .px_1p5()
         .border_b(px(1.0))
         .border_color(|| theme().border)
+        .child(machine_picker(desk, host, on_pick))
         .child(tabs)
         .child(elsewhere(host, visit))
         .child(tool(Icon::SideBySide, "Split right").on_press(move || shells.split(Across::Right, start())))
@@ -563,7 +783,13 @@ pub(crate) fn stands(shells: Shells) -> impl Fn() -> Stands + Copy + 'static {
     }
 }
 
-fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: LineField) -> impl IntoElement {
+fn window_of(
+    desk: Desk,
+    host: Host,
+    on_pick: impl Fn(Host) + Copy + 'static,
+    visit: impl Fn(&SessionId) + Copy + 'static,
+    field: LineField,
+) -> impl IntoElement {
     let shells = host.shells();
     let whole = element_ref();
     hand_back(whole, shells, field);
@@ -619,14 +845,12 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
             .child(edge(true, true).test_id("terminal-resize"))
     };
     let above = room_above();
-    let top = move || Length::from(px(if filled() { above() } else { above() + MARGIN }));
+    let top = move || Length::from(px(if filled() { 0.0 } else { above() + MARGIN }));
     let bottom = move || if filled() { Length::from(px(0.0)) } else { auto() };
     view()
         .element_ref(&whole)
         .absolute()
         .bg(|| theme().background)
-        .border_1()
-        .border_color(|| theme().border)
         .overflow_hidden()
         .style_when(move || !shown(), |s| s.hidden())
         .bind_motion(&lift)
@@ -638,15 +862,28 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
         .bottom(bottom)
         .w(move || if filled() { auto() } else { Length::from(px(wide())) })
         .h(move || if filled() { auto() } else { Length::from(px(tall())) })
-        .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
+        .style_when(
+            move || !filled(),
+            |s| s.border_1().border_color(|| theme().border).rounded(corner(Corner::Large)).shadow_xl(),
+        )
         .test_id("terminal")
-        .child(head(host, visit))
+        .child(head(desk, host, on_pick, visit))
         .child(body(shells))
         .child(when(move || !filled(), edges))
 }
 
-pub(crate) fn panel(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: LineField) -> impl IntoElement {
-    view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(window_of(host, visit, field))
+pub(crate) fn panel(
+    desk: Desk,
+    host: Host,
+    on_pick: impl Fn(Host) + Copy + 'static,
+    visit: impl Fn(&SessionId) + Copy + 'static,
+    field: LineField,
+) -> impl IntoElement {
+    view()
+        .absolute()
+        .inset(px(0.0))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(window_of(desk, host, on_pick, visit, field))
 }
 
 #[cfg(test)]
@@ -680,5 +917,16 @@ mod tests {
         let long = run("cargo test --workspace --all-features", None);
         assert_eq!(tab_title(Some(&long), 1), "cargo test --workspace --al\u{2026}");
         assert_eq!(tab_title(Some(&run("cd app\nnpm test", None)), 1), "cd app\u{2026}");
+    }
+
+    #[test]
+    fn multiple_tabs_in_the_same_folder_get_distinct_labels_while_custom_labels_stick() {
+        let entries = vec![
+            (None, "Gannet".into(), 1, false),
+            (None, "Gannet".into(), 2, false),
+            (Some("Server".into()), "Gannet".into(), 1, false),
+            (None, "Leaflet".into(), 1, true),
+        ];
+        assert_eq!(disambiguate_titles(&entries), vec!["Gannet 1", "Gannet 2 +1", "Server", "Leaflet (ended)"]);
     }
 }

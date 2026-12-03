@@ -748,6 +748,8 @@ pub struct AgentRow {
     pub says: SharedString,
     /// New sessions start with it.
     pub usual: bool,
+    /// Turned off in Gannet.
+    pub disabled: bool,
     pub act: SharedString,
     /// Remaining quota snapshot, when known.
     pub quota: Option<AgentQuota>,
@@ -777,7 +779,8 @@ pub fn agent_list<B: IntoElement + 'static>(
                     .number_of_lines(1)
                     .text_color(|| theme().muted_foreground),
             )
-            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")));
+            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
+            .child(when(move || agent.with(|agent| agent.disabled), || quiet_pill("Off")));
         let words = view()
             .flex_1()
             .min_w(px(0.0))
@@ -842,7 +845,10 @@ pub fn agent_list<B: IntoElement + 'static>(
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) }))
-            .child(glyph_tile(agent.with_untracked(|agent| agent.glyph)))
+            .child(
+                glyph_tile(agent.with_untracked(|agent| agent.glyph))
+                    .style_when(move || agent.with(|agent| agent.disabled), |s| s.opacity(0.5)),
+            )
             .child(words)
             .child(inline_quota)
             .child(view().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
@@ -882,6 +888,17 @@ fn pill(says: &'static str) -> View {
         .rounded_full()
         .bg(|| tokens::ink(Ink::LiveWash))
         .text_color(|| tokens::ink(Ink::Live))
+        .child(label(says, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+}
+
+fn quiet_pill(says: &'static str) -> View {
+    view()
+        .flex_shrink_0()
+        .px_1p5()
+        .py(px(1.0))
+        .rounded_full()
+        .bg(|| theme().muted)
+        .text_color(|| theme().muted_foreground)
         .child(label(says, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
@@ -1169,6 +1186,10 @@ pub fn listed<E>(
 
 pub fn row_button(says: impl IntoReactive<SharedString>) -> ButtonElement {
     button(Variant::Default, Size::Sm, says)
+}
+
+pub fn danger_row_button(says: impl IntoReactive<SharedString>) -> ButtonElement {
+    button(Variant::Danger, Size::Sm, says)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1593,7 +1614,7 @@ where
         let project = move |kept: ReadSignal<Kept>, _| {
             let key = kept.with_untracked(|kept| kept.key.clone());
             let name = move || kept.with(|kept| kept.name.clone());
-            let remove = row_button("Remove")
+            let remove = danger_row_button("Remove")
                 .disabled(move || !here())
                 .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
                 .on_press(move || on_remove(&key));

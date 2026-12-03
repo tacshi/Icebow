@@ -15,10 +15,10 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
-        Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, file_size, glyph_tile, group_of,
-        grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes, pick,
-        quota_details, row_button, rule, scope_pick, segmented, setting, settings_frame, settings_list, spaced, stack,
-        stacked, swatches, tile_row, ways, workings,
+        Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, danger_row_button, file_size, glyph_tile,
+        group_of, grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes,
+        pick, quota_details, row_button, rule, scope_pick, segmented, setting, settings_frame, settings_list, spaced,
+        stack, stacked, swatches, tile_row, ways, workings,
     },
 };
 
@@ -161,16 +161,18 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
         name: agent.name.clone().into(),
         version: agent.version.clone().into(),
         says: agent_says(agent).into(),
-        usual: agent.found && agent.id == usual,
+        usual: agent.found && !agent.disabled && agent.id == usual,
+        disabled: agent.found && agent.disabled,
         act: match () {
             _ if agent.installing => SharedString::default(),
+            _ if agent.disabled => SharedString::default(),
             _ if signs_in(agent) => SIGN_IN.into(),
             _ if !changes || !agent.installable => SharedString::default(),
             _ if agent.version.is_empty() => "Install".into(),
             _ if !agent.latest.is_empty() => "Update".into(),
             _ => SharedString::default(),
         },
-        quota: agent.quota.clone(),
+        quota: if agent.disabled { None } else { agent.quota.clone() },
     });
     let custom = AgentRow {
         key: AGENT_CUSTOM.into(),
@@ -183,6 +185,7 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
             (command, _) => command.to_owned().into(),
         },
         usual: usual == AGENT_CUSTOM,
+        disabled: false,
         act: SharedString::default(),
         quota: None,
     };
@@ -216,6 +219,9 @@ fn agent_says(agent: &AgentOffer) -> String {
     }
     if !agent.found {
         return "Not installed".to_owned();
+    }
+    if agent.disabled {
+        return "Turned off".to_owned();
     }
     let signed = match agent.signed_in {
         Some(false) => Some("Not signed in".to_owned()),
@@ -385,8 +391,15 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             offer().map(|agent| agent.name).unwrap_or_default()
         }
     };
-    let startable =
-        move || if custom { !settings().command.trim().is_empty() } else { offer().is_some_and(|agent| agent.found) };
+    let disabled = move || !custom && offer().is_some_and(|agent| agent.disabled);
+    let installed = move || !custom && offer().is_some_and(|agent| agent.found);
+    let startable = move || {
+        if custom {
+            !settings().command.trim().is_empty()
+        } else {
+            offer().is_some_and(|agent| agent.found && !agent.disabled)
+        }
+    };
     let command = when(
         move || custom && changes,
         move || {
@@ -396,9 +409,28 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             })
         },
     );
+    let availability = when(installed, move || {
+        let toggle_label = move || -> SharedString { if disabled() { "Turn on".into() } else { "Turn off".into() } };
+        let about = move || -> SharedString {
+            if disabled() {
+                "Hidden from new sessions and the quota bar. Existing sessions keep their history.".into()
+            } else {
+                "Turn off to hide this agent from new sessions and the quota bar.".into()
+            }
+        };
+        setting(
+            "Use in Gannet",
+            about,
+            row_button(toggle_label).on_press(move || {
+                let next = if untracked(disabled) { "false" } else { "true" };
+                host.set(&format!("agent-disabled:{}", key.get()), next);
+            }),
+        )
+    });
     let start = dynamic(move || {
-        let (usual, startable) = (usual(), startable());
+        let (usual, startable, disabled) = (usual(), startable(), disabled());
         untracked(|| match () {
+            _ if disabled => view().into_element(),
             _ if usual => note(SharedString::from(format!(
                 "New sessions on {} start with it. For one session, pick another in the line.",
                 called(host)
@@ -417,9 +449,16 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             _ => note("Once it is installed, new sessions can start with it.").into_element(),
         })
     });
-    let ways = move || offer().filter(|agent| agent.found).map(|agent| agent.sign_ins).unwrap_or_default();
+    let ways =
+        move || offer().filter(|agent| agent.found && !agent.disabled).map(|agent| agent.sign_ins).unwrap_or_default();
+    let can_sign_out = move || {
+        !custom
+            && offer().is_some_and(|agent| {
+                agent.found && !agent.disabled && agent.can_sign_out && agent.signed_in != Some(false)
+            })
+    };
     let signing = when(
-        move || !ways().is_empty(),
+        move || !ways().is_empty() || can_sign_out(),
         move || {
             let about = move || {
                 SharedString::from(match offer().unwrap_or_default().signed_in {
@@ -435,9 +474,49 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     row_button(name).on_press(move || sign_in(host, open, &key.get(), &id))
                 },
             );
-            setting(SIGN_IN, about, view().flex_row().flex_wrap().gap_2().child(buttons))
+            let sign_out = when(can_sign_out, move || {
+                danger_row_button("Sign out")
+                    .accessibility_label(move || Some(SharedString::from(format!("Sign out of {}", named()))))
+                    .on_press(move || host.sign_out_agent(&key.get()))
+            });
+            let heading = move || -> SharedString {
+                if offer().is_some_and(|agent| agent.signed_in == Some(true)) {
+                    "Account".into()
+                } else {
+                    SIGN_IN.into()
+                }
+            };
+            setting(heading, about, view().flex_row().flex_wrap().gap_2().child(buttons).child(sign_out))
         },
     );
+    let confirming_uninstall = signal(false);
+    let can_uninstall =
+        move || !custom && changes && offer().is_some_and(|agent| !agent.version.is_empty() && !agent.installing);
+    let uninstall = when(can_uninstall, move || {
+        let about = move || {
+            let ver = offer().map(|a| a.version).unwrap_or_default();
+            SharedString::from(format!("Version {ver}. Removes Gannet\u{2019}s copy from this computer."))
+        };
+        let controls = dynamic(move || {
+            if confirming_uninstall.get() {
+                return view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(row_button("Cancel").on_press(move || confirming_uninstall.set(false)))
+                    .child(danger_row_button("Confirm uninstall").on_press(move || {
+                        confirming_uninstall.set(false);
+                        host.uninstall_agent(&key.get());
+                    }))
+                    .into_element();
+            }
+            danger_row_button("Uninstall")
+                .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
+                .on_press(move || confirming_uninstall.set(true))
+                .into_element()
+        });
+        setting("Gannet\u{2019}s copy", about, controls)
+    });
     let options = move || {
         let settings = settings();
         if usual() { settings.options } else { offer().map(|agent| agent.options).unwrap_or_default() }
@@ -512,10 +591,12 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     view()
         .gap_3()
         .child(command)
+        .child(availability)
         .child(start)
         .child(signing)
         .child(quota)
-        .child(when(move || startable() || usual(), move || own.clone()))
+        .child(when(move || startable() || (usual() && !disabled()), move || own.clone()))
+        .child(uninstall)
 }
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -658,7 +739,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             })
         };
         let end = host.elsewhere().then(|| {
-            row_button("Remove")
+            danger_row_button("Remove")
                 .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
                 .on_press(move || desk.forget(&host))
         });

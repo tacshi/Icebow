@@ -2,7 +2,7 @@
 //! to choose, and asking, installing and updating them.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
@@ -45,6 +45,7 @@ const OFFERS: &str = "offers:";
 const COMMANDS: &str = "commands:";
 const LOGINS: &str = "logins:";
 const OPTION: &str = "option:";
+const AGENT_DISABLED: &str = "agent-disabled:";
 
 #[derive(Debug, Clone)]
 enum Probe {
@@ -138,6 +139,25 @@ impl Setup {
         self.signed.notified().await;
     }
 
+    fn disabled_agents(&self) -> HashSet<String> {
+        self.store()
+            .settings_under(AGENT_DISABLED)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, val)| {
+                (val == "true" || val == "1").then_some(key)?.strip_prefix(AGENT_DISABLED).map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn is_disabled(&self, id: &str) -> bool {
+        self.store()
+            .setting(&format!("{AGENT_DISABLED}{id}"))
+            .ok()
+            .flatten()
+            .is_some_and(|val| val == "true" || val == "1")
+    }
+
     pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
         match choice {
             AGENT_CUSTOM => {
@@ -146,23 +166,31 @@ impl Setup {
             }
             AGENT_AUTO => {
                 let given = self.given.clone().map(|command| (self.called(&command), command));
-                given.or_else(|| self.agents.first())
+                let disabled = self.disabled_agents();
+                given.or_else(|| self.agents.first_enabled(&disabled))
             }
-            id => self.agents.start(id),
+            id => (!self.is_disabled(id)).then(|| self.agents.start(id)).flatten(),
         }
     }
 
     pub(super) fn pin(&self, asked: Option<&str>) -> Result<String> {
         let offers = self.agents.offers();
+        let disabled = self.disabled_agents();
         let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
             let choice = self.choice();
-            let first = || offers.iter().find(|offer| offer.found).map(|offer| offer.id.clone());
+            let first = || {
+                offers.iter().find(|offer| offer.found && !disabled.contains(&offer.id)).map(|offer| offer.id.clone())
+            };
             return Ok(if choice == AGENT_AUTO && self.given.is_none() { first().unwrap_or(choice) } else { choice });
         };
-        let installed: Vec<&str> = offers.iter().filter(|offer| offer.found).map(|offer| offer.name.as_str()).collect();
+        let installed: Vec<&str> = offers
+            .iter()
+            .filter(|offer| offer.found && !disabled.contains(&offer.id))
+            .map(|offer| offer.name.as_str())
+            .collect();
         let installed = match installed.as_slice() {
-            [] => "No agent is installed on it.".to_owned(),
-            names => format!("Installed on it: {}.", names.join(", ")),
+            [] => "No agent is enabled on it.".to_owned(),
+            names => format!("Enabled on it: {}.", names.join(", ")),
         };
         let named = |offer: &&AgentOffer| offer.id == asked || offer.name.eq_ignore_ascii_case(asked);
         let Some(offer) = offers.iter().find(named) else {
@@ -170,6 +198,9 @@ impl Setup {
         };
         if !offer.found {
             bail!("{} is not installed on this computer. {installed}", offer.name)
+        }
+        if disabled.contains(&offer.id) {
+            bail!("{} is turned off on this computer. {installed}", offer.name)
         }
         Ok(offer.id.clone())
     }
@@ -276,17 +307,23 @@ impl Setup {
             "linux" => "Linux",
             other => other,
         };
+        let disabled = self.disabled_agents();
         let agents = self.agents.offers().into_iter().map(|offer| {
             let probed = match self.probes().get(&offer.name) {
                 Some(Probe::Heard) => Some(true),
                 Some(Probe::SignedOut) => Some(false),
                 _ => None,
             };
+            let signed_in = offer.signed_in.or(probed);
+            let is_disabled = disabled.contains(&offer.id);
+            let can_sign_out = offer.found && signed_in != Some(false) && self.agents.can_sign_out(&offer.id);
             AgentOffer {
                 options: self.options_of(&offer.name),
                 commands: self.commands_of(&offer.name),
-                signed_in: offer.signed_in.or(probed),
+                signed_in,
                 sign_ins: self.logins(&offer.id).into_iter().map(|login| login.way).collect(),
+                disabled: is_disabled,
+                can_sign_out,
                 ..offer
             }
         });
@@ -465,6 +502,23 @@ impl Setup {
         self.agents.install(id, move || told.tell(Change::Settings), done)
     }
 
+    pub(super) async fn sign_out_agent(self: &Arc<Self>, id: &str) -> Result<()> {
+        let name = self.agents.sign_out(id).await?;
+        self.probes().insert(name, Probe::SignedOut);
+        self.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(super) async fn uninstall_agent(self: &Arc<Self>, id: &str) -> Result<()> {
+        let name = self.agents.uninstall(id).await?;
+        self.probes().remove(&name);
+        if self.choice() == id && self.agents.start(id).is_none() {
+            let _ = self.store().unset(AGENT);
+        }
+        self.tell(Change::Settings);
+        Ok(())
+    }
+
     pub(super) fn update_agents(self: &Arc<Self>) {
         let host = self.clone();
         self.agents.update(move || host.tell(Change::Settings));
@@ -486,6 +540,20 @@ impl Setup {
         }
         if key.starts_with(INSTRUCTION) || key == OWN_WORDS {
             return self.set_words(key, value);
+        }
+        if let Some(id) = key.strip_prefix(AGENT_DISABLED) {
+            if !self.agents.knows(id) {
+                bail!("This host does not know an agent called {id}.");
+            }
+            if value == "true" || value == "1" {
+                self.store().set(key, "true")?;
+                if self.choice() == id {
+                    let _ = self.store().unset(AGENT);
+                }
+            } else {
+                self.store().unset(key)?;
+            }
+            return Ok(());
         }
         if screen == Screen::Elsewhere {
             bail!("A host's settings are changed on the host's own screen.")

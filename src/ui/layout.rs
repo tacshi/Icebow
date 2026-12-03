@@ -1299,15 +1299,22 @@ pub fn home<M>(title: impl IntoReactive<SharedString>, recent: impl IntoChild<M>
     middle(view().w_full().max_w(px(HOME)).gap_6().child(heading(title).text_center()).child(recent))
 }
 
-const HOME: f32 = 440.0;
+const HOME: f32 = tokens::COLUMN;
 
-/// A home page holding the Line in its middle, as a computer's pane does: `title` above it and
-/// `under` below it. The Line rises there from the bottom while the page shows, and goes back
-/// down after.
+/// A home page holding the Line in its middle, as a computer's or tablet's pane does: `title`
+/// above it and `under` below it. The Line rises there from the bottom while the page shows, and
+/// goes back down after (or while a software keyboard is up).
 pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl IntoChild<M>) -> View {
     let room = use_context::<Underneath>();
     let held = room_below();
+    let below_height = signal(0.0_f32);
     if let Some(room) = room {
+        effect(move || {
+            let target = if keyboard_height().0 > 0.0 { 0.0 } else { below_height.get() };
+            if room.lift.get_untracked() != target {
+                room.lift.set(target);
+            }
+        });
         cleanup(move || {
             let _ = room.lift.try_set(0.0);
         });
@@ -1330,10 +1337,11 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
         .items_center()
         .px(px(tokens::inset()))
         .pb_8()
+        .style_when(|| keyboard_height().0 > 0.0, |s| s.hidden())
         .on_layout(move |bounds: &Bounds<Points>| {
             let height = bounds.size.height.0;
-            if let Some(room) = room.filter(|room| room.lift.get_untracked() != height) {
-                room.lift.set(height);
+            if below_height.get_untracked() != height {
+                below_height.set(height);
             }
         })
         .child(view().w_full().max_w(px(HOME)).child(under));
@@ -1369,7 +1377,7 @@ pub fn listing_some<M>(
             .child(label(more, Type::Meta))
             .child(icon(Icon::ChevronRight, 12.0))
     });
-    let head = view().flex_row().items_center().justify_between().pl_2p5().min_h(px(24.0)).child(title).child(rest);
+    let head = view().flex_row().items_center().justify_between().px_1p5().min_h(px(24.0)).child(title).child(rest);
     view().gap_1().child(head).child(view().gap_0p5().child(rows))
 }
 

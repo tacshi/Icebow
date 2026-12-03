@@ -8,13 +8,17 @@ use super::terminal::Stands;
 use crate::{
     simulator::Simulators,
     ui::{
-        BAR, BarButton, Corner, INSTANT, Icon, LineField, MARGIN, Size, Type, Variant, arriving, away_glyph,
-        button as text_button, compact, corner, corner_icon_button_of, device_picture, foot_icon_button, label,
-        room_above, room_below, tool_button,
+        BAR, BarButton, Corner, INSTANT, Icon, Ink, LineField, MARGIN, STRONG, Size, Type, Variant, arriving,
+        away_glyph, button as text_button, compact, corner, corner_icon_button_of, device_picture, foot_icon_button,
+        icon_of, ink, label, room_above, room_below, tool_button,
     },
 };
 
 const HEAD: f32 = 34.0;
+const STAGE_HEAD: f32 = 48.0;
+const STAGE_PAD_X: f32 = 28.0;
+const STAGE_PAD_Y: f32 = 20.0;
+const DEVICE_RADIUS: f32 = 28.0;
 const SHAPE: f32 = 9.0 / 19.5;
 const LOWEST: f32 = 240.0;
 const TALLEST: f32 = 600.0;
@@ -222,6 +226,81 @@ fn fills(simulators: Simulators) -> bool {
     simulators.full() || compact()
 }
 
+/// Fits a device of aspect ratio `shape` (width / height) inside a stage of `(room_w, room_h)`
+/// with comfortable padding on all sides.
+fn fit_device_frame(room_w: f32, room_h: f32, shape: f32) -> (f32, f32) {
+    let avail_w = (room_w - 2.0 * STAGE_PAD_X).max(160.0);
+    let avail_h = (room_h - 2.0 * STAGE_PAD_Y).max(200.0);
+    let shape = shape.clamp(0.25, 2.5);
+    let by_height_w = avail_h * shape;
+    if by_height_w <= avail_w {
+        (by_height_w.round(), avail_h.round())
+    } else {
+        (avail_w.round(), (avail_w / shape).round())
+    }
+}
+
+/// Top toolbar shown in fullscreen stage mode: always visible, quiet, never overlapping the device.
+fn stage_bar(simulators: Simulators) -> impl IntoElement {
+    let name =
+        move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
+    let system_badge = move || -> SharedString {
+        match simulators.current().map(|s| s.system) {
+            Some(System::Ios) => "iOS".into(),
+            Some(System::Android) => "Android".into(),
+            None => SharedString::default(),
+        }
+    };
+    let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
+    let tool = |glyph: Icon, label_text: &'static str| foot_icon_button(glyph, move || label_text.into());
+    let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
+    let controls = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_1p5()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_sm()
+        .child(when(android, back))
+        .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)))
+        .child(tool(Icon::Shrink, "Back to a window").on_press(move || simulators.toggle_full()))
+        .child(tool(Icon::Close, "Hide the simulator").on_press(move || simulators.close()));
+    let title = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_w(px(0.0))
+        .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 15.0)))
+        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0))
+        .child(when(
+            move || !system_badge().is_empty(),
+            move || {
+                view()
+                    .px_1p5()
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(|| theme().card)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(label(system_badge, Type::Micro).text_color(|| theme().muted_foreground))
+            },
+        ));
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .h(px(STAGE_HEAD))
+        .px_4()
+        .child(title)
+        .child(controls)
+}
+
 fn window_of(
     simulators: Simulators,
     terminal: impl Fn() -> Stands + Copy + 'static,
@@ -231,13 +310,16 @@ fn window_of(
     let below = room_below();
     let (lift, shown) = arriving(move || simulators.is_open());
     let filled = move || fills(simulators);
+    // Fullscreen on wide screens (desktop / iPad): takes over the whole viewport with a calm
+    // studio stage backdrop, always-visible toolbar, and framed device presentation.
+    let stage_full = move || simulators.full() && !compact();
     // A narrow window gives the simulator its whole width, and a phone all of its height too
     // while the head is hidden: the Line comes back with the head, and the picture is cut off
     // above it.
     let fitted = compact;
     let phone_fill = move || compact() && !is_desktop();
     let shown_head = Head::new(simulators, move || phone_fill() && field.is_focused());
-    let covers = move || phone_fill() && !shown_head.shown();
+    let covers = move || stage_full() || (phone_fill() && !shown_head.shown());
     // The Line covered while it has the keyboard lets it go, and has it back as it shows again.
     let covering = computed(move || covers() && simulators.is_open());
     effect(move || {
@@ -285,7 +367,15 @@ fn window_of(
             })
             .test_id("simulator-resize")
     };
-    let top_at = move || if filled() { over() } else { over() + MARGIN };
+    let top_at = move || {
+        if stage_full() {
+            0.0
+        } else if filled() {
+            over()
+        } else {
+            over() + MARGIN
+        }
+    };
     let top = move || Length::from(px(top_at()));
     let bottom_at = move || if covers() { 0.0 } else { below() };
     let bottom = move || {
@@ -303,30 +393,74 @@ fn window_of(
             px(tall()).into()
         }
     };
-    // The tab stands under the floating simulator, or in its bottom corner when it fills the
-    // window under the bar.
-    let tab = view()
-        .absolute()
-        .right(px(MARGIN))
-        .bottom(move || {
-            if filled() {
-                let inset = if covers() { safe_area().bottom.0 } else { 0.0 };
-                px(MARGIN + inset)
-            } else {
-                px(-TAB)
-            }
-        })
-        .child(tab(shown_head));
-    let screen = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .bg(|| theme().background)
-        .border_1()
-        .border_color(|| theme().border)
-        .overflow_hidden()
-        .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
-        .child(body(simulators, fitted_height))
-        .child(head(simulators, shown_head));
+    // The tab stands under the floating simulator, or in its bottom corner on phones; not needed
+    // in fullscreen stage mode where the top bar is always visible.
+    let tab = when(
+        move || !stage_full(),
+        move || {
+            view()
+                .absolute()
+                .right(px(MARGIN))
+                .bottom(move || {
+                    if filled() {
+                        let inset = if covers() { safe_area().bottom.0 } else { 0.0 };
+                        px(MARGIN + inset)
+                    } else {
+                        px(-TAB)
+                    }
+                })
+                .child(tab(shown_head))
+        },
+    );
+    let stage_room = signal(nsh_core::Size::<Points>::default());
+    let stage_frame = move || {
+        let size = stage_room.get();
+        fit_device_frame(size.width.0, size.height.0, shape())
+    };
+    let content = dynamic(move || {
+        if stage_full() {
+            let device = view()
+                .w(move || px(stage_frame().0))
+                .h(move || px(stage_frame().1))
+                .rounded(px(DEVICE_RADIUS))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_2xl()
+                .overflow_hidden()
+                .child(body(simulators, || None));
+            let stage = view()
+                .flex_1()
+                .min_h(px(0.0))
+                .items_center()
+                .justify_center()
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    if stage_room.get_untracked() != bounds.size {
+                        stage_room.set(bounds.size);
+                    }
+                })
+                .child(device);
+            return view()
+                .flex_1()
+                .min_h(px(0.0))
+                .bg(|| ink(Ink::Stage))
+                .overflow_hidden()
+                .child(stage_bar(simulators))
+                .child(stage)
+                .into_element();
+        }
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .bg(|| theme().background)
+            .border_1()
+            .border_color(|| theme().border)
+            .overflow_hidden()
+            .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
+            .child(body(simulators, fitted_height))
+            .child(head(simulators, shown_head))
+            .into_element()
+    });
     view()
         .absolute()
         .style_when(hidden, |s| s.hidden())
@@ -340,7 +474,7 @@ fn window_of(
         .w(move || if filled() { auto() } else { Length::from(px(wide())) })
         .h(height)
         .test_id("simulator")
-        .child(screen)
+        .child(content)
         .child(when(move || !filled(), grip))
         .child(tab)
 }
@@ -357,4 +491,20 @@ pub(crate) fn panel(
         .pointer_events(PointerEvents::BoxNone)
         .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
         .child(window_of(simulators, terminal, room, field))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_device_frame_preserves_aspect_ratio_inside_stage() {
+        let (w, h) = fit_device_frame(1194.0, 780.0, 9.0 / 19.5);
+        assert_eq!(h, 740.0);
+        assert_eq!(w, (740.0_f32 * (9.0 / 19.5)).round());
+
+        let (w2, h2) = fit_device_frame(400.0, 900.0, 1.0);
+        assert_eq!(w2, 344.0);
+        assert_eq!(h2, 344.0);
+    }
 }

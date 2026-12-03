@@ -266,6 +266,10 @@ pub enum Call {
     CheckAgents {},
     #[serde(rename = "agents.install")]
     InstallAgent { agent: String },
+    #[serde(rename = "agents.uninstall")]
+    UninstallAgent { agent: String },
+    #[serde(rename = "agents.signOut")]
+    SignOutAgent { agent: String },
     #[serde(rename = "agents.update")]
     UpdateAgents {},
     #[serde(rename = "permissions.list")]
@@ -451,7 +455,8 @@ impl Quote {
         let (name, address) = inside.split_once("](")?;
         let address = address.strip_prefix('<').and_then(|bare| bare.strip_suffix('>')).unwrap_or(address);
         let plain = |part: &str| !part.contains(['\n', '[', ']']);
-        (plain(name) && plain(address) && !address.is_empty() && !address.contains(['<', '>'])).then_some((name, address))
+        (plain(name) && plain(address) && !address.is_empty() && !address.contains(['<', '>']))
+            .then_some((name, address))
     }
 
     /// This quote with the address of the picture it quotes changed to what `change` says, or as
