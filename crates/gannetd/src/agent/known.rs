@@ -216,10 +216,25 @@ impl Agents {
             let mut tasks = tokio::task::JoinSet::new();
             for (id, server, ask_quota) in here {
                 tasks.spawn(async move {
-                    let account = account::ask(&id, &server).await;
-                    let signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
+                    let mut account = account::ask(&id, &server).await;
+                    let mut signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
                     let quota = if ask_quota && !signed_out {
-                        Some(quota::ask(&id, &server).await)
+                        match quota::ask(&id, &server).await {
+                            quota::QuotaOutcome::Available(snapshot) => {
+                                if account.is_none() {
+                                    account = Some(Account { signed_in: Some(true), who: String::new() });
+                                }
+                                Some(Some(snapshot))
+                            }
+                            quota::QuotaOutcome::SignedOut => {
+                                signed_out = true;
+                                if account.is_none() {
+                                    account = Some(Account { signed_in: Some(false), who: String::new() });
+                                }
+                                Some(None)
+                            }
+                            quota::QuotaOutcome::Unavailable => Some(None),
+                        }
                     } else if signed_out {
                         Some(None)
                     } else {
@@ -238,10 +253,9 @@ impl Agents {
             }
             let mut now = agents.now();
             for (id, account) in said {
-                match account {
-                    Some(account) => now.accounts.insert(id, account),
-                    None => now.accounts.remove(&id),
-                };
+                if let Some(account) = account {
+                    now.accounts.insert(id, account);
+                }
             }
             let checked_at = Instant::now();
             for (id, quota, signed_out) in quotas {
@@ -284,9 +298,24 @@ impl Agents {
         };
         let agents = self.clone();
         tokio::spawn(async move {
-            if let Some(snapshot) = quota::ask(&id, &server).await {
-                agents.now().quotas.insert(id, snapshot);
-                news();
+            match quota::ask(&id, &server).await {
+                quota::QuotaOutcome::Available(snapshot) => {
+                    let mut now = agents.now();
+                    if now.accounts.get(&id).is_none_or(|acc| acc.signed_in != Some(true)) {
+                        now.accounts.insert(id.clone(), Account { signed_in: Some(true), who: String::new() });
+                    }
+                    now.quotas.insert(id, snapshot);
+                    drop(now);
+                    news();
+                }
+                quota::QuotaOutcome::SignedOut => {
+                    let mut now = agents.now();
+                    now.accounts.insert(id.clone(), Account { signed_in: Some(false), who: String::new() });
+                    now.quotas.remove(&id);
+                    drop(now);
+                    news();
+                }
+                quota::QuotaOutcome::Unavailable => {}
             }
         });
     }

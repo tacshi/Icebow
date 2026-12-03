@@ -399,13 +399,17 @@ fn updates_of(settings: &HostSettings) -> Updates {
     if waiting { Updates::Waiting } else { Updates::Unheard }
 }
 
+fn show_in_quota_strip(agent: &gannet_proto::AgentOffer) -> bool {
+    agent.found && (agent.signed_in == Some(true) || (agent.signed_in != Some(false) && agent.quota.is_some()))
+}
+
 fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
     let entries = move || {
         let Some(settings) = desk.current().settings() else { return Vec::new() };
         settings
             .agents
             .into_iter()
-            .filter(|agent| agent.found && agent.signed_in != Some(false))
+            .filter(show_in_quota_strip)
             .map(|agent| QuotaEntry {
                 id: agent.id.into(),
                 glyph: Icon::of_agent(&agent.name),
@@ -1925,5 +1929,22 @@ mod tests {
     fn a_session_with_no_project_says_so() {
         assert_eq!(projects_line(&[]), "No folder");
         assert_eq!(projects_line(&["storefront".into(), "storefront-web".into()]), "storefront · storefront-web");
+    }
+
+    #[test]
+    fn quota_strip_shows_only_logged_in_providers() {
+        let offer = |found, signed_in, has_quota: bool| gannet_proto::AgentOffer {
+            found,
+            signed_in,
+            quota: has_quota.then(gannet_proto::AgentQuota::default),
+            ..gannet_proto::AgentOffer::default()
+        };
+        assert!(!show_in_quota_strip(&offer(false, Some(true), true)), "uninstalled providers stay hidden");
+        assert!(!show_in_quota_strip(&offer(true, Some(false), false)), "signed-out providers stay hidden");
+        assert!(!show_in_quota_strip(&offer(true, Some(false), true)), "signed-out providers hide even stale quota");
+        assert!(!show_in_quota_strip(&offer(true, None, false)), "installed providers never signed in stay hidden");
+        assert!(show_in_quota_strip(&offer(true, Some(true), false)), "signed-in providers show while loading");
+        assert!(show_in_quota_strip(&offer(true, Some(true), true)), "signed-in providers with quota show");
+        assert!(show_in_quota_strip(&offer(true, None, true)), "passive quota snapshot still surfaces");
     }
 }

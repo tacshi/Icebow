@@ -5,15 +5,15 @@
 //! - **Claude Code**: asks Claude Code's own CLI over stdio (`control_request` `get_usage`, the
 //!   same protocol T3 Code uses) so Claude handles Keychain access and token refresh itself; falls
 //!   back to Anthropic's OAuth usage endpoint if an older CLI lacks `get_usage`.
-//! - **Antigravity**: reads `agy`'s Google OAuth sign-in ephemerally from the system keyring
-//!   (refreshing ephemerally on expiry/401 without modifying stored credentials) and queries Google's
-//!   Cloud Code `loadCodeAssist` + `retrieveUserQuotaSummary` endpoints (as OpenUsage does).
+//! - **Antigravity**: asks Antigravity's own `agy` CLI (`agy usage --json`, falling back to
+//!   `agy -p /usage --output-format json` on `agy` 1.1.11..1.5.21), so Gannet never touches Google
+//!   OAuth credentials or private `cloudcode-pa` endpoints.
 //! - **Others**: records spent state and reset times passively when a turn reports a rate-limit
 //!   error (`Out::Spent`).
 
-use std::{collections::HashMap, path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::Path, process::Stdio, sync::Arc, time::Duration};
 
-use gannet_proto::{AgentQuota, Bytes, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets};
+use gannet_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -32,25 +32,11 @@ const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_CREDIT_USD: f64 = 0.04;
 /// Matches OpenUsage's Claude CLI user agent so Anthropic's OAuth usage fallback isn't rejected.
 const CLAUDE_FALLBACK_USER_AGENT: &str = "claude-cli/2.1.294 (external, cli)";
-
-/// Google OAuth installed-application credentials shipped by Antigravity (same as OpenUsage).
-const ANTIGRAVITY_CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-const ANTIGRAVITY_CLIENT_SECRET: &str = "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";
-const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const CLOUD_CODE_PROD_URL: &str = "https://cloudcode-pa.googleapis.com";
-const CLOUD_CODE_DAILY_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
-const LOAD_CODE_ASSIST_PATH: &str = "/v1internal:loadCodeAssist";
-const QUOTA_SUMMARY_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
-const GO_KEYRING_B64_PREFIX: &str = "go-keyring-base64:";
-const REFRESH_MARGIN_MS: u64 = 60_000;
-const ARGON_GROUP_NAME: &str = "Gemini 4 Argon";
-
-const ANTIGRAVITY_BUCKETS: [(&str, &str, u64); 4] = [
-    ("gemini-5h", "Gemini \u{00b7} 5-hour", 300),
-    ("gemini-weekly", "Gemini \u{00b7} Weekly", 10_080),
-    ("3p-5h", "Claude/GPT \u{00b7} 5-hour", 300),
-    ("3p-weekly", "Claude/GPT \u{00b7} Weekly", 10_080),
-];
+/// Headless `agy` can unpack its runtime on a cold launch, so allow extra headroom.
+const AGY_ASKED_FOR: Duration = Duration::from_secs(30);
+/// Earliest `agy` release where `-p /usage --output-format json` is answered locally instead of
+/// being sent as a model prompt.
+const AGY_PRINT_USAGE_MIN_VERSION: (u64, u64, u64) = (1, 1, 11);
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
@@ -68,14 +54,23 @@ fn http_client() -> Option<reqwest::Client> {
     reqwest::Client::builder().tls_backend_preconfigured(tls).timeout(ASKED_FOR).build().ok()
 }
 
-/// Asks an agent for its current quota snapshot when supported; `None` if unsupported, signed out,
-/// or unavailable.
-pub(crate) async fn ask(id: &str, server: &[String]) -> Option<AgentQuota> {
+/// Result of asking an agent for its current quota snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QuotaOutcome {
+    Available(AgentQuota),
+    /// The agent explicitly reported that no account is signed in.
+    SignedOut,
+    /// Quota is unsupported, or the live check failed transiently.
+    Unavailable,
+}
+
+/// Asks an agent for its current quota snapshot when supported.
+pub(crate) async fn ask(id: &str, server: &[String]) -> QuotaOutcome {
     match id {
-        CODEX => codex(server).await,
-        CLAUDE => claude(server).await,
-        AGY => antigravity().await,
-        _ => None,
+        CODEX => codex(server).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
+        CLAUDE => claude(server).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
+        AGY => antigravity(server).await,
+        _ => QuotaOutcome::Unavailable,
     }
 }
 
@@ -660,404 +655,273 @@ fn parse_claude_extra_usage(value: &Value) -> Option<QuotaCredits> {
     Some(QuotaCredits { unlimited: false, balance })
 }
 
-struct AntigravityCreds {
-    access_token: String,
-    refresh_token: Option<String>,
-    expires_at_ms: Option<u64>,
+fn agy_cli(server: &[String]) -> Option<String> {
+    if let Some(program) = server.first().map(|part| part.trim()).filter(|part| !part.is_empty()) {
+        return Some(program.to_owned());
+    }
+    on_path("agy").map(|path| path.to_string_lossy().into_owned())
 }
 
-fn antigravity_user_agent() -> String {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "windows",
-        _ => "linux",
-    };
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        _ => "amd64",
-    };
-    format!("antigravity/hub/2.24.0 (aidev_client; os_type={os}; arch={arch})")
+struct AgyOutput {
+    success: bool,
+    stdout: String,
+    stderr: String,
 }
 
-/// Reads `agy`'s OAuth sign-in ephemerally from the system keyring and queries Google's Cloud Code
-/// `loadCodeAssist` + `retrieveUserQuotaSummary` endpoints (matching OpenUsage).
-async fn antigravity() -> Option<AgentQuota> {
-    let raw = antigravity_keyring().await?;
-    let creds = parse_antigravity_creds(&raw)?;
-    let client = http_client()?;
-    let now = now_ms();
-
-    let needs_refresh = creds.access_token.is_empty()
-        || creds.expires_at_ms.is_some_and(|exp| exp <= now.saturating_add(REFRESH_MARGIN_MS));
-
-    let mut token = creds.access_token;
-    let mut refreshed = false;
-    if needs_refresh {
-        if let Some(rt) = creds.refresh_token.as_deref()
-            && let Some(fresh) = refresh_antigravity_token(&client, rt).await
-        {
-            token = fresh;
-            refreshed = true;
-        } else if token.is_empty() {
-            return None;
-        }
-    }
-
-    let user_agent = antigravity_user_agent();
-    let project = match load_code_assist_project(&client, &token, &user_agent).await {
-        CloudCodeResult::Ok(project) => project,
-        CloudCodeResult::Unauthorized if !refreshed => {
-            let rt = creds.refresh_token.as_deref()?;
-            token = refresh_antigravity_token(&client, rt).await?;
-            refreshed = true;
-            match load_code_assist_project(&client, &token, &user_agent).await {
-                CloudCodeResult::Ok(project) => project,
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-
-    let bodies = match fetch_antigravity_summaries(&client, &token, &user_agent, project.as_deref()).await {
-        CloudCodeResult::Ok(bodies) => bodies,
-        CloudCodeResult::Unauthorized if !refreshed => {
-            let rt = creds.refresh_token.as_deref()?;
-            token = refresh_antigravity_token(&client, rt).await?;
-            match fetch_antigravity_summaries(&client, &token, &user_agent, project.as_deref()).await {
-                CloudCodeResult::Ok(bodies) => bodies,
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-
-    parse_antigravity(&bodies, now_ms())
+async fn run_agy(program: &str, args: &[&str], timeout: Duration) -> Option<AgyOutput> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        // `agy` checks specifically for "true" (ignoring "1") to suppress passive self-updates.
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env("BROWSER", "")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(timeout, cmd.output()).await.ok()?.ok()?;
+    Some(AgyOutput {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
-async fn antigravity_keyring() -> Option<String> {
-    if let Some(secret) = antigravity_os_keyring().await {
-        return Some(secret);
-    }
-    let fallback = home_dir()?.join(".gemini").join("antigravity-cli").join("antigravity-oauth-token");
-    std::fs::read_to_string(fallback).ok()
+fn is_unknown_usage_subcommand(stderr: &str, stdout: &str) -> bool {
+    let text = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    text.contains("usage")
+        && (text.contains("unexpected argument")
+            || text.contains("unknown command")
+            || text.contains("unknown subcommand"))
 }
 
-async fn antigravity_os_keyring() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut asking = Command::new("/usr/bin/security");
-        asking
-            .args(["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let told = tokio::time::timeout(ASKED_FOR, asking.output()).await.ok()?.ok()?;
-        told.status.success().then(|| String::from_utf8_lossy(&told.stdout).trim().to_owned())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let mut asking = Command::new("secret-tool");
-        asking
-            .args(["lookup", "service", "gemini", "username", "antigravity"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let told = tokio::time::timeout(ASKED_FOR, asking.output()).await.ok()?.ok()?;
-        told.status.success().then(|| String::from_utf8_lossy(&told.stdout).trim().to_owned())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        None
-    }
+fn is_agy_signed_out(stderr: &str, stdout: &str) -> bool {
+    let text = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    [
+        "please sign in",
+        "please log in",
+        "not logged in",
+        "not signed in",
+        "unauthenticated",
+        "authentication required",
+        "login required",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
-/// Decodes a `zalando/go-keyring` payload (plain JSON or `go-keyring-base64:<base64>`) into
-/// Antigravity OAuth tokens.
-fn parse_antigravity_creds(raw: &str) -> Option<AntigravityCreds> {
-    let trimmed = raw.trim();
-    let decoded = if let Some(b64) = trimmed.strip_prefix(GO_KEYRING_B64_PREFIX) {
-        let mut clean: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        while !clean.len().is_multiple_of(4) {
-            clean.push('=');
-        }
-        let bytes = Bytes::from_base64(&clean)?.0;
-        String::from_utf8(bytes).ok()?
-    } else {
-        trimmed.to_owned()
-    };
-
-    let json: Value = serde_json::from_str(&decoded).ok()?;
-    let token_obj = json.get("token").unwrap_or(&json);
-    let access_token = token_obj.get("access_token").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
-    let refresh_token = token_obj
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if access_token.is_empty() && refresh_token.is_none() {
+fn parse_agy_version(output: &str) -> Option<(u64, u64, u64)> {
+    let token = output.split_whitespace().last()?.trim_start_matches('v');
+    let core = token.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
         return None;
     }
-    let expires_at_ms = token_obj.get("expiry").and_then(Value::as_str).and_then(parse_rfc3339_ms);
-    Some(AntigravityCreds { access_token, refresh_token, expires_at_ms })
+    Some((major, minor, patch))
 }
 
-fn form_encode_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(byte as char);
+async fn agy_version(program: &str) -> Option<(u64, u64, u64)> {
+    let out = run_agy(program, &["--version"], Duration::from_secs(10)).await?;
+    if !out.success {
+        return None;
+    }
+    parse_agy_version(&out.stdout)
+}
+
+/// Queries Antigravity's quota through the official `agy` CLI (`agy usage --json` on 1.5.22+,
+/// falling back to `agy -p /usage --output-format json` on 1.1.11..1.5.21) so Gannet never touches
+/// OAuth credentials or Google's internal Cloud Code endpoints.
+async fn antigravity(server: &[String]) -> QuotaOutcome {
+    let Some(program) = agy_cli(server) else {
+        return QuotaOutcome::Unavailable;
+    };
+    let Some(out) = run_agy(&program, &["usage", "--json"], AGY_ASKED_FOR).await else {
+        return QuotaOutcome::Unavailable;
+    };
+    if out.success {
+        return parse_antigravity_cli_usage(&out.stdout, now_ms())
+            .map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available);
+    }
+    if is_agy_signed_out(&out.stderr, &out.stdout) {
+        return QuotaOutcome::SignedOut;
+    }
+    if !is_unknown_usage_subcommand(&out.stderr, &out.stdout) {
+        return QuotaOutcome::Unavailable;
+    }
+    // Older `agy` (< 1.1.11) could send `-p /usage` as a model prompt; fail closed unless verified.
+    let Some(version) = agy_version(&program).await else {
+        return QuotaOutcome::Unavailable;
+    };
+    if version < AGY_PRINT_USAGE_MIN_VERSION {
+        return QuotaOutcome::Unavailable;
+    }
+    let Some(fallback) =
+        run_agy(&program, &["-p", "/usage", "--output-format", "json", "--print-timeout", "25s"], AGY_ASKED_FOR).await
+    else {
+        return QuotaOutcome::Unavailable;
+    };
+    if !fallback.success {
+        return if is_agy_signed_out(&fallback.stderr, &fallback.stdout) {
+            QuotaOutcome::SignedOut
         } else {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
-async fn refresh_antigravity_token(client: &reqwest::Client, refresh_token: &str) -> Option<String> {
-    let body = format!(
-        "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
-        form_encode_component(ANTIGRAVITY_CLIENT_ID),
-        form_encode_component(ANTIGRAVITY_CLIENT_SECRET),
-        form_encode_component(refresh_token),
-    );
-    let response = client
-        .post(GOOGLE_TOKEN_URL)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let json: Value = response.json().await.ok()?;
-    let token = json.get("access_token").and_then(Value::as_str)?.trim();
-    (!token.is_empty()).then(|| token.to_owned())
-}
-
-enum CloudCodeResult<T> {
-    Ok(T),
-    Unauthorized,
-    Failed,
-}
-
-async fn load_code_assist_project(
-    client: &reqwest::Client,
-    token: &str,
-    user_agent: &str,
-) -> CloudCodeResult<Option<String>> {
-    let payload = json!({
-        "metadata": {
-            "ideType": "ANTIGRAVITY",
-            "platform": "PLATFORM_UNSPECIFIED",
-            "pluginType": "GEMINI"
-        }
-    });
-    for base in [CLOUD_CODE_PROD_URL, CLOUD_CODE_DAILY_URL] {
-        let url = format!("{base}{LOAD_CODE_ASSIST_PATH}");
-        let Ok(resp) = client
-            .post(&url)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {token}"))
-            .header("User-Agent", user_agent)
-            .json(&payload)
-            .send()
-            .await
-        else {
-            continue;
+            QuotaOutcome::Unavailable
         };
-        if resp.status().as_u16() == 401 {
-            return CloudCodeResult::Unauthorized;
-        }
-        if resp.status().is_success() {
-            let project = resp
-                .json::<Value>()
-                .await
-                .ok()
-                .and_then(|v| v.get("cloudaicompanionProject")?.as_str().map(str::trim).map(str::to_owned))
-                .filter(|s| !s.is_empty());
-            return CloudCodeResult::Ok(project);
-        }
     }
-    CloudCodeResult::Failed
+    parse_antigravity_cli_usage(&fallback.stdout, now_ms()).map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available)
 }
 
-async fn fetch_antigravity_summaries(
-    client: &reqwest::Client,
-    token: &str,
-    user_agent: &str,
-    project: Option<&str>,
-) -> CloudCodeResult<Vec<Value>> {
-    let payload = match project {
-        Some(project) => json!({ "project": project }),
-        None => json!({}),
-    };
-    let mut bodies = Vec::new();
-    let mut saw_unauthorized = false;
-    // Daily has the live counters; prod can return untouched windows and is only used when daily
-    // fails or omits buckets.
-    for (index, base) in [CLOUD_CODE_DAILY_URL, CLOUD_CODE_PROD_URL].into_iter().enumerate() {
-        let url = format!("{base}{QUOTA_SUMMARY_PATH}");
-        let Ok(resp) = client
-            .post(&url)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {token}"))
-            .header("User-Agent", user_agent)
-            .json(&payload)
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if resp.status().as_u16() == 401 {
-            saw_unauthorized = true;
-            continue;
-        }
-        if resp.status().is_success()
-            && let Ok(body) = resp.json::<Value>().await
-        {
-            let complete = index == 0 && is_complete_antigravity_summary(&body);
-            bodies.push(body);
-            if complete {
-                break;
-            }
-        }
-    }
-    if !bodies.is_empty() {
-        CloudCodeResult::Ok(bodies)
-    } else if saw_unauthorized {
-        CloudCodeResult::Unauthorized
+fn fraction_to_pct(fraction: f64) -> u8 {
+    let clamped = fraction.clamp(0.0, 1.0);
+    if clamped <= 0.0 {
+        0
+    } else if clamped < 0.01 {
+        1
     } else {
-        CloudCodeResult::Failed
+        (clamped * 100.0).round() as u8
     }
 }
 
-fn summary_groups(value: &Value) -> Option<&[Value]> {
-    value
-        .get("response")
-        .and_then(|r| r.get("groups"))
-        .and_then(Value::as_array)
-        .or_else(|| value.get("groups").and_then(Value::as_array))
-        .map(Vec::as_slice)
+fn antigravity_window_mins(window: &str, id: &str) -> u64 {
+    if window.eq_ignore_ascii_case("5h") || id.ends_with("-5h") {
+        300
+    } else if window.eq_ignore_ascii_case("weekly") || id.ends_with("-weekly") {
+        10_080
+    } else {
+        0
+    }
 }
 
-fn is_complete_antigravity_summary(value: &Value) -> bool {
-    let Some(groups) = summary_groups(value) else { return false };
-    let mut seen = Vec::new();
-    for group in groups {
-        if group.get("displayName").and_then(Value::as_str) == Some(ARGON_GROUP_NAME) {
-            continue;
-        }
-        let Some(buckets) = group.get("buckets").and_then(Value::as_array) else { continue };
-        for bucket in buckets {
-            if let Some(id) = bucket.get("bucketId").and_then(Value::as_str)
-                && bucket.get("remainingFraction").and_then(Value::as_f64).is_some_and(f64::is_finite)
-            {
-                seen.push(id);
-            }
+fn antigravity_group_label(group_name: &str) -> &str {
+    let trimmed = group_name.trim();
+    if trimmed.eq_ignore_ascii_case("Gemini Models") {
+        "Gemini"
+    } else if trimmed.eq_ignore_ascii_case("Claude and GPT models") {
+        "Claude/GPT"
+    } else if trimmed.eq_ignore_ascii_case("Gemini 4 Argon") {
+        "Argon"
+    } else if trimmed.is_empty() {
+        "Antigravity"
+    } else {
+        trimmed
+    }
+}
+
+fn antigravity_bucket_label(id: &str, group_name: &str, bucket_name: &str, window_mins: u64) -> String {
+    match id {
+        "gemini-5h" => "Gemini \u{00b7} 5-hour".to_owned(),
+        "gemini-weekly" => "Gemini \u{00b7} Weekly".to_owned(),
+        "3p-5h" => "Claude/GPT \u{00b7} 5-hour".to_owned(),
+        "3p-weekly" => "Claude/GPT \u{00b7} Weekly".to_owned(),
+        _ => {
+            let group = antigravity_group_label(group_name);
+            let suffix = match window_mins {
+                300 => "5-hour",
+                10_080 => "Weekly",
+                _ => {
+                    let trimmed = bucket_name.trim();
+                    if trimmed.is_empty() { "Quota" } else { trimmed }
+                }
+            };
+            format!("{group} \u{00b7} {suffix}")
         }
     }
-    ANTIGRAVITY_BUCKETS.iter().all(|(id, _, _)| seen.contains(id))
 }
 
-/// Parses one or more `retrieveUserQuotaSummary` responses (preferring earlier responses per
-/// bucket so `daily` wins over `prod`) into a normalized `AgentQuota`.
-pub(crate) fn parse_antigravity(bodies: &[Value], now_ms: u64) -> Option<AgentQuota> {
-    let group_lists: Vec<&[Value]> = bodies.iter().filter_map(summary_groups).collect();
-    if group_lists.is_empty() {
+/// Parses structured JSON output from `agy usage --json` or `agy -p /usage --output-format json`
+/// into a normalized `AgentQuota`.
+pub(crate) fn parse_antigravity_cli_usage(text: &str, now_ms: u64) -> Option<AgentQuota> {
+    let trimmed = text.trim();
+    let value: Value = serde_json::from_str(trimmed).ok().or_else(|| {
+        let start = trimmed.find('{')?;
+        let end = trimmed.rfind('}')?;
+        serde_json::from_str(&trimmed[start..=end]).ok()
+    })?;
+
+    if value.get("status").and_then(Value::as_str) != Some("SUCCESS") {
         return None;
     }
+    let command = value.get("command")?;
+    if command.get("name").and_then(Value::as_str) != Some("usage") {
+        return None;
+    }
+    let groups = command.get("data").and_then(|data| data.get("groups")).and_then(Value::as_array)?;
 
-    let mut pooled: HashMap<&str, (f64, u64)> = HashMap::new();
-    for groups in &group_lists {
-        for group in *groups {
-            if group.get("displayName").and_then(Value::as_str) == Some(ARGON_GROUP_NAME) {
+    let mut seen = HashSet::new();
+    let mut windows = Vec::new();
+    for group in groups {
+        let group_name = group
+            .get("name")
+            .or_else(|| group.get("displayName"))
+            .or_else(|| group.get("display_name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let Some(buckets) = group.get("buckets").and_then(Value::as_array) else { continue };
+
+        let mut group_windows = Vec::new();
+        for bucket in buckets {
+            if bucket.get("disabled").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            let Some(buckets) = group.get("buckets").and_then(Value::as_array) else { continue };
-            for bucket in buckets {
-                let Some(id) = bucket.get("bucketId").and_then(Value::as_str) else { continue };
-                if !ANTIGRAVITY_BUCKETS.iter().any(|(known, _, _)| *known == id) || pooled.contains_key(id) {
-                    continue;
-                }
-                let Some(fraction) = bucket.get("remainingFraction").and_then(Value::as_f64).filter(|f| f.is_finite())
-                else {
-                    continue;
-                };
-                let resets_at_ms =
-                    bucket.get("resetTime").and_then(Value::as_str).and_then(parse_rfc3339_ms).unwrap_or(0);
-                pooled.insert(id, (fraction, resets_at_ms));
+            let Some(id) = bucket
+                .get("id")
+                .or_else(|| bucket.get("bucketId"))
+                .or_else(|| bucket.get("bucket_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !seen.insert(id.to_owned()) {
+                continue;
             }
-        }
-    }
-
-    let mut windows: Vec<QuotaWindow> = ANTIGRAVITY_BUCKETS
-        .iter()
-        .filter_map(|&(id, label, window_mins)| {
-            let &(fraction, resets_at_ms) = pooled.get(id)?;
-            Some(QuotaWindow {
+            let Some(fraction) = bucket
+                .get("remaining_fraction")
+                .or_else(|| bucket.get("remainingFraction"))
+                .or_else(|| {
+                    bucket
+                        .get("remaining")
+                        .and_then(|r| r.get("remaining_fraction").or_else(|| r.get("remainingFraction")))
+                })
+                .and_then(Value::as_f64)
+                .filter(|f| f.is_finite())
+            else {
+                continue;
+            };
+            let window_str = bucket.get("window").and_then(Value::as_str).unwrap_or_default();
+            let window_mins = antigravity_window_mins(window_str, id);
+            let bucket_name = bucket
+                .get("name")
+                .or_else(|| bucket.get("displayName"))
+                .or_else(|| bucket.get("display_name"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // Untouched buckets can report the Unix epoch (`1970-01-01T00:00:00Z` -> 0 ms).
+            let resets_at_ms = bucket
+                .get("reset_time")
+                .or_else(|| bucket.get("resetTime"))
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339_ms)
+                .unwrap_or(0);
+            group_windows.push(QuotaWindow {
                 id: id.to_owned(),
-                label: label.to_owned(),
-                remaining_pct: (fraction.clamp(0.0, 1.0) * 100.0).round() as u8,
+                label: antigravity_bucket_label(id, group_name, bucket_name, window_mins),
+                remaining_pct: fraction_to_pct(fraction),
                 window_mins,
                 resets_at_ms,
-            })
-        })
-        .collect();
-
-    if let Some(argon) = group_lists.iter().find_map(|groups| parse_argon_weekly(groups)) {
-        let pos = windows.iter().position(|w| w.id == "3p-5h" || w.id == "3p-weekly").unwrap_or(windows.len());
-        windows.insert(pos, argon);
+            });
+        }
+        // Show shorter windows (5-hour) before longer ones (Weekly), matching Claude and Codex.
+        group_windows.sort_by_key(|w| if w.window_mins == 0 { u64::MAX } else { w.window_mins });
+        windows.extend(group_windows);
     }
 
     if windows.is_empty() {
         return None;
     }
     Some(AgentQuota { checked_ms: now_ms, windows, reset_tickets: None, credits: None, spent: false })
-}
-
-fn parse_argon_weekly(groups: &[Value]) -> Option<QuotaWindow> {
-    let mut weekly = Vec::new();
-    for group in groups {
-        if group.get("displayName").and_then(Value::as_str) != Some(ARGON_GROUP_NAME) {
-            continue;
-        }
-        let Some(buckets) = group.get("buckets").and_then(Value::as_array) else { continue };
-        for bucket in buckets {
-            if bucket.get("window").and_then(Value::as_str) == Some("weekly") {
-                weekly.push(bucket);
-            }
-        }
-    }
-    if weekly.len() != 1 {
-        return None;
-    }
-    let bucket = weekly[0];
-    let id = bucket.get("bucketId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
-    if ANTIGRAVITY_BUCKETS.iter().any(|(known, _, _)| *known == id) {
-        return None;
-    }
-    if let Some(disabled) = bucket.get("disabled") {
-        match disabled.as_bool() {
-            Some(true) => return None,
-            Some(false) => {}
-            None if disabled.is_null() => {}
-            None => return None,
-        }
-    }
-    let fraction = bucket.get("remainingFraction").and_then(Value::as_f64).filter(|f| f.is_finite())?;
-    let resets_at_ms = bucket.get("resetTime").and_then(Value::as_str).and_then(parse_rfc3339_ms).unwrap_or(0);
-    Some(QuotaWindow {
-        id: id.to_owned(),
-        label: "Argon \u{00b7} Weekly".to_owned(),
-        remaining_pct: (fraction.clamp(0.0, 1.0) * 100.0).round() as u8,
-        window_mins: 10_080,
-        resets_at_ms,
-    })
 }
 
 /// Parses an RFC 3339 / ISO 8601 UTC or offset timestamp into Unix milliseconds.
@@ -1251,72 +1115,112 @@ mod tests {
     }
 
     #[test]
-    fn decodes_antigravity_go_keyring_credentials() {
-        let json_str = r#"{"token":{"access_token":"ya29.abc","refresh_token":"1//def","expiry":"2026-12-03T02:38:21.424486+13:00"}}"#;
-        let encoded = format!("{GO_KEYRING_B64_PREFIX}{}", Bytes(json_str.as_bytes().to_vec()).base64());
-        let creds = parse_antigravity_creds(&encoded).unwrap();
-        assert_eq!(creds.access_token, "ya29.abc");
-        assert_eq!(creds.refresh_token.as_deref(), Some("1//def"));
-        assert!(creds.expires_at_ms.unwrap() > 0);
+    fn parses_agy_version_and_unknown_usage_errors() {
+        assert_eq!(parse_agy_version("1.5.22\n"), Some((1, 5, 22)));
+        assert_eq!(parse_agy_version("agy v1.1.11-rc.1"), Some((1, 1, 11)));
+        assert_eq!(parse_agy_version("1.5"), None);
+        assert_eq!(parse_agy_version(""), None);
+        assert!(parse_agy_version("1.5.21").unwrap() >= AGY_PRINT_USAGE_MIN_VERSION);
+        assert!(parse_agy_version("1.1.10").unwrap() < AGY_PRINT_USAGE_MIN_VERSION);
 
-        let plain = parse_antigravity_creds(json_str).unwrap();
-        assert_eq!(plain.access_token, "ya29.abc");
+        assert!(is_unknown_usage_subcommand("Error: unexpected argument \"usage\".\n", ""));
+        assert!(is_unknown_usage_subcommand("unknown command \"usage\"", ""));
+        assert!(!is_unknown_usage_subcommand("Error: Please sign in to view account usage.", ""));
+        assert!(is_agy_signed_out("Error: Please sign in to view account usage.", ""));
+        assert!(is_agy_signed_out("", "authentication required"));
+        assert!(!is_agy_signed_out("dial tcp: i/o timeout", ""));
     }
 
     #[test]
-    fn parses_antigravity_quota_summary_and_merges_daily_over_prod_with_argon() {
-        let daily = json!({
-            "groups": [
-                {
-                    "displayName": "Gemini Models",
-                    "buckets": [
-                        { "bucketId": "gemini-weekly", "remainingFraction": 0.95119745, "resetTime": "2026-12-09T10:14:11Z" },
-                        { "bucketId": "gemini-5h", "remainingFraction": 0.80478984, "resetTime": "2026-12-02T15:14:11Z" }
-                    ]
-                },
-                {
-                    "displayName": "Gemini 4 Argon",
-                    "buckets": [
-                        { "bucketId": "argon-weekly-1", "window": "weekly", "remainingFraction": 0.62, "resetTime": "2026-12-09T10:14:11Z" }
+    fn parses_antigravity_cli_usage_report_with_ordering_disabled_and_epoch_resets() {
+        let payload = json!({
+            "conversation_id": "",
+            "status": "SUCCESS",
+            "duration_seconds": 0,
+            "num_turns": 0,
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.6816582083702087,
+                                    "reset_time": "2026-12-09T10:14:11Z"
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.9336268901824951,
+                                    "reset_time": "2026-12-03T06:21:36Z"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Gemini 4 Argon",
+                            "buckets": [
+                                {
+                                    "id": "argon-weekly-1",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.004,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                },
+                                {
+                                    "id": "argon-disabled",
+                                    "window": "weekly",
+                                    "disabled": true,
+                                    "remaining_fraction": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.8519142866134644,
+                                    "reset_time": "2026-12-09T07:06:54Z"
+                                },
+                                {
+                                    "id": "3p-5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.7038286328315735,
+                                    "reset_time": "2026-12-03T06:01:18Z"
+                                }
+                            ]
+                        }
                     ]
                 }
-            ]
+            }
         });
-        let prod = json!({
-            "groups": [
-                {
-                    "displayName": "Gemini Models",
-                    "buckets": [
-                        { "bucketId": "gemini-weekly", "remainingFraction": 1.0, "resetTime": "2026-12-09T12:00:00Z" },
-                        { "bucketId": "gemini-5h", "remainingFraction": 1.0, "resetTime": "2026-12-02T17:00:00Z" }
-                    ]
-                },
-                {
-                    "displayName": "Claude and GPT models",
-                    "buckets": [
-                        { "bucketId": "3p-5h", "remainingFraction": 0.5, "resetTime": "2026-12-02T15:00:00Z" },
-                        { "bucketId": "3p-weekly", "remainingFraction": 0.75, "resetTime": "2026-12-09T10:00:00Z" }
-                    ]
-                }
-            ]
-        });
-        assert!(!is_complete_antigravity_summary(&daily));
-        assert!(is_complete_antigravity_summary(&prod));
 
-        let quota = parse_antigravity(&[daily, prod], 1_796_215_600_000).unwrap();
-        let summary: Vec<(&str, &str, u8)> =
-            quota.windows.iter().map(|w| (w.id.as_str(), w.label.as_str(), w.remaining_pct)).collect();
+        let quota = parse_antigravity_cli_usage(&payload.to_string(), 1_796_261_000_000).unwrap();
+        assert!(!quota.is_spent());
+        let summary: Vec<(&str, &str, u8, u64)> =
+            quota.windows.iter().map(|w| (w.id.as_str(), w.label.as_str(), w.remaining_pct, w.window_mins)).collect();
         assert_eq!(
             summary,
             vec![
-                ("gemini-5h", "Gemini \u{00b7} 5-hour", 80),
-                ("gemini-weekly", "Gemini \u{00b7} Weekly", 95),
-                ("argon-weekly-1", "Argon \u{00b7} Weekly", 62),
-                ("3p-5h", "Claude/GPT \u{00b7} 5-hour", 50),
-                ("3p-weekly", "Claude/GPT \u{00b7} Weekly", 75),
+                ("gemini-5h", "Gemini \u{00b7} 5-hour", 93, 300),
+                ("gemini-weekly", "Gemini \u{00b7} Weekly", 68, 10_080),
+                ("argon-weekly-1", "Argon \u{00b7} Weekly", 1, 10_080),
+                ("3p-5h", "Claude/GPT \u{00b7} 5-hour", 70, 300),
+                ("3p-weekly", "Claude/GPT \u{00b7} Weekly", 85, 10_080),
             ]
         );
-        assert_eq!(quota.binding_window().map(|w| w.id.as_str()), Some("3p-5h"));
+        assert_eq!(quota.windows[2].resets_at_ms, 0, "Unix epoch reset_time is treated as inactive");
+        assert!(quota.windows[0].resets_at_ms > 0);
+        assert_eq!(quota.binding_window().map(|w| w.id.as_str()), Some("argon-weekly-1"));
+
+        let failed = json!({ "status": "ERROR", "command": { "name": "usage", "data": { "groups": [] } } });
+        assert_eq!(parse_antigravity_cli_usage(&failed.to_string(), 0), None);
     }
 
     #[test]
@@ -1373,7 +1277,7 @@ mod tests {
             };
             let quota = ask(id, &server).await;
             eprintln!("{name} ({id}): {quota:#?}");
-            assert!(quota.is_some(), "expected live quota for {name} ({id})");
+            assert!(matches!(quota, QuotaOutcome::Available(_)), "expected live quota for {name} ({id})");
         }
     }
 }
