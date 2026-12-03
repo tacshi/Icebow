@@ -1,4 +1,5 @@
 mod follow;
+pub(crate) mod job;
 mod survey;
 
 use std::{
@@ -13,11 +14,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use gannet_client::Client;
 use gannet_proto::{
-    Asker, Choice, ChoiceKind, Computer, Errand, ErrandState, HostId, Request, Saying, SessionId, SessionSummary,
-    THIS_COMPUTER,
+    Asker, Choice, ChoiceKind, Computer, Errand, ErrandState, HostId, RemoteJob, Request, Saying, SessionId,
+    SessionSummary, THIS_COMPUTER,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
+pub(crate) use job::AskedJob;
 pub(crate) use survey::survey;
 
 use crate::host::{Host, MOST_HOPS};
@@ -162,6 +164,7 @@ impl Entry {
 #[derive(Default)]
 pub(crate) struct Errands {
     all: Mutex<HashMap<String, Arc<Entry>>>,
+    jobs: Mutex<HashMap<String, Arc<job::JobEntry>>>,
     made: AtomicU64,
 }
 
@@ -396,6 +399,61 @@ impl Errands {
         let over = now.wait_for(|errand| over(errand.state));
         drop(tokio::time::timeout(wait, over).await);
         Ok(entry.now.borrow().clone())
+    }
+
+    pub(crate) fn ask_job(&self, host: &Arc<Host>, session: &SessionId, asked: AskedJob) -> Result<String> {
+        if asked.command.trim().is_empty() {
+            bail!("There was no command to run.");
+        }
+        if !host.attended(session) {
+            bail!("Only the agent of a session that is running can run a command on another computer.")
+        }
+        let own = host.name();
+        let place = place(own.as_deref(), host.computers(), &asked.computer)?;
+        let computer = match &place {
+            Place::Here => own.unwrap_or_else(|| "this computer".to_owned()),
+            Place::There(to) => to.name.clone(),
+        };
+        let id = format!("j{}", self.made.fetch_add(1, Ordering::Relaxed) + 1);
+        let first = RemoteJob {
+            id: id.clone(),
+            computer: computer.clone(),
+            job: None,
+            state: ErrandState::Asking,
+            exit_code: None,
+            says: String::new(),
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+        };
+        let entry =
+            Arc::new(job::JobEntry { session: session.clone(), now: watch::channel(first).0, cancel: Notify::new() });
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), entry.clone());
+        tokio::spawn(job::run(host.clone(), entry, place, computer, asked));
+        Ok(id)
+    }
+
+    pub(crate) async fn job_standing(&self, id: &str, wait: u64) -> Result<RemoteJob> {
+        let entry = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+            .with_context(|| format!("There is no remote job {id} on this host."))?;
+        Ok(job::wait_for(entry, wait).await)
+    }
+
+    pub(crate) async fn stop_job(&self, id: &str) -> Result<RemoteJob> {
+        let entry = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+            .with_context(|| format!("There is no remote job {id} on this host."))?;
+        entry.cancel.notify_one();
+        Ok(job::wait_for(entry, 5).await)
     }
 }
 

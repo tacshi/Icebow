@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     Area, Branching, Bytes, Cells, Chosen, DeviceId, Event, GitHubApproval, GitHubKind, GitHubLink, HandedFile, Hello,
-    HostId, HostSettings, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq, SessionId, Shell, Simulator,
-    SimulatorId, TerminalId, Touch,
+    HostId, HostSettings, JobId, JobShell, JobSync, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq, SessionId,
+    Shell, Simulator, SimulatorId, TerminalId, Touch,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -373,6 +375,61 @@ pub enum Call {
         #[serde(default)]
         wait: u64,
     },
+    /// Runs an agentless command on a paired computer (orchestrated by the requesting host).
+    #[serde(rename = "errands.run")]
+    RunOnComputer {
+        session: SessionId,
+        #[serde(default)]
+        computer: String,
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        #[serde(default)]
+        shell: JobShell,
+        #[serde(default)]
+        sync: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        artifacts: Vec<String>,
+        #[serde(default)]
+        timeout_secs: u64,
+        #[serde(default)]
+        wait: u64,
+    },
+    #[serde(rename = "errands.job_wait")]
+    AwaitRemoteJob {
+        job: String,
+        #[serde(default)]
+        wait: u64,
+    },
+    #[serde(rename = "errands.job_stop")]
+    StopRemoteJob { job: String },
+    /// Starts an agentless job on this host (`jobs.start`).
+    #[serde(rename = "jobs.start")]
+    StartJob {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        #[serde(default)]
+        shell: JobShell,
+        #[serde(default)]
+        sync: JobSync,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        artifacts: Vec<String>,
+        #[serde(default)]
+        timeout_secs: u64,
+    },
+    #[serde(rename = "jobs.status")]
+    JobStatus {
+        job: JobId,
+        #[serde(default)]
+        wait: u64,
+    },
+    #[serde(rename = "jobs.stop")]
+    StopJob { job: JobId },
+    #[serde(rename = "jobs.files")]
+    JobFiles { job: JobId },
     #[serde(rename = "screen.look")]
     Look {
         #[serde(default)]
@@ -978,5 +1035,55 @@ mod tests {
         let json = json!({ "frame": "busy", "session": "w1" });
         assert_eq!(wire(&done), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), done);
+    }
+
+    #[test]
+    fn remote_job_calls_round_trip_with_git_bundle_and_shell_selection() {
+        let start = Frame::Req {
+            id: 42,
+            call: Call::StartJob {
+                command: "scripts/build-macos.sh release".into(),
+                folder: Some("/Users/me/Code/Gannet".into()),
+                shell: JobShell::Sh,
+                sync: JobSync::GitBundle {
+                    bundle_id: "0123456789abcdef".into(),
+                    bundle_name: "repo.bundle".into(),
+                    patch_id: None,
+                    patch_name: None,
+                    head: "deadbeef".into(),
+                },
+                env: BTreeMap::from([("CI".into(), "1".into())]),
+                artifacts: vec!["build/*.dmg".into()],
+                timeout_secs: 1800,
+            },
+        };
+        let encoded = wire(&start);
+        assert_eq!(encoded["method"], "jobs.start");
+        assert_eq!(encoded["params"]["shell"], "sh");
+        assert_eq!(encoded["params"]["sync"]["kind"], "git_bundle");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), start);
+
+        let run = Frame::Req {
+            id: 43,
+            call: Call::RunOnComputer {
+                session: SessionId("w1".into()),
+                computer: "MacBook Pro".into(),
+                command: "scripts/build-macos.sh release".into(),
+                folder: None,
+                shell: JobShell::Default,
+                sync: true,
+                artifacts: vec!["build/*.dmg".into()],
+                timeout_secs: 1800,
+                wait: 50,
+            },
+        };
+        let encoded = wire(&run);
+        assert_eq!(encoded["method"], "errands.run");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), run);
+
+        let files = Frame::Req { id: 44, call: Call::JobFiles { job: JobId("j1".into()) } };
+        let encoded = wire(&files);
+        assert_eq!(encoded["method"], "jobs.files");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), files);
     }
 }

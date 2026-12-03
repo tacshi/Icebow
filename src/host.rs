@@ -243,6 +243,12 @@ pub(crate) struct Reviewed {
     pub asks: Option<Request>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tunnel {
+    pub remote: u16,
+    pub local: u16,
+}
+
 /// A linked file (such as an Antigravity artifact or workspace file) open to display in Gannet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenedFile {
@@ -375,6 +381,7 @@ pub(crate) struct Host {
     arrived: Signal<Option<String>>,
     trying: Signal<bool>,
     now_ms: Signal<f64>,
+    tunnels: Signal<Vec<Tunnel>>,
     client: Stored<Client>,
     shells: Shells,
     simulators: Simulators,
@@ -449,6 +456,7 @@ impl Host {
             arrived: signal(None),
             trying: signal(false),
             now_ms: signal(unix_ms()),
+            tunnels: signal(Vec::new()),
             client,
             ended: signal(false),
             owner: Owner::current(),
@@ -727,7 +735,12 @@ impl Host {
                 self.shells.hear(update)
             }
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
-            Update::Reach { .. } | Update::Joined { .. } => {}
+            Update::Reach { .. }
+            | Update::Joined { .. }
+            | Update::RunsJobs(_)
+            | Update::JobStarted(_)
+            | Update::JobStatus(_)
+            | Update::JobFiles { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => {
                 self.heard_files(Files { session, from: Some(from), files, attached: false })
@@ -1202,6 +1215,35 @@ impl Host {
 
     pub(crate) fn close_file(&self) {
         self.opened_file.set(None);
+    }
+
+    pub(crate) fn tunnels(&self) -> Vec<Tunnel> {
+        self.tunnels.get()
+    }
+
+    pub(crate) fn forward_port(&self, remote: u16) -> Option<u16> {
+        let result = self.client.with(|client| client.forward(remote));
+        match result {
+            Ok(local) => {
+                self.tunnels.update(|all| {
+                    if let Some(existing) = all.iter_mut().find(|t| t.remote == remote) {
+                        existing.local = local;
+                    } else {
+                        all.push(Tunnel { remote, local });
+                    }
+                });
+                Some(local)
+            }
+            Err(why) => {
+                self.say(why);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn stop_forward(&self, remote: u16) {
+        self.client.with(|client| client.stop_forward(remote));
+        self.tunnels.update(|all| all.retain(|t| t.remote != remote));
     }
 
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {

@@ -25,6 +25,7 @@ pub(crate) async fn survey(host: &Arc<Host>) -> Vec<Described> {
 fn described(
     name: String,
     here: bool,
+    runs_jobs: bool,
     settings: &HostSettings,
     projects: Vec<Project>,
     sessions: Vec<SessionSummary>,
@@ -35,6 +36,7 @@ fn described(
         unreached: None,
         system: settings.system.clone(),
         agents: settings.agents.iter().filter(|agent| agent.found).map(|agent| agent.name.clone()).collect(),
+        runs_jobs,
         usual: settings.taking.clone(),
         projects,
         sessions: sessions
@@ -54,25 +56,33 @@ fn here(host: &Host) -> Described {
         _ => (Vec::new(), Vec::new()),
     };
     let name = if settings.name.is_empty() { "This computer".to_owned() } else { settings.name.clone() };
-    described(name, true, &settings, projects, sessions)
+    described(name, true, true, &settings, projects, sessions)
 }
 
 async fn there(host: Arc<Host>, computer: Computer) -> Described {
     let (heard, mut updates) = mpsc::unbounded_channel();
     let reached = Client::connect(door_of(&host, &computer), move |update| drop(heard.send(update)));
     let said = async {
-        let (mut sessions, mut projects, mut settings, mut asked) = (None, None, None, false);
+        let (mut sessions, mut projects, mut settings, mut runs_jobs, mut asked) = (None, None, None, false, false);
         loop {
             match updates.recv().await? {
                 Update::Link(Link::Connected) if !asked => asked = reached.ask(Call::Settings {}),
                 Update::Link(Link::Unpaired) => return None,
+                Update::RunsJobs(runs) => runs_jobs = runs,
                 Update::Sessions(now) => sessions = Some(now),
                 Update::Projects(now) => projects = Some(now),
                 Update::Settings(now) => settings = Some(*now),
                 _ => {}
             }
             if let (Some(sessions), Some(projects), Some(settings)) = (&sessions, &projects, &settings) {
-                return Some(described(computer.name.clone(), false, settings, projects.clone(), sessions.clone()));
+                return Some(described(
+                    computer.name.clone(),
+                    false,
+                    runs_jobs,
+                    settings,
+                    projects.clone(),
+                    sessions.clone(),
+                ));
             }
         }
     };

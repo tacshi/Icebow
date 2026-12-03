@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 mod branch;
+pub(crate) mod bundle;
 pub(crate) mod ci;
 mod find;
 pub(crate) mod github;

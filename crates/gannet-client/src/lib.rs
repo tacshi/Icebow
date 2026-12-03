@@ -14,5 +14,5 @@ pub use control::{
 pub use fetch::{address, asked_by, fetch_bytes, save};
 pub use join::{Joined, introduce, join};
 pub use link::{By, Link, Printed, Said, Step, Update};
-pub use once::{Delivered, ask, ask_once, attach, deliver, describe};
+pub use once::{Delivered, ask, ask_once, attach, attach_ids, deliver, describe};
 pub use sessions::{Heard, Sessions};

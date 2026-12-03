@@ -8,6 +8,7 @@ mod ci_watch;
 mod claims;
 mod github;
 mod github_db;
+mod jobs;
 mod landings;
 mod pairing;
 mod pushes;
@@ -35,8 +36,17 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 use self::{
-    ci_watch::CiWatch, claims::Claims, github::GitHub, pairing::Pairing, pushes::Pushes, results::Results,
-    sessions::Sessions, setup::Setup, shared::Shared, simulators::Simulators,
+    ci_watch::CiWatch,
+    claims::Claims,
+    github::GitHub,
+    jobs::{Jobs, StartRequest},
+    pairing::Pairing,
+    pushes::Pushes,
+    results::Results,
+    sessions::Sessions,
+    setup::Setup,
+    shared::Shared,
+    simulators::Simulators,
 };
 pub(crate) use self::{
     sessions::MOST_HOPS,
@@ -54,6 +64,7 @@ pub(crate) struct Host {
     pairing: Arc<Pairing>,
     setup: Arc<Setup>,
     results: Arc<Results>,
+    jobs: Arc<Jobs>,
     ci: Arc<CiWatch>,
     github: Arc<GitHub>,
     simulators: Arc<Simulators>,
@@ -83,6 +94,7 @@ impl Host {
         let pairing = Pairing::new(shared.clone());
         let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents), terminals.clone());
         let results = Results::new(shared.clone(), editors);
+        let jobs = Jobs::new(shared.clone());
         let ci = CiWatch::new(shared.clone());
         let github = GitHub::new(shared.clone());
         let simulators = Simulators::new(shared.clone());
@@ -91,7 +103,20 @@ impl Host {
         let claims = Claims::new(shared.clone(), sessions.clone());
         let pushes = Pushes::new(shared.clone(), pushes::service());
         let asking = AtomicBool::new(false);
-        Ok(Arc::new(Self { shared, sessions, pairing, setup, results, ci, github, simulators, claims, pushes, asking }))
+        Ok(Arc::new(Self {
+            shared,
+            sessions,
+            pairing,
+            setup,
+            results,
+            jobs,
+            ci,
+            github,
+            simulators,
+            claims,
+            pushes,
+            asking,
+        }))
     }
 
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
@@ -299,6 +324,19 @@ impl Host {
             Call::Files { session } => {
                 let base = results.open_files(&session)?;
                 Ok(json!({ "handed": results.handed_files(&session), "from": base, "by": session }))
+            }
+            Call::StartJob { command, folder, shell, sync, env, artifacts, timeout_secs } => {
+                let job = self
+                    .jobs
+                    .start(StartRequest { command, folder, shell, sync, env, artifacts, timeout_secs })
+                    .await?;
+                Ok(json!({ "job": job }))
+            }
+            Call::JobStatus { job, wait } => Ok(json!({ "status": self.jobs.status(&job, wait).await? })),
+            Call::StopJob { job } => Ok(json!({ "status": self.jobs.stop(&job).await? })),
+            Call::JobFiles { job } => {
+                let (base, handed) = self.jobs.open_files(&job)?;
+                Ok(json!({ "handed": handed, "from": base, "job": job }))
             }
             Call::Open { session } => {
                 results.ensure_changes(&session)?;
@@ -527,7 +565,11 @@ impl Host {
     }
 
     pub(crate) fn serves(&self, port: u16) -> bool {
-        self.results.serves(port)
+        self.results.serves(port) || self.jobs.serves(port)
+    }
+
+    pub(crate) fn allows_tunnels(&self) -> bool {
+        self.setup.allow_tunnels()
     }
 
     pub(crate) fn settings(&self) -> HostSettings {

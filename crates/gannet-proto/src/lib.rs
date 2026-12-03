@@ -6,6 +6,7 @@ mod frame;
 mod git;
 mod hello;
 mod id;
+mod job;
 mod permission;
 mod screen;
 mod session;
@@ -29,6 +30,7 @@ pub use git::{
 };
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
+pub use job::{JobId, JobShell, JobState, JobStatus, JobSync, RemoteJob};
 pub use permission::{Permission, Permissions};
 pub use screen::{Area, Display, Key, Picture, Prompt};
 pub use session::notice;

@@ -4,8 +4,8 @@ use std::{
 };
 
 use gannet_proto::{
-    Call, Described, Errand, ErrandState, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict,
-    SessionId, SessionState,
+    Call, Described, Errand, ErrandState, GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, RemoteJob,
+    ReviewVerdict, SessionId, SessionState,
 };
 use serde_json::{Value, json};
 
@@ -16,6 +16,9 @@ const LIST: &str = "list_computers";
 const START: &str = "start_session";
 const MESSAGE: &str = "message_session";
 const WAIT: &str = "wait_for_session";
+const RUN_ON_COMPUTER: &str = "run_on_computer";
+const WAIT_FOR_JOB: &str = "wait_for_job";
+const STOP_JOB: &str = "stop_job";
 const CLAIM: &str = "claim";
 const RELEASE: &str = "release_claim";
 const ALLOW: &str = "ask_to_allow";
@@ -28,11 +31,14 @@ const GH_APPROVAL: &str = "request_github_approval";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 13] = [
+const BUSY: [(&str, &str); 16] = [
     (LIST, "Looking at your computers\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
     (WAIT, "Waiting for another session\u{2026}"),
+    (RUN_ON_COMPUTER, "Running a command on another computer\u{2026}"),
+    (WAIT_FOR_JOB, "Waiting for remote command\u{2026}"),
+    (STOP_JOB, "Stopping remote command\u{2026}"),
     (CLAIM, "Claiming it\u{2026}"),
     (RELEASE, "Letting it go\u{2026}"),
     (ALLOW, "Asking you to allow it\u{2026}"),
@@ -349,6 +355,73 @@ fn tools() -> Value {
                 },
                 "required": ["action", "number", "expected_head_sha"]
             }
+        },
+        {
+            "name": RUN_ON_COMPUTER,
+            "description": "Runs a shell command directly on a paired computer (macOS, Windows, or Linux) without \
+                            needing an AI agent installed there. Optionally syncs this session's git repository \
+                            (HEAD + uncommitted edits) via a git bundle into a fresh clone or warm worktree on the \
+                            target computer, and downloads any files matching `artifacts` globs back into this \
+                            session's received folder. The person is asked to approve the command unless they \
+                            pre-approved that computer. Returns exit code, output tail, and received file paths, or \
+                            a job id for wait_for_job if still running after `seconds`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "computer": computer,
+                    "command": { "type": "string", "description": "The shell command to run on the target computer." },
+                    "folder": {
+                        "type": "string",
+                        "description": "Optional path on the target computer. If `sync` is true and this is an \
+                                        existing git repo, Gannet reuses a warm detached worktree there so build \
+                                        caches stay warm; if `sync` is false, the command runs directly in this folder."
+                    },
+                    "shell": {
+                        "type": "string",
+                        "enum": ["default", "powershell", "cmd", "sh"],
+                        "description": "Shell to use on the target computer (default: sh on macOS/Linux, PowerShell on Windows)."
+                    },
+                    "sync": {
+                        "type": "boolean",
+                        "description": "Whether to bundle and sync this session's git repo + uncommitted changes to the target computer first (default: true)."
+                    },
+                    "artifacts": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Relative glob patterns (e.g. [\"build/*.dmg\", \"build/**/*.ipa\"]) of files to bring back to this computer."
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "description": "Hard timeout for the remote command in seconds (default 1800, max 14400)."
+                    },
+                    "seconds": seconds
+                },
+                "required": ["computer", "command"]
+            }
+        },
+        {
+            "name": WAIT_FOR_JOB,
+            "description": "Waits for a remote command started with run_on_computer to finish, returning its status, \
+                            output tail, and any downloaded artifact paths.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job": { "type": "string", "description": "The job id returned by run_on_computer." },
+                    "seconds": seconds
+                },
+                "required": ["job"]
+            }
+        },
+        {
+            "name": STOP_JOB,
+            "description": "Stops a running remote command started with run_on_computer and kills its process tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job": { "type": "string", "description": "The job id returned by run_on_computer." }
+                },
+                "required": ["job"]
+            }
         }
     ])
 }
@@ -393,6 +466,39 @@ fn told(errand: &Errand) -> String {
     }
 }
 
+fn told_job(job: &RemoteJob) -> String {
+    let RemoteJob { id, computer, says, .. } = job;
+    let again = format!("Call {WAIT_FOR_JOB} with job \"{id}\" to keep waiting, or {STOP_JOB} to cancel it.");
+    match job.state {
+        ErrandState::Asking => format!(
+            "The person is being asked whether to allow this command on {computer}, and has not answered yet. {again}"
+        ),
+        ErrandState::Reaching => format!("{computer} is being reached. {again}"),
+        ErrandState::Working | ErrandState::NeedsYou | ErrandState::Unknown => {
+            let mut out = format!("Running on {computer}: {says} {again}");
+            if !job.tail.trim().is_empty() {
+                out.push_str(&format!("\n\nLatest output:\n```\n{}\n```", job.tail.trim_end()));
+            }
+            out
+        }
+        ErrandState::Refused => says.clone(),
+        ErrandState::Done | ErrandState::Failed => {
+            let mut out = says.clone();
+            if !job.tail.trim().is_empty() {
+                let heading = if job.cut { "Output (tail):" } else { "Output:" };
+                out.push_str(&format!("\n\n{heading}\n```\n{}\n```", job.tail.trim_end()));
+            }
+            if !job.files.is_empty() {
+                out.push_str("\n\nFiles brought back to this computer:");
+                for file in &job.files {
+                    out.push_str(&format!("\n- {file}"));
+                }
+            }
+            out
+        }
+    }
+}
+
 fn standing(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "working",
@@ -419,6 +525,9 @@ fn listed(computers: &[Described]) -> String {
                 [] => "  Agents: none installed".to_owned(),
                 agents => format!("  Agents: {}", agents.join(", ")),
             });
+            if computer.runs_jobs {
+                told.push(format!("  Remote commands: supported ({RUN_ON_COMPUTER})"));
+            }
             if computer.projects.is_empty() {
                 told.push("  Projects: none".to_owned());
             } else {
@@ -611,6 +720,45 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let call = Call::GitHubRequestApproval { session: session.clone(), approval, wait };
             Ok((words(gannet_client::ask_once(home, call)?), None))
         }
+        RUN_ON_COMPUTER => {
+            let shell = match maybe("shell").as_deref() {
+                Some("powershell") => JobShell::Powershell,
+                Some("cmd") => JobShell::Cmd,
+                Some("sh") => JobShell::Sh,
+                _ => JobShell::Default,
+            };
+            let sync = given["sync"].as_bool().unwrap_or(true);
+            let artifacts = match &given["artifacts"] {
+                Value::Array(all) => all.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                Value::String(one) => vec![one.clone()],
+                _ => Vec::new(),
+            };
+            let timeout_secs = given["timeout_seconds"].as_u64().unwrap_or(0);
+            let call = Call::RunOnComputer {
+                session: session.clone(),
+                computer: text("computer")?,
+                command: text("command")?,
+                folder: maybe("folder"),
+                shell,
+                sync,
+                artifacts,
+                timeout_secs,
+                wait,
+            };
+            let answer = gannet_client::ask_once(home, call)?;
+            let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
+            Ok((told_job(&job), None))
+        }
+        WAIT_FOR_JOB => {
+            let answer = gannet_client::ask_once(home, Call::AwaitRemoteJob { job: text("job")?, wait })?;
+            let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
+            Ok((told_job(&job), None))
+        }
+        STOP_JOB => {
+            let answer = gannet_client::ask_once(home, Call::StopRemoteJob { job: text("job")? })?;
+            let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
+            Ok((told_job(&job), None))
+        }
         other => Err(format!("Gannet has no tool called {other}.")),
     }
 }
@@ -739,7 +887,10 @@ mod tests {
                 WATCH_PR,
                 UNWATCH_PR,
                 CI_LOGS,
-                GH_APPROVAL
+                GH_APPROVAL,
+                RUN_ON_COMPUTER,
+                WAIT_FOR_JOB,
+                STOP_JOB,
             ]
         );
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();

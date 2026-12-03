@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use crate::{
-    errand::{self, Asked, Errands},
+    errand::{self, Asked, AskedJob, Errands},
     host::{Change, Host, Screen},
     machine::terminals::{Out, Terminals},
     machine::{
@@ -284,7 +284,8 @@ impl Connection {
     async fn run(mut self) -> Result<()> {
         let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
         let ours = Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) }
-            .showing_screen(screen::shown());
+            .showing_screen(screen::shown())
+            .running_jobs(true);
         let Incoming::Hello(theirs) = Self::next(&mut self.read, &mut self.reader).await? else {
             return self.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
         };
@@ -396,6 +397,9 @@ impl Connection {
                 | Call::Errand { .. }
                 | Call::Survey {}
                 | Call::AwaitErrand { .. }
+                | Call::RunOnComputer { .. }
+                | Call::AwaitRemoteJob { .. }
+                | Call::StopRemoteJob { .. }
                 | Call::Claim { .. }
                 | Call::Look { .. }
                 | Call::Click { .. }
@@ -412,6 +416,9 @@ impl Connection {
                 | Call::OpenFile { .. }
                 | Call::ReadFile { .. }
                 | Call::Patch { .. }
+                | Call::StartJob { .. }
+                | Call::JobStatus { .. }
+                | Call::StopJob { .. }
         )
     }
 
@@ -458,6 +465,16 @@ impl Connection {
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))
             }
+            Call::RunOnComputer { session, computer, command, folder, shell, sync, artifacts, timeout_secs, wait } => {
+                let errands = errands_only()?;
+                let asked = AskedJob { computer, command, folder, shell, sync, artifacts, timeout_secs };
+                let job = errands.ask_job(&host, &session, asked)?;
+                Ok(json!({ "remote_job": errands.job_standing(&job, wait).await? }))
+            }
+            Call::AwaitRemoteJob { job, wait } => {
+                Ok(json!({ "remote_job": errands_only()?.job_standing(&job, wait).await? }))
+            }
+            Call::StopRemoteJob { job } => Ok(json!({ "remote_job": errands_only()?.stop_job(&job).await? })),
             Call::Claim { session, what, why, wait } => {
                 let asking = errands_only()?.asking(&session);
                 Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
@@ -518,6 +535,16 @@ impl Connection {
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": self.errands()?.standing(&errand, wait).await? }))
             }
+            Call::RunOnComputer { session, computer, command, folder, shell, sync, artifacts, timeout_secs, wait } => {
+                let errands = self.errands()?;
+                let asked = AskedJob { computer, command, folder, shell, sync, artifacts, timeout_secs };
+                let job = errands.ask_job(&self.host, &session, asked)?;
+                Ok(json!({ "remote_job": errands.job_standing(&job, wait).await? }))
+            }
+            Call::AwaitRemoteJob { job, wait } => {
+                Ok(json!({ "remote_job": self.errands()?.job_standing(&job, wait).await? }))
+            }
+            Call::StopRemoteJob { job } => Ok(json!({ "remote_job": self.errands()?.stop_job(&job).await? })),
             Call::Claim { session, what, why, wait } => {
                 let asking = self.errands()?.asking(&session);
                 Ok(json!({ "told": self.host.claim(&session, &what, &why, wait, &asking).await? }))

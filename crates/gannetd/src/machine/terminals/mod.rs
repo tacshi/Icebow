@@ -1,5 +1,5 @@
 mod asks;
-mod job;
+pub(crate) mod job;
 mod printed;
 pub(crate) mod run;
 
@@ -627,7 +627,8 @@ mod tests {
         terminals.close(&shell.id).unwrap();
         let ran = ran_within(ran);
         assert!(ran.stopped);
-        assert!(ran.printed.ends_with("waiting"), "{:?}", ran.printed);
+        let cleaned = ran.printed.trim_end().trim_end_matches("^D").trim_end();
+        assert!(cleaned.ends_with("waiting"), "{:?}", ran.printed);
     }
 
     #[test]

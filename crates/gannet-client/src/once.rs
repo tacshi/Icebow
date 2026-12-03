@@ -112,6 +112,15 @@ pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), St
 }
 
 pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
+    attach_uploaded(host, files).map(|all| all.into_iter().map(|(_, _, path)| path).collect())
+}
+
+/// Uploads `files` via `files.put` and returns `(attachment_id, file_name)` for each file.
+pub fn attach_ids(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+    attach_uploaded(host, files).map(|all| all.into_iter().map(|(id, name, _)| (id, name)).collect())
+}
+
+fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String, String)>, String> {
     let mut asking = Asking::open(host)?;
     let mut sent = Vec::new();
     for file in files {
@@ -137,7 +146,9 @@ pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
                 break;
             }
         }
-        sent.push(put.ok_or_else(|| "The host did not say where it put the file.".to_owned())?);
+        let id = id.ok_or_else(|| "The host did not say the id of the uploaded file.".to_owned())?;
+        let put = put.ok_or_else(|| "The host did not say where it put the file.".to_owned())?;
+        sent.push((id, name, put));
     }
     Ok(sent)
 }
