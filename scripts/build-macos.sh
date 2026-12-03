@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Gannet for this Mac, with a Mac's icon (src/app_icon/ink.png, on Apple's grid like the
+Builds Gannet for this Mac, with a Mac's icon (src/presence/app_icon/ink.png, on Apple's grid like the
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
   scripts/build-macos.sh debug     build/Gannet-<arch>-debug.app, to run on this Mac
@@ -125,7 +125,7 @@ if [[ "$MODE" == release && "$IDENTITY" != - ]]; then
 fi
 
 echo "Building $APP_NAME $VERSION for macOS ($ARCH, $MODE)"
-nsh_package macos "$PACKAGE" --icon "$ROOT/src/app_icon/ink.png"
+nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/ink.png"
 [[ -d "$APP" ]] || die "nsh package made no $APP"
 echo "Building its host, gannetd"
 quiet cargo build --release -p gannetd --manifest-path "$ROOT/Cargo.toml"

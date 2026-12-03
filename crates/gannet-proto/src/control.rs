@@ -294,6 +294,12 @@ pub enum Call {
         session: SessionId,
         #[serde(default)]
         turn: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all_turns: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
     },
     #[serde(rename = "visuals.draw")]
     Draw { session: SessionId, title: String, svg: String },

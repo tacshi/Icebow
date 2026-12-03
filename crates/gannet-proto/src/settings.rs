@@ -3,6 +3,35 @@ use serde::{Deserialize, Serialize};
 pub const AGENT_AUTO: &str = "auto";
 pub const AGENT_CUSTOM: &str = "custom";
 
+/// Whether a host keeps its computer from idle system sleep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepAwake {
+    Off,
+    #[default]
+    WhileBusy,
+    Always,
+}
+
+impl KeepAwake {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::WhileBusy => "while_busy",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "0" => Some(Self::Off),
+            "while_busy" | "while-busy" | "busy" | "" => Some(Self::WhileBusy),
+            "always" | "on" | "true" | "1" => Some(Self::Always),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AgentOffer {
     pub id: String,
@@ -257,6 +286,12 @@ pub struct HostSettings {
     /// without interrupting the person, while keeping hard gates on destructive/outward actions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guardian: bool,
+    /// Whether this host prevents idle system sleep (display may still sleep).
+    #[serde(default)]
+    pub keep_awake: KeepAwake,
+    /// Whether this host is actively holding an OS wake assertion right now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awake_now: bool,
 }
 
 /// One piece of what Gannet tells each agent it starts on a host, after the agent's own system
@@ -299,8 +334,22 @@ mod tests {
         let older: HostSettings = serde_json::from_str(r#"{"name":"Ada's Mac","later":true}"#).unwrap();
         assert_eq!(older.name, "Ada's Mac");
         assert!(older.agents.is_empty() && older.taking.is_none());
+        assert_eq!(older.keep_awake, KeepAwake::WhileBusy);
+        assert!(!older.awake_now);
         let offer: AgentOffer = serde_json::from_str(r#"{"id":"codex-acp","name":"Codex","found":true}"#).unwrap();
         assert!(offer.quota.is_none());
+    }
+
+    #[test]
+    fn keep_awake_round_trips_and_parses_aliases() {
+        for mode in [KeepAwake::Off, KeepAwake::WhileBusy, KeepAwake::Always] {
+            assert_eq!(KeepAwake::parse(mode.as_str()), Some(mode));
+            let wire = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<KeepAwake>(&wire).unwrap(), mode);
+        }
+        assert_eq!(KeepAwake::parse("while-busy"), Some(KeepAwake::WhileBusy));
+        assert_eq!(KeepAwake::parse("busy"), Some(KeepAwake::WhileBusy));
+        assert_eq!(KeepAwake::parse("unknown"), None);
     }
 
     #[test]

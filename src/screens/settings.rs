@@ -1,24 +1,25 @@
 use std::time::Duration;
 
 use gannet_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, Fetched, HostId, HostSettings, Permissions,
-    Project, ProjectId, THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, Fetched, HostId, HostSettings, KeepAwake,
+    Permissions, Project, ProjectId, SessionState, THIS_COMPUTER,
 };
 use nsh_base::{dialog, theme};
-use nsh_core::{ModalPresentation, prelude::*};
+use nsh_core::{ModalPresentation, platform::Os, prelude::*};
 
 use crate::{
-    app_icon::{self, AppIcon},
     desk::Desk,
     host::Host,
+    prefs::AppIcon,
+    presence,
     scanner::scans,
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
         Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, danger_row_button, file_size, glyph_tile,
         group_of, grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes,
-        pick, quota_details, row_button, rule, scope_pick, segmented, setting, settings_frame, settings_list, spaced,
-        stack, stacked, swatches, tile_row, ways, workings,
+        pick, quota_details, row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame,
+        settings_list, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways, workings,
     },
 };
 
@@ -59,7 +60,13 @@ fn parts(desk: Desk) -> Vec<Part> {
     let part = |key, name, glyph, under, holds| Part { key, name, glyph, under, holds };
     let mut parts = Vec::new();
     if own {
-        parts.push(part(GENERAL, "General", Icon::Sliders, None, "computer name downloads files saved folder"));
+        parts.push(part(
+            GENERAL,
+            "General",
+            Icon::Sliders,
+            None,
+            "computer name sleep keep awake power menu bar tray icon downloads files saved folder",
+        ));
     }
     parts.push(part(APPEARANCE, "Appearance", Icon::Contrast, None, "theme light dark system app icon look colours"));
     let agents = Some("Sessions");
@@ -90,12 +97,62 @@ fn called(host: Host) -> SharedString {
     if host.elsewhere() { host.host_name().unwrap_or_else(|| "your host".into()) } else { "this computer".into() }
 }
 
-fn general(own: Host) -> impl IntoElement {
+fn wake_status(mode: KeepAwake, awake_now: bool, active: usize) -> SharedString {
+    match (mode, awake_now) {
+        (KeepAwake::Off, _) => "Off \u{b7} System sleeps normally.".into(),
+        (KeepAwake::Always, true) => "Holding system awake \u{b7} Always on.".into(),
+        (KeepAwake::Always, false) => "Always on \u{b7} Waiting for host wake assertion.".into(),
+        (KeepAwake::WhileBusy, true) if active == 1 => "Holding system awake \u{b7} 1 session active.".into(),
+        (KeepAwake::WhileBusy, true) if active > 1 => {
+            format!("Holding system awake \u{b7} {active} sessions active.").into()
+        }
+        (KeepAwake::WhileBusy, true) => "Holding system awake while work runs.".into(),
+        (KeepAwake::WhileBusy, false) => "Idle \u{b7} Keeps awake while sessions are running.".into(),
+    }
+}
+
+fn general(desk: Desk, own: Host) -> impl IntoElement {
     let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
     let named =
         kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
+    let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
+    let awake_now = move || own.settings().is_some_and(|settings| settings.awake_now);
+    let active_sessions = move || {
+        own.sessions()
+            .into_iter()
+            .filter(|s| {
+                matches!(s.state, SessionState::Running | SessionState::Waiting) || s.tasks.iter().any(timeline::live)
+            })
+            .count()
+    };
+    let modes = vec![("off", "Off"), ("while_busy", "While busy"), ("always", "Always")];
+    let sleep_control =
+        segmented_words("Keep awake", modes, move || keep_awake().as_str(), move |mode| own.set("keep_awake", mode));
+    let sleep = view()
+        .child(setting("Keep awake", "Display may still sleep.", sleep_control))
+        .child(rule())
+        .child(status_note(awake_now, move || wake_status(keep_awake(), awake_now(), active_sessions())));
+
+    let prefs = desk.prefs();
+    let tray = matches!(os(), Os::MacOs | Os::Windows).then(|| {
+        let (group_name, row_name) =
+            if os() == Os::MacOs { ("Menu bar", "Show in menu bar") } else { ("System tray", "Show in system tray") };
+        group_of(
+            group_name,
+            setting(
+                row_name,
+                "Session status, quota, and Keep awake.",
+                toggle(row_name, move || prefs.tray_icon(), move |shown| prefs.set_tray_icon(shown)),
+            ),
+        )
+    });
+
     let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::host::downloads())));
-    view().child(group_of("Name", spaced(named))).child(group_of("Files", setting("Saved to Downloads", "", downloads)))
+    view()
+        .child(group_of("Name", spaced(named)))
+        .child(group_of("Sleep", sleep))
+        .child(tray)
+        .child(group_of("Files", setting("Saved to Downloads", "", downloads)))
 }
 
 fn appearance(desk: Desk) -> impl IntoElement {
@@ -115,7 +172,7 @@ fn appearance(desk: Desk) -> impl IntoElement {
     let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
     view()
         .child(group_of("Theme", setting("Light or dark", "", segmented("Theme", looks, chosen, choose))))
-        .child(app_icon::can_change().then(|| app_icons(desk)))
+        .child(presence::can_change_icon().then(|| app_icons(desk)))
 }
 
 fn colours(icon: AppIcon) -> (Brand, Brand, Brand) {
@@ -983,7 +1040,7 @@ fn about(desk: Desk) -> impl IntoElement {
 
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
-        (GENERAL, Some(own)) => general(own).into_element(),
+        (GENERAL, Some(own)) => general(desk, own).into_element(),
         (AGENT, _) => agent(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),

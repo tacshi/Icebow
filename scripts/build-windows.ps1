@@ -10,7 +10,7 @@ function Stop-Build([string]$Why) {
 trap { Stop-Build "$_" }
 
 $Help = @'
-Builds Gannet for this PC, with a PC's icon (src/app_icon/ink-windows.png, rounded out to its
+Builds Gannet for this PC, with a PC's icon (src/presence/app_icon/ink-windows.png, rounded out to its
 edges: nsh.json's is square, for a phone's system to round).
 
   scripts\build-windows.ps1 debug     build\Gannet-<arch>-debug\Gannet.exe, fast unoptimized dev build
@@ -326,7 +326,7 @@ try {
             New-Item -ItemType Directory -Force -Path $AssetsDest | Out-Null
             Copy-Item -Path (Join-Path $AssetsSource '*') -Destination $AssetsDest -Recurse -Force
         }
-        $IconPng = Join-Path $Root 'src\app_icon\ink-windows.png'
+        $IconPng = Join-Path $Root 'src\presence\app_icon\ink-windows.png'
         if (Test-Path -LiteralPath $IconPng -PathType Leaf) {
             $IconCache = Join-Path $Out 'windows-icon.ico'
             Write-WindowsIcon $IconPng $IconCache
@@ -336,7 +336,7 @@ try {
         }
     } else {
         Remove-StaleBuilds
-        Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\app_icon\ink-windows.png'))
+        Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\presence\app_icon\ink-windows.png'))
         Write-Host 'Building its host, gannetd'
         Invoke-Logged 'cargo' @('build', '--release', '-p', 'gannetd')
         if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }

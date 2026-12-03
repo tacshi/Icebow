@@ -1,9 +1,9 @@
-mod app_icon;
 mod desk;
 mod drafts;
 mod host;
 mod looking;
 mod prefs;
+mod presence;
 mod scanner;
 mod screens;
 mod simulator;

@@ -403,6 +403,8 @@ mod tests {
 pub struct Patched {
     pub session: SessionId,
     pub turn: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_turns: bool,
     #[serde(default)]
     pub turns: Vec<PatchedTurn>,
     #[serde(default)]
@@ -416,6 +418,26 @@ pub struct PatchedTurn {
     pub said: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeKind {
+    Added,
+    #[default]
+    Changed,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PatchedFile {
+    pub path: String,
+    #[serde(default)]
+    pub kind: FileChangeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PatchedProject {
     pub at: u32,
@@ -423,4 +445,8 @@ pub struct PatchedProject {
     pub text: String,
     #[serde(default)]
     pub cut: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<PatchedFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }

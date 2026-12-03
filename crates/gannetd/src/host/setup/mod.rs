@@ -12,8 +12,8 @@ use tokio::sync::Notify;
 
 use anyhow::{Result, bail};
 use gannet_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, HostId, HostSettings, SessionId, Shell,
-    THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, Event, HostId, HostSettings, KeepAwake,
+    SessionId, SessionState, Shell, THIS_COMPUTER, TaskState,
 };
 
 mod told;
@@ -26,7 +26,10 @@ use super::{
 };
 use crate::{
     agent::{self, Account, Agents, Login, TerminalLogin},
-    machine::terminals::{self, Terminals},
+    machine::{
+        sleep::WakeLock,
+        terminals::{self, Terminals},
+    },
     projects,
     store::Store,
 };
@@ -35,6 +38,7 @@ const RELAYS: &str = "relays";
 const AGENT: &str = "agent";
 const COMMAND: &str = "command";
 const GUARDIAN: &str = "guardian";
+const KEEP_AWAKE: &str = "keep_awake";
 /// The person's words in place of a piece of what Gannet tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
 /// A piece of what Gannet tells agents that the person turned off, by its id.
@@ -69,6 +73,7 @@ pub(super) struct Setup {
     /// Told each time an agent may have come to work again: a sign-in ended, or the person asked
     /// the agents again.
     signed: Notify,
+    wake: WakeLock,
 }
 
 impl Setup {
@@ -80,7 +85,16 @@ impl Setup {
         terminals: Arc<Terminals>,
     ) -> Arc<Self> {
         let probes = Mutex::new(HashMap::new());
-        Arc::new(Self { shared, pairing, given, agents, terminals, probes, signed: Notify::new() })
+        Arc::new(Self {
+            shared,
+            pairing,
+            given,
+            agents,
+            terminals,
+            probes,
+            signed: Notify::new(),
+            wake: WakeLock::new(),
+        })
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -423,11 +437,37 @@ impl Setup {
             instructions: theirs.listed(self.shared.home()),
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
+            keep_awake: self.keep_awake(),
+            awake_now: self.wake.active(),
         }
     }
 
     pub(super) fn guardian(&self) -> bool {
         self.store().setting(GUARDIAN).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn keep_awake(&self) -> KeepAwake {
+        self.store().setting(KEEP_AWAKE).ok().flatten().and_then(|v| KeepAwake::parse(&v)).unwrap_or_default()
+    }
+
+    /// Re-evaluates whether this host should hold an OS idle-sleep assertion.
+    /// Returns `true` if the live assertion state changed.
+    pub(super) fn sync_wake(&self) -> bool {
+        let want = match self.keep_awake() {
+            KeepAwake::Off => false,
+            KeepAwake::Always => true,
+            KeepAwake::WhileBusy => self.busy(),
+        };
+        self.wake.set(want)
+    }
+
+    /// Whether a session is running, waiting on its person, or holding a background task that runs.
+    fn busy(&self) -> bool {
+        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return false };
+        sessions.iter().filter(|session| !session.settled && !session.archived).any(|session| {
+            matches!(session.state, SessionState::Running | SessionState::Waiting)
+                || session.tasks.iter().any(|task| task.state == TaskState::Running)
+        })
     }
 
     pub(super) fn look_for_agents(self: &Arc<Self>) {
@@ -623,6 +663,15 @@ impl Setup {
                 "false" | "0" | "off" | "" => self.store().unset(GUARDIAN),
                 other => bail!("Guardian must be on or off, not {other}."),
             };
+        }
+        if key == KEEP_AWAKE {
+            let Some(mode) = KeepAwake::parse(value) else {
+                bail!("Keep awake must be off, while_busy, or always, not {value}.");
+            };
+            self.store().set(KEEP_AWAKE, mode.as_str())?;
+            self.sync_wake();
+            self.tell(Change::Settings);
+            return Ok(());
         }
         if let Some(id) = key.strip_prefix(AGENT_DISABLED) {
             if !self.agents.knows(id) && self.profile(id).is_none() {

@@ -17,8 +17,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
     AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile,
-    Item, Patched, PatchedProject, PatchedTurn, Point, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying,
-    Seq, SessionId, SessionState, SessionSummary, Shell, Task,
+    Item, Point, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq, SessionId, SessionState,
+    SessionSummary, Shell, Task,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -1666,30 +1666,6 @@ impl Sessions {
         let asked = query.clone();
         let files = tokio::task::spawn_blocking(move || files::find(&folders, &asked, FOUND)).await?;
         Ok(json!({ "found": Found { query, files } }))
-    }
-
-    pub(super) async fn patched(&self, session: &SessionId, turn: Option<u64>) -> Result<Value> {
-        let kept = self.store().kept(session, None)?;
-        let mut turns: Vec<PatchedTurn> = Vec::new();
-        for (number, _) in &kept {
-            if turns.last().is_none_or(|known| known.turn != *number) {
-                let said = self.store().said(session, *number).unwrap_or_default();
-                turns.push(PatchedTurn { turn: *number, said });
-            }
-        }
-        let latest = turns.first().map(|known| known.turn).context("That session has changed no files.")?;
-        let chosen = turn.filter(|asked| turns.iter().any(|known| known.turn == *asked)).unwrap_or(latest);
-        let places: Vec<_> = kept.into_iter().filter(|(number, _)| *number == chosen).map(|(_, place)| place).collect();
-        let projects = tokio::task::spawn_blocking(move || {
-            let patched = |place: crate::store::Kept| {
-                let after = place.after.as_deref()?;
-                let (text, cut) = files::patch(&place.path, &place.before, after).ok()?;
-                Some(PatchedProject { at: place.position, name: place.name, text, cut })
-            };
-            places.into_iter().filter_map(patched).collect::<Vec<_>>()
-        })
-        .await?;
-        Ok(json!({ "patched": Patched { session: session.clone(), turn: chosen, turns, projects } }))
     }
 
     pub(super) fn draw(&self, session: &SessionId, title: &str, svg: &str) -> Result<Value> {

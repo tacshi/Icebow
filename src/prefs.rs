@@ -2,13 +2,12 @@ use std::path::{Path, PathBuf};
 
 use nsh_core::prelude::*;
 
-use crate::app_icon::{self, AppIcon};
-
 const LOOK: &str = "appearance";
 const ICON: &str = "icon";
 const PIN: &str = "pin";
 const STAGE_WIDTH: &str = "stage_width";
 const STAGE_SPLIT: &str = "stage_split";
+const TRAY: &str = "tray";
 
 fn named(look: Appearance) -> &'static str {
     match look {
@@ -18,13 +17,27 @@ fn named(look: Appearance) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 struct Chosen {
     look: Appearance,
     icon: AppIcon,
     pinned: Vec<(String, String)>,
     stage_width: Option<f32>,
     stage_split: Option<f32>,
+    tray_icon: bool,
+}
+
+impl Default for Chosen {
+    fn default() -> Self {
+        Self {
+            look: Appearance::default(),
+            icon: AppIcon::default(),
+            pinned: Vec::new(),
+            stage_width: None,
+            stage_split: None,
+            tray_icon: true,
+        }
+    }
 }
 
 impl Chosen {
@@ -63,6 +76,8 @@ impl Chosen {
                         chosen.stage_split = Some((ratio * 100.0).round() / 100.0);
                     }
                 }
+                (TRAY, "off" | "false" | "0") => chosen.tray_icon = false,
+                (TRAY, "on" | "true" | "1") => chosen.tray_icon = true,
                 _ => {}
             }
         }
@@ -81,7 +96,46 @@ impl Chosen {
         if let Some(ratio) = self.stage_split {
             out.push_str(&format!("{STAGE_SPLIT}={ratio:.2}\n"));
         }
+        if !self.tray_icon {
+            out.push_str(&format!("{TRAY}=off\n"));
+        }
         let _ = std::fs::write(folder.join("prefs"), out);
+    }
+}
+
+/// The app icon people chose; presence shows it on the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AppIcon {
+    #[default]
+    Ink,
+    Sea,
+    Sun,
+    Night,
+}
+
+impl AppIcon {
+    pub(crate) const ALL: [AppIcon; 4] = [AppIcon::Ink, AppIcon::Sea, AppIcon::Sun, AppIcon::Night];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            AppIcon::Ink => "ink",
+            AppIcon::Sea => "sea",
+            AppIcon::Sun => "sun",
+            AppIcon::Night => "night",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|icon| icon.key() == key)
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            AppIcon::Ink => "Ink",
+            AppIcon::Sea => "Sea",
+            AppIcon::Sun => "Sun",
+            AppIcon::Night => "Night",
+        }
     }
 }
 
@@ -95,7 +149,6 @@ impl Prefs {
     pub(crate) fn start(folder: PathBuf) -> Self {
         let chosen = Chosen::read(&folder);
         set_color_scheme(chosen.look);
-        app_icon::show(chosen.icon);
         Self { chosen: signal(chosen), folder: stored(folder) }
     }
 
@@ -113,7 +166,6 @@ impl Prefs {
     }
 
     pub(crate) fn set_icon(&self, icon: AppIcon) {
-        app_icon::show(icon);
         self.keep(|chosen| chosen.icon = icon);
     }
 
@@ -155,6 +207,14 @@ impl Prefs {
         self.keep(|chosen| chosen.stage_split = cleaned);
     }
 
+    pub(crate) fn tray_icon(&self) -> bool {
+        self.chosen.with(|chosen| chosen.tray_icon)
+    }
+
+    pub(crate) fn set_tray_icon(&self, shown: bool) {
+        self.keep(|chosen| chosen.tray_icon = shown);
+    }
+
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
         self.chosen.update(change);
         let chosen = self.chosen.get_untracked();
@@ -167,6 +227,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_icon_reads_back_by_its_key_and_nothing_else_is_one() {
+        for icon in AppIcon::ALL {
+            assert_eq!(AppIcon::from_key(icon.key()), Some(icon));
+        }
+        assert_eq!(AppIcon::from_key("Ink"), None);
+        assert_eq!(AppIcon::from_key(""), None);
+    }
+
+    #[test]
     fn what_was_chosen_reads_back_and_anything_else_is_as_it_was() {
         let folder = std::env::temp_dir().join(format!("gannet-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -174,7 +243,8 @@ mod tests {
         for look in [Appearance::Dark, Appearance::Light, Appearance::System] {
             for icon in AppIcon::ALL {
                 let pinned = vec![("claude-agent-acp".to_owned(), "opus".to_owned())];
-                let entry = Chosen { look, icon, pinned, stage_width: Some(460.0), stage_split: Some(0.62) };
+                let entry =
+                    Chosen { look, icon, pinned, stage_width: Some(460.0), stage_split: Some(0.62), tray_icon: false };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
             }
@@ -187,7 +257,8 @@ mod tests {
                 icon: AppIcon::Ink,
                 pinned: Vec::new(),
                 stage_width: None,
-                stage_split: None
+                stage_split: None,
+                tray_icon: true,
             }
         );
         std::fs::write(

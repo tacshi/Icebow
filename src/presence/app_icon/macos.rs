@@ -3,7 +3,7 @@ use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSImage};
 use objc2_foundation::NSData;
 
-use super::AppIcon;
+use crate::prefs::AppIcon;
 
 fn picture(icon: AppIcon) -> &'static [u8] {
     match icon {

@@ -2,13 +2,13 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, Quote, SessionId,
-    SessionState, SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, ProjectId, Quote, SessionId, SessionState,
+    SessionSummary,
 };
-use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, diff_view, input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
+mod changes;
 mod diff_comment;
 mod glance;
 mod inbox;
@@ -35,11 +35,11 @@ use crate::{
         Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
         add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, fingers, following,
         foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath, list_head,
-        listed as named_row, listing_some, note, notice, offer_card, offer_list, open_in, pairing, panes, path_line,
-        pick, picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle,
-        quoted, result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button,
-        stack, stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting,
-        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
+        listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line,
+        picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
+        result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack, stacked,
+        steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
+        waiting_list, way_button, where_chip, worktree_check,
     },
     voice,
 };
@@ -644,198 +644,7 @@ fn looked_at(host: Host, field: LineField) -> impl IntoElement {
 }
 
 fn result(host: Host) -> impl IntoElement {
-    when(
-        move || host.shown().is_some(),
-        move || {
-            let of = move || host.shown().and_then(|shown| host.session(&shown.session));
-            let files = move || {
-                of().and_then(|session| session.changes).map(|changes| tray::files_in(&changes)).unwrap_or_default()
-            };
-            let shown = move || host.shown();
-            let places = move || {
-                let openers = shown().map(|shown| shown.openers).unwrap_or_default();
-                openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
-            };
-            let chosen = move || shown().and_then(|shown| shown.opener).map(SharedString::from);
-            let elsewhere = when(
-                move || !places().is_empty(),
-                move || open_in(places, chosen, move |opener: &SharedString| host.open_in(opener)),
-            );
-            let page = view()
-                .flex_1()
-                .child(when(move || host.patched().is_none(), || waiting("Opening\u{2026}")))
-                .child(when(move || host.patched().is_some(), move || changed(host)));
-            result_frame(Icon::Changes, "Changes", files, move || host.close_result(), elsewhere, page)
-        },
-    )
-}
-
-const BESIDE: &str = "beside";
-const INLINE: &str = "inline";
-
-fn changed(host: Host) -> impl IntoElement {
-    let patched = computed(move || host.patched());
-    let beside = move || host.side_by_side().unwrap_or(!compact());
-    let turns = move || {
-        let turns = patched.with(|patched| patched.as_ref().map(|patched| patched.turns.clone()).unwrap_or_default());
-        let named = |(at, turn): (usize, PatchedTurn)| {
-            let said = turn.said.lines().next().unwrap_or_default().to_owned();
-            let name = if at == 0 { format!("Latest: {said}") } else { format!("Turn {}: {said}", turn.turn) };
-            Pick { key: turn.turn.to_string().into(), name: name.into(), about: SharedString::default() }
-        };
-        turns.into_iter().enumerate().map(named).collect::<Vec<_>>()
-    };
-    let turn =
-        move || patched.with(|patched| patched.as_ref().map(|patched| patched.turn.to_string()).unwrap_or_default());
-    let picked = move |key: &SharedString| host.show_turn(key.parse().unwrap_or_default());
-    let turn_pick =
-        when(move || turns().len() > 1, move || pick(|| "Turn".into(), turns, move || turn().into(), picked));
-    let ways = vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")];
-    let laid = segmented(
-        "How the changes are laid out",
-        ways,
-        move || if beside() { BESIDE } else { INLINE },
-        move |way| host.lay_side_by_side(way == BESIDE),
-    );
-    let projects =
-        move || patched.with(|patched| patched.as_ref().map(|patched| patched.projects.clone()).unwrap_or_default());
-    let at = signal(0_usize);
-    let place = move || {
-        let all = projects();
-        all.get(at.get()).or(all.first()).cloned()
-    };
-    let named = move || {
-        projects().into_iter().enumerate().map(|(index, place)| Pick {
-            key: index.to_string().into(),
-            name: place.name.into(),
-            about: SharedString::default(),
-        })
-    };
-    let project_pick = when(
-        move || projects().len() > 1,
-        move || {
-            pick(
-                || "Project".into(),
-                move || named().collect(),
-                move || {
-                    let count = projects().len();
-                    let current = if at.get() < count { at.get() } else { 0 };
-                    current.to_string().into()
-                },
-                move |key: &SharedString| at.set(key.parse().unwrap_or_default()),
-            )
-        },
-    );
-    let controls = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(turn_pick)
-        .child(project_pick)
-        .child(view().flex_1())
-        .child(laid);
-    let cut = when(
-        move || place().is_some_and(|place| place.cut),
-        || note("Only the start of these changes shows here: the rest is too long to show at once."),
-    );
-    let layout = move || if beside() { DiffLayout::Split } else { DiffLayout::Unified };
-    let commenting: Signal<Option<DiffLineRange>> = signal(None);
-    let comment_text: Signal<String> = signal(String::new());
-    let index = computed(move || place().map(|place| diff_comment::PatchIndex::parse(&place.text)).unwrap_or_default());
-    let annotations = move || {
-        commenting
-            .get()
-            .map(|range| {
-                let mut ann = DiffAnnotation::default();
-                ann.id = "diff-comment".into();
-                ann.side = range.side;
-                ann.line = range.end;
-                vec![ann]
-            })
-            .unwrap_or_default()
-    };
-    let add_button = move |range: &DiffLineRange| {
-        let range = *range;
-        view()
-            .w(px(18.0))
-            .h(px(18.0))
-            .items_center()
-            .justify_center()
-            .rounded(px(4.0))
-            .bg(|| theme().primary)
-            .text_color(|| theme().primary_foreground)
-            .on_press(move || {
-                comment_text.set(String::new());
-                commenting.set(Some(range));
-            })
-            .child(text("+").text_size(px(12.0)))
-    };
-    let comment_box = move |_ann: &DiffAnnotation| {
-        let range = commenting.get_untracked();
-        let heading = move || {
-            range
-                .and_then(|r| index.with(|idx| idx.describe(r)).map(|sel| sel.label))
-                .unwrap_or_else(|| "Selected lines".to_owned())
-        };
-        let submit = move || {
-            let Some(range) = commenting.get_untracked() else { return };
-            let Some(shown) = host.shown() else { return };
-            let reply = comment_text.get_untracked();
-            let quote = index.with(|idx| idx.quote(range, &reply));
-            host.ask_about(&shown.session, quote);
-            commenting.set(None);
-            comment_text.set(String::new());
-            host.say("Added comment to reply.");
-        };
-        let field = input()
-            .multiline(true)
-            .value(move || comment_text.get())
-            .on_change(move |text: &str| comment_text.set(text.to_owned()))
-            .placeholder("Comment on these lines")
-            .placeholder_color(|| color(theme().muted_foreground))
-            .caret_color(|| color(theme().ring))
-            .label("Comment on selected diff lines")
-            .max_h(px(120.0))
-            .px_2p5()
-            .py_1p5()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().background)
-            .text_size(px(13.0));
-        let actions = view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(button(Variant::Primary, Size::Sm, "Add to reply").on_press(submit))
-            .child(button(Variant::Default, Size::Sm, "Cancel").on_press(move || {
-                commenting.set(None);
-                comment_text.set(String::new());
-            }));
-        view()
-            .mx_3()
-            .my_2()
-            .p_3()
-            .gap_2()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .child(text(heading).text_size(px(12.0)).text_color(|| theme().muted_foreground))
-            .child(field)
-            .child(actions)
-    };
-    let shown = diff_view()
-        .patch(move || place().map(|place| SharedString::from(place.text)))
-        .layout(layout)
-        .soft_wrap(true)
-        .annotations(annotations)
-        .render_annotation(comment_box)
-        .render_add_annotation(add_button)
-        .flex_1()
-        .min_h(px(0.0));
-    view().flex_1().min_h(px(0.0)).gap_3().pt_3().px_4().child(controls).child(cut).child(shown)
+    changes::result(host)
 }
 
 /// What words name, as the desk knows it: the sessions on their own computer by their id, those on
@@ -2215,6 +2024,16 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         !browser && github::open_url_in_app(host, gh, url)
     })));
     let ways = Ways { desk, open, gh, history: History::start(desk), composing: signal(false), quota: signal(false) };
+    effect(move || {
+        if let Some(section) = desk.take_settings_request() {
+            open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
+        }
+    });
+    effect(move || {
+        if desk.take_quota_request() {
+            ways.quota.set(true);
+        }
+    });
     if is_desktop() {
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));

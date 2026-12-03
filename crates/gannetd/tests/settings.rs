@@ -991,3 +991,32 @@ fn until_within_done(updates: &std::sync::mpsc::Receiver<Update>, id: &gannet_pr
         _ => None,
     })
 }
+
+#[test]
+fn keep_awake_setting_persists_and_rejects_invalid_values() {
+    use gannet_proto::KeepAwake;
+
+    let home = home("settings-keep-awake");
+    let _host = host_that_knows_two(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    let first = settings(&updates);
+    assert_eq!(first.keep_awake, KeepAwake::WhileBusy);
+    assert!(!first.awake_now);
+
+    assert!(own.does(set("keep_awake", "always")));
+    let always = settings_where(&updates, |s| s.keep_awake == KeepAwake::Always);
+    assert_eq!(always.keep_awake, KeepAwake::Always);
+
+    assert!(own.does(set("keep_awake", "off")));
+    let off = settings_where(&updates, |s| s.keep_awake == KeepAwake::Off);
+    assert!(!off.awake_now);
+
+    assert!(own.does(set("keep_awake", "invalid")));
+    let refused = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(refused.contains("Keep awake must be"), "{refused}");
+}

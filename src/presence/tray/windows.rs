@@ -1,0 +1,357 @@
+//! Windows system tray icon (`Shell_NotifyIconW`) with dynamic Held Moment HICON and Win32 popup menu.
+
+use std::{
+    cell::RefCell,
+    sync::{Mutex, OnceLock},
+    thread,
+};
+
+use gannet_proto::KeepAwake;
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Shell::{
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::{
+                AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+                DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, HICON, HWND_MESSAGE, ICONINFO, MF_CHECKED,
+                MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, RegisterClassW,
+                SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+                TranslateMessage, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+            },
+        },
+    },
+    core::PCWSTR,
+};
+
+use super::{TrayAction, TrayState, TrayTone, emit, keep_awake_label};
+
+const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
+const WM_TRAY_UPDATE: u32 = WM_APP + 2;
+const ICON_ID: u32 = 1;
+
+struct SharedState {
+    latest: Mutex<Option<TrayState>>,
+    hwnd: Mutex<Option<isize>>,
+}
+
+fn shared() -> &'static SharedState {
+    static SHARED: OnceLock<SharedState> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        let state = SharedState { latest: Mutex::new(None), hwnd: Mutex::new(None) };
+        let _ = thread::Builder::new().name("gannet-tray".to_owned()).spawn(run_loop);
+        state
+    })
+}
+
+thread_local! {
+    static LOCAL: RefCell<LocalTray> = const { RefCell::new(LocalTray::new()) };
+}
+
+struct LocalTray {
+    added: bool,
+    icon: Option<HICON>,
+    last_tone: Option<TrayTone>,
+    state: Option<TrayState>,
+}
+
+impl LocalTray {
+    const fn new() -> Self {
+        Self { added: false, icon: None, last_tone: None, state: None }
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn copy_tip(dest: &mut [u16; 128], text: &str) {
+    dest.fill(0);
+    for (slot, unit) in dest.iter_mut().take(127).zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+}
+
+fn create_mark_icon(tone: TrayTone) -> Option<HICON> {
+    const SIDE: i32 = 32;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: SIDE,
+            biHeight: -SIDE, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = std::ptr::null_mut();
+    let color_bmp = unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()? };
+    if bits.is_null() {
+        unsafe {
+            let _ = DeleteObject(color_bmp.into());
+        }
+        return None;
+    }
+    let pixels = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (SIDE * SIDE) as usize) };
+    pixels.fill(0);
+
+    let (pill_bgra, dot_bgra): ([u8; 4], [u8; 4]) = match tone {
+        TrayTone::Idle => ([0xFF, 0xFF, 0xFF, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+        TrayTone::Offline => ([0xAA, 0xAA, 0xAA, 0x99], [0xAA, 0xAA, 0xAA, 0x99]),
+        TrayTone::Running => ([0xFF, 0xFF, 0xFF, 0xFF], [0x94, 0xA6, 0x1C, 0xFF]),
+        TrayTone::Attention => ([0xFF, 0xFF, 0xFF, 0xFF], [0x2E, 0xC5, 0xEF, 0xFF]),
+    };
+
+    let pack = |[b, g, r, a]: [u8; 4], cov: f32| -> u32 {
+        let alpha = ((f32::from(a) * cov).clamp(0.0, 255.0)) as u32;
+        (alpha << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+    };
+
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            // Pill centered at y=22.5, x in 6..26, radius 2.6
+            let px_clamped = fx.clamp(6.0, 26.0);
+            let pill_dist = ((fx - px_clamped).hypot(fy - 22.5)) - 2.6;
+            let pill_cov = (0.75 - pill_dist).clamp(0.0, 1.0);
+            // Dot centered at (22.0, 10.5), radius 4.6
+            let dot_dist = (fx - 22.0).hypot(fy - 10.5) - 4.6;
+            let dot_cov = (0.75 - dot_dist).clamp(0.0, 1.0);
+            if dot_cov > 0.0 {
+                pixels[(y * SIDE + x) as usize] = pack(dot_bgra, dot_cov);
+            } else if pill_cov > 0.0 {
+                pixels[(y * SIDE + x) as usize] = pack(pill_bgra, pill_cov);
+            }
+        }
+    }
+
+    let mask_bmp = unsafe { CreateBitmap(SIDE, SIDE, 1, 1, None) };
+    let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask_bmp, hbmColor: color_bmp };
+    let hicon = unsafe { CreateIconIndirect(&info).ok() };
+    unsafe {
+        let _ = DeleteObject(color_bmp.into());
+        let _ = DeleteObject(mask_bmp.into());
+    }
+    hicon
+}
+
+fn apply_state(hwnd: HWND, state: TrayState) {
+    LOCAL.with(|local| {
+        let mut local = local.borrow_mut();
+        if !state.visible {
+            if local.added {
+                let nid = NOTIFYICONDATAW {
+                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: hwnd,
+                    uID: ICON_ID,
+                    ..Default::default()
+                };
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                }
+                local.added = false;
+            }
+            if let Some(old) = local.icon.take() {
+                unsafe {
+                    let _ = DestroyIcon(old);
+                }
+            }
+            local.last_tone = None;
+            local.state = None;
+            return;
+        }
+
+        if local.last_tone != Some(state.tone) {
+            if let Some(old) = local.icon.take() {
+                unsafe {
+                    let _ = DestroyIcon(old);
+                }
+            }
+            local.icon = create_mark_icon(state.tone);
+            local.last_tone = Some(state.tone);
+        }
+
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: ICON_ID,
+            uFlags: NIF_MESSAGE | NIF_TIP | if local.icon.is_some() { NIF_ICON } else { Default::default() },
+            uCallbackMessage: WM_TRAY_CALLBACK,
+            hIcon: local.icon.unwrap_or_default(),
+            ..Default::default()
+        };
+        copy_tip(&mut nid.szTip, &state.header);
+        unsafe {
+            let _ = Shell_NotifyIconW(if local.added { NIM_MODIFY } else { NIM_ADD }, &nid);
+        }
+        local.added = true;
+        local.state = Some(state);
+    });
+}
+
+fn show_menu(hwnd: HWND) {
+    let state = LOCAL.with(|local| local.borrow().state.clone());
+    let Some(state) = state else { return };
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let mut actions: Vec<TrayAction> = Vec::new();
+        let mut add_info = |label: &str| {
+            let text = wide(label);
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(text.as_ptr()));
+        };
+        let mut add_action = |label: &str, action: TrayAction| {
+            actions.push(action);
+            let id = actions.len();
+            let text = wide(label);
+            let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr()));
+        };
+
+        add_info(&state.header);
+
+        if !state.sessions.is_empty() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            for session in &state.sessions {
+                let prefix = if session.attention { "\u{25cf} " } else { "\u{25cb} " };
+                let label = format!("{prefix}{} \u{00b7} {}", session.title, session.detail);
+                add_action(
+                    &label,
+                    TrayAction::OpenSession { host_home: session.host_home.clone(), id: session.id.clone() },
+                );
+            }
+        }
+
+        if !state.quotas.is_empty() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            add_info("Quota");
+            for quota in &state.quotas {
+                let label = format!("{} \u{00b7} {}", quota.name, quota.summary);
+                add_action(&label, TrayAction::OpenSettings { section: Some("agent") });
+            }
+        }
+
+        if state.has_own_host {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            if let Ok(sub) = CreatePopupMenu() {
+                for mode in [KeepAwake::Off, KeepAwake::WhileBusy, KeepAwake::Always] {
+                    actions.push(TrayAction::SetKeepAwake(mode));
+                    let id = actions.len();
+                    let text = wide(keep_awake_label(mode));
+                    let check = if state.keep_awake == mode { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(sub, MF_STRING | check, id, PCWSTR(text.as_ptr()));
+                }
+                let parent = wide(&format!("Keep awake: {}", keep_awake_label(state.keep_awake)));
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(parent.as_ptr()));
+            }
+        }
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        add_action("Open Gannet", TrayAction::OpenApp);
+        add_action("New session\u{2026}", TrayAction::NewSession);
+        add_action("Settings\u{2026}", TrayAction::OpenSettings { section: None });
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        add_action("Quit Gannet", TrayAction::Quit);
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let picked = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            Some(0),
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        let idx = picked.0 as usize;
+        if idx > 0
+            && let Some(action) = actions.get(idx - 1).cloned()
+        {
+            emit(action);
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TRAY_UPDATE => {
+            if let Some(state) = shared().latest.lock().ok().and_then(|mut s| s.take()) {
+                apply_state(hwnd, state);
+            }
+            LRESULT(0)
+        }
+        WM_TRAY_CALLBACK => {
+            let event = (lparam.0 & 0xFFFF) as u32;
+            if event == WM_LBUTTONUP {
+                emit(TrayAction::OpenApp);
+            } else if event == WM_RBUTTONUP {
+                show_menu(hwnd);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn run_loop() {
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(None) else { return };
+        let class_name = wide("GannetTrayWindow");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: instance.into(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let Ok(hwnd) = CreateWindowExW(
+            Default::default(),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(class_name.as_ptr()),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            return;
+        };
+        if let Ok(mut slot) = shared().hwnd.lock() {
+            *slot = Some(hwnd.0 as isize);
+        }
+        let _ = PostMessageW(Some(hwnd), WM_TRAY_UPDATE, WPARAM(0), LPARAM(0));
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+pub(super) fn update(state: TrayState) {
+    let shared = shared();
+    if let Ok(mut latest) = shared.latest.lock() {
+        *latest = Some(state);
+    }
+    if let Ok(hwnd) = shared.hwnd.lock()
+        && let Some(raw) = *hwnd
+    {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_TRAY_UPDATE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
