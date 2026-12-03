@@ -304,6 +304,7 @@ fn keeps(phone: bool) -> PathBuf {
 static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// The folder this device keeps the host `id` in, once a desk has started.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
     let home = KEPT.get()?;
     let kept = std::iter::once(home.clone()).chain(gannet_link::others(home));
@@ -866,6 +867,10 @@ impl Desk {
 
     pub(crate) fn quotes(&self) -> Signal<Vec<Quote>> {
         self.drafts.quotes()
+    }
+
+    pub(crate) fn quote(&self, quote: Quote) {
+        self.drafts.quote(quote);
     }
 
     pub(crate) fn editing(&self) -> Signal<Option<u64>> {

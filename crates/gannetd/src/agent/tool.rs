@@ -5,7 +5,7 @@ use std::{
 
 use gannet_proto::{
     Call, Described, Errand, ErrandState, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict,
-    SessionId, SessionState,
+    SessionId, SessionState, Shell, TerminalId,
 };
 use serde_json::{Value, json};
 
@@ -25,10 +25,12 @@ const WATCH_PR: &str = "watch_pull_request";
 const UNWATCH_PR: &str = "unwatch_pull_request";
 const CI_LOGS: &str = "read_ci_logs";
 const GH_APPROVAL: &str = "request_github_approval";
+const LIST_TERMINALS: &str = "list_terminals";
+const READ_TERMINAL: &str = "read_terminal";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 13] = [
+const BUSY: [(&str, &str); 15] = [
     (LIST, "Looking at your computers\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
@@ -42,6 +44,8 @@ const BUSY: [(&str, &str); 13] = [
     (UNWATCH_PR, "Stopping PR watch\u{2026}"),
     (CI_LOGS, "Reading CI logs\u{2026}"),
     (GH_APPROVAL, "Asking for GitHub approval\u{2026}"),
+    (LIST_TERMINALS, "Looking at your terminals\u{2026}"),
+    (READ_TERMINAL, "Reading terminal output\u{2026}"),
 ];
 
 fn busy(tool: &str) -> Option<&'static str> {
@@ -349,8 +353,64 @@ fn tools() -> Value {
                 },
                 "required": ["action", "number", "expected_head_sha"]
             }
+        },
+        {
+            "name": LIST_TERMINALS,
+            "description": "Lists open terminals in Gannet on this computer (id, title, folder, command, session, \
+                            and whether each is running or ended).",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": READ_TERMINAL,
+            "description": "Reads recent plain-text output from an open terminal in Gannet on this computer (ANSI \
+                            stripped). Omit terminal to read the most recently active shell for this session or \
+                            computer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal": {
+                        "type": "string",
+                        "description": "Optional terminal id from list_terminals. Omit for the active or most recent shell."
+                    },
+                    "tail_lines": {
+                        "type": "integer",
+                        "description": "Lines from the end (default 200, max 2000)."
+                    }
+                }
+            }
         }
     ])
+}
+
+fn listed_terminals(shells: &[Shell]) -> String {
+    if shells.is_empty() {
+        return "No terminals are open on this computer.".to_owned();
+    }
+    let lines: Vec<String> = shells
+        .iter()
+        .map(|shell| {
+            let mut details = Vec::new();
+            if shell.agent {
+                details.push("agent".to_owned());
+            }
+            if !shell.folder.is_empty() {
+                details.push(shell.folder.clone());
+            }
+            if let Some(session) = &shell.session {
+                details.push(format!("session {}", session.0));
+            }
+            details.push(match shell.ended {
+                None => "running".to_owned(),
+                Some(code) => format!("ended, exit {code}"),
+            });
+            let label = match shell.command.as_deref() {
+                Some(cmd) if !cmd.trim().is_empty() => cmd.trim().lines().next().unwrap_or(cmd),
+                _ => shell.title.as_str(),
+            };
+            format!("- {} ({label}): {}", shell.id.0, details.join(", "))
+        })
+        .collect();
+    format!("Open terminals on this computer:\n{}\n\nRead one with read_terminal.", lines.join("\n"))
 }
 
 /// What gannetd said back in words, for a call that answers so.
@@ -611,6 +671,19 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let call = Call::GitHubRequestApproval { session: session.clone(), approval, wait };
             Ok((words(gannet_client::ask_once(home, call)?), None))
         }
+        LIST_TERMINALS => {
+            let answer = gannet_client::ask_once(home, Call::Terminals {})?;
+            let shells: Vec<Shell> = serde_json::from_value(answer["terminals"].clone()).unwrap_or_default();
+            Ok((listed_terminals(&shells), None))
+        }
+        READ_TERMINAL => {
+            let call = Call::ReadTerminal {
+                session: Some(session.clone()),
+                terminal: maybe("terminal").map(TerminalId),
+                tail_lines: given["tail_lines"].as_u64().map(|n| n as u32),
+            };
+            Ok((words(gannet_client::ask_once(home, call)?), None))
+        }
         other => Err(format!("Gannet has no tool called {other}.")),
     }
 }
@@ -739,7 +812,9 @@ mod tests {
                 WATCH_PR,
                 UNWATCH_PR,
                 CI_LOGS,
-                GH_APPROVAL
+                GH_APPROVAL,
+                LIST_TERMINALS,
+                READ_TERMINAL
             ]
         );
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
@@ -824,6 +899,8 @@ mod tests {
         assert_eq!(titled("mcp__gannet__claim"), Some("Claiming it\u{2026}"));
         assert_eq!(titled("mcp__gannet__release_claim"), Some("Letting it go\u{2026}"));
         assert_eq!(titled("mcp_gannet_ask_to_allow"), Some("Asking you to allow it\u{2026}"));
+        assert_eq!(titled("mcp__gannet__list_terminals"), Some("Looking at your terminals\u{2026}"));
+        assert_eq!(titled("mcp__gannet__read_terminal"), Some("Reading terminal output\u{2026}"));
         for not_ours in [
             "echo mcp__gannet__start_session",
             "start_session",

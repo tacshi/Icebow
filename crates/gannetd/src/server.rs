@@ -531,6 +531,10 @@ impl Connection {
             Call::Type { text } => self.on_screen(Act::Type(text))?.await,
             Call::Press { key } => self.on_screen(Act::Press(key))?.await,
             Call::Terminals {} => Ok(json!({ "terminals": self.terminals.list() })),
+            Call::ReadTerminal { session, terminal, tail_lines } => {
+                let told = self.terminals.read(session.as_ref(), terminal.as_ref(), tail_lines)?;
+                Ok(json!({ "told": told }))
+            }
             Call::OpenTerminal { session, projects, size, tag } => {
                 let folder = self.host.shell_folder(session.as_ref(), &projects)?;
                 let terminals = self.terminals.clone();

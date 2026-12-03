@@ -11,9 +11,13 @@ pub(crate) struct Printed {
 }
 
 pub(crate) fn printed(bytes: &[u8], rows: u16) -> Printed {
+    printed_tail(bytes, rows, MOST_LINES, MOST_CHARS)
+}
+
+pub(crate) fn printed_tail(bytes: &[u8], rows: u16, max_lines: usize, max_chars: usize) -> Printed {
     let mut page = Page { rows: usize::from(rows.max(1)), ..Page::default() };
     Parser::new().advance(&mut page, bytes);
-    page.kept()
+    page.kept(max_lines.max(1), max_chars.max(1))
 }
 
 #[derive(Default)]
@@ -58,16 +62,16 @@ impl Page {
         }
     }
 
-    fn kept(self) -> Printed {
+    fn kept(self, max_lines: usize, max_chars: usize) -> Printed {
         let lines: Vec<String> =
             self.lines.iter().map(|line| line.iter().collect::<String>().trim_end().to_owned()).collect();
         let first = lines.iter().position(|line| !line.is_empty()).unwrap_or(lines.len());
         let last = lines.iter().rposition(|line| !line.is_empty()).map_or(first, |at| at + 1);
         let shown = &lines[first..last];
-        let mut cut = shown.len() > MOST_LINES;
-        let mut text = shown[shown.len().saturating_sub(MOST_LINES)..].join("\n");
-        if text.len() > MOST_CHARS {
-            let mut from = text.len() - MOST_CHARS;
+        let mut cut = shown.len() > max_lines;
+        let mut text = shown[shown.len().saturating_sub(max_lines)..].join("\n");
+        if text.len() > max_chars {
+            let mut from = text.len() - max_chars;
             while !text.is_char_boundary(from) {
                 from += 1;
             }
