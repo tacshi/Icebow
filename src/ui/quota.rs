@@ -20,8 +20,10 @@ use crate::timeline;
 
 /// Remaining percentage at or below which quota shifts from calm live ink to attention amber.
 const LOW_THRESHOLD: u8 = 25;
-/// Maximum scrollable height for the expanded quota breakdown inside the sidebar.
-const EXPANDED_MAX_H: f32 = 280.0;
+/// Maximum scrollable height for the expanded quota breakdown on phone/compact layouts.
+const EXPANDED_MAX_H_COMPACT: f32 = 280.0;
+/// Maximum scrollable height for the expanded quota breakdown inside the desktop sidebar.
+const EXPANDED_MAX_H_DESKTOP: f32 = 440.0;
 /// Thickness of quota progress bars.
 const BAR_H: f32 = 3.0;
 
@@ -607,7 +609,7 @@ pub fn quota_strip(
                     .border_color(|| theme().border)
                     .child(
                         scroll()
-                            .max_h(px(EXPANDED_MAX_H))
+                            .max_h(px(if upward { EXPANDED_MAX_H_DESKTOP } else { EXPANDED_MAX_H_COMPACT }))
                             .label("Agent quota details")
                             .child(view().px_2p5().py_2p5().child(sections)),
                     )
