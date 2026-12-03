@@ -17,6 +17,8 @@ const SSH_HOST: &str = "ssh_host";
 const PREVIEW_TUNNELS: &str = "preview_tunnels";
 const UNREAD: &str = "unread";
 const MUTED: &str = "muted";
+const NOTIFICATIONS: &str = "notifications";
+const QUOTA_STRIP: &str = "quota_strip";
 
 /// Which local editor opens files and folders from paired remote computers on desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,6 +144,8 @@ struct Chosen {
     preview_tunnels: bool,
     unread: Vec<String>,
     muted: Vec<String>,
+    notifications: bool,
+    quota_strip: bool,
 }
 
 impl Default for Chosen {
@@ -159,6 +163,8 @@ impl Default for Chosen {
             preview_tunnels: true,
             unread: Vec::new(),
             muted: Vec::new(),
+            notifications: true,
+            quota_strip: true,
         }
     }
 }
@@ -214,6 +220,10 @@ impl Chosen {
                 }
                 (PREVIEW_TUNNELS, "off" | "false" | "0") => chosen.preview_tunnels = false,
                 (PREVIEW_TUNNELS, "on" | "true" | "1") => chosen.preview_tunnels = true,
+                (NOTIFICATIONS, "off" | "false" | "0") => chosen.notifications = false,
+                (NOTIFICATIONS, "on" | "true" | "1") => chosen.notifications = true,
+                (QUOTA_STRIP, "off" | "false" | "0") => chosen.quota_strip = false,
+                (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
                 (UNREAD, key) if !key.is_empty() => {
                     if !chosen.unread.iter().any(|existing| existing == key) {
                         chosen.unread.push(key.to_owned());
@@ -258,6 +268,12 @@ impl Chosen {
         }
         if !self.preview_tunnels {
             out.push_str(&format!("{PREVIEW_TUNNELS}=off\n"));
+        }
+        if !self.notifications {
+            out.push_str(&format!("{NOTIFICATIONS}=off\n"));
+        }
+        if !self.quota_strip {
+            out.push_str(&format!("{QUOTA_STRIP}=off\n"));
         }
         for key in &self.unread {
             out.push_str(&format!("{UNREAD}={key}\n"));
@@ -425,6 +441,25 @@ impl Prefs {
         self.keep(|chosen| chosen.preview_tunnels = on);
     }
 
+    /// Whether this device shows notifications of sessions' news (and, on a phone, is pushed them).
+    pub(crate) fn notifications(&self) -> bool {
+        self.chosen.with(|chosen| chosen.notifications)
+    }
+
+    pub(crate) fn set_notifications(&self, on: bool) {
+        self.keep(|chosen| chosen.notifications = on);
+    }
+
+    /// Whether the agents' quota strip shows in the sessions list: always on a phone, where it
+    /// cannot be hidden.
+    pub(crate) fn quota_strip(&self) -> bool {
+        !quota_strip_hideable() || self.chosen.with(|chosen| chosen.quota_strip)
+    }
+
+    pub(crate) fn set_quota_strip(&self, shown: bool) {
+        self.keep(|chosen| chosen.quota_strip = shown);
+    }
+
     pub(crate) fn is_unread(&self, key: &str) -> bool {
         self.chosen.with(|chosen| chosen.unread.iter().any(|entry| entry == key))
     }
@@ -472,6 +507,11 @@ impl Prefs {
         let chosen = self.chosen.get_untracked();
         self.folder.with(|folder| chosen.write(folder));
     }
+}
+
+/// Whether the person may hide the quota strip here: on a computer or an iPad, not a phone.
+pub(crate) fn quota_strip_hideable() -> bool {
+    is_desktop() || (cfg!(target_os = "ios") && idiom() == nsh_core::platform::Idiom::Pad)
 }
 
 fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {
@@ -534,6 +574,8 @@ mod tests {
                     preview_tunnels: false,
                     unread: vec!["local\tw4".to_owned()],
                     muted: vec!["local\tw9".to_owned()],
+                    notifications: false,
+                    quota_strip: false,
                 };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
@@ -555,6 +597,8 @@ mod tests {
                 preview_tunnels: true,
                 unread: Vec::new(),
                 muted: Vec::new(),
+                notifications: true,
+                quota_strip: true,
             }
         );
         std::fs::write(

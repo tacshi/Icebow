@@ -415,6 +415,11 @@ impl Host {
                 let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };
                 Ok(json!({ "pushes": self.pushes.keep(device, &token, sandbox, key.as_deref())? }))
             }
+            Call::Unpush {} => {
+                let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };
+                self.pushes.drop_token(device)?;
+                Ok(json!({ "pushes": false }))
+            }
             Call::Invite {} => {
                 own_screen(screen, "Devices are added and removed")?;
                 let mut answer = pairing.invite().await?;

@@ -10,7 +10,7 @@ use nsh_core::{ModalPresentation, platform::Os, prelude::*};
 use crate::{
     desk::Desk,
     host::Host,
-    prefs::{AppIcon, RemoteEditor},
+    prefs::{AppIcon, RemoteEditor, quota_strip_hideable},
     presence,
     scanner::scans,
     timeline,
@@ -69,7 +69,13 @@ fn parts(desk: Desk) -> Vec<Part> {
             "local host client remote mode computer name sleep keep awake power menu bar tray icon downloads files saved folder",
         ));
     }
-    parts.push(part(APPEARANCE, "Appearance", Icon::Contrast, None, "theme light dark system app icon look colours"));
+    parts.push(part(
+        APPEARANCE,
+        "Appearance",
+        Icon::Contrast,
+        None,
+        "theme light dark system app icon look colours notifications alerts push quota strip usage",
+    ));
     let agents = Some("Sessions");
     parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
     parts.push(part(
@@ -262,6 +268,32 @@ fn appearance(desk: Desk) -> impl IntoElement {
     view()
         .child(group_of("Theme", setting("Light or dark", "", segmented("Theme", looks, chosen, choose))))
         .child(presence::can_change_icon().then(|| app_icons(desk)))
+        .child(notifications(desk))
+        .child(quota_strip_hideable().then(|| quota_strip(desk)))
+}
+
+fn notifications(desk: Desk) -> impl IntoElement {
+    let prefs = desk.prefs();
+    group_of(
+        "Notifications",
+        setting(
+            "Show notifications",
+            "When a session finishes or needs you while Gannet is in the background.",
+            toggle("Show notifications", move || prefs.notifications(), move |on| prefs.set_notifications(on)),
+        ),
+    )
+}
+
+fn quota_strip(desk: Desk) -> impl IntoElement {
+    let prefs = desk.prefs();
+    group_of(
+        "Sessions list",
+        setting(
+            "Show quota strip",
+            "Agents\u{2019} remaining quota under the sessions list.",
+            toggle("Show quota strip", move || prefs.quota_strip(), move |shown| prefs.set_quota_strip(shown)),
+        ),
+    )
 }
 
 fn colours(icon: AppIcon) -> (Brand, Brand, Brand) {

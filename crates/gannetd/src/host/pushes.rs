@@ -73,6 +73,15 @@ impl Pushes {
         Ok(true)
     }
 
+    /// Forgets the push token `device` gave, so nothing is pushed to it until it gives one again.
+    pub(super) fn drop_token(&self, device: &DeviceId) -> Result<()> {
+        if self.service.is_none() {
+            return Ok(());
+        }
+        open(self.shared.home())?.execute("DELETE FROM push_tokens WHERE device = ?1", [&device.0])?;
+        Ok(())
+    }
+
     /// Pushes this host's news from now on: what its sessions come to, and its system asking.
     pub(super) fn watch(self: &Arc<Self>) {
         if self.service.is_none() {

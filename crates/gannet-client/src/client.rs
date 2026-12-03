@@ -43,7 +43,8 @@ struct Shared {
     next_id: AtomicU64,
     watched: Mutex<Vec<SessionId>>,
     following: Mutex<Vec<TerminalId>>,
-    /// The push token this device gave (`Call::Push`), given again on each connection.
+    /// The push token this device gave (`Call::Push`), or that it took back (`Call::Unpush`),
+    /// said again on each connection.
     pushed: Mutex<Option<Call>>,
     asked: Mutex<Vec<Asked>>,
     closed: AtomicBool,
@@ -62,7 +63,8 @@ struct Asked {
 enum Asking {
     /// It carries what the person said.
     Said,
-    /// It gives the push token of this device, which a host that does not push refuses.
+    /// It gives (or takes back) the push token of this device, which a host that does not push
+    /// refuses.
     Push,
     Other,
 }
@@ -89,7 +91,7 @@ impl Shared {
     }
 
     fn act(&self, call: Call) -> bool {
-        let asking = if matches!(call, Call::Push { .. }) { Asking::Push } else { Asking::Other };
+        let asking = if matches!(call, Call::Push { .. } | Call::Unpush {}) { Asking::Push } else { Asking::Other };
         self.awaited(call, asking).is_some()
     }
 
@@ -218,7 +220,7 @@ impl Client {
                 self.shared.follow(terminal, false);
                 self.shared.act(call)
             }
-            Call::Push { .. } => {
+            Call::Push { .. } | Call::Unpush {} => {
                 *self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(call.clone());
                 self.shared.act(call)
             }

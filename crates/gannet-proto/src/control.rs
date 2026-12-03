@@ -275,6 +275,10 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// Forgets the push token this device gave, so the host pushes nothing to it until it gives
+    /// one again. It answers that this host no longer pushes.
+    #[serde(rename = "devices.unpush")]
+    Unpush {},
     #[serde(rename = "host.settings")]
     Settings {},
     #[serde(rename = "host.set")]

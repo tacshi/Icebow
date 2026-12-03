@@ -561,7 +561,7 @@ fn a_phone_on_the_link_gives_its_push_token_and_hears_that_its_host_pushes_to_it
     let code = invited(&own_updates);
     let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(code));
     link_when(&phone_updates, Link::Connected);
-    assert!(phone.does(token));
+    assert!(phone.does(token.clone()));
     assert!(until(&phone_updates, pushes));
     assert!(phone.does(Call::Push { token: "not a token".into(), sandbox: true, key: None }));
     let quietly = until(&phone_updates, |update| match update {
@@ -570,6 +570,15 @@ fn a_phone_on_the_link_gives_its_push_token_and_hears_that_its_host_pushes_to_it
         _ => None,
     });
     assert!(quietly, "what is no token is refused, and the person is not told of it");
+    assert!(phone.does(token));
+    assert!(until(&phone_updates, pushes));
+    assert!(phone.does(Call::Unpush {}));
+    let stopped = until(&phone_updates, |update| match update {
+        Update::Pushes(false) => Some(true),
+        Update::Refused(_) => Some(false),
+        _ => None,
+    });
+    assert!(stopped, "a phone that takes its token back hears that it is no longer pushed to");
 }
 
 #[test]

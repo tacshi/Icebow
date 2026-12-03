@@ -182,7 +182,8 @@ fn show(notice: Notification, answers: Option<Answers>) {
 
 /// Gives each host elsewhere the token Apple's push service reaches this device by, so that it
 /// pushes its news here while Gannet sleeps. The token is asked for once a host is paired, while
-/// Gannet is in front, after leave to show notices.
+/// Gannet is in front, after leave to show notices. While the person has turned notifications off,
+/// each host forgets the token instead, and is given it again once they turn them back on.
 #[cfg(target_os = "ios")]
 fn push_here(desk: Desk) {
     let token = signal(None::<push_token::Token>);
@@ -197,11 +198,23 @@ fn push_here(desk: Desk) {
         }
     });
     let (asked, given) = (stored(false), stored(std::collections::HashSet::<(PathBuf, String)>::new()));
+    let taken_back = stored(std::collections::HashSet::<PathBuf>::new());
+    let prefs = desk.prefs();
     effect(move || {
         let elsewhere: Vec<Host> = desk.hosts().into_iter().filter(|host| host.elsewhere()).collect();
         if elsewhere.is_empty() {
             return;
         }
+        if !prefs.notifications() {
+            given.with(|given| given.clear());
+            for host in elsewhere {
+                if taken_back.with(|taken| taken.insert(host.place().home().clone())) {
+                    host.ask(gannet_proto::Call::Unpush {});
+                }
+            }
+            return;
+        }
+        taken_back.with(|taken| taken.clear());
         if lifecycle() == Lifecycle::Active && !asked.replace(true) {
             spawn(async {
                 if notification_permission().await == NotificationPermission::Default {
@@ -225,9 +238,11 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     push_here(desk);
     let seen = stored(Seen::<(PathBuf, SessionId)>::default());
     let missed = stored(0_u32);
+    let prefs = desk.prefs();
     effect(move || {
         let sessions = desk.sessions();
         let away = lifecycle() != Lifecycle::Active;
+        let notifying = untracked(|| prefs.notifications());
         let heard: Vec<(News, Notice, &Listed)> = seen.with(|seen| {
             sessions
                 .iter()
@@ -247,7 +262,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             if news != News::NeedsYou {
                 missed.with(|missed| *missed += 1);
             }
-            if untracked(|| listed.host.pushes()) {
+            if !notifying || untracked(|| listed.host.pushes()) {
                 continue;
             }
             let answers = notice.answers.clone().map(|asked| answers(listed, asked));
@@ -269,7 +284,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
         for host in desk.hosts().into_iter().filter(|host| host.elsewhere()) {
             let (home, asking) = (host.place().home().clone(), host.asking());
             let before = asked.with(|asked| asked.insert(home.clone(), asking)).unwrap_or(false);
-            if asking && !before && away && !untracked(|| host.pushes()) {
+            if asking && !before && away && !untracked(|| host.pushes() || !prefs.notifications()) {
                 let name = untracked(|| host.host_name()).unwrap_or_else(|| "A computer".into());
                 show(asking_notice(&name, &home), None);
             }
