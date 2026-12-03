@@ -1277,7 +1277,7 @@ fn branch_menu(desk: Desk) -> AnyElement {
     BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
 }
 
-fn scope(desk: Desk) -> impl IntoElement {
+fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
         let continuing = continuing.get();
@@ -1285,7 +1285,7 @@ fn scope(desk: Desk) -> impl IntoElement {
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
-        Some((host, id)) => untracked(|| tray::running(host, id)).into_element(),
+        Some((host, id)) => untracked(|| tray::running(host, gh, id)).into_element(),
         None => view().into_element(),
     });
     let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
@@ -1663,7 +1663,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .build(
             Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
             Some(agent(desk)),
-            Some(scope(desk)),
+            Some(scope(desk, ways.gh)),
             (!panels_hang()).then(|| tools(desk, field)),
         )
     });

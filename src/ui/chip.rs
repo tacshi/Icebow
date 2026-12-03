@@ -88,6 +88,32 @@ pub fn branch_chip(
     backed(menu_chip(Some(icon(Icon::Branch, 14.0)), one_line(says).max_w(px(BRANCH_MOST)), spoken))
 }
 
+/// The session's pull request, under the Line opposite where it runs: what it says, and pressed,
+/// the pull request in Gannet's own GitHub view.
+pub fn pull_request_chip(says: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    let spoken = move || SharedString::from(format!("Pull request, {}", says()));
+    nsh_base::button()
+        .h(px(tokens::small()))
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().background.opacity(BACKED))
+        .backdrop_blur(px(8.0))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .child(view().flex_shrink_0().child(icon(Icon::PullRequest, 14.0)))
+        .child(one_line(says))
+}
+
 fn unpraised(model: &str) -> &str {
     const PRAISE: &str = "(recommended)";
     let bare = model.trim_end();

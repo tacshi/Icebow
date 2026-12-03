@@ -153,3 +153,50 @@ fn on_a_computer_a_shell_starts_at_the_size_its_pane_shows_it_at() -> Result<(),
     assert_eq!(started.lock().unwrap().clone(), Some(shown), "it started at the size it is shown at");
     Ok(())
 }
+
+#[test]
+fn on_a_computer_reopening_a_hidden_terminal_or_pressing_its_controls_keeps_the_keyboard() -> Result<(), String> {
+    let bench = Bench::new("refocus");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    app.press("label:Hide the terminal")?;
+    app.wait_for_gone("id:terminal", GONE)?;
+
+    app.press("id:terminal-button")?;
+    app.wait_for("id:terminal")?;
+    type_keys(&mut app, "echo reopened\n")?;
+    app.wait_for("text:/^reopened$/")?;
+
+    app.press("label:Fill the window")?;
+    type_keys(&mut app, "echo filled\n")?;
+    app.wait_for("text:/^filled$/")?;
+
+    app.press("label:Back to a window")?;
+    type_keys(&mut app, "echo float\n")?;
+    app.wait_for("text:/^float$/")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_closing_an_overlay_does_not_steal_the_keyboard_from_the_terminal() -> Result<(), String> {
+    let bench = Bench::new("overlay-focus");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.type_text(LINE, "draft")?;
+    app.wait_for("text:/^draft$/")?;
+    app.press("id:open-github")?;
+    app.wait_for("id:result")?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    // Closing the overlay behind the terminal must not hand focus back to the Line.
+    app.press("label:Back to sessions")?;
+    app.wait_for_gone("id:result", GONE)?;
+    app.press_keys(&["x"])?;
+    app.wait(Duration::from_millis(100))?;
+    assert_eq!(app.screen().count("text:/draftx/")?, 0, "the Line must not reclaim focus");
+    Ok(())
+}
