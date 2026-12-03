@@ -2512,13 +2512,55 @@ impl ScreenHost {
             let rebuild = kept
                 .as_ref()
                 .is_none_or(|(cached, ..)| !same_buttons(cached, items));
+            let mut changed = false;
+            let mut animate = false;
             if rebuild {
+                changed = true;
+                let previous = kept.take();
+                animate = previous.is_some();
                 if let Some(mounter) = press.clone() {
-                    let mut targets = Vec::new();
-                    let buttons: Vec<_> = items
-                        .iter()
-                        .map(|item| make_header_item(mtm, item, mounter.clone(), &mut targets))
-                        .collect();
+                    let mut pool: Vec<_> = previous
+                        .map(|(old_items, old_buttons, old_targets)| {
+                            old_items
+                                .into_iter()
+                                .zip(old_buttons.into_iter().zip(old_targets))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut buttons = Vec::with_capacity(items.len());
+                    let mut targets = Vec::with_capacity(items.len());
+                    for item in items {
+                        // Reuse an existing UIBarButtonItem with the same key
+                        // and compatible kind so UIKit animates it smoothly to
+                        // its new position instead of flashing the whole pill.
+                        let reused = item.key.as_ref().and_then(|key| {
+                            pool.iter().position(|(old, _)| {
+                                old.key.as_ref() == Some(key)
+                                    && same_buttons(
+                                        std::slice::from_ref(old),
+                                        std::slice::from_ref(item),
+                                    )
+                            })
+                        });
+                        if let Some(idx) = reused {
+                            let (old_item, (button, target)) = pool.remove(idx);
+                            if &old_item != item {
+                                update_header_item(
+                                    mtm,
+                                    item,
+                                    &button,
+                                    target.as_deref(),
+                                    &mounter,
+                                );
+                            }
+                            buttons.push(button);
+                            targets.push(target);
+                        } else {
+                            let button =
+                                make_header_item(mtm, item, mounter.clone(), &mut targets);
+                            buttons.push(button);
+                        }
+                    }
                     *kept = Some((items.to_vec(), buttons, targets));
                 } else {
                     *kept = None;
@@ -2535,15 +2577,19 @@ impl ScreenHost {
                 }
                 *cached = items.to_vec();
             }
-            kept.as_ref()
-                .map(|(_, buttons, _)| NSArray::from_retained_slice(buttons))
+            let array = kept
+                .as_ref()
+                .map(|(_, buttons, _)| NSArray::from_retained_slice(buttons));
+            (array, changed, animate)
         };
         if !c.left_items.is_empty() {
             self.left_system.borrow_mut().take();
-            let array = items(&self.left_items, &c.left_items);
-            nav_item.setLeftBarButtonItems(array.as_deref());
+            let (array, changed, animate) = items(&self.left_items, &c.left_items);
+            if changed {
+                nav_item.setLeftBarButtonItems_animated(array.as_deref(), animate);
+            }
         } else {
-            self.left_items.borrow_mut().take();
+            let had_items = self.left_items.borrow_mut().take().is_some();
             let left = system(
                 true,
                 &self.left_system,
@@ -2553,15 +2599,20 @@ impl ScreenHost {
             .or_else(|| custom(c.left));
             // The whole list, as for the trailing slot below.
             let left: Vec<Retained<UIBarButtonItem>> = left.into_iter().collect();
-            nav_item.setLeftBarButtonItems(Some(&NSArray::from_retained_slice(&left)));
+            nav_item.setLeftBarButtonItems_animated(
+                Some(&NSArray::from_retained_slice(&left)),
+                had_items,
+            );
         }
         nav_item.setLeftItemsSupplementBackButton(true);
         if !c.right_items.is_empty() {
             self.right_system.borrow_mut().take();
-            let array = items(&self.right_items, &c.right_items);
-            nav_item.setRightBarButtonItems(array.as_deref());
+            let (array, changed, animate) = items(&self.right_items, &c.right_items);
+            if changed {
+                nav_item.setRightBarButtonItems_animated(array.as_deref(), animate);
+            }
         } else {
-            self.right_items.borrow_mut().take();
+            let had_items = self.right_items.borrow_mut().take().is_some();
             let right = system(
                 false,
                 &self.right_system,
@@ -2574,7 +2625,10 @@ impl ScreenHost {
             // again (a region's page, the same screen) had, and the others
             // stay with their menus.
             let right: Vec<Retained<UIBarButtonItem>> = right.into_iter().collect();
-            nav_item.setRightBarButtonItems(Some(&NSArray::from_retained_slice(&right)));
+            nav_item.setRightBarButtonItems_animated(
+                Some(&NSArray::from_retained_slice(&right)),
+                had_items,
+            );
         }
         nav_item.setHidesBackButton(!c.back_visible);
         nav_item.setBackButtonTitle(c.back_title.as_deref().map(NSString::from_str).as_deref());

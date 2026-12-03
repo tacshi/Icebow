@@ -917,6 +917,37 @@ fn questions_skipped_tell_the_agent_so_and_a_request_to_allow_takes_no_answers()
 }
 
 #[test]
+fn ignoring_a_card_and_sending_an_instruction_dismisses_the_card_and_continues() {
+    let home = home("ignore-card");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // 1. Permission card ignored -> dismissed and user's instruction runs next.
+    device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let allow = asked(&updates, &session);
+    assert!(allow.questions.is_empty());
+    assert!(device.send("Keep the fmt. Continue", &[], Some(&session), None));
+    let reply = answer_of(&updates, &session, "Keep the fmt. Continue");
+    assert!(reply.contains("Keep the fmt. Continue"), "{reply}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty() && done.request.is_none(), "{done:?}");
+
+    // 2. Question form card ignored -> skipped and user's instruction runs next.
+    device.send("Please ask me where the tides go", &[], Some(&session), None);
+    let question = asked(&updates, &session);
+    assert!(!question.questions.is_empty());
+    assert!(device.send("Use Whitby", &[], Some(&session), None));
+    let reply = answer_of(&updates, &session, "Use Whitby");
+    assert!(reply.contains("Use Whitby"), "{reply}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty() && done.request.is_none(), "{done:?}");
+}
+
+#[test]
 fn what_the_agent_asks_at_once_is_asked_in_turn_and_each_answer_goes_to_what_it_answers() {
     let (_home, _host, device, updates, storefront) = bench("both");
     device.send("Please allow both", std::slice::from_ref(&storefront.id), None, None);
