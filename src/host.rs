@@ -206,6 +206,8 @@ pub(crate) struct Shared {
     trouble: Signal<Option<SharedString>>,
     sending: Signal<bool>,
     side_by_side: Signal<Option<bool>>,
+    wrap_lines: Signal<Option<bool>>,
+    changes_full_screen: Signal<bool>,
 }
 
 impl Shared {
@@ -216,6 +218,8 @@ impl Shared {
             trouble: signal(None),
             sending: signal(false),
             side_by_side: signal(None),
+            wrap_lines: signal(None),
+            changes_full_screen: signal(false),
         }
     }
 
@@ -354,6 +358,8 @@ pub(crate) struct Host {
     sending: Signal<bool>,
     outgoing: Stored<HashMap<Said, Outgoing>>,
     side_by_side: Signal<Option<bool>>,
+    wrap_lines: Signal<Option<bool>>,
+    changes_full_screen: Signal<bool>,
     shown: Signal<Option<Shown>>,
     /// The plan open to read whole.
     reviewing: Signal<Option<Reviewing>>,
@@ -432,6 +438,8 @@ impl Host {
             sending: shared.sending,
             outgoing: stored(HashMap::new()),
             side_by_side: shared.side_by_side,
+            wrap_lines: shared.wrap_lines,
+            changes_full_screen: shared.changes_full_screen,
             shown: signal(None),
             reviewing: signal(None),
             opened_file: signal(None),
@@ -1274,6 +1282,22 @@ impl Host {
 
     pub(crate) fn lay_side_by_side(&self, beside: bool) {
         self.side_by_side.set(Some(beside));
+    }
+
+    pub(crate) fn wrap_lines(&self) -> Option<bool> {
+        self.wrap_lines.get()
+    }
+
+    pub(crate) fn set_wrap_lines(&self, wrap: bool) {
+        self.wrap_lines.set(Some(wrap));
+    }
+
+    pub(crate) fn changes_full_screen(&self) -> bool {
+        self.changes_full_screen.get()
+    }
+
+    pub(crate) fn set_changes_full_screen(&self, full: bool) {
+        self.changes_full_screen.set(full);
     }
 
     pub(crate) fn shown(&self) -> Option<Shown> {

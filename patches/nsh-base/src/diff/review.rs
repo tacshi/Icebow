@@ -266,6 +266,7 @@ impl Dv {
         self.line_drag.set(None);
         self.nav.set(None);
         self.select(None);
+        self.reset_hscroll();
     }
 
     pub(crate) fn set_selected_lines(&self, range: Option<DiffLineRange>) {
@@ -618,9 +619,23 @@ impl Dv {
         })
     }
 
+    /// Resets horizontal scroll on both split sides to `0`.
+    pub(crate) fn reset_hscroll(&self) {
+        if self.hscroll_x.replace(Points::ZERO) != Points::ZERO {
+            self.hscroll[0].scroll_to(point(Points::ZERO, Points::ZERO), false);
+            self.hscroll[1].scroll_to(point(Points::ZERO, Points::ZERO), false);
+        }
+    }
+
     /// A split side scrolled sideways to `x`: the other follows.
     pub(crate) fn side_scrolled(&self, side: DiffSide, x: Points) {
-        if !self.st.borrow().split || (x - self.hscroll_x.get()).abs() < px(0.5) {
+        let prev = self.hscroll_x.get();
+        let unchanged = if x == Points::ZERO {
+            prev == Points::ZERO
+        } else {
+            (x - prev).abs() < px(0.5)
+        };
+        if !self.st.borrow().split || unchanged {
             return;
         }
         self.hscroll_x.set(x);
