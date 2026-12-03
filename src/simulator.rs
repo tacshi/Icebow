@@ -57,10 +57,24 @@ pub(crate) fn touch((x, y): (f64, f64), (to_x, to_y): (f64, f64)) -> Option<Touc
     }
 }
 
+/// The simulator that started since `was`, the last listed if several did: the one in use is the one
+/// just started, so it is shown, whichever was before. None while the first list comes, which shows
+/// the first.
+fn newest_started(was: &[Simulator], now: &[Simulator]) -> Option<SimulatorId> {
+    if was.is_empty() {
+        return None;
+    }
+    now.iter()
+        .rev()
+        .find(|simulator| !was.iter().any(|old| old.id == simulator.id))
+        .map(|simulator| simulator.id.clone())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Simulators {
     client: Stored<Client>,
     running: Signal<Vec<Simulator>>,
+    chosen: Signal<Option<SimulatorId>>,
     seen: Signal<Seen>,
     active: Signal<bool>,
     width: Stored<u32>,
@@ -71,6 +85,7 @@ impl Simulators {
         Self {
             client,
             running: signal(Vec::new()),
+            chosen: signal(None),
             seen: signal(Seen::default()),
             active: signal(false),
             width: stored(FIRST_WIDTH),
@@ -85,6 +100,9 @@ impl Simulators {
         match update {
             Update::Simulators(running) => {
                 let before = self.current_untracked().map(|current| current.id);
+                if let Some(started) = self.running.with_untracked(|was| newest_started(was, &running)) {
+                    self.chosen.set(Some(started));
+                }
                 self.running.set(running);
                 let after = self.current_untracked().map(|current| current.id);
                 if after.is_none() {
@@ -126,8 +144,32 @@ impl Simulators {
         untracked(|| self.current())
     }
 
+    /// The simulator shown: the one chosen while it runs, else the first running.
     pub(crate) fn current(&self) -> Option<Simulator> {
-        self.running.with(|running| running.first().cloned())
+        let chosen = self.chosen.get();
+        self.running.with(|running| {
+            chosen
+                .and_then(|chosen| running.iter().find(|simulator| simulator.id == chosen))
+                .or_else(|| running.first())
+                .cloned()
+        })
+    }
+
+    pub(crate) fn running(&self) -> Vec<Simulator> {
+        self.running.get()
+    }
+
+    /// Shows `id` instead of the simulator shown now, asking for its picture.
+    pub(crate) fn choose(&self, id: SimulatorId) {
+        let before = self.current_untracked().map(|current| current.id);
+        self.chosen.set(Some(id));
+        if self.current_untracked().map(|current| current.id) != before {
+            self.seen.update(|seen| {
+                seen.lost();
+                seen.refused = None;
+            });
+            self.look();
+        }
     }
 
     pub(crate) fn source(&self) -> SharedString {
@@ -239,6 +281,16 @@ mod tests {
         assert_eq!(seen.size, Some((320.0, 712.0)));
         seen.shown(picture(&second));
         assert!(seen.of(&second.id) && !seen.of(&first.id));
+    }
+
+    #[test]
+    fn the_simulator_just_started_is_shown_but_not_on_the_first_list() {
+        let (first, second, third) =
+            (simulator("emulator-5554"), simulator("emulator-5556"), simulator("emulator-5558"));
+        assert_eq!(newest_started(&[], &[first.clone(), second.clone()]), None);
+        assert_eq!(newest_started(&[first.clone()], &[first.clone(), second.clone()]), Some(second.id.clone()));
+        assert_eq!(newest_started(&[first.clone(), second.clone()], &[second.clone()]), None);
+        assert_eq!(newest_started(&[second.clone()], &[first.clone(), second, third.clone()]), Some(third.id));
     }
 
     #[test]

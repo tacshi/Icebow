@@ -271,9 +271,10 @@ fn beside(
     status: impl Fn() -> HostStatus + Copy + 'static,
     on_status: impl Fn() + Copy + 'static,
 ) -> View {
-    let host_card = nsh_base::button()
-        .flex_row()
-        .items_center()
+    let host_card =
+        nsh_base::button()
+            .flex_row()
+            .items_center()
             .gap_2p5()
             .px_2p5()
             .py_2()

@@ -307,12 +307,16 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
         },
     );
 
-    let wrap_toggle = small_icon_button(Icon::WrapText, move || {
-        if wrap() { "Turn off line wrap".into() } else { "Wrap long lines".into() }
-    })
-    .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-    .selected(wrap)
-    .on_press(move || host.set_wrap_lines(!wrap()));
+    let wrap_toggle =
+        small_icon_button(
+            Icon::WrapText,
+            move || {
+                if wrap() { "Turn off line wrap".into() } else { "Wrap long lines".into() }
+            },
+        )
+        .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .selected(wrap)
+        .on_press(move || host.set_wrap_lines(!wrap()));
 
     let ways = vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")];
     let laid = segmented(

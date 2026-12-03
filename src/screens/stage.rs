@@ -635,6 +635,8 @@ fn sliding(
             let at_once = reduce_motion() || glancing != was_glancing || full || was_full;
             // Past the window's edge, border and all.
             let travel = width() + 1.0;
+            // The panel is brought back from past the edge only as it opens: put back as it
+            // hides, it would show again for the moment its room is taken away, shrinking.
             if open {
                 on_screen.set(true);
                 if at_once {
@@ -643,14 +645,12 @@ fn sliding(
                     let _ = slide.play(stage_slides_in(travel));
                 }
             } else if at_once {
-                slide.value(MotionChannel::TranslateX).set(0.0);
                 on_screen.set(false);
             } else {
                 let gone = slide.play(stage_slides_out(travel));
                 drop(spawn(async move {
                     if gone.await && !visible.get_untracked() {
                         on_screen.set(false);
-                        slide.value(MotionChannel::TranslateX).set(0.0);
                     }
                 }));
             }

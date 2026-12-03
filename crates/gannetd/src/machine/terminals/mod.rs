@@ -482,17 +482,14 @@ impl Terminals {
             return Ok("No terminals are open on this computer.".to_owned());
         }
         let chosen = match id {
-            Some(target) => entries
-                .iter()
-                .find(|(_, shell, _)| shell.id == *target)
-                .ok_or_else(|| {
-                    let open = entries
-                        .iter()
-                        .map(|(_, s, _)| format!("{} ({})", s.id.0, describe_shell(s)))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    anyhow!("No open terminal with id `{}`. Open terminals: {open}", target.0)
-                })?,
+            Some(target) => entries.iter().find(|(_, shell, _)| shell.id == *target).ok_or_else(|| {
+                let open = entries
+                    .iter()
+                    .map(|(_, s, _)| format!("{} ({})", s.id.0, describe_shell(s)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                anyhow!("No open terminal with id `{}`. Open terminals: {open}", target.0)
+            })?,
             None => entries
                 .iter()
                 .max_by_key(|(_, shell, touched)| {
