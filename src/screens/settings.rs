@@ -273,9 +273,9 @@ fn instructions(desk: Desk, open: Open) -> impl IntoElement {
     per_computer(desk, open, |host, _| instructions_on(host).into_element())
 }
 
-/// What Gannet tells each agent it starts on `host`: the habits it asks of them, in words the
-/// person may change from any of their devices; their own words; and how Gannet works, which
-/// stays in Gannet's words.
+/// What Gannet tells each agent it starts on `host`: the pieces the person may turn off or reword
+/// from any of their devices; their own words, typed here or kept in an AGENTS.md; and how Gannet
+/// works, which stays in Gannet's words.
 fn instructions_on(host: Host) -> impl IntoElement {
     host.look_settings();
     let pieces = move || host.settings().map(|settings| settings.instructions).unwrap_or_default();
@@ -283,11 +283,20 @@ fn instructions_on(host: Host) -> impl IntoElement {
         move |changeable: bool| move || pieces().into_iter().filter(|piece| piece.changeable == changeable).collect();
     let own = move || SharedString::from(host.settings().map(|settings| settings.own_words).unwrap_or_default());
     let keep = move |id: &str, words: String| host.set(&format!("instruction:{id}"), &words);
-    let says = format!(
-        "Gannet tells each agent it starts on {} these words, after the agent\u{2019}s own instructions. New sessions \
-         start with them; one already started keeps those it began with.",
-        called(host)
-    );
+    let switch = move |id: &str, off: bool| host.set(&format!("instruction-off:{id}"), if off { "true" } else { "" });
+    let says = move || {
+        let words: usize = pieces()
+            .iter()
+            .filter(|piece| !piece.off)
+            .map(|piece| piece.yours.as_ref().unwrap_or(&piece.gannets).split_whitespace().count())
+            .sum();
+        SharedString::from(format!(
+            "Gannet tells each agent it starts on {} these words, after the agent\u{2019}s own instructions: {words} \
+             words at most, fewer where a piece is not for that session. New sessions start with them; one already \
+             started keeps those it began with.",
+            called(host)
+        ))
+    };
     let unheard = move || {
         SharedString::from(match host.settings() {
             None => format!("Asking {} what it tells its agents\u{2026}", called(host)),
@@ -297,6 +306,16 @@ fn instructions_on(host: Host) -> impl IntoElement {
         })
     };
     let heard = move || !pieces().is_empty();
+    let file = move || {
+        let home = host.settings().map(|settings| settings.home).unwrap_or_default();
+        let sep = if home.contains('\\') { '\\' } else { '/' };
+        let file = if home.is_empty() {
+            "AGENTS.md in Gannet\u{2019}s home".to_owned()
+        } else {
+            format!("{home}{sep}AGENTS.md")
+        };
+        SharedString::from(format!("Told after all of Gannet\u{2019}s words, followed by {file} if you keep one."))
+    };
     let all = move || {
         let own_words = kept_words(
             "Your own words".into(),
@@ -306,15 +325,12 @@ fn instructions_on(host: Host) -> impl IntoElement {
             move |words| host.set("own-words", &words),
         );
         view()
-            .child(group_of("How agents work for you", habits(kind(true), keep)))
-            .child(group_of(
-                "Your own words",
-                spaced(view().gap_2().child(note("Told after all of Gannet\u{2019}s words.")).child(own_words)),
-            ))
+            .child(group_of("What agents are told", habits(kind(true), keep, switch)))
+            .child(group_of("Your own words", spaced(view().gap_2().child(note(file)).child(own_words))))
             .child(group_of("How Gannet works", workings(kind(false))))
     };
     view()
-        .child(view().mb_6().child(note(SharedString::from(says))))
+        .child(view().mb_6().child(note(says)))
         .child(when(move || !heard(), move || note(unheard)))
         .child(when(heard, all))
 }

@@ -235,32 +235,41 @@ fn a_session_hands_over_files_and_a_device_saves_them() {
 }
 
 #[test]
-fn the_persons_words_reach_each_new_session_in_place_of_gannets_habits_and_after_its_words() {
+fn the_persons_words_reach_each_new_session_in_place_of_gannets_and_after_them() {
     let home = home("words");
     let _host = common::host_with_agent(&home);
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.does(set("instruction:tidying", "Leave every branch as it is.")));
+    assert!(own.does(set("instruction-off:waits", "true")));
     assert!(own.does(set("own-words", "  Answer in French.\n")));
     let listed = settings_where(&updates, |settings| settings.own_words == "Answer in French.");
     let piece = |id: &str| listed.instructions.iter().find(|piece| piece.id == id).cloned().unwrap();
     assert_eq!(piece("tidying").yours.as_deref(), Some("Leave every branch as it is."));
-    assert!(piece("tidying").changeable && !piece("handing").changeable && piece("waits").yours.is_none());
+    assert!(piece("tidying").changeable && !piece("handing").changeable && piece("waits").off);
     assert!(own.does(set("instruction:handing", "Keep files to yourself.")));
     let refused = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
         _ => None,
     });
     assert_eq!(refused, "Handing over files is how Gannet works, so it stays in Gannet\u{2019}s words.");
+    std::fs::write(home.join("AGENTS.md"), "Use British spelling.\n").unwrap();
     assert!(own.send("Say what were you told", &[], None, None));
     let told = until(&updates, |update| match update {
         Update::Message { text, .. } if text.starts_with("Told: ") => Some(text.clone()),
         _ => None,
     });
-    assert!(told.contains(" Leave every branch as it is. ") && !told.contains("tidy up after it"), "{told}");
-    assert!(told.contains("The person's time is precious") && told.ends_with("\n\nAnswer in French."), "{told}");
+    assert!(!told.contains("Gannet removes the session"), "{told}");
+    assert!(
+        told.contains(&piece("handing").gannets[..40]) && !told.contains("The person's time is precious"),
+        "{told}"
+    );
+    assert!(told.contains("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     assert!(own.does(set("instruction:tidying", &piece("tidying").gannets)));
-    let back = settings_where(&updates, |settings| settings.instructions.iter().all(|piece| piece.yours.is_none()));
+    assert!(own.does(set("instruction:waits", &piece("waits").gannets)));
+    let back = settings_where(&updates, |settings| {
+        settings.instructions.iter().all(|piece| piece.yours.is_none() && !piece.off)
+    });
     assert_eq!(back.own_words, "Answer in French.");
 }
 

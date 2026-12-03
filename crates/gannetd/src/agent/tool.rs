@@ -258,7 +258,8 @@ fn tools() -> Value {
             "name": DRAW,
             "description": "Shows a picture you draw, as SVG, in this session where the person reads your answer: \
                             how parts connect, a before and after, a flow, a timeline, a small chart. Use it when \
-                            a picture explains better than words, and say in words what it shows too. Give one \
+                            a picture explains better than words, in place of a Mermaid block for anything beyond a \
+                            simple flowchart, and say in words what it shows too. Give one \
                             whole <svg> with a viewBox and no width or height, sized for a column about 640 wide. \
                             Draw with currentColor for lines and text, so it reads on light and dark backgrounds, \
                             and use at most a few soft colors for fills. No scripts, links or outside images.",
@@ -287,7 +288,8 @@ fn tools() -> Value {
         {
             "name": LINK_GITHUB,
             "description": "Links a GitHub pull request or issue to this session so it appears in Gannet's \
-                            Results tray and GitHub browser (and attaches PR Watch for pull requests).",
+                            Results tray and GitHub browser (and attaches PR Watch for pull requests). Link one as \
+                            soon as you work on it, so the person can follow it in Gannet.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -302,7 +304,7 @@ fn tools() -> Value {
         {
             "name": WATCH_PR,
             "description": "Watches a pull request for CI failures, merge conflicts, new review comments, and \
-                            ready-to-merge state. Automatically wakes this session on merge conflicts; surfaces \
+                            ready-to-merge state: use it, with read_ci_logs, while waiting on checks. Automatically wakes this session on merge conflicts; surfaces \
                             offer cards for CI failures and review comments unless auto_wake=true.",
             "inputSchema": {
                 "type": "object",
@@ -331,7 +333,8 @@ fn tools() -> Value {
         {
             "name": GH_APPROVAL,
             "description": "Asks the person in Gannet (via a one-tap confirmation card) before merging a PR or \
-                            submitting an approve/request-changes review. Refuses if the PR moved from \
+                            submitting an approve/request-changes review: use it in place of gh pr merge or gh pr \
+                            review --approve. Refuses if the PR moved from \
                             expected_head_sha.",
             "inputSchema": {
                 "type": "object",

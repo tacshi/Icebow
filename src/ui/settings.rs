@@ -1075,32 +1075,45 @@ pub fn kept_words(
     view().gap_2().child(field).child(acts)
 }
 
-/// The pieces of what Gannet tells agents that ask a habit of them, each in a field the person may
-/// change: `on_keep` keeps the words they give for the piece of that id.
+/// The pieces of what Gannet tells agents that the person may change, each with its words in a
+/// field: `on_keep` keeps the words they give for the piece of that id, and `on_switch` turns it
+/// off (`true`) or back on.
 pub fn habits(
     all: impl Fn() -> Vec<Instruction> + Copy + 'static,
     on_keep: impl Fn(&str, String) + Copy + 'static,
+    on_switch: impl Fn(&str, bool) + Copy + 'static,
 ) -> View {
     let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
-        view().child(when(move || at.get() > 0, rule)).child(habit(piece, on_keep))
+        view().child(when(move || at.get() > 0, rule)).child(habit(piece, on_keep, on_switch))
     };
     view().child(each(all, |piece: &Instruction| piece.id.clone(), row))
 }
 
-/// A piece that asks a habit of agents: its name, marked once the person changed it, the
-/// sessions it is told to, a word when Gannet's words changed under theirs, and its words.
-fn habit(piece: ReadSignal<Instruction>, on_keep: impl Fn(&str, String) + Copy + 'static) -> View {
+/// A piece the person may change: its name, marked once they changed it or turned it off, a
+/// button that turns it off or on, the sessions it is told to, a word when Gannet's words changed
+/// under theirs, and its words while it is on.
+fn habit(
+    piece: ReadSignal<Instruction>,
+    on_keep: impl Fn(&str, String) + Copy + 'static,
+    on_switch: impl Fn(&str, bool) + Copy + 'static,
+) -> View {
     let id = stored(piece.with_untracked(|piece| piece.id.clone()));
     let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
     let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));
+    let off = move || piece.with(|piece| piece.off);
+    let switch = row_button(move || SharedString::from(if off() { "Turn on" } else { "Turn off" }))
+        .on_press(move || on_switch(&id.get(), !off()));
     let head = view()
         .flex_row()
         .items_center()
         .gap_2()
         .child(label(name.clone(), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
-        .child(when(move || piece.with(|piece| piece.yours.is_some()), || pill("Yours")));
+        .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours")))
+        .child(when(off, || pill("Off")))
+        .child(view().flex_1())
+        .child(switch);
     let moved = when(
-        move || piece.with(|piece| piece.moved),
+        move || !off() && piece.with(|piece| piece.moved),
         move || {
             let mine = move || piece.with(|piece| piece.yours.clone().unwrap_or_default());
             view()
@@ -1121,11 +1134,12 @@ fn habit(piece: ReadSignal<Instruction>, on_keep: impl Fn(&str, String) + Copy +
         },
     );
     let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.gannets.clone()));
-    let words =
-        kept_words(name, kept, text(|piece| piece.gannets.clone()), "Agents are told nothing of this.", move |words| {
-            on_keep(&id.get(), words);
-        });
-    view().py_3().gap_2().child(head).child(goes_to(piece)).child(moved).child(words)
+    let words = move || {
+        let gannets = text(|piece| piece.gannets.clone());
+        kept_words(name.clone(), kept, gannets, "Empty turns it off.", move |words| on_keep(&id.get(), words))
+    };
+    let at = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
+    view().py_3().gap_2().test_id(&at).child(head).child(goes_to(piece)).child(moved).child(when(move || !off(), words))
 }
 
 /// The sessions a piece is told to, when not every one.
@@ -1139,7 +1153,7 @@ fn goes_to(piece: ReadSignal<Instruction>) -> impl IntoElement {
     )
 }
 
-/// The pieces of what Gannet tells agents that its features need, in Gannet's words.
+/// The pieces of what Gannet tells agents that say how Gannet works, in Gannet's words.
 pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
     let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
         let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));

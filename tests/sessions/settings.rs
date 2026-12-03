@@ -62,7 +62,7 @@ fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by
 }
 
 #[test]
-fn what_gannet_tells_agents_is_changed_in_settings_and_its_own_words_put_back() -> Result<(), String> {
+fn what_gannet_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_words_put_back() -> Result<(), String> {
     let bench = Bench::new("instructions");
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
@@ -94,7 +94,12 @@ fn what_gannet_tells_agents_is_changed_in_settings_and_its_own_words_put_back() 
     app.press("text:/^Use Gannet\u{2019}s words$/")?;
     app.wait_for_gone("text:/^Yours$/", GONE)?;
     let back = kept(&app, "label:Tidying up after a merge")?;
-    assert!(back.starts_with("Once work is merged cleanly"), "{back}");
+    assert!(back.starts_with("Once work is merged"), "{back}");
+    app.press("id:instruction-browsing >> text:/^Turn off$/")?;
+    app.wait_for("id:instruction-browsing >> text:/^Off$/")?;
+    assert_eq!(app.screen().count("label:Looking at web pages")?, 0, "a piece turned off shows no words");
+    app.press("id:instruction-browsing >> text:/^Turn on$/")?;
+    app.wait_for("label:Looking at web pages")?;
     let mut phone = bench.app(PHONE);
     phone.wait_for("label:Settings")?;
     phone.press("label:Settings")?;

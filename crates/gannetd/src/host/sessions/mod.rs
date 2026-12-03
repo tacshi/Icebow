@@ -1142,7 +1142,9 @@ impl Sessions {
         };
         let browser = agent::Browser::for_session(session);
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
-        let has = Has { tools: tool.is_some(), browser: browser.is_some(), handed: &outbox, received: &inbox };
+        let folders = self.folders(session)?;
+        let git = folders.iter().any(|folder| files::is_repository(folder));
+        let has = Has { tools: tool.is_some(), browser: browser.is_some(), git, handed: &outbox, received: &inbox };
         let told = self.setup.told(&has);
         let before = if turn > 1 {
             let now = match &ask {
@@ -1161,7 +1163,7 @@ impl Sessions {
         let profile = self.setup.profile_for(session);
         let (env, disabled_tools) = profile.map(|p| (p.env, p.disabled_tools)).unwrap_or_default();
         let start = Start {
-            folders: self.folders(session)?,
+            folders,
             agent_session,
             outbox,
             inbox,
