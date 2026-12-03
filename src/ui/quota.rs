@@ -1,5 +1,6 @@
 //! Displays for agents' remaining quota, reset countdowns, and provider-granted reset tickets:
-//! - [`quota_strip`]: expandable at-a-glance card above the sidebar footer (or top of the phone list).
+//! - [`quota_strip`]: expandable at-a-glance card above the sidebar footer (or top of a narrow desktop list).
+//! - [`quota_sheet`]: modal breakdown sheet for phones, opened from the bottom capsule's Quota button.
 //! - [`quota_glance`]: compact inline bar + percentage for Settings rows and the Line's Agent menu.
 //! - [`quota_details`]: full per-window breakdown with reset countdowns and tickets for Settings.
 
@@ -10,6 +11,7 @@ use nsh_core::prelude::*;
 use super::{
     button::{focus_ring, small_icon_button},
     icons::{Icon, icon, icon_of},
+    layout::dialog_frame_with,
     motion,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
@@ -388,9 +390,22 @@ fn unknown_cell(entry: &QuotaEntry) -> View {
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(track)
 }
 
-/// Spoken accessibility summary for the collapsed quota strip header.
-fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
-    let parts: Vec<String> = entries
+/// Most urgent quota tone across `entries`, if any agent is low or spent.
+pub fn worst_quota_tone(entries: &[QuotaEntry]) -> Option<QuotaTone> {
+    let mut worst = None;
+    for entry in entries {
+        let Some(quota) = &entry.quota else { continue };
+        match QuotaTone::of_quota(quota) {
+            QuotaTone::Spent => return Some(QuotaTone::Spent),
+            QuotaTone::Low => worst = Some(QuotaTone::Low),
+            QuotaTone::Healthy | QuotaTone::Unlimited => {}
+        }
+    }
+    worst
+}
+
+fn entries_summary(entries: &[QuotaEntry]) -> String {
+    entries
         .iter()
         .map(|entry| {
             let Some(quota) = &entry.quota else { return format!("{} not known", entry.name) };
@@ -401,14 +416,121 @@ fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
                 format!("{} {}", entry.name, text)
             }
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Spoken accessibility label for the phone bottom-capsule Quota button.
+pub fn quota_button_spoken(entries: &[QuotaEntry]) -> SharedString {
+    let summary = entries_summary(entries);
+    if summary.is_empty() { SharedString::from("Quota") } else { SharedString::from(format!("Agent quota: {summary}")) }
+}
+
+/// Spoken accessibility summary for the collapsed quota strip header.
+fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
+    let summary = entries_summary(entries);
     let toggle = if open { "Hide reset timers and tickets" } else { "Show reset timers and tickets" };
-    SharedString::from(format!("Agent quota: {}. {toggle}", parts.join(", ")))
+    SharedString::from(format!("Agent quota: {summary}. {toggle}"))
+}
+
+fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> String {
+    let latest = entries.iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms).max().unwrap_or(0);
+    if latest == 0 {
+        String::new()
+    } else {
+        let ago = timeline::ago(now_ms, latest).to_lowercase();
+        format!("Updated {ago}")
+    }
+}
+
+fn refresh_button(
+    checking: impl Fn() -> bool + Copy + 'static,
+    on_refresh: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let spin = motion();
+    effect(move || {
+        if checking() && !reduce_motion() {
+            let _ = spin.play(MotionPreset::Spin);
+        } else {
+            spin.stop();
+        }
+    });
+    small_icon_button(Icon::Refresh, || "Refresh quota".into())
+        .disabled(checking)
+        .bind_motion(&spin)
+        .on_press(on_refresh)
+}
+
+fn quota_sections(
+    entries: impl Fn() -> Vec<QuotaEntry> + Copy + 'static,
+    now_ms: impl Fn() -> f64 + Copy + 'static,
+    detailed_tickets: bool,
+) -> impl IntoElement {
+    dynamic(move || {
+        let list = entries();
+        let now = now_ms();
+        untracked(move || {
+            if list.is_empty() {
+                return view()
+                    .child(label("No live quota readings yet.", Type::Meta).text_color(|| theme().muted_foreground));
+            }
+            let glyph_size = if detailed_tickets { 15.0 } else { 13.0 };
+            let blocks: Vec<View> = list
+                .iter()
+                .enumerate()
+                .map(|(idx, entry)| {
+                    let agent_head = view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, glyph_size)))
+                        .child(label(entry.name.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1));
+                    let body = match &entry.quota {
+                        Some(quota) => {
+                            let windows: Vec<View> =
+                                quota.windows.iter().map(|window| window_row(window, now)).collect();
+                            let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, detailed_tickets));
+                            let credits = quota.credits.as_ref().map(credits_row);
+                            view().gap_1p5().child(windows).child(tickets).child(credits)
+                        }
+                        None => view().child(label(UNKNOWN_NOTE, Type::Micro).text_color(|| theme().muted_foreground)),
+                    };
+                    view()
+                        .gap_1p5()
+                        .style_when(
+                            move || idx > 0,
+                            move |s| {
+                                let top = if detailed_tickets { s.pt_3() } else { s.pt_2p5() };
+                                top.border_t(px(1.0)).border_color(|| theme().border)
+                            },
+                        )
+                        .child(agent_head)
+                        .child(body)
+                })
+                .collect();
+            if detailed_tickets { view().gap_3().child(blocks) } else { view().gap_2p5().child(blocks) }
+        })
+    })
+}
+
+/// Modal sheet showing the per-agent quota breakdown, reset countdowns, and reset tickets
+/// (used on phones, opened from the bottom capsule's Quota button).
+pub fn quota_sheet(
+    entries: impl Fn() -> Vec<QuotaEntry> + Copy + 'static,
+    now_ms: impl Fn() -> f64 + Copy + 'static,
+    checking: impl Fn() -> bool + Copy + 'static,
+    on_refresh: impl Fn() + Copy + 'static,
+    on_close: impl Fn() + Copy + 'static,
+) -> AnyElement {
+    let of = move || SharedString::from(updated_phrase(&entries(), now_ms()));
+    let refresh = refresh_button(checking, on_refresh);
+    let body = view().px_4().pt_1().pb_4().test_id("quota-sheet").child(quota_sections(entries, now_ms, true));
+    dialog_frame_with("Quota", of, on_close, refresh, body)
 }
 
 /// Expandable at-a-glance quota strip.
 /// - `upward = true`: anchored above the sidebar footer (chevron points up when closed, down when open).
-/// - `upward = false`: anchored near the top of the phone/narrow session feed (chevron points right → down).
+/// - `upward = false`: anchored near the top of a narrow desktop session feed (chevron points right → down).
 pub fn quota_strip(
     entries: impl Fn() -> Vec<QuotaEntry> + Copy + 'static,
     now_ms: impl Fn() -> f64 + Copy + 'static,
@@ -463,71 +585,12 @@ pub fn quota_strip(
         let body = when(
             move || open.get(),
             move || {
-                let spin = motion();
-                effect(move || {
-                    if checking() && !reduce_motion() {
-                        let _ = spin.play(MotionPreset::Spin);
-                    } else {
-                        spin.stop();
-                    }
-                });
-                let sections = dynamic(move || {
-                    let list = entries();
-                    let now = now_ms();
-                    untracked(move || {
-                        let blocks: Vec<View> = list
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, entry)| {
-                                let agent_head = view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 13.0)),
-                                    )
-                                    .child(
-                                        label(entry.name.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1),
-                                    );
-                                let body = match &entry.quota {
-                                    Some(quota) => {
-                                        let windows: Vec<View> =
-                                            quota.windows.iter().map(|window| window_row(window, now)).collect();
-                                        let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, false));
-                                        let credits = quota.credits.as_ref().map(credits_row);
-                                        view().gap_1p5().child(windows).child(tickets).child(credits)
-                                    }
-                                    None => view().child(
-                                        label(UNKNOWN_NOTE, Type::Micro).text_color(|| theme().muted_foreground),
-                                    ),
-                                };
-                                view()
-                                    .gap_1p5()
-                                    .style_when(
-                                        move || idx > 0,
-                                        |s| s.pt_2p5().border_t(px(1.0)).border_color(|| theme().border),
-                                    )
-                                    .child(agent_head)
-                                    .child(body)
-                            })
-                            .collect();
-                        view().gap_2p5().child(blocks)
-                    })
-                });
+                let sections = quota_sections(entries, now_ms, false);
                 let updated_text = move || {
-                    let latest =
-                        entries().iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms).max().unwrap_or(0);
-                    if latest == 0 {
-                        SharedString::from("Quota")
-                    } else {
-                        let ago = timeline::ago(now_ms(), latest).to_lowercase();
-                        SharedString::from(format!("Updated {ago}"))
-                    }
+                    let phrase = updated_phrase(&entries(), now_ms());
+                    if phrase.is_empty() { SharedString::from("Quota") } else { SharedString::from(phrase) }
                 };
-                let refresh = small_icon_button(Icon::Refresh, || "Refresh quota".into())
-                    .disabled(checking)
-                    .bind_motion(&spin)
-                    .on_press(on_refresh);
+                let refresh = refresh_button(checking, on_refresh);
                 let foot = view()
                     .flex_row()
                     .items_center()
@@ -616,5 +679,112 @@ mod tests {
         assert_eq!(reset_phrase(now, two_hours), "Resets in 2h 14m");
         assert_eq!(reset_phrase(now, 500_000), "Resetting\u{2026}");
         assert_eq!(reset_phrase(now, 0), "");
+    }
+
+    #[test]
+    fn worst_tone_and_button_label_summarize_entries() {
+        let now = 1_000_000.0;
+        let healthy = QuotaEntry {
+            id: "claude".into(),
+            name: "Claude Code".into(),
+            glyph: Icon::Claude,
+            quota: Some(sample_quota(80, 0, None)),
+        };
+        let low = QuotaEntry {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            glyph: Icon::Antigravity,
+            quota: Some(sample_quota(5, 0, None)),
+        };
+        let spent = QuotaEntry {
+            id: "codex".into(),
+            name: "Codex".into(),
+            glyph: Icon::OpenAi,
+            quota: Some(sample_quota(0, 0, None)),
+        };
+        assert_eq!(worst_quota_tone(&[healthy.clone()]), None);
+        assert_eq!(worst_quota_tone(&[healthy.clone(), low.clone()]), Some(QuotaTone::Low));
+        assert_eq!(worst_quota_tone(&[healthy.clone(), low.clone(), spent.clone()]), Some(QuotaTone::Spent));
+        assert_eq!(quota_button_spoken(&[]), "Quota");
+        assert_eq!(quota_button_spoken(&[spent, low]), "Agent quota: Codex Spent, Antigravity 5% left");
+        assert_eq!(updated_phrase(&[healthy], now + 120_000.0), "Updated 2 min ago");
+    }
+
+    #[test]
+    fn phone_quota_capsule_button_opens_and_closes_sheet() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        use super::super::button::{BarButton, Dot, capsule};
+
+        #[component]
+        fn PhoneQuotaHarness() -> impl IntoElement {
+            let open = signal(false);
+            let refreshes = signal(0_usize);
+            let entries = move || {
+                vec![
+                    QuotaEntry {
+                        id: "claude".into(),
+                        name: "Claude Code".into(),
+                        glyph: Icon::Claude,
+                        quota: Some(sample_quota(0, 1_000_000 + 3_600_000, None)),
+                    },
+                    QuotaEntry {
+                        id: "agy".into(),
+                        name: "Antigravity".into(),
+                        glyph: Icon::Antigravity,
+                        quota: Some(sample_quota(5, 1_000_000 + 7_200_000, Some(1))),
+                    },
+                ]
+            };
+            let btn = BarButton::new(
+                "open-quota",
+                Icon::Gauge,
+                "gauge.medium",
+                move || quota_button_spoken(&entries()),
+                move || open.set(true),
+            )
+            .dot_when(move || match worst_quota_tone(&entries()) {
+                Some(QuotaTone::Spent) => Some(Dot::Danger),
+                Some(QuotaTone::Low) => Some(Dot::Attention),
+                _ => None,
+            });
+            view()
+                .flex_1()
+                .child(capsule([btn]))
+                .child(text(move || format!("refreshes:{}", refreshes.get())).test_id("refresh-count"))
+                .child(when(
+                    move || open.get(),
+                    move || {
+                        quota_sheet(
+                            entries,
+                            || 1_000_000.0 + 120_000.0,
+                            || false,
+                            move || refreshes.update(|n| *n += 1),
+                            move || open.set(false),
+                        )
+                    },
+                ))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<PhoneQuotaHarness>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:open-quota").unwrap();
+        let size = app.screen().layout("id:open-quota").unwrap().unwrap().bounds.size;
+        assert!(size.width.0 >= 44.0 && size.height.0 >= 44.0, "touch target too small: {size:?}");
+        app.press("id:open-quota").unwrap();
+        app.wait_for("id:quota-sheet").unwrap();
+        app.wait_for("Claude Code").unwrap();
+        app.wait_for("Antigravity").unwrap();
+        app.wait_for("5%").unwrap();
+        app.wait_for("1 reset ticket").unwrap();
+        app.wait_for("Updated 2 min ago").unwrap();
+        app.press("label:Refresh quota").unwrap();
+        app.wait_for("text:refreshes:1").unwrap();
+        app.press("label:Back to sessions").unwrap();
+        app.wait_for_gone("id:quota-sheet", std::time::Duration::from_secs(3)).unwrap();
     }
 }

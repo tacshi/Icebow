@@ -34,10 +34,10 @@ use crate::{
         add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, following,
         foot_icon_button, for_form, frame, history, home, leave_room_underneath, list_head, listed as named_row,
         listing, note, notice, offer_card, offer_list, open_in, pairing, panes, path_line, pick, picture, pictures,
-        place_mark, project_mark, quota_strip, quota_subtitle, quoted, result_frame, row, row_button, search_field,
-        segmented, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, tile_row, toast,
-        todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip,
-        worktree_check,
+        place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted, result_frame, row, row_button,
+        search_field, segmented, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion,
+        tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
+        where_chip, worktree_check,
     },
 };
 
@@ -117,6 +117,7 @@ struct Ways {
     gh: github::Open,
     history: History,
     composing: Signal<bool>,
+    quota: Signal<bool>,
 }
 
 impl Ways {
@@ -125,14 +126,18 @@ impl Ways {
         self.over() || self.desk.glancing()
     }
 
-    /// Whether something lies over the pane and the list: Settings, a result, GitHub, pictures.
+    /// Whether something lies over the pane and the list: Settings, Quota, a result, GitHub, pictures.
     fn over(&self) -> bool {
         let host = self.desk.current();
         let over = host.shown().is_some()
             || host.files().is_some()
             || host.background().is_some()
             || host.opened_file().is_some();
-        let over = over || host.reviewed().is_some() || host.tray().is_some() || self.gh.with(Option::is_some);
+        let over = over
+            || host.reviewed().is_some()
+            || host.tray().is_some()
+            || self.gh.with(Option::is_some)
+            || self.quota.get();
         self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
 
@@ -153,6 +158,9 @@ impl Ways {
         }
         if self.open.with_untracked(Option::is_some) {
             return settings::back(self.open);
+        }
+        if self.quota.get_untracked() {
+            return self.quota.set(false);
         }
         let host = self.desk.current();
         if untracked(|| host.pictures().is_some()) {
@@ -398,27 +406,38 @@ fn updates_of(settings: &HostSettings) -> Updates {
     if waiting { Updates::Waiting } else { Updates::Unheard }
 }
 
+pub(super) fn quota_entries(desk: Desk) -> Vec<QuotaEntry> {
+    let Some(settings) = desk.current().settings() else { return Vec::new() };
+    settings
+        .agents
+        .into_iter()
+        .filter(|agent| agent.found && agent.signed_in != Some(false))
+        .map(|agent| QuotaEntry {
+            id: agent.id.into(),
+            glyph: Icon::of_agent(&agent.name),
+            name: agent.name.into(),
+            quota: agent.quota,
+        })
+        .collect()
+}
+
 fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
-    let entries = move || {
-        let Some(settings) = desk.current().settings() else { return Vec::new() };
-        settings
-            .agents
-            .into_iter()
-            .filter(|agent| agent.found && agent.signed_in != Some(false))
-            .map(|agent| QuotaEntry {
-                id: agent.id.into(),
-                glyph: Icon::of_agent(&agent.name),
-                name: agent.name.into(),
-                quota: agent.quota,
-            })
-            .collect::<Vec<_>>()
-    };
     quota_strip(
-        entries,
+        move || quota_entries(desk),
         move || desk.current().now_ms(),
         upward,
         move || desk.current().checking_agents(),
         move || desk.current().check_agents(),
+    )
+}
+
+fn agents_quota_sheet(desk: Desk, on_close: impl Fn() + Copy + 'static) -> impl IntoElement {
+    quota_sheet(
+        move || quota_entries(desk),
+        move || desk.current().now_ms(),
+        move || desk.current().checking_agents(),
+        move || desk.current().check_agents(),
+        on_close,
     )
 }
 
@@ -994,14 +1013,16 @@ fn column(
         if now == Showing::Sessions {
             return untracked(|| {
                 let (groups, folds) = inbox(desk);
-                let search = if bars.is_some() {
+                let head = if bars.is_some() {
                     quiet_head(desk, finder).into_element()
                 } else {
-                    search_head(desk, finder).into_element()
+                    let search = search_head(desk, finder);
+                    let quota = when(
+                        move || desk.searching().is_none(),
+                        move || view().pb_1().child(agents_quota(desk, false)),
+                    );
+                    view().gap_1p5().child(search).child(quota).into_element()
                 };
-                let quota =
-                    when(move || desk.searching().is_none(), move || view().pb_1().child(agents_quota(desk, false)));
-                let head = view().gap_1p5().child(search).child(quota);
                 column_list(head, groups, folds).into_element()
             });
         }
@@ -1647,9 +1668,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     };
     let speaks_to = computed(move || desk.current());
     let composing = ways.composing;
-    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, composing });
+    let quota = ways.quota;
+    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, composing, quota });
     if !phone {
         composing.set(false);
+        quota.set(false);
     } else {
         effect(move || {
             let host = desk.current();
@@ -1758,6 +1781,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             untracked(|| simulator::panel(host.simulators(), terminal::stands(host.shells()), field).into_element())
         }))
         .child(over(|host| looking::screen(host).into_element()))
+        .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
     if is_desktop() {
@@ -1850,7 +1874,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }
         !browser && github::open_url_in_app(host, gh, url)
     })));
-    let ways = Ways { desk, open, gh, history: History::start(desk), composing: signal(false) };
+    let ways = Ways { desk, open, gh, history: History::start(desk), composing: signal(false), quota: signal(false) };
     if is_desktop() {
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));

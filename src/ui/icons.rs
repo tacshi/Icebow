@@ -75,6 +75,7 @@ pub enum Icon {
     Ticket,
     Star,
     StarFilled,
+    Gauge,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -250,6 +251,7 @@ impl Icon {
             Icon::StarFilled => {
                 r#"<polygon fill="currentColor" points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>"#
             }
+            Icon::Gauge => r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>"#,
         }
     }
 

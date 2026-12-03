@@ -15,9 +15,9 @@ use crate::{
     timeline,
     ui::{
         BarButton, Corner, GH_READING, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant, button, corner, for_form,
-        gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input, gh_state,
-        gh_status, gh_thread_row, label, note, offer_card, panes, pick as pick_one, reading, result_frame_with,
-        segmented, segmented_words, small_icon_button,
+        gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input,
+        gh_session_link, gh_state, gh_status, gh_thread_row, label, note, offer_card, panes, pick as pick_one, reading,
+        result_frame_with, segmented, segmented_words, small_icon_button,
     },
 };
 
@@ -783,29 +783,10 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
         "{} \u{2192} {} \u{b7} +{} -{} ({} files)",
         s.head_branch, s.base_branch, detail.additions, detail.deletions, detail.changed_files
     ));
-    let linked_buttons: Vec<AnyElement> = s
-        .linked_sessions
-        .iter()
-        .cloned()
-        .map(|sid| {
-            let label_text = format!("Open {}", sid.0);
-            button(Variant::Default, Size::Sm, label_text)
-                .on_press(move || {
-                    close(host, open);
-                    host.open(&sid);
-                })
-                .into_element()
-        })
-        .collect();
-    let linked_bar = (!linked_buttons.is_empty()).then(|| {
-        view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .child(label("Sessions:", Type::Meta).text_color(|| theme().muted_foreground))
-            .children(linked_buttons)
-    });
+    let meta_block = view()
+        .gap_1p5()
+        .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
+        .child(linked_sessions_bar(host, open, &s.linked_sessions));
 
     let body_text = stored(trimmed_body(&detail.body));
     let prose = reading(move || SharedString::from(body_text.get()), |_| {}, |_| {});
@@ -865,8 +846,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             .py_5()
             .gap_4()
             .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
-            .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
-            .child(linked_bar)
+            .child(meta_block)
             .child(prose)
             .child(checks_section)
             .child(threads_section),
@@ -1068,34 +1048,37 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
     view().gap_2p5().child(merged).child(view().flex_row().flex_wrap().gap_2().child(delete).child(revert))
 }
 
+/// Inline links for the sessions linked to a pull request or issue.
+fn linked_sessions_bar(host: Host, open: Open, sessions: &[SessionId]) -> Option<View> {
+    if sessions.is_empty() {
+        return None;
+    }
+    let heading = if sessions.len() == 1 { "Session:" } else { "Sessions:" };
+    let mut row = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(label(heading, Type::Meta).text_color(|| theme().muted_foreground));
+    for (i, sid) in sessions.iter().cloned().enumerate() {
+        if i > 0 {
+            row = row.child(label("\u{b7}", Type::Meta).text_color(|| theme().muted_foreground));
+        }
+        let link = gh_session_link(sid.0.clone()).on_press(move || {
+            close(host, open);
+            host.open(&sid);
+        });
+        row = row.child(link);
+    }
+    Some(row)
+}
+
 fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDetail) -> View {
     let s = detail.summary.clone();
     let mut badges = vec![gh_state(Icon::Issue, format_state(&s.state, false), issue_tone(&s.state))];
     badges.extend(s.labels.iter().cloned().map(gh_meta_pill));
 
-    let linked_buttons: Vec<AnyElement> = s
-        .linked_sessions
-        .iter()
-        .cloned()
-        .map(|sid| {
-            let text = format!("Open {}", sid.0);
-            button(Variant::Default, Size::Sm, text)
-                .on_press(move || {
-                    close(host, open);
-                    host.open(&sid);
-                })
-                .into_element()
-        })
-        .collect();
-    let linked_bar = (!linked_buttons.is_empty()).then(|| {
-        view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .child(label("Sessions:", Type::Meta).text_color(|| theme().muted_foreground))
-            .children(linked_buttons)
-    });
+    let linked_bar = linked_sessions_bar(host, open, &s.linked_sessions);
 
     let body_text = stored(trimmed_body(&detail.body));
     let prose = reading(move || SharedString::from(body_text.get()), |_| {}, |_| {});

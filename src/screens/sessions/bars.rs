@@ -11,12 +11,15 @@ use super::{
         settings::{self, Open},
         simulator, terminal, tray,
     },
-    away, bar_title, beside, new_session, screen_name, shows_screen,
+    away, bar_title, beside, new_session, quota_entries, screen_name, shows_screen,
 };
 use crate::{
     desk::Desk,
     host::Host,
-    ui::{BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button},
+    ui::{
+        BarAction, BarButton, BarTitle, Dot, Icon, LineField, PageBar, QuotaTone, capsule, capsule_button,
+        quota_button_spoken, worst_quota_tone,
+    },
 };
 
 /// The GitHub button's glyph on iOS, the one Gannet draws elsewhere: SF Symbols has no pull request.
@@ -30,6 +33,7 @@ pub(super) struct Bars {
     pub open: Open,
     pub gh: github::Open,
     pub composing: Signal<bool>,
+    pub quota: Signal<bool>,
 }
 
 impl Bars {
@@ -129,6 +133,23 @@ impl Bars {
         .shown_when(move || desk.current().has_host())
     }
 
+    fn quota(self) -> BarButton {
+        let Self { desk, quota, .. } = self;
+        BarButton::new(
+            "open-quota",
+            Icon::Gauge,
+            "gauge.medium",
+            move || quota_button_spoken(&quota_entries(desk)),
+            move || quota.set(true),
+        )
+        .shown_when(move || quota_entries(desk).iter().any(|entry| entry.quota.is_some()))
+        .dot_when(move || match worst_quota_tone(&quota_entries(desk)) {
+            Some(QuotaTone::Spent) => Some(Dot::Danger),
+            Some(QuotaTone::Low) => Some(Dot::Attention),
+            _ => None,
+        })
+    }
+
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
         let desk = self.desk;
         move || match away(desk) {
@@ -159,7 +180,7 @@ impl Bars {
                     .justify_between()
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(capsule([self.settings(), self.github(), self.computer()]))
+                    .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
                     .child(capsule_button(self.new_session()))
             },
         )
