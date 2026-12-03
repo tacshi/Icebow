@@ -468,12 +468,18 @@ pub(super) fn quota_entries(desk: Desk) -> Vec<QuotaEntry> {
 }
 
 fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
-    quota_strip(
-        move || quota_entries(desk),
-        move || desk.current().now_ms(),
-        upward,
-        move || desk.current().checking_agents(),
-        move || desk.current().check_agents(),
+    let prefs = desk.prefs();
+    when(
+        move || prefs.quota_strip(),
+        move || {
+            quota_strip(
+                move || quota_entries(desk),
+                move || desk.current().now_ms(),
+                upward,
+                move || desk.current().checking_agents(),
+                move || desk.current().check_agents(),
+            )
+        },
     )
 }
 
@@ -1039,7 +1045,7 @@ fn column(
                 } else {
                     let search = search_head(desk, finder);
                     let quota = when(
-                        move || desk.searching().is_none(),
+                        move || desk.searching().is_none() && desk.prefs().quota_strip(),
                         move || view().pb_1().child(agents_quota(desk, false)),
                     );
                     view().gap_1p5().child(search).child(quota).into_element()
