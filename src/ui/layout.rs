@@ -113,26 +113,25 @@ pub fn kept_in_view<M>(content: impl IntoChild<M>) -> View {
     view().relative().child(content).child(with_room)
 }
 
-/// A panel that comes from its tool while `up` holds and goes back after
-/// (see [`tokens::panels_hang`]): the motion to bind on it, and whether it is
-/// on screen, which it stays until it has gone.
+/// A panel that hangs from the bar while `up` holds and goes back after: the
+/// motion to bind on it, and whether it is on screen, which it stays until it
+/// has gone.
 pub fn arriving(up: impl Fn() -> bool + 'static) -> (Motion, impl Fn() -> bool + Copy + 'static) {
     let up = computed(up);
     let lift = motion();
     let shown = signal(false);
-    let hangs = tokens::panels_hang();
     effect(move || {
         let coming = up.get();
         untracked(|| {
             if coming {
-                let arrives = motion::panel_arrives(hangs);
+                let arrives = motion::panel_arrives();
                 for (channel, start) in arrives.start_values() {
                     lift.value(channel).set(start);
                 }
                 shown.set(true);
                 let _ = lift.play(arrives);
             } else if shown.get() {
-                let left = lift.play(motion::panel_leaves(hangs));
+                let left = lift.play(motion::panel_leaves());
                 drop(spawn(async move {
                     if left.await && !up.get_untracked() {
                         shown.set(false);

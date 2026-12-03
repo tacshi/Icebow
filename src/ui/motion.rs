@@ -48,25 +48,20 @@ pub fn result_opens() -> MotionSpec {
         .values(MotionChannel::TranslateY, [18.0, 0.0])
 }
 
-/// A panel coming from its tool: rising from below, or dropping from above
-/// when it `hangs` from the window's bar.
-pub fn panel_arrives(hangs: bool) -> MotionSpec {
+/// A panel coming from the bar, dropping gently into place.
+pub fn panel_arrives() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.94, 1.0])
-        .values(MotionChannel::TranslateY, [tool_side(hangs), 0.0])
+        .values(MotionChannel::TranslateY, [-PANEL_TRAVEL, 0.0])
 }
 
-/// A panel going back the way it came.
-pub fn panel_leaves(hangs: bool) -> MotionSpec {
+/// A panel going back up to the bar.
+pub fn panel_leaves() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.94])
-        .values(MotionChannel::TranslateY, [0.0, tool_side(hangs)])
-}
-
-fn tool_side(hangs: bool) -> f32 {
-    if hangs { -PANEL_TRAVEL } else { PANEL_TRAVEL }
+        .values(MotionChannel::TranslateY, [0.0, -PANEL_TRAVEL])
 }
 
 pub fn along_arrives() -> MotionSpec {
@@ -101,12 +96,6 @@ pub fn arrives_below() -> MotionSpec {
     MotionSpec::new(timing)
         .values(MotionChannel::Opacity, [0.0, 1.0, 1.0, 0.0])
         .values(MotionChannel::TranslateY, [-4.0, -1.0, 1.0, 3.0])
-}
-
-pub fn glyph_swaps() -> MotionSpec {
-    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
-        .values(MotionChannel::Opacity, [0.0, 1.0])
-        .values(MotionChannel::Scale, [0.6, 1.0])
 }
 
 /// Where a view lies, in points from the top left of what holds it.

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, MenuButtonItem, theme};
+use nsh_base::{ButtonElement, MenuButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{
-    element::{IntoChild, StyleRefinement, header::HeaderItem},
+    element::{IntoChild, StyleRefinement, desktop::MenuItem, header::HeaderItem},
     prelude::*,
 };
 
@@ -471,47 +471,37 @@ pub fn commit_icon_button(
         .child(icon_of(glyph, 16.0))
 }
 
-/// A tool that opens a panel and puts it away (the terminal, the simulator), drawn where its
-/// panel comes from: in the window's bar, as the bar's other buttons are, filled while its panel
-/// is open; in the Line, its bare glyph in a round button as large as its commit button, turning
-/// to a chevron that puts the panel away.
+/// A tool that opens a panel and puts it away (the terminal, the simulator), drawn in the bar
+/// where its panel hangs from, filled while its panel is open.
 pub fn tool_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
-    if tokens::panels_hang() {
-        return small_icon_button(glyph, name)
-            .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .selected(open);
-    }
-    let side = if tokens::fingers() { tokens::control() } else { LINE_BUTTON };
-    let glyph = computed(move || if open() { away_glyph() } else { glyph });
-    let face = dynamic(move || {
-        let now = glyph.get();
-        untracked(|| {
-            let swap = motion().entering(motion::glyph_swaps());
-            view().bind_motion(&swap).child(icon(now, 16.0))
-        })
-    });
-    square(nsh_base::button())
-        .size(px(side))
-        .rounded(move || px(side / 2.0))
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .style_when(open, |s| s.text_color(|| theme().foreground))
+    small_icon_button(glyph, name)
+        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .selected(open)
-        .accessibility_label(move || Some(name()))
-        .child(hint_on(name, Placement::Top))
-        .child(face)
 }
 
-/// The glyph that puts a panel away, pointing back to its tool.
+/// The glyph that puts a panel away, pointing back up to the bar.
 pub fn away_glyph() -> Icon {
-    if tokens::panels_hang() { Icon::ChevronUp } else { Icon::ChevronDown }
+    Icon::ChevronUp
 }
 
 pub const LINE_BUTTON: f32 = 28.0;
+
+/// One action inside a [`BarButton`]'s menu.
+#[derive(Clone)]
+pub struct BarAction {
+    pub key: &'static str,
+    pub icon: Icon,
+    pub symbol: &'static str,
+    pub name: SharedString,
+    pub checked: bool,
+    pub press: Rc<dyn Fn()>,
+}
+
+type BarMenu = Rc<dyn Fn() -> Vec<BarAction>>;
 
 /// Status dot shown on a capsule [`BarButton`] when something needs attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,6 +520,7 @@ pub struct BarButton {
     symbol: &'static str,
     name: Rc<dyn Fn() -> SharedString>,
     press: Rc<dyn Fn()>,
+    menu: Option<BarMenu>,
     shown: Option<Holds>,
     waits: Option<(Holds, &'static str)>,
     dot: Option<Rc<dyn Fn() -> Option<Dot>>>,
@@ -552,6 +543,29 @@ impl BarButton {
             symbol,
             name: Rc::new(name),
             press: Rc::new(press),
+            menu: None,
+            shown: None,
+            waits: None,
+            dot: None,
+            open: None,
+        }
+    }
+
+    /// A bar button that opens a menu of actions instead of pressing directly.
+    pub fn menu(
+        key: &'static str,
+        icon: Icon,
+        symbol: &'static str,
+        name: impl Fn() -> SharedString + 'static,
+        actions: impl Fn() -> Vec<BarAction> + 'static,
+    ) -> Self {
+        Self {
+            key,
+            icon,
+            symbol,
+            name: Rc::new(name),
+            press: Rc::new(|| {}),
+            menu: Some(Rc::new(actions)),
             shown: None,
             waits: None,
             dot: None,
@@ -593,8 +607,21 @@ impl BarButton {
         if !self.shown.as_ref().is_none_or(|shown| shown()) {
             return None;
         }
+        let item = HeaderItem::symbol(self.symbol()).key(self.key).label((self.name)().as_str());
+        if let Some(menu) = &self.menu {
+            let actions = menu();
+            if actions.is_empty() {
+                return None;
+            }
+            let entries = actions.into_iter().map(|action| {
+                let press = action.press;
+                let entry = MenuItem::new(action.name.as_str()).symbol(action.symbol).on_select(move || press());
+                if action.checked { entry.checked(true) } else { entry }
+            });
+            return Some(item.menu(entries));
+        }
         let press = self.press.clone();
-        Some(HeaderItem::symbol(self.symbol()).key(self.key).label((self.name)().as_str()).on_press(move || press()))
+        Some(item.on_press(move || press()))
     }
 
     /// Gannet's, while it is shown.
@@ -607,7 +634,10 @@ impl BarButton {
                 (None, Some((open, _))) => tool_button(self.icon, name, copied(open.clone())),
                 (None, None) => small_icon_button(self.icon, name),
             };
-            button.test_id(self.key).on_press(move || press())
+            match self.menu.clone() {
+                Some(menu) => bar_menu_trigger(self.key, name, menu, button, Placement::Bottom, Align::End),
+                None => button.test_id(self.key).on_press(move || press()).into_element(),
+            }
         })
     }
 
@@ -649,8 +679,6 @@ impl BarButton {
                 .active(move |s| s.bg(|| theme().border).scale(scale))
                 .focus_visible(focus_ring)
                 .accessibility_label(move || Some(name()))
-                .test_id(self.key)
-                .on_press(move || press())
                 .child(hint_on(name, Placement::Top))
                 .child(icon(self.icon, 18.0));
             if let Some(open) = open {
@@ -664,9 +692,99 @@ impl BarButton {
                     move || dot_view(Box::new(move || dot().unwrap_or(Dot::Attention))),
                 ));
             }
-            button
+            match self.menu.clone() {
+                Some(menu) => bar_menu_trigger(self.key, name, menu, button, Placement::Top, Align::Start),
+                None => button.test_id(self.key).on_press(move || press()).into_element(),
+            }
         })
     }
+}
+
+fn bar_menu_items(actions: &[BarAction]) -> Vec<MenuButtonItem> {
+    actions
+        .iter()
+        .map(|action| {
+            let item = MenuButtonItem::new(action.key, action.name.clone()).icon(action.symbol);
+            if action.checked { item.checked(true) } else { item }
+        })
+        .collect()
+}
+
+fn bar_menu_trigger(
+    key: &'static str,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    menu: BarMenu,
+    trigger: ButtonElement,
+    placement: Placement,
+    align: Align,
+) -> AnyElement {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        let items = {
+            let menu = menu.clone();
+            move || bar_menu_items(&menu())
+        };
+        let select = move |id: &str| {
+            if let Some(action) = menu().into_iter().find(|action| action.key == id) {
+                (action.press)();
+            }
+        };
+        return system_menu(name, items, select, trigger).test_id(key).into_element();
+    }
+    let listed = signal(false);
+    let list = move || {
+        let rows = menu().into_iter().map(|action| {
+            let press = action.press;
+            let row = nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .px_2()
+                .h(px(tokens::control()))
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .test_id(action.key)
+                .accessibility_label(action.name.clone())
+                .on_press(move || {
+                    listed.set(false);
+                    press();
+                })
+                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(action.icon, 16.0)))
+                .child(label(action.name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1));
+            if action.checked {
+                row.child(view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Check, 14.0)))
+            } else {
+                row
+            }
+        });
+        view()
+            .w(px(tokens::floating(228.0)))
+            .p_1p5()
+            .gap_0p5()
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .children(rows)
+    };
+    popover()
+        .open(move || Some(listed.get()))
+        .on_open_change(move |event: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(open, _) = event {
+                listed.set(*open);
+            }
+        })
+        .placement(placement)
+        .align(align)
+        .offset(px(6.0))
+        .margin(px(tokens::MARGIN))
+        .trigger(trigger.test_id(key).selected(move || listed.get()))
+        .child(dynamic(list))
+        .into_element()
 }
 
 fn frosted(pill: View) -> View {
@@ -734,12 +852,12 @@ pub fn system_menu<M>(
     items: impl Fn() -> Vec<MenuButtonItem> + 'static,
     on_select: impl Fn(&str) + 'static,
     content: impl IntoChild<M>,
-) -> impl IntoElement {
+) -> MenuButtonElement {
     nsh_base::menu_button()
         .items(items)
         .accessibility_label(move || Some(name()))
         .on_select(move |id: &SharedString| on_select(id))
-        .child(view().accessibility_elements_hidden(true).child(content))
+        .child(view().min_w(px(0.0)).flex_shrink(1.0).accessibility_elements_hidden(true).child(content))
 }
 
 #[cfg(test)]
@@ -769,5 +887,46 @@ mod target_tests {
                 assert!(size.width.0 >= minimum && size.height.0 >= minimum, "{os:?} {id}: {size:?}");
             }
         }
+    }
+
+    #[test]
+    fn bar_menu_items_carry_symbols_and_only_tick_open_tools() {
+        let actions = vec![
+            BarAction {
+                key: "look-at-screen",
+                icon: Icon::Screen,
+                symbol: "display",
+                name: "Screen".into(),
+                checked: false,
+                press: Rc::new(|| {}),
+            },
+            BarAction {
+                key: "terminal-button",
+                icon: Icon::Terminal,
+                symbol: "terminal",
+                name: "Terminal".into(),
+                checked: true,
+                press: Rc::new(|| {}),
+            },
+        ];
+        let items = bar_menu_items(&actions);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id.as_ref(), "look-at-screen");
+        assert_eq!(items[0].icon.as_deref(), Some("display"));
+        assert_eq!(items[0].checked, None);
+        assert_eq!(items[1].id.as_ref(), "terminal-button");
+        assert_eq!(items[1].icon.as_deref(), Some("terminal"));
+        assert_eq!(items[1].checked, Some(true));
+
+        let empty = BarButton::menu("computer-tools", Icon::Screen, "display", || "Computer tools".into(), Vec::new);
+        assert!(empty.item().is_none(), "an empty bar menu produces no header item");
+        let full = BarButton::menu(
+            "computer-tools",
+            Icon::Screen,
+            "display",
+            || "Computer tools".into(),
+            move || actions.clone(),
+        );
+        assert!(full.item().is_some(), "a non-empty bar menu produces a native header item");
     }
 }

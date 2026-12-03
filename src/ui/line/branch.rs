@@ -53,7 +53,7 @@ where
         if !is_desktop() {
             let items = move || way_items(&ways(), &others());
             let take = move |id: &str| on_take(&SharedString::from(id.to_owned()));
-            return system_menu(spoken, items, take, chip).into_element();
+            return system_menu(spoken, items, take, chip).flex_shrink(1.0).min_w(px(0.0)).into_element();
         }
         let listed = signal(false);
         let within = signal(false);

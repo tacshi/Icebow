@@ -15,7 +15,7 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    BarButton, Dot, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
+    BarAction, BarButton, Dot, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
     corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, small_icon_button, small_icon_button_of,
     system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
@@ -58,4 +58,4 @@ pub(crate) use settings::{
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};
-pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner, grouped_here, panels_hang, take_the_systems_colours};
+pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner, grouped_here, take_the_systems_colours};
