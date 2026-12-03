@@ -1,6 +1,6 @@
 use gannet_proto::{
-    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, Opener, Permissions, Point, Project, SessionId,
-    SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, JobId, JobStatus, Opener, Permissions, Point,
+    Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,7 @@ pub enum Update {
     Home(String),
     ShowsScreen(bool),
     ChoosesBranches(bool),
+    RunsJobs(bool),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     Steps { session: SessionId, steps: Vec<Step> },
@@ -87,6 +88,9 @@ pub enum Update {
     Computers(Vec<Computer>),
     Attached { session: SessionId, from: String, files: Vec<HandedFile> },
     Files { session: SessionId, from: String, files: Vec<HandedFile> },
+    JobStarted(JobId),
+    JobStatus(Box<JobStatus>),
+    JobFiles { job: JobId, from: String, files: Vec<HandedFile> },
     FileRead { session: SessionId, file: Box<gannet_proto::ShownFile> },
     Picture(Box<gannet_proto::Picture>),
     Asking(bool),

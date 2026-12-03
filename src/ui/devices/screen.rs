@@ -385,7 +385,7 @@ mod tests {
             let events = signal(String::new());
             crate::app_window().id("screen").open(true).content(move || {
                 let surface = screen_picture(
-                    || SharedString::default(),
+                    SharedString::default,
                     |_, _| {},
                     move |text| events.update(|log| log.push_str(&text)),
                     move |key| {

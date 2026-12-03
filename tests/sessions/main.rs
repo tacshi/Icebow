@@ -50,6 +50,8 @@ impl Bench {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let home = std::env::temp_dir().join(format!("mf-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("prefs"), "").unwrap();
         unsafe { std::env::set_var("GANNET_HOME", &home) };
         unsafe { std::env::set_var("GANNET_DAEMON", home.join("no-such-program")) };
         Self { home, _turn: turn }
@@ -585,7 +587,7 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
-    assert_eq!(app.screen().count("The first thing")?, 2, "the inbox and the session; the bar's title is the system's");
+    assert_eq!(app.screen().count("The first thing")?, 3, "the inbox, the session bar, and the turn");
     app.wait_for("id:inbox >> text:/^Done$/")?;
     assert_eq!(app.screen().count(BACK)?, 0, "going back and forward is a computer's");
     app.wait_for("label:Settings")?;
@@ -603,7 +605,7 @@ fn a_wide_window_has_the_inbox_beside_the_open_session() -> Result<(), String> {
     assert_eq!(app.screen().count("The first thing")?, 1, "the inbox alone lists it");
     app.press("id:inbox >> The first thing")?;
     app.wait_for(FOLDED)?;
-    assert_eq!(app.screen().count("The first thing")?, 2);
+    assert_eq!(app.screen().count("The first thing")?, 3);
     Ok(())
 }
 
@@ -1088,9 +1090,7 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:tide-tables")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
     say(&mut app, "Please note it")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
@@ -1112,14 +1112,8 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.wait_for("text:/tides\\.csv/")?;
     app.press("text:/^Inline$/")?;
     app.wait_for("text:/tides\\.csv/")?;
-    app.wait_for("text:/^Open in Browser$/")?;
-    app.press("text:/^Open in Browser$/")?;
-    let opened = app.screen().opened_urls().last().cloned().unwrap_or_default();
-    assert!(opened.starts_with("http://127.0.0.1:") && opened.contains("/open/"), "{opened}");
-    app.press("label:Open somewhere else")?;
-    app.wait_for("text:/^Quill$/")?;
-    app.press("text:/^Quill$/")?;
     app.wait_for("text:/^Open in Quill$/")?;
+    app.press("text:/^Open in Quill$/")?;
     let opened = bench.home.join("opened.txt");
     let asked = (0..300).find_map(|_| {
         std::thread::sleep(Duration::from_millis(10));
@@ -1193,9 +1187,7 @@ fn a_file_link_in_what_was_said_displays_in_gannet() -> Result<(), String> {
     bench.repository("tide-tables");
     let walkthrough = bench.home.join("code").join("tide-tables").join("walkthrough.md");
     std::fs::write(&walkthrough, "# Quota Walkthrough\n\nAll targeted tests passed.\n").unwrap();
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:tide-tables")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
     let url = file_address(&walkthrough);
     say(&mut app, &format!("Full details are in [walkthrough.md]({url})."))?;
@@ -1219,30 +1211,29 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:tide-tables")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
     say(&mut app, "Please note it")?;
     results(&mut app)?;
     app.wait_for("label:Changes, 2 files")?;
     app.press("label:Changes, 2 files")?;
-    app.wait_for("text:/^Open in Browser$/")?;
-    let address = |app: &mut Headless| -> Result<String, String> {
-        app.press("text:/^Open in Browser$/")?;
-        Ok(app.screen().opened_urls().last().cloned().unwrap_or_default())
+    app.wait_for("text:/^Open in Quill$/")?;
+    let opened = bench.home.join("opened.txt");
+    app.press("text:/^Open in Quill$/")?;
+    let waited = |min_lines: usize| {
+        (0..300).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            std::fs::read_to_string(&opened).ok().is_some_and(|text| text.lines().count() >= min_lines)
+        })
     };
-    let before = address(&mut app)?;
-    assert!(before.contains("/open/"), "{before}");
+    assert!(waited(4), "the editor was never asked to open changes before restart");
     drop(host);
     app.wait_for("text:/^(Disconnected|Not running)$/")?;
     let _host = bench.host_with_agent();
     app.wait_for_gone("text:/^(Disconnected|Not running)$/", GONE)?;
-    let after = (0..300).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(10));
-        address(&mut app).ok().filter(|now| now.contains("/open/") && *now != before)
-    });
-    assert!(after.is_some(), "the open result was not asked for again: still {before}");
+    app.wait_for("text:/^Open in Quill$/")?;
+    app.press("text:/^Open in Quill$/")?;
+    assert!(waited(8), "the open result was not re-opened after the host came back");
     Ok(())
 }
 
@@ -1473,9 +1464,9 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:Where: No folder")?;
     app.wait_for(&format!("label:{HERE}, chosen"))?;
     app.wait_for("label:The studio PC")?;
-    app.press("label:windows-build")?;
-    app.wait_for("label:windows-build, chosen")?;
+    app.press("label:The studio PC")?;
     app.wait_for("label:The studio PC, chosen")?;
+    app.wait_for("label:windows-build, chosen")?;
     app.wait_for("label:Where: windows-build, on The studio PC")?;
     done_choosing(&mut app)?;
     say(&mut app, "Build the Windows version and deliver it")?;

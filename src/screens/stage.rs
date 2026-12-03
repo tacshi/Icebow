@@ -279,6 +279,7 @@ fn switcher_bar(
 
 /// Renders one registered surface pane inside the Stage body container, positioned reactively so
 /// switching tabs, splitting, or toggling Full never unmounts a `keep_alive` surface.
+#[allow(clippy::too_many_arguments)]
 fn surface_pane(
     desk: Desk,
     stage: Stage,
@@ -323,7 +324,7 @@ fn surface_pane(
 
     let header_title = {
         let icon = spec.icon;
-        let title = spec.title.clone();
+        let title = spec.title;
         move || {
             view()
                 .flex_row()

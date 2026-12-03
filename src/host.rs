@@ -743,7 +743,12 @@ impl Host {
                 self.shells.hear(update)
             }
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
-            Update::Reach { .. } | Update::Joined { .. } => {}
+            Update::Reach { .. }
+            | Update::Joined { .. }
+            | Update::RunsJobs(_)
+            | Update::JobStarted(_)
+            | Update::JobStatus(_)
+            | Update::JobFiles { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => {
                 self.heard_files(Files { session, from: Some(from), files, attached: false })

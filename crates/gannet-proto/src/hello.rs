@@ -16,6 +16,7 @@ pub struct Hello {
 const EVENT_PARTS: &str = "event_parts";
 const SCREEN: &str = "screen";
 const BRANCHES: &str = "branches";
+const JOBS: &str = "jobs";
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
@@ -41,6 +42,18 @@ impl Hello {
 
     pub fn shows_screen(&self) -> bool {
         self.features.iter().any(|feature| feature == SCREEN)
+    }
+
+    pub fn running_jobs(mut self, runs: bool) -> Self {
+        if runs {
+            self.features.push(JOBS.into());
+        }
+        self
+    }
+
+    /// Whether this host runs agentless remote jobs (`jobs.start`, `jobs.status`, `jobs.stop`, `jobs.files`).
+    pub fn runs_jobs(&self) -> bool {
+        self.features.iter().any(|feature| feature == JOBS)
     }
 }
 
@@ -98,6 +111,15 @@ mod tests {
         assert!(serde_json::from_value::<Hello>(wire).unwrap().chooses_branches());
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
         assert!(!older.chooses_branches());
+    }
+
+    #[test]
+    fn a_host_that_runs_jobs_says_so_and_an_older_one_reads_as_not_running_them() {
+        let wire = serde_json::to_value(Hello::ours("0.1.0").running_jobs(true)).unwrap();
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().runs_jobs());
+        assert!(!Hello::ours("0.1.0").running_jobs(false).runs_jobs());
+        let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
+        assert!(!older.runs_jobs());
     }
 
     #[test]

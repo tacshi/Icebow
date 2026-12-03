@@ -411,6 +411,7 @@ impl Keeper {
                 }
                 (self.hear)(Update::ShowsScreen(theirs.shows_screen()));
                 (self.hear)(Update::ChoosesBranches(theirs.chooses_branches()));
+                (self.hear)(Update::RunsJobs(theirs.runs_jobs()));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     (self.hear)(Update::Home(home));
@@ -720,6 +721,19 @@ impl Keeper {
                     && let Some(from) = self.result_address(from)
                 {
                     (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
+                }
+                if let (Some(job), Some(from), Ok(files)) =
+                    (value["job"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
+                    && let Some(from) = self.result_address(from)
+                {
+                    (self.hear)(Update::JobFiles { job: gannet_proto::JobId(job.to_owned()), from, files });
+                } else if let Some(job) = value["job"].as_str() {
+                    (self.hear)(Update::JobStarted(gannet_proto::JobId(job.to_owned())));
+                }
+                if let Some(status) = value.get("status")
+                    && let Ok(status) = serde_json::from_value::<gannet_proto::JobStatus>(status.clone())
+                {
+                    (self.hear)(Update::JobStatus(Box::new(status)));
                 }
                 if let (Some(of), Some(file)) = (value["of"].as_str(), value.get("file"))
                     && let Ok(file) = serde_json::from_value(file.clone())

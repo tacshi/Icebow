@@ -55,6 +55,8 @@ pub struct Described {
     #[serde(default)]
     pub agents: Vec<String>,
     #[serde(default)]
+    pub runs_jobs: bool,
+    #[serde(default)]
     pub usual: Option<String>,
     #[serde(default)]
     pub projects: Vec<Project>,

@@ -100,14 +100,16 @@ impl Shared {
     /// Opens the back camera onto `surface`: whether there is one.
     fn open(self: &Arc<Self>, env: &mut JNIEnv<'_>, surface: &GlobalRef, state: &mut State) -> JniResult<bool> {
         let Some((id, facing)) = back_camera(env)? else { return Ok(false) };
-        let camera = env.call_static_method("android/hardware/Camera", "open", "(I)Landroid/hardware/Camera;", &[
-            JValue::Int(id),
-        ])?;
+        let camera = env.call_static_method(
+            "android/hardware/Camera",
+            "open",
+            "(I)Landroid/hardware/Camera;",
+            &[JValue::Int(id)],
+        )?;
         let camera = env.new_global_ref(camera.l()?)?;
         state.camera = Some(camera.clone());
         let camera = camera.as_obj();
-        let params =
-            env.call_method(camera, "getParameters", "()Landroid/hardware/Camera$Parameters;", &[])?.l()?;
+        let params = env.call_method(camera, "getParameters", "()Landroid/hardware/Camera$Parameters;", &[])?.l()?;
         let (width, height) = preview_size(env, &params)?;
         env.call_method(&params, "setPreviewSize", "(II)V", &[JValue::Int(width), JValue::Int(height)])?;
         let modes = env.call_method(&params, "getSupportedFocusModes", "()Ljava/util/List;", &[])?.l()?;
@@ -117,21 +119,30 @@ impl Shared {
         {
             env.call_method(&params, "setFocusMode", "(Ljava/lang/String;)V", &[JValue::Object(&continuous)])?;
         }
-        env.call_method(camera, "setParameters", "(Landroid/hardware/Camera$Parameters;)V", &[JValue::Object(
-            &params,
-        )])?;
+        env.call_method(
+            camera,
+            "setParameters",
+            "(Landroid/hardware/Camera$Parameters;)V",
+            &[JValue::Object(&params)],
+        )?;
         let turn = upright(env, &self.view, facing)?;
         env.call_method(camera, "setDisplayOrientation", "(I)V", &[JValue::Int(turn)])?;
         state.picture = (width, height, turn);
         self.size.0.store(width as usize, Ordering::Relaxed);
         self.size.1.store(height as usize, Ordering::Relaxed);
-        env.call_method(camera, "setPreviewTexture", "(Landroid/graphics/SurfaceTexture;)V", &[JValue::Object(
-            surface.as_obj(),
-        )])?;
+        env.call_method(
+            camera,
+            "setPreviewTexture",
+            "(Landroid/graphics/SurfaceTexture;)V",
+            &[JValue::Object(surface.as_obj())],
+        )?;
         let frames = self.frames(env)?;
-        env.call_method(camera, "setPreviewCallback", "(Landroid/hardware/Camera$PreviewCallback;)V", &[
-            JValue::Object(frames.as_obj()),
-        ])?;
+        env.call_method(
+            camera,
+            "setPreviewCallback",
+            "(Landroid/hardware/Camera$PreviewCallback;)V",
+            &[JValue::Object(frames.as_obj())],
+        )?;
         state.frames = Some(frames);
         env.call_method(camera, "startPreview", "()V", &[])?;
         Ok(true)
@@ -174,15 +185,23 @@ impl Shared {
         let (sx, sy) = if picture > view { (picture / view, 1.0) } else { (1.0, view / picture) };
         let fitted = (|| -> JniResult<()> {
             let matrix = env.new_object("android/graphics/Matrix", "()V", &[])?;
-            env.call_method(&matrix, "setScale", "(FFFF)V", &[
-                JValue::Float(sx),
-                JValue::Float(sy),
-                JValue::Float(view_w as f32 / 2.0),
-                JValue::Float(view_h as f32 / 2.0),
-            ])?;
-            env.call_method(self.view.as_obj(), "setTransform", "(Landroid/graphics/Matrix;)V", &[JValue::Object(
+            env.call_method(
                 &matrix,
-            )])?;
+                "setScale",
+                "(FFFF)V",
+                &[
+                    JValue::Float(sx),
+                    JValue::Float(sy),
+                    JValue::Float(view_w as f32 / 2.0),
+                    JValue::Float(view_h as f32 / 2.0),
+                ],
+            )?;
+            env.call_method(
+                self.view.as_obj(),
+                "setTransform",
+                "(Landroid/graphics/Matrix;)V",
+                &[JValue::Object(&matrix)],
+            )?;
             Ok(())
         })();
         if fitted.is_err() {
@@ -195,9 +214,12 @@ impl Shared {
         if let Some(camera) = state.camera.take() {
             let camera = camera.as_obj();
             let null = JObject::null();
-            let _ = env.call_method(camera, "setPreviewCallback", "(Landroid/hardware/Camera$PreviewCallback;)V", &[
-                JValue::Object(&null),
-            ]);
+            let _ = env.call_method(
+                camera,
+                "setPreviewCallback",
+                "(Landroid/hardware/Camera$PreviewCallback;)V",
+                &[JValue::Object(&null)],
+            );
             let _ = env.call_method(camera, "stopPreview", "()V", &[]);
             let _ = env.call_method(camera, "release", "()V", &[]);
             let _ = env.exception_clear();
@@ -232,10 +254,12 @@ fn back_camera(env: &mut JNIEnv<'_>) -> JniResult<Option<(i32, i32)>> {
     let info = env.new_object("android/hardware/Camera$CameraInfo", "()V", &[])?;
     let mut any = None;
     for id in 0..count {
-        env.call_static_method("android/hardware/Camera", "getCameraInfo", "(ILandroid/hardware/Camera$CameraInfo;)V", &[
-            JValue::Int(id),
-            JValue::Object(&info),
-        ])?;
+        env.call_static_method(
+            "android/hardware/Camera",
+            "getCameraInfo",
+            "(ILandroid/hardware/Camera$CameraInfo;)V",
+            &[JValue::Int(id), JValue::Object(&info)],
+        )?;
         let facing = env.get_field(&info, "facing", "I")?.i()?;
         let orientation = env.get_field(&info, "orientation", "I")?.i()?;
         // CAMERA_FACING_BACK is 0.
@@ -324,9 +348,11 @@ struct Scanner {
 impl Scanner {
     fn new(context: ComponentContext) -> JniResult<Self> {
         context.with_env(|env| {
-            let view = env.new_object("android/view/TextureView", "(Landroid/content/Context;)V", &[JValue::Object(
-                context.android_context().as_obj(),
-            )])?;
+            let view = env.new_object(
+                "android/view/TextureView",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(context.android_context().as_obj())],
+            )?;
             let view = env.new_global_ref(view)?;
             let shared = Arc::new(Shared {
                 context: context.clone(),
@@ -434,9 +460,11 @@ impl Blank {
     fn new(context: &ComponentContext) -> Self {
         let view = context
             .with_env(|env| {
-                let view = env.new_object("android/view/View", "(Landroid/content/Context;)V", &[JValue::Object(
-                    context.android_context().as_obj(),
-                )])?;
+                let view = env.new_object(
+                    "android/view/View",
+                    "(Landroid/content/Context;)V",
+                    &[JValue::Object(context.android_context().as_obj())],
+                )?;
                 env.new_global_ref(view)
             })
             .expect("an empty view");

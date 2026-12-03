@@ -17,10 +17,8 @@ fn the_offer_to_watch_a_pushs_ci_waits_under_needs_you_and_its_cross_ignores_it_
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     bench.pushed_repository("tide-tables");
-    app.press("label:Where: No folder")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
-    done_choosing(&mut app)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Watch the CI of this push\\?$/")?;
     app.wait_for(&format!("{NEEDS_YOU} >> nth=0"))?;
@@ -45,10 +43,8 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     bench.pushed_repository("tide-tables");
-    app.press("label:Where: No folder")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
-    done_choosing(&mut app)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Watch the CI of this push\\?$/")?;
     app.wait_for("text:/^Pushed [0-9a-f]{7} to main$/")?;
@@ -79,10 +75,8 @@ fn a_branch_pushed_offers_a_pull_request_that_its_agent_opens_and_whose_checks_s
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.pushed_repository("tide-tables");
-    app.press("label:Where: No folder")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
-    app.press_key("Escape")?;
     from_main(&mut app)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Open a pull request for this branch\\?$/")?;

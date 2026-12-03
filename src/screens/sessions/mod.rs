@@ -2159,7 +2159,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
                 return true;
             }
             if let Some(local_port) = host.forward_port(remote_port) {
-                drop(open_url(&format!("http://127.0.0.1:{local_port}{rest}")));
+                drop(open_url(format!("http://127.0.0.1:{local_port}{rest}")));
             }
             return true;
         }

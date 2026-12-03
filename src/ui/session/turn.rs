@@ -521,10 +521,12 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
 }
 
+pub type LinkHandler = Rc<dyn Fn(&str, Modifiers) -> bool>;
+
 /// Intercepts link presses inside Markdown prose, returning `true` when the app handled the URL
 /// itself instead of opening it in the external browser.
 #[derive(Clone)]
-pub struct OpenLink(pub Rc<dyn Fn(&str, Modifiers) -> bool>);
+pub struct OpenLink(pub LinkHandler);
 
 /// The stretches of a conversation's work the person opened to their steps or folded ([`Folds`]),
 /// as whoever keeps the conversation remembers them. Provided over [`history`], they show as the
