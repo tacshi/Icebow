@@ -131,7 +131,7 @@ fn tile(desk: Desk, (home, id): Key, spot: Spot) -> AnyElement {
         let session = of();
         Glanced { face: face(), glimpse: host.glimpse(&session), asks: asks(&session), pull: pull(&session) }
     };
-    let shown = glanced(seen, spot, move || desk.toggle(&host, &id()));
+    let shown = glanced(seen, spot, move || desk.open_on(&host, &id()));
     acted_on(host, id, shown).into_element()
 }
 

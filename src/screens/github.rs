@@ -792,7 +792,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             button(Variant::Default, Size::Sm, label_text)
                 .on_press(move || {
                     close(host, open);
-                    host.toggle(&sid);
+                    host.open(&sid);
                 })
                 .into_element()
         })
@@ -1082,7 +1082,7 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
             button(Variant::Default, Size::Sm, text)
                 .on_press(move || {
                     close(host, open);
-                    host.toggle(&sid);
+                    host.open(&sid);
                 })
                 .into_element()
         })

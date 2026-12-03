@@ -1386,9 +1386,7 @@ impl Host {
 
     /// Opens, on a page of its own, the plan that `session`'s agent asks to carry out.
     pub(crate) fn open_plan(&self, session: &SessionId) {
-        if !self.is_open(session) {
-            self.toggle(session);
-        }
+        self.open(session);
         self.reviewing.set(Some(Reviewing { session: session.clone(), kept: None }));
     }
 
@@ -1726,18 +1724,16 @@ impl Host {
         (self.place().home().clone(), self.open.get())
     }
 
-    pub(crate) fn toggle(&self, session: &SessionId) {
+    pub(crate) fn open(&self, session: &SessionId) {
         if self.open.with_untracked(|open| open.as_ref() == Some(session)) {
-            return self.leave();
+            return;
         }
         self.follow(session);
         self.open_as(Some(session.clone()));
     }
 
     pub(crate) fn ask_about(&self, session: &SessionId, quote: Quote) {
-        if !self.is_open(session) {
-            self.toggle(session);
-        }
+        self.open(session);
         self.drafts.quote(quote);
     }
 
