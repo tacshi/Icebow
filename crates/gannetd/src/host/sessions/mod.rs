@@ -1157,6 +1157,8 @@ impl Sessions {
         } else {
             None
         };
+        let profile = self.setup.profile_for(session);
+        let (env, disabled_tools) = profile.map(|p| (p.env, p.disabled_tools)).unwrap_or_default();
         let start = Start {
             folders: self.folders(session)?,
             agent_session,
@@ -1169,6 +1171,8 @@ impl Sessions {
             told,
             before,
             guardian: self.setup.guardian(),
+            env,
+            disabled_tools,
         };
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);

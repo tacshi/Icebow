@@ -159,6 +159,53 @@ impl Setup {
             .is_some_and(|val| val == "true" || val == "1")
     }
 
+    pub(super) fn profile(&self, id: &str) -> Option<agent::profiles::ResolvedProfile> {
+        let file = agent::profiles::load(self.shared.home()).ok()?;
+        file.resolve(id, |base| self.agents.start(base)).ok().flatten()
+    }
+
+    pub(super) fn profile_for(&self, session: &SessionId) -> Option<agent::profiles::ResolvedProfile> {
+        self.profile(&self.choice_for(session))
+    }
+
+    fn profile_offers(&self) -> Vec<AgentOffer> {
+        let Ok(file) = agent::profiles::load(self.shared.home()) else { return Vec::new() };
+        let disabled = self.disabled_agents();
+        file.profiles
+            .keys()
+            .filter_map(|id| {
+                let resolved = file.resolve(id, |base| self.agents.start(base));
+                let (name, found, trouble, account) = match resolved {
+                    Ok(Some(profile)) => {
+                        let note = profile.notes.unwrap_or_else(|| {
+                            profile
+                                .base_agent
+                                .as_deref()
+                                .map(|base| format!("Profile extending {base}"))
+                                .unwrap_or_else(|| "Custom profile".to_owned())
+                        });
+                        (profile.name, true, String::new(), note)
+                    }
+                    Ok(None) => return None,
+                    Err(why) => {
+                        let label = file.profiles[id].label.clone().unwrap_or_else(|| id.clone());
+                        (label, false, format!("{why:#}"), String::new())
+                    }
+                };
+                Some(AgentOffer {
+                    id: id.clone(),
+                    name,
+                    found,
+                    trouble,
+                    account,
+                    signed_in: found.then_some(true),
+                    disabled: disabled.contains(id),
+                    ..AgentOffer::default()
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
         match choice {
             AGENT_CUSTOM => {
@@ -170,12 +217,15 @@ impl Setup {
                 let disabled = self.disabled_agents();
                 given.or_else(|| self.agents.first_enabled(&disabled))
             }
-            id => (!self.is_disabled(id)).then(|| self.agents.start(id)).flatten(),
+            id => (!self.is_disabled(id))
+                .then(|| self.agents.start(id).or_else(|| self.profile(id).map(|p| (p.name, p.command))))
+                .flatten(),
         }
     }
 
     pub(super) fn pin(&self, asked: Option<&str>) -> Result<String> {
-        let offers = self.agents.offers();
+        let mut offers = self.agents.offers();
+        offers.extend(self.profile_offers());
         let disabled = self.disabled_agents();
         let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
             let choice = self.choice();
@@ -329,10 +379,12 @@ impl Setup {
             }
         });
         let taking = self.taking().map(|(name, _)| name);
+        let mut all_agents: Vec<AgentOffer> = agents.collect();
+        all_agents.extend(self.profile_offers());
         HostSettings {
             name: self.shared.name().unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
-            agents: agents.collect(),
+            agents: all_agents,
             updating: self.agents.updating(),
             agent: kept(AGENT).unwrap_or_else(|| AGENT_AUTO.to_owned()),
             command: kept(COMMAND).unwrap_or_default(),
@@ -555,7 +607,7 @@ impl Setup {
             };
         }
         if let Some(id) = key.strip_prefix(AGENT_DISABLED) {
-            if !self.agents.knows(id) {
+            if !self.agents.knows(id) && self.profile(id).is_none() {
                 bail!("This host does not know an agent called {id}.");
             }
             if value == "true" || value == "1" {
@@ -579,7 +631,7 @@ impl Setup {
             NAME => self.store().set(NAME, value),
             AGENT => {
                 let known = value == AGENT_AUTO || value == AGENT_CUSTOM;
-                if !known && !self.agents.knows(value) {
+                if !known && !self.agents.knows(value) && self.profile(value).is_none() {
                     bail!("This host does not know an agent called {value}.")
                 }
                 self.store().set(AGENT, value)

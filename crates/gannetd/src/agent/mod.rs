@@ -2,11 +2,13 @@ mod account;
 mod acp;
 mod always;
 mod browser;
+mod dialect;
 mod form;
 mod guardian;
 mod install;
 mod known;
 mod out;
+pub mod profiles;
 mod quota;
 mod ran;
 mod shape;
@@ -14,7 +16,7 @@ mod stand_in;
 mod tasks;
 mod tool;
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use gannet_proto::{AgentCommand, AgentOption, Point, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -91,6 +93,10 @@ pub(crate) struct Start {
     pub before: Option<Before>,
     /// Whether Guardian auto-review approves low-risk local commands and workspace edits.
     pub guardian: bool,
+    /// Extra environment variables injected into the agent process (e.g. from an Agent Profile).
+    pub env: BTreeMap<String, String>,
+    /// Gannet MCP tool names hidden and blocked for this session (e.g. from an Agent Profile).
+    pub disabled_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

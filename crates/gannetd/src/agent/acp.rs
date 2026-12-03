@@ -18,6 +18,7 @@ use tokio::{
 use super::{
     Ask, Before, Browser, Did, Start,
     always::{self, Allowed},
+    dialect::{Dialect, Guessing, Steering},
     form, guardian,
     out::{self, Out},
     ran::Ran,
@@ -34,61 +35,15 @@ const HELLO: Duration = Duration::from_secs(60);
 const OPEN: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
-const PLAN_TOOLS: [(&str, &str); 2] =
-    [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#)];
-
 struct Wire {
     _child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     next_id: u64,
     log: Option<std::fs::File>,
-    images: bool,
-    steering: Steering,
-    /// How Gannet asks the agent for the person's likely next request when it sends none of its
-    /// own: in its own session, or in a separate side session on the same wire so its own
-    /// conversation and planning stay untouched (as Antigravity needs).
-    guessing: Guessing,
-    /// Whether the connected agent is Antigravity (`agy`).
-    antigravity: bool,
+    dialect: Dialect,
     /// Answers to other requests that came while a call waited for its own, heard next.
     strays: VecDeque<(u64, Result<Value, Refused>)>,
-}
-
-/// How Gannet asks an agent for the person's likely next request when it sends none of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Guessing {
-    /// In the agent's own session.
-    InSession,
-    /// In a separate session on the same wire, given the last exchange, so the agent's main
-    /// conversation and planning stay untouched.
-    Aside,
-}
-
-/// How an agent hears what the person says while its turn runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Steering {
-    /// It does not: what is said waits for the turn to end.
-    Waits,
-    /// Through the request its adapter adds for it, `_session/steering`, as Claude Code and Codex do.
-    Request,
-    /// Through a prompt of its own, as Antigravity does: the prompt before it ends at once, and the
-    /// work goes on in the new one, which carries the turn's answer.
-    Prompt,
-}
-
-fn antigravity(agent: &Value) -> bool {
-    agent["agentCapabilities"]["_meta"]["antigravity"].is_object()
-}
-
-fn steering(agent: &Value) -> Steering {
-    if agent["_meta"]["steering"]["supported"] == true {
-        Steering::Request
-    } else if antigravity(agent) {
-        Steering::Prompt
-    } else {
-        Steering::Waits
-    }
 }
 
 /// An agent's answer of an error, in its own words, and what keeps it from working, when that is
@@ -213,7 +168,7 @@ impl Wire {
         let mut child = Command::new(program);
         child
             .args(arguments)
-            .envs(PLAN_TOOLS)
+            .envs(Dialect::spawn_env(command))
             .envs(env.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -229,19 +184,7 @@ impl Wire {
         let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
         let log = std::env::var_os("GANNET_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
-        let (steering, guessing, strays) = (Steering::Waits, Guessing::InSession, VecDeque::new());
-        Ok(Self {
-            _child: child,
-            stdin,
-            lines,
-            next_id: 1,
-            log,
-            images: false,
-            steering,
-            guessing,
-            antigravity: false,
-            strays,
-        })
+        Ok(Self { _child: child, stdin, lines, next_id: 1, log, dialect: Dialect::default(), strays: VecDeque::new() })
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -302,15 +245,12 @@ impl Wire {
 
     async fn greet(&mut self, hello: Value) -> Result<Value> {
         let agent = self.call("initialize", hello, HELLO).await?;
-        self.images = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
-        self.steering = steering(&agent);
-        self.antigravity = antigravity(&agent);
-        self.guessing = if self.antigravity { Guessing::Aside } else { Guessing::InSession };
+        self.dialect = Dialect::from_initialize(&agent);
         Ok(agent)
     }
 
     async fn say(&mut self, session: &str, said: &Said) -> Result<u64> {
-        let prompt = json!({ "sessionId": session, "prompt": said.prompt(self.images) });
+        let prompt = json!({ "sessionId": session, "prompt": said.prompt(self.dialect.images) });
         self.request("session/prompt", prompt).await
     }
 
@@ -418,14 +358,24 @@ pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
 }
 
 async fn open(command: &[String], start: &Start) -> Result<Opened> {
-    let env = start.browser.as_ref().map(Browser::env).unwrap_or_default();
-    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), env)?;
+    let mut env: Vec<(&str, OsString)> = start.browser.as_ref().map(Browser::env).unwrap_or_default().to_vec();
+    for (k, v) in &start.env {
+        env.push((k.as_str(), OsString::from(v)));
+    }
+    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), &env)?;
     let agent = wire.greet(hello()).await?;
     let can = &agent["agentCapabilities"]["sessionCapabilities"];
     let (first, more) = start.folders.split_first().context("a session has a folder to work in")?;
     let tools = start.tool.as_deref().and_then(<[String]>::split_first);
+    let mcp_env: Vec<Value> = if start.disabled_tools.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({ "name": tool::DISABLED_TOOLS_ENV, "value": start.disabled_tools.join(",") })]
+    };
     let tools: Vec<Value> = tools
-        .map(|(program, arguments)| json!({ "name": tool::SERVER, "command": program, "args": arguments, "env": [] }))
+        .map(|(program, arguments)| {
+            json!({ "name": tool::SERVER, "command": program, "args": arguments, "env": mcp_env })
+        })
         .into_iter()
         .collect();
     let mut place = json!({ "cwd": first, "mcpServers": tools });
@@ -446,22 +396,13 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         }
         over = Some("The agent could not pick up its earlier session, so it is starting over".to_owned());
     }
-    tell(&mut place, &agent, &start.told);
+    wire.dialect.apply_system_prompt(&mut place, &start.told);
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
     let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
     if let Ok(mode) = std::env::var("GANNET_MODE") {
         let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
     }
     Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
-}
-
-/// Adds Gannet's words to the end of the agent's system prompt: as the session's `systemPrompt`,
-/// and under `_meta.antigravity` for an agent that says it takes them there, as Antigravity does.
-fn tell(place: &mut Value, agent: &Value, told: &str) {
-    place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
-    if agent["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true {
-        place["_meta"]["antigravity"]["systemPrompt"]["append"] = json!(told);
-    }
 }
 
 pub(super) async fn fork(command: &[String], folder: &Path, session: &str, cursor: Option<&str>) -> Result<String> {
@@ -878,7 +819,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn aside(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.wire.guessing == Guessing::Aside)
+        self.session.as_ref().is_some_and(|session| session.wire.dialect.guessing == Guessing::Aside)
     }
 
     fn after(&self, turn: u64, waiting_on_plan: bool) -> Doing {
@@ -952,7 +893,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.offered(opened.options);
         (self.did)(turn, Did::Offers(self.options.clone()));
-        (self.did)(turn, Did::Steers(opened.wire.steering != Steering::Waits));
+        (self.did)(turn, Did::Steers(opened.wire.dialect.steering != Steering::Waits));
         self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
         Ok(kept)
     }
@@ -1196,7 +1137,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let planning = shape::planning(&self.options).is_some();
         let auto_routine = !planning
-            && (self.session.as_ref().is_some_and(|session| session.wire.antigravity)
+            && (self.session.as_ref().is_some_and(|session| session.wire.dialect.auto_routine_git)
                 || always::asks_once_only(params));
         let allowed = unasked(params, &self.allowed, auto_routine)
             .or_else(|| shape::allow_once(params).filter(|_| planning && self.allowed_while_planning));
@@ -1407,7 +1348,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.doing = Doing::Idle;
             return;
         }
-        let Some(guessing) = self.session.as_ref().map(|session| session.wire.guessing) else {
+        let Some(guessing) = self.session.as_ref().map(|session| session.wire.dialect.guessing) else {
             self.doing = Doing::Idle;
             return;
         };
@@ -1482,14 +1423,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Ask::Steer { turn, text, files } => {
                 let said = Said { turn, of: None, text, files, wakes: true };
-                let steering = self.session.as_ref().map(|session| session.wire.steering);
+                let steering = self.session.as_ref().map(|session| session.wire.dialect.steering);
                 match (&mut self.doing, steering) {
                     (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request)) if !self.stopping => {
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
                         let params = json!({
                             "sessionId": session.id,
-                            "prompt": said.prompt(session.wire.images),
+                            "prompt": said.prompt(session.wire.dialect.images),
                             "_meta": { "steering": steering }
                         });
                         let id = session.wire.request(STEER, params).await?;
@@ -1708,13 +1649,13 @@ mod tests {
         let appended = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
         let claude = json!({ "agentCapabilities": { "promptCapabilities": { "image": true } } });
         let mut place = json!({ "cwd": "/code/web", "mcpServers": [] });
-        tell(&mut place, &claude, told);
+        Dialect::from_initialize(&claude).apply_system_prompt(&mut place, told);
         assert_eq!(place["systemPrompt"], appended);
         assert!(place["_meta"].is_null());
         let antigravity = json!({ "agentCapabilities": { "loadSession": true,
             "_meta": { "antigravity": { "tier": true, "systemPrompt": { "append": true } } } } });
         let mut place = json!({ "cwd": "/code/web", "mcpServers": [] });
-        tell(&mut place, &antigravity, told);
+        Dialect::from_initialize(&antigravity).apply_system_prompt(&mut place, told);
         assert_eq!(place["_meta"], json!({ "antigravity": { "systemPrompt": { "append": told } } }));
         assert_eq!(place["systemPrompt"], appended);
     }

@@ -53,6 +53,10 @@ impl KnownAgent {
             known("claude-agent-acp", "Claude Code", &["claude-agent-acp"], registry("claude-acp")),
             known("codex-acp", "Codex", &["codex-acp"], registry("codex-acp")),
             known("agy", "Antigravity", &["agy", "acp"], agy),
+            known("opencode", "OpenCode", &["opencode", "acp"], registry("opencode")),
+            known("gemini", "Gemini CLI", &["gemini", "--acp"], registry("gemini")),
+            known("copilot", "GitHub Copilot", &["copilot", "--acp"], registry("github-copilot")),
+            known("pi", "Pi", &["pi", "--acp"], registry("pi")),
         ]
     }
 }
@@ -538,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_gannet_knows_are_claude_code_and_codex_from_the_acp_registry_and_antigravity_as_agy_from_google() {
+    fn the_agents_gannet_knows_include_claude_codex_antigravity_and_acp_registry_presets() {
         let known = KnownAgent::known();
         let run: Vec<_> = known.iter().map(|agent| (agent.name.as_str(), agent.command.join(" "))).collect();
         assert_eq!(
@@ -546,7 +550,11 @@ mod tests {
             [
                 ("Claude Code", "claude-agent-acp".to_owned()),
                 ("Codex", "codex-acp".to_owned()),
-                ("Antigravity", "agy acp".to_owned())
+                ("Antigravity", "agy acp".to_owned()),
+                ("OpenCode", "opencode acp".to_owned()),
+                ("Gemini CLI", "gemini --acp".to_owned()),
+                ("GitHub Copilot", "copilot --acp".to_owned()),
+                ("Pi", "pi --acp".to_owned()),
             ]
         );
         let registry = |id: &str| Some(Listing::Registry { registry: ACP_REGISTRY.to_owned(), id: id.to_owned() });
@@ -559,6 +567,10 @@ mod tests {
             ("antigravity", &known[2].command[1..]),
             "a copy runs as `agy acp` does"
         );
+        assert_eq!(known[3].listed, registry("opencode"));
+        assert_eq!(known[4].listed, registry("gemini"));
+        assert_eq!(known[5].listed, registry("github-copilot"));
+        assert_eq!(known[6].listed, registry("pi"));
     }
 
     #[test]

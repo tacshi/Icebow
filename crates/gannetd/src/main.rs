@@ -10,7 +10,7 @@ use gannetd::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: gannetd [serve | start | ls | run | send | wait | logs | guardian <on|off> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: gannetd [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Gannet app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
@@ -21,6 +21,7 @@ const USAGE: &str = "usage: gannetd [serve | start | ls | run | send | wait | lo
   wait        wait for a session's turn to finish: [--timeout <secs>] [--json] <session>
   logs        print a session's conversation log: [--json] <session>
   guardian    turn Guardian auto-review on or off for low-risk commands: <on|off>
+  profile     manage Agent Profiles in profiles.json: ls [--json] | set <id> [--extends <base>] [--label <name>] [--env K=V]... [--disable-tool <name>]... [--arg <arg>]... [--notes <text>] | rm <id>
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device: 8 digits for one on this network, and a long
               code for a computer on another. Either works once, for five minutes
@@ -390,6 +391,108 @@ fn guardian_cmd(value: &str) -> Result<String, String> {
     })
 }
 
+fn parse_profile_set(args: &[String]) -> Result<(String, gannetd::profiles::AgentProfile), String> {
+    let Some(id) = args.first() else {
+        return Err("usage: gannetd profile set <id> [--extends <base>] [--label <name>] [--env K=V]... [--disable-tool <name>]... [--arg <arg>]... [--notes <text>]".into());
+    };
+    if !gannetd::profiles::valid_id(id) {
+        return Err(format!("invalid profile id `{id}` (use 1-48 ASCII letters, digits, '-', '_', '.')"));
+    }
+    let mut profile = gannetd::profiles::AgentProfile::default();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--extends" => {
+                profile.extends = Some(args.get(i + 1).ok_or("missing agent id after --extends")?.clone());
+                i += 2;
+            }
+            "--label" => {
+                profile.label = Some(args.get(i + 1).ok_or("missing label after --label")?.clone());
+                i += 2;
+            }
+            "--notes" => {
+                profile.notes = Some(args.get(i + 1).ok_or("missing text after --notes")?.clone());
+                i += 2;
+            }
+            "--arg" => {
+                profile.args.push(args.get(i + 1).ok_or("missing argument after --arg")?.clone());
+                i += 2;
+            }
+            "--disable-tool" => {
+                profile.disabled_tools.push(args.get(i + 1).ok_or("missing tool name after --disable-tool")?.clone());
+                i += 2;
+            }
+            "--env" => {
+                let raw = args.get(i + 1).ok_or("missing KEY=VALUE after --env")?;
+                let (k, v) =
+                    raw.split_once('=').ok_or_else(|| format!("expected KEY=VALUE after --env, got `{raw}`"))?;
+                profile.env.insert(k.to_owned(), Some(v.to_owned()));
+                i += 2;
+            }
+            "--unset-env" => {
+                let key = args.get(i + 1).ok_or("missing key after --unset-env")?;
+                profile.env.insert(key.clone(), None);
+                i += 2;
+            }
+            "--command" => {
+                let cmd = args.get(i + 1).ok_or("missing command after --command")?;
+                profile.command = cmd.split_whitespace().map(str::to_owned).collect();
+                i += 2;
+            }
+            other => return Err(format!("unknown profile set flag: {other}")),
+        }
+    }
+    if profile.extends.is_none() && profile.command.is_empty() {
+        return Err("profile set requires --extends <base> or --command <cmd>".into());
+    }
+    Ok((id.clone(), profile))
+}
+
+fn profile_cmd(args: &[String]) -> Result<String, String> {
+    let home = gannet_link::home();
+    match args {
+        [sub] | [sub, _] if sub == "ls" => {
+            let json = args.get(1).is_some_and(|f| f == "--json");
+            if args.len() == 2 && !json {
+                return Err("usage: gannetd profile ls [--json]".into());
+            }
+            let file = gannetd::profiles::load(&home).map_err(|e| format!("{e:#}"))?;
+            if json {
+                return serde_json::to_string_pretty(&file.profiles).map_err(|e| e.to_string());
+            }
+            if file.profiles.is_empty() {
+                return Ok(format!("No profiles in {}.", gannetd::profiles::path(&home).display()));
+            }
+            let lines: Vec<String> = file
+                .profiles
+                .iter()
+                .map(|(id, p)| {
+                    let label = p.label.as_deref().unwrap_or(id);
+                    let base = p.extends.as_deref().unwrap_or("custom");
+                    format!("{id:<20} {label:<24} extends={base}")
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }
+        [sub, rest @ ..] if sub == "set" => {
+            let (id, profile) = parse_profile_set(rest)?;
+            let mut file = gannetd::profiles::load(&home).map_err(|e| format!("{e:#}"))?;
+            file.profiles.insert(id.clone(), profile);
+            gannetd::profiles::save(&home, &file).map_err(|e| format!("{e:#}"))?;
+            Ok(format!("Saved profile `{id}` in {}.", gannetd::profiles::path(&home).display()))
+        }
+        [sub, id] if sub == "rm" => {
+            let mut file = gannetd::profiles::load(&home).map_err(|e| format!("{e:#}"))?;
+            if file.profiles.remove(id).is_none() {
+                return Err(format!("No profile called `{id}`."));
+            }
+            gannetd::profiles::save(&home, &file).map_err(|e| format!("{e:#}"))?;
+            Ok(format!("Removed profile `{id}`."))
+        }
+        _ => Err("usage: gannetd profile <ls [--json] | set <id> ... | rm <id>>".into()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     gannetd::keep_own_bundle();
@@ -407,6 +510,7 @@ async fn main() -> std::process::ExitCode {
         [command, rest @ ..] if command == "wait" => Some(wait_cmd(rest)),
         [command, rest @ ..] if command == "logs" => Some(logs_cmd(rest)),
         [command, state] if command == "guardian" => Some(guardian_cmd(state)),
+        [command, rest @ ..] if command == "profile" => Some(profile_cmd(rest)),
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {
@@ -505,5 +609,23 @@ mod tests {
             (SessionId("w7".into()), Some(Duration::from_secs(60)), false)
         );
         assert_eq!(parse_logs(&s(&["--json", "w7"])).unwrap(), (SessionId("w7".into()), true));
+
+        let (id, prof) = parse_profile_set(&s(&[
+            "codex-worker",
+            "--extends",
+            "codex-acp",
+            "--label",
+            "Codex Worker",
+            "--env",
+            "OPENAI_BASE_URL=https://proxy.local",
+            "--disable-tool",
+            "start_session",
+        ]))
+        .unwrap();
+        assert_eq!(id, "codex-worker");
+        assert_eq!(prof.extends.as_deref(), Some("codex-acp"));
+        assert_eq!(prof.label.as_deref(), Some("Codex Worker"));
+        assert_eq!(prof.env.get("OPENAI_BASE_URL"), Some(&Some("https://proxy.local".into())));
+        assert_eq!(prof.disabled_tools, vec!["start_session"]);
     }
 }

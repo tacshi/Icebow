@@ -10,6 +10,7 @@ use gannet_proto::{
 use serde_json::{Value, json};
 
 pub(super) const SERVER: &str = "gannet";
+pub(super) const DISABLED_TOOLS_ENV: &str = "GANNET_DISABLED_TOOLS";
 
 const LIST: &str = "list_computers";
 const START: &str = "start_session";
@@ -611,7 +612,36 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
     }
 }
 
+fn disabled_from_env() -> std::collections::HashSet<String> {
+    std::env::var(DISABLED_TOOLS_ENV)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn filtered_tools(disabled: &std::collections::HashSet<String>) -> Value {
+    let mut list = tools();
+    if !disabled.is_empty()
+        && let Some(items) = list.as_array_mut()
+    {
+        items.retain(|item| item["name"].as_str().is_none_or(|name| !disabled.contains(name)));
+    }
+    list
+}
+
+#[cfg(test)]
 fn answer(message: &Value, call: impl Fn(&Value) -> Result<(String, Option<Errand>), String>) -> Option<Value> {
+    answer_with_disabled(message, &std::collections::HashSet::new(), call)
+}
+
+fn answer_with_disabled(
+    message: &Value,
+    disabled: &std::collections::HashSet<String>,
+    call: impl Fn(&Value) -> Result<(String, Option<Errand>), String>,
+) -> Option<Value> {
     let method = message["method"].as_str()?;
     let id = message.get("id").filter(|id| !id.is_null())?;
     let result = match method {
@@ -621,9 +651,15 @@ fn answer(message: &Value, call: impl Fn(&Value) -> Result<(String, Option<Erran
             "serverInfo": { "name": SERVER, "title": "Gannet", "version": env!("CARGO_PKG_VERSION") }
         }),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => json!({ "tools": filtered_tools(disabled) }),
         "tools/call" => {
-            let (text, errand, failed) = match call(&message["params"]) {
+            let called_name = message["params"]["name"].as_str().unwrap_or("");
+            let outcome = if disabled.contains(called_name) {
+                Err(format!("Tool `{called_name}` is disabled for this agent profile."))
+            } else {
+                call(&message["params"])
+            };
+            let (text, errand, failed) = match outcome {
                 Ok((text, errand)) => (text, errand, false),
                 Err(why) => (why, None, true),
             };
@@ -639,10 +675,11 @@ fn answer(message: &Value, call: impl Fn(&Value) -> Result<(String, Option<Erran
 
 pub fn serve_tools(home: &Path, session: &str) {
     let session = SessionId(session.to_owned());
+    let disabled = disabled_from_env();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
-        if let Some(reply) = answer(&message, |params| call(home, &session, params)) {
+        if let Some(reply) = answer_with_disabled(&message, &disabled, |params| call(home, &session, params)) {
             let mut out = std::io::stdout().lock();
             if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
                 return;
@@ -721,6 +758,27 @@ mod tests {
         assert_eq!(done["result"]["isError"], false);
         assert_eq!(done["result"]["_meta"]["gannet"]["state"], "done");
         assert_eq!(done["result"]["content"][0]["text"], "It is done, on The studio PC. Its agent said:\n\nBuilt.");
+    }
+
+    #[test]
+    fn disabled_tools_are_hidden_from_list_and_rejected_on_call() {
+        let disabled = std::collections::HashSet::from([START.to_owned(), MESSAGE.to_owned()]);
+        let listed =
+            answer_with_disabled(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &disabled, none)
+                .unwrap();
+        let names: Vec<&str> =
+            listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(!names.contains(&START) && !names.contains(&MESSAGE));
+        assert!(names.contains(&DRAW));
+
+        let blocked = answer_with_disabled(
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": START, "arguments": {} } }),
+            &disabled,
+            none,
+        )
+        .unwrap();
+        assert_eq!(blocked["result"]["isError"], true);
+        assert!(blocked["result"]["content"][0]["text"].as_str().unwrap().contains("disabled"));
     }
 
     #[test]

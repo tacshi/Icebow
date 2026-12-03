@@ -16,7 +16,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
 
-pub use agent::{KnownAgent, Listing, serve_tools};
+pub use agent::{KnownAgent, Listing, profiles, serve_tools};
 use machine::terminals::Terminals;
 pub use machine::{
     editors::Editor,
