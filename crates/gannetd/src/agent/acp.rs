@@ -1433,7 +1433,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 let said = Said { turn, of: None, text, files, wakes: true };
                 let steering = self.session.as_ref().map(|session| session.wire.dialect.steering);
                 match (&mut self.doing, steering) {
-                    (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request)) if !self.stopping => {
+                    (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request))
+                        if !self.stopping && self.pending.is_empty() =>
+                    {
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
                         let params = json!({
@@ -1446,7 +1448,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         Ok(())
                     }
                     (Doing::Prompted { turn, asked: asked @ Some(_), speaking }, Some(Steering::Prompt))
-                        if !self.stopping =>
+                        if !self.stopping && self.pending.is_empty() =>
                     {
                         if let Some(before) = speaking.seen.said() {
                             (self.did)(*turn, did_of(before));
@@ -1461,8 +1463,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         *asked = Some(session.wire.say(&session.id, &said).await?);
                         Ok(())
                     }
-                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !self.stopping => {
+                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt))
+                        if !self.stopping && self.pending.is_empty() =>
+                    {
                         self.steer_on_its_own(said).await
+                    }
+                    (Doing::Prompted { asked: Some(_), .. }, _) if !self.stopping && !self.pending.is_empty() => {
+                        self.follow.push_back(said);
+                        Ok(())
                     }
                     (Doing::Prompted { asked: None, .. }, _) if !self.stopping => {
                         self.follow.push_back(said);

@@ -246,12 +246,12 @@ impl Bars {
         let results = tray::bar_button(open);
         let [simulator, terminal] = self.tools();
         let trail = [
+            self.settings().shown_when(hidden),
+            self.github().shown_when(hidden),
             results,
             self.screen(),
             simulator,
             terminal,
-            self.settings().shown_when(hidden),
-            self.github().shown_when(hidden),
             new,
         ];
         PageBar::titled(title).lead(toggle).trail(trail)

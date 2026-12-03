@@ -256,17 +256,11 @@ impl Asking {
         Ok(())
     }
 
-    /// Whether the session waits on what it asks with no turn running.
-    pub(super) fn resting(&self, session: &SessionId) -> bool {
-        self.lock().get(session).is_some_and(|asking| matches!(asking.after, After::Rests(_)))
-    }
-
-    /// The agent's plan, when that is what the session asks now, as its agent asks or as Gannet asks
-    /// for it: its request's id, and the choice that sends the agent back to planning.
-    pub(super) fn plan_shown(&self, session: &SessionId) -> Option<(String, String)> {
+    /// What the session asks now, when the person can dismiss it by saying something else instead:
+    /// its request's id, and the choice that declines, skips, or sends the agent back to planning.
+    pub(super) fn dismiss_shown(&self, session: &SessionId) -> Option<(String, String)> {
         let asked = self.lock();
         let request = &asked.get(session)?.questions.front()?.request;
-        request.plan.as_ref()?;
         let back = request
             .choices
             .iter()

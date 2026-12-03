@@ -368,15 +368,15 @@ impl Sessions {
             self.setup.offered(&agent, &chosen.id, &chosen.value)?;
         }
         let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
-        // What the person says while the agent waits on its plan says what to change in it: the agent
-        // is sent back to planning, and this goes to it as soon as that turn ends.
+        // What the person says while the agent waits on a card (a plan, permission, or question)
+        // dismisses the card and goes to the agent as soon as that turn finishes.
         if queued.is_none()
             && said.from.is_none()
             && let Some(session) = &said.session
-            && let Some((plan, back)) = self.asking.plan_shown(session)
+            && let Some((request, back)) = self.asking.dismiss_shown(session)
             && let Some(held) = self.hold(session, said, screen)?
         {
-            let _ = self.choose(session, &plan, &back);
+            let _ = self.choose(session, &request, &back);
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
         let is_queued = queued.is_some();
@@ -1629,11 +1629,7 @@ impl Sessions {
     fn steering(&self, session: &SessionId) -> Option<u64> {
         let turn = self.live().get(session).filter(|live| live.steers).map(|live| live.turn)?;
         let state = self.store().summary(session).ok()??.state;
-        let going = match state {
-            SessionState::Running => true,
-            SessionState::Waiting => !self.asking.resting(session),
-            SessionState::Done | SessionState::Stopped => false,
-        };
+        let going = matches!(state, SessionState::Running);
         going.then_some(turn)
     }
 
