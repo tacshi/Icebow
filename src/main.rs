@@ -24,7 +24,7 @@ fn main() -> impl std::process::Termination {
     let options = platform::AppOptions {
         title: "Gannet".to_owned(),
         app_id: app_id.to_owned(),
-        size: (960, 760),
+        size: (1200, 800),
         asset_base,
         limits: platform::Limits::standalone(),
         login_item: true,
