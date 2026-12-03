@@ -45,36 +45,67 @@ impl Worktree {
         Self::on(home, session, name, origin, local_branch)
     }
 
-    /// Fetches `pull/<number>/head` for a fork PR and checks it out into this worktree (falling
-    /// back to a detached worktree if `pr/<number>` is already checked out elsewhere).
+    /// Checks out a pull request into this worktree, falling back to a detached worktree if its
+    /// branch is already checked out elsewhere. Fork PRs fetch `pull/<number>/head` onto a local
+    /// non-tracking `pr/<number>` branch; same-repo PRs check out the PR branch directly.
     pub(crate) fn make_for_pr(&self, number: u64, fork: bool) -> Result<()> {
-        if !fork {
-            return self.make();
-        }
         if self.at.is_dir() {
             return Ok(());
         }
         let parent = self.at.parent().context("a worktree has a folder to be made in")?;
         std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
         let _ = out(git(&self.origin).args(["worktree", "prune"]));
-        let remote_ref = format!("refs/remotes/origin/pr/{number}");
-        let refspec = format!("+refs/pull/{number}/head:{remote_ref}");
-        let could_not = || format!("could not check out PR #{number} in {}", self.origin.display());
-        out(git(&self.origin).args(["fetch", "--quiet", "origin", &refspec])).with_context(could_not)?;
         let at = self.at.to_string_lossy();
-        let added = out(git(&self.origin).args([
-            "worktree",
-            "add",
-            "--quiet",
-            "--no-track",
-            "-B",
-            &self.branch,
-            &at,
-            &remote_ref,
-        ]));
-        if added.is_err() {
-            out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote_ref]))
-                .with_context(could_not)?;
+        let could_not = || format!("could not check out PR #{number} in {}", self.origin.display());
+        if fork {
+            let remote_ref = format!("refs/remotes/origin/pr/{number}");
+            let refspec = format!("+refs/pull/{number}/head:{remote_ref}");
+            out(git(&self.origin).args(["fetch", "--quiet", "origin", &refspec])).with_context(could_not)?;
+            let added = out(git(&self.origin).args([
+                "worktree",
+                "add",
+                "--quiet",
+                "--no-track",
+                "-B",
+                &self.branch,
+                &at,
+                &remote_ref,
+            ]));
+            if added.is_err() {
+                out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote_ref]))
+                    .with_context(could_not)?;
+            }
+        } else {
+            let kept = format!("refs/heads/{}", self.branch);
+            let has_branch = out(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).is_ok();
+            if has_branch {
+                let added = out(git(&self.origin).args(["worktree", "add", "--quiet", &at, &self.branch]));
+                if added.is_err() {
+                    out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &kept]))
+                        .with_context(could_not)?;
+                }
+            } else {
+                let remote_ref = format!("refs/remotes/origin/{}", self.branch);
+                if out(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &remote_ref])).is_err() {
+                    let refspec = format!("+refs/heads/{}:{remote_ref}", self.branch);
+                    out(git(&self.origin).args(["fetch", "--quiet", "origin", &refspec])).with_context(could_not)?;
+                }
+                let remote = format!("origin/{}", self.branch);
+                let added = out(git(&self.origin).args([
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--track",
+                    "-b",
+                    &self.branch,
+                    &at,
+                    &remote,
+                ]));
+                if added.is_err() {
+                    out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote]))
+                        .with_context(could_not)?;
+                }
+            }
         }
         self.initialize()?;
         Ok(())
@@ -348,6 +379,58 @@ mod tests {
         assert!(wt.remove());
         let landed = Branch { name: "pr/13".into(), head: fork_sha };
         assert!(!wt.forget_branch(Some(&landed)), "fork PR branch stays until the person deletes it");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_same_repo_pull_request_detaches_when_its_branch_is_already_checked_out_and_fetches_when_missing() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-same-pr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (remote, repo) = (home.join("remote.git"), home.join("repo"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_owned()
+        };
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+
+        // Create a remote-only PR branch that has not been fetched into `repo` yet.
+        run(&repo, &["switch", "--quiet", "-c", "remote-only-pr"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "remote PR commit"]);
+        let remote_sha = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["push", "--quiet", "origin", "remote-only-pr"]);
+        run(&repo, &["switch", "--quiet", "main"]);
+        run(&repo, &["branch", "-D", "remote-only-pr"]);
+        let _ = out(git(&repo).args(["update-ref", "-d", "refs/remotes/origin/remote-only-pr"]));
+
+        let fetched = Worktree::for_pr(&home, "w10", "repo", repo.clone(), 94, "remote-only-pr".into(), false);
+        fetched.make_for_pr(94, false).unwrap();
+        assert_eq!(word(git(&fetched.at).args(["rev-parse", "HEAD"])).unwrap(), remote_sha);
+        assert_eq!(word(git(&fetched.at).args(["branch", "--show-current"])).unwrap(), "remote-only-pr");
+        assert!(fetched.remove());
+
+        // Check out a local PR branch in the main repo so a second worktree cannot take it directly.
+        run(&repo, &["switch", "--quiet", "-c", "checked-out-pr"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "checked-out PR commit"]);
+        let checked_out_sha = run(&repo, &["rev-parse", "HEAD"]);
+
+        let detached = Worktree::for_pr(&home, "w11", "repo", repo.clone(), 93, "checked-out-pr".into(), false);
+        detached.make_for_pr(93, false).unwrap();
+        assert_eq!(word(git(&detached.at).args(["rev-parse", "HEAD"])).unwrap(), checked_out_sha);
+        assert_eq!(word(git(&detached.at).args(["branch", "--show-current"])).unwrap(), "");
+        assert!(detached.remove());
+        let landed = Branch { name: "checked-out-pr".into(), head: checked_out_sha };
+        assert!(!detached.forget_branch(Some(&landed)), "same-repo PR branch stays until the person deletes it");
+        assert_eq!(word(git(&repo).args(["branch", "--show-current"])).unwrap(), "checked-out-pr");
         let _ = std::fs::remove_dir_all(home);
     }
 

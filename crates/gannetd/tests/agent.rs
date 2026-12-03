@@ -1446,6 +1446,59 @@ fn a_session_carries_on_a_branch_there_already_in_a_folder_of_its_own_and_leaves
 }
 
 #[test]
+fn a_same_repo_pr_works_when_its_branch_is_checked_out_and_worktree_errors_keep_their_cause() {
+    let home = home("pr-checked-out");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&repo, &["switch", "--quiet", "-c", "tide-fix"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "pr commit"]);
+    let pr_sha = git(&repo, &["rev-parse", "HEAD"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // Explicitly asking for an already-checked-out branch surfaces git's underlying cause over RPC.
+    let conflict = gannet_proto::Saying {
+        text: "Conflict".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(gannet_proto::Branching::Existing { branch: "tide-fix".into() }),
+        ..gannet_proto::Saying::default()
+    };
+    let said = device.say(Call::Send(conflict)).unwrap();
+    let (heard, why) = fate(&updates);
+    assert_eq!(heard, said);
+    let why = why.expect("checked-out branch conflict should be refused");
+    assert!(why.contains("could not make a worktree"), "{why}");
+    assert!(why.contains("already used by worktree"), "RPC error should preserve git cause: {why}");
+
+    // A same-repo PR on that same already-checked-out branch falls back to a detached worktree.
+    let pr_review = gannet_proto::Saying {
+        text: "Review PR #93".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(gannet_proto::Branching::PullRequest {
+            number: 93,
+            branch: "tide-fix".into(),
+            fork: false,
+        }),
+        ..gannet_proto::Saying::default()
+    };
+    let pr_said = device.say(Call::Send(pr_review)).unwrap();
+    assert_eq!(fate(&updates), (pr_said, None));
+    let session = started(&updates);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.worktree_branch.as_deref(), Some("tide-fix"));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), pr_sha);
+    assert_eq!(git(&tree, &["branch", "--show-current"]), "", "falls back to detached HEAD");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "tide-fix", "main checkout is untouched");
+}
+
+#[test]
 fn a_branch_switched_in_a_project_is_told_to_every_device() {
     let home = home("switched");
     let _host = host(&home, 5);
