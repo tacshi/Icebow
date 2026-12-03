@@ -1223,7 +1223,8 @@ impl Store {
     pub(crate) fn changes(&mut self, session: &SessionId, changes: &Changes) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
-        if tx.execute("UPDATE sessions SET changes = ?2 WHERE id = ?1", params![id, serde_json::to_string(changes)?])?
+        let changes = serde_json::to_string(changes)?;
+        if tx.execute("UPDATE sessions SET changes = ?2 WHERE id = ?1 AND changes IS NOT ?2", params![id, changes])?
             == 0
         {
             return Ok(None);

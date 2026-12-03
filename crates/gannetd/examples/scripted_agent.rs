@@ -417,6 +417,10 @@ impl Agent {
             return;
         }
         if asked.contains("slow") || asked.contains("steadily") {
+            if asked.contains("note") {
+                let notes = std::path::Path::new(&self.place).join("notes.txt");
+                let _ = std::fs::write(&notes, format!("Noted slowly in turn {}.\n", self.turns));
+            }
             self.tool("t-slow", "execute", "Terminal", "sleep 600");
             if self.antigravity {
                 self.says("Waiting for it to finish.");

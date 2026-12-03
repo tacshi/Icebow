@@ -47,6 +47,9 @@ use crate::{
 const FOUND: usize = 6;
 const REWINDING: Duration = Duration::from_secs(120);
 const MOST_DRAWN: usize = 256 * 1024;
+/// How often, at most, a working agent's projects are compared again to show what it changed: each
+/// look records the whole working tree, too slow in a large one to take at every step.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// What an agent that asks for its plan only in words is told once the person approves it.
 const GO_AHEAD: &str = "Approved. Go ahead with the plan.";
@@ -1236,9 +1239,21 @@ impl Sessions {
         let agent = agent::run(command, self.pace, start, asks, report);
         tokio::pin!(agent);
         let (mut there, mut open) = (true, true);
+        // The turn whose agent moved on since its files were last looked at: they are looked at
+        // again a while after, so what it changed shows while it works, not only once it ends.
+        let mut stepped: Option<u64> = None;
+        let mut looks = tokio::time::interval(LOOK_AGAIN);
+        looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = &mut agent, if there => there = false,
+                _ = looks.tick(), if stepped.is_some() => {
+                    if let Some(turn) = stepped.take()
+                        && self.live().get(session).is_some_and(|live| live.id == id && live.turn == turn)
+                    {
+                        self.keep_after(session, turn, false).await;
+                    }
+                }
                 ask = asked.recv(), if there && open => match ask {
                     Some(Ask::Turn { turn, of, text, files, chosen }) => {
                         self.keep_before(session, turn).await;
@@ -1256,7 +1271,15 @@ impl Sessions {
                             continue;
                         }
                         let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed(_));
-                        let pushes = if ended { self.keep_after(session, turn).await } else { Vec::new() };
+                        let pushes = if ended {
+                            stepped = None;
+                            self.keep_after(session, turn, true).await
+                        } else {
+                            if !matches!(did, Did::Saying(_)) {
+                                stepped = Some(turn);
+                            }
+                            Vec::new()
+                        };
                         // A file handed over is offered as it lands, while the turn goes on, not
                         // only once it ends: looked for as the agent moves on, not as it writes.
                         if !matches!(did, Did::Saying(_)) {
@@ -1294,14 +1317,17 @@ impl Sessions {
         }
     }
 
-    async fn keep_after(&self, session: &SessionId, turn: u64) -> Vec<(PathBuf, files::Pushed)> {
+    /// Compares each project with how it was as `turn` began and keeps what changed, so the session's
+    /// Results list it. As the turn ends, it also says what was pushed meanwhile; while the turn goes
+    /// on (`ended` false) it only looks, keeping the remotes for the end.
+    async fn keep_after(&self, session: &SessionId, turn: u64, ended: bool) -> Vec<(PathBuf, files::Pushed)> {
         let kept = self.store().kept(session, Some(turn)).unwrap_or_default();
         let (mut files, mut projects, mut pushes) = (0, Vec::new(), Vec::new());
         for (_, repository) in kept {
             let (scratch, folder, before) =
                 (self.shared.home().join("tmp"), repository.path.clone(), repository.before.clone());
             let name = format!("refs/gannet/turns/{}/{turn}/after", session.0);
-            let remotes = self.ci.remembered(session, &folder);
+            let remotes = if ended { self.ci.remembered(session, &folder) } else { None };
             let compared = tokio::task::spawn_blocking(move || {
                 let after = files::record(&scratch, &folder, &name)?;
                 let files = files::changed(&folder, &before, &after)?.len() as u32;
