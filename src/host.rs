@@ -904,7 +904,12 @@ impl Host {
         made
     }
 
-    pub(crate) fn show_pictures(&self, all: Vec<(SharedString, SharedString)>, first: usize, said_in: Option<SessionId>) {
+    pub(crate) fn show_pictures(
+        &self,
+        all: Vec<(SharedString, SharedString)>,
+        first: usize,
+        said_in: Option<SessionId>,
+    ) {
         if !all.is_empty() {
             self.pictures.set(Some(Pictures { first: first.min(all.len() - 1), all, said_in }));
         }
@@ -1630,6 +1635,16 @@ impl Host {
 
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.chosen.set(vec![project.clone()]);
+    }
+
+    /// Whether the next session's work goes in `project`, among those chosen.
+    pub(crate) fn works_in(&self, project: &ProjectId) -> bool {
+        self.chosen.with(|chosen| chosen.contains(project))
+    }
+
+    /// Whether no folder is chosen for the next session's work.
+    pub(crate) fn chose_none(&self) -> bool {
+        self.chosen.with(Vec::is_empty)
     }
 
     pub(crate) fn work_in_no_folder(&self) {

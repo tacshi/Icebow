@@ -1,6 +1,6 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
-use nsh_base::{ButtonElement, input, theme};
+use nsh_base::{ButtonElement, LinkElement, input, theme};
 use nsh_core::{color::rgb, prelude::*};
 
 use super::{
@@ -8,7 +8,7 @@ use super::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, corner},
+    tokens::{self, Corner, Ink, corner},
 };
 
 /// Maximum reading column width for GitHub detail header, body, and footer.
@@ -166,6 +166,32 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
         .bg(|| theme().muted)
         .text_color(|| theme().muted_foreground)
         .child(label(move || text.clone(), Type::Meta))
+}
+
+/// Inline link text for opening a session linked to a pull request or issue.
+pub fn gh_session_link(id: impl Into<SharedString>) -> LinkElement {
+    let id: SharedString = id.into();
+    let spoken = SharedString::from(format!("Open session {id}"));
+    let reach = if is_desktop() { 0.0 } else { 12.0 };
+    nsh_base::link()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .px_0p5()
+        .rounded(|| corner(Corner::Small))
+        .hit_slop(EdgeInsets::all(px(reach)))
+        .text_color(|| tokens::ink(Ink::Link))
+        .underline()
+        .text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
+        .text_decoration_thickness(px(1.0))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.text_decoration_color(|| tokens::ink(Ink::Link)))
+        .active(|s| s.opacity(0.7).text_decoration_color(|| tokens::ink(Ink::Link)))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken.clone()))
+        .child(label(move || id.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1))
 }
 
 /// One pressable PR or Issue row in the project GitHub browser, washed while `selected` (shown
@@ -405,4 +431,37 @@ pub fn gh_search_input(
                 .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 })),
         )
         .child(clear)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn SessionLinksBench() -> impl IntoElement {
+        let opened = signal(SharedString::default());
+        let content = move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(label("Session:", Type::Meta).text_color(|| theme().muted_foreground))
+                .child(gh_session_link("w39").on_press(move || opened.set("opened:w39".into())))
+                .child(label(move || opened.get(), Type::Meta).test_id("opened"))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn session_link_announces_open_action_and_invokes_handler() {
+        let mut config = EngineConfig::new(Root::of::<SessionLinksBench>());
+        config.environment.os = Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Open session w39").unwrap();
+        app.press("label:Open session w39").unwrap();
+        app.wait_for("text:/^opened:w39$/").unwrap();
+    }
 }

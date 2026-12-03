@@ -10,7 +10,7 @@ use crate::{
     ui::{
         BAR, BarButton, Corner, INSTANT, Icon, LineField, MARGIN, Size, Type, Variant, arriving, away_glyph,
         button as text_button, compact, corner, corner_icon_button_of, device_picture, foot_icon_button, label,
-        panels_hang, room_above, room_below, tool_button,
+        room_above, room_below, tool_button,
     },
 };
 
@@ -53,9 +53,9 @@ pub(crate) fn bar_button(simulators: impl Fn() -> Simulators + Copy + 'static) -
         .shown_when(move || simulators().current().is_some())
 }
 
-const KEY: &str = "simulator-button";
+pub(crate) const KEY: &str = "simulator-button";
 
-fn name(simulators: Simulators) -> SharedString {
+pub(crate) fn name(simulators: Simulators) -> SharedString {
     match simulators.current() {
         Some(simulator) => format!("{} {}", simulator.name, kind(simulator.system)).into(),
         None => "Simulator".into(),
@@ -230,14 +230,14 @@ fn window_of(
 ) -> impl IntoElement {
     let below = room_below();
     let (lift, shown) = arriving(move || simulators.is_open());
-    let hangs = panels_hang();
     let filled = move || fills(simulators);
     // A narrow window gives the simulator its whole width, and a phone all of its height too
     // while the head is hidden: the Line comes back with the head, and the picture is cut off
     // above it.
     let fitted = compact;
-    let shown_head = Head::new(simulators, move || compact() && !hangs && field.is_focused());
-    let covers = move || compact() && !hangs && !shown_head.shown();
+    let phone_fill = move || compact() && !is_desktop();
+    let shown_head = Head::new(simulators, move || phone_fill() && field.is_focused());
+    let covers = move || phone_fill() && !shown_head.shown();
     // The Line covered while it has the keyboard lets it go, and has it back as it shows again.
     let covering = computed(move || covers() && simulators.is_open());
     effect(move || {
@@ -246,7 +246,7 @@ fn window_of(
     });
     let shape = move || simulators.size().map_or(SHAPE, |(width, height)| (width / height.max(1.0)) as f32);
     let over = room_above();
-    let above = move || if hangs { BAR.max(over()) } else { MARGIN };
+    let above = move || BAR.max(over());
     let tallest = move || window().height.0 - above() - below() - 2.0 * MARGIN;
     let tall = move || {
         let first = (window().height.0 * 0.55).clamp(LOWEST, TALLEST);
@@ -263,44 +263,33 @@ fn window_of(
         }
     };
     // A terminal filling the window covers the simulator, but for one the person had fill a wide
-    // window too. In a narrow window the terminal is opened from the Line, so it comes over it,
-    // and the simulator is back once the terminal is put away.
+    // window too. In a narrow window the terminal comes over it, and the simulator is back once
+    // the terminal is put away.
     let hidden = move || !shown() || (terminal() == Stands::Filling && (compact() || !simulators.full()));
-    // The grip is at the corner away from where it stands: bottom left when it hangs from the bar.
+    // The grip is at the bottom-left corner, away from the bar it hangs from.
     let grip = move || {
         let began = signal(0.0_f32);
-        let grip = view().absolute().left(px(0.0));
-        let grip = if hangs { grip.bottom(px(0.0)) } else { grip.top(px(0.0)) };
-        grip.size(px(GRIP))
+        view()
+            .absolute()
+            .left(px(0.0))
+            .bottom(px(0.0))
+            .size(px(GRIP))
             .hover(|s| s.bg(|| theme().ring))
             .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
             .keep_touches(true)
             .on_responder_grant(move |_: &ResponderEvent| began.set(untracked(tall)))
             .on_responder_move(move |event: &ResponderEvent| {
                 let moved = event.gesture.delta;
-                let down = if hangs { moved.y.0 } else { -moved.y.0 };
-                let grown = down.max(-moved.x.0 / untracked(shape));
+                let grown = moved.y.0.max(-moved.x.0 / untracked(shape));
                 simulators.size_float(began.get_untracked() + grown);
             })
             .test_id("simulator-resize")
     };
-    let top_at = move || match (filled(), hangs) {
-        (true, true) => over(),
-        // The phone's status bar holds the tab, or, too short for it, a strip of the screen does.
-        (true, false) => (TAB - safe_area().top.0).max(0.0),
-        (false, true) => over() + MARGIN,
-        (false, false) => 0.0,
-    };
-    let top = move || match (filled(), hangs) {
-        (false, false) => auto(),
-        _ => Length::from(px(top_at())),
-    };
+    let top_at = move || if filled() { over() } else { over() + MARGIN };
+    let top = move || Length::from(px(top_at()));
     let bottom_at = move || if covers() { 0.0 } else { below() };
-    let bottom = move || match (filled(), hangs) {
-        _ if fitted() => auto(),
-        (true, _) => Length::from(px(bottom_at())),
-        (false, true) => auto(),
-        (false, false) => px(below() + MARGIN).into(),
+    let bottom = move || {
+        if fitted() || !filled() { auto() } else { Length::from(px(bottom_at())) }
     };
     let picture_height = move || room.with(|room| room.width.0) / shape();
     let fitted_height = move || fitted().then(picture_height);
@@ -314,14 +303,20 @@ fn window_of(
             px(tall()).into()
         }
     };
-    // The tab stands outside the simulator: under it when it hangs from the bar, above it
-    // otherwise (over the phone's status bar when it fills the screen), and in its bottom corner
-    // when it fills the window under the bar, with nothing of the window under it to stand on.
-    let tab = view().absolute().right(px(MARGIN)).child(tab(shown_head));
-    let tab = match hangs {
-        true => tab.bottom(move || px(if filled() { MARGIN } else { -TAB })),
-        false => tab.top(px(-TAB)),
-    };
+    // The tab stands under the floating simulator, or in its bottom corner when it fills the
+    // window under the bar.
+    let tab = view()
+        .absolute()
+        .right(px(MARGIN))
+        .bottom(move || {
+            if filled() {
+                let inset = if covers() { safe_area().bottom.0 } else { 0.0 };
+                px(MARGIN + inset)
+            } else {
+                px(-TAB)
+            }
+        })
+        .child(tab(shown_head));
     let screen = view()
         .flex_1()
         .min_h(px(0.0))
@@ -332,12 +327,12 @@ fn window_of(
         .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
         .child(body(simulators, fitted_height))
         .child(head(simulators, shown_head));
-    let frame = view().absolute().style_when(hidden, |s| s.hidden()).bind_motion(&lift);
-    let frame = match hangs {
-        true => frame.origin_top_right().style_when(filled, |s| s.origin_top()),
-        false => frame.origin_bottom_right().style_when(filled, |s| s.origin_bottom()),
-    };
-    frame
+    view()
+        .absolute()
+        .style_when(hidden, |s| s.hidden())
+        .bind_motion(&lift)
+        .origin_top_right()
+        .style_when(filled, |s| s.origin_top())
         .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
         .top(top)
         .right(move || px(if filled() { 0.0 } else { right() }))

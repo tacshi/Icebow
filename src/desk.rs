@@ -227,6 +227,19 @@ fn in_order_added<T>(mut all: Vec<(T, Project)>) -> Vec<(T, Project)> {
     all
 }
 
+/// When `project` was last worked in: the latest a session in it changed, or else when it was
+/// added, so that a folder just added counts as just used.
+fn last_used(project: &Project, sessions: &[SessionSummary]) -> u64 {
+    let worked = sessions.iter().filter(|session| session.projects.contains(&project.name));
+    worked.map(|session| session.updated_ms).fold(project.added_ms, u64::max)
+}
+
+/// Projects with when each was last used, the latest first; those used at once keep their order.
+fn most_recent_first<T>(mut all: Vec<(T, Project, u64)>) -> Vec<(T, Project, u64)> {
+    all.sort_by_key(|(_, _, used)| std::cmp::Reverse(*used));
+    all
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Offered {
     Session(Box<Listed>),
@@ -541,6 +554,17 @@ impl Desk {
     pub(crate) fn projects(&self) -> Vec<(Host, Project)> {
         let added = |host: Host| host.projects_added().into_iter().map(move |project| (host, project));
         in_order_added(self.hosts.get().into_iter().flat_map(added).collect())
+    }
+
+    /// Every computer's projects, the one worked in last first, with when that was.
+    pub(crate) fn recent_projects(&self) -> Vec<(Host, Project, u64)> {
+        let used = |host: Host| {
+            let sessions = host.sessions();
+            let projects = host.projects_added();
+            projects.into_iter().map(move |project| (host, last_used(&project, &sessions), project)).collect::<Vec<_>>()
+        };
+        let all = self.hosts.get().into_iter().flat_map(used).map(|(host, used, project)| (host, project, used));
+        most_recent_first(all.collect())
     }
 
     pub(crate) fn along(&self) -> Vec<Along> {
@@ -998,13 +1022,12 @@ mod tests {
     use gannet_proto::{AgentCommand, Project, ProjectId};
 
     use super::{
-        asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, pasted_name, picked_name,
-        search_words, written_in,
+        asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, last_used, most_recent_first,
+        pasted_name, picked_name, search_words, written_in,
     };
 
-    #[test]
-    fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
-        let project = |name: &str, added_ms| Project {
+    fn project(name: &str, added_ms: u64) -> Project {
+        Project {
             id: ProjectId(name.into()),
             name: name.into(),
             path: format!("/code/{name}"),
@@ -1013,7 +1036,59 @@ mod tests {
             github: false,
             github_repo: None,
             added_ms,
+        }
+    }
+
+    #[test]
+    fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was_added() {
+        let session = |projects: &[&str], updated_ms| gannet_proto::SessionSummary {
+            id: gannet_proto::SessionId(format!("w{updated_ms}")),
+            title: String::new(),
+            asked: None,
+            projects: projects.iter().map(|name| (*name).to_owned()).collect(),
+            state: gannet_proto::SessionState::Done,
+            says: String::new(),
+            updated_ms,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: String::new(),
+            agents: Vec::new(),
+            since_ms: 0,
+            turns: 0,
+            archived: false,
+            created_ms: 0,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            pr_watch: None,
+            paused: None,
         };
+        let sessions = [session(&["tides"], 500), session(&["tides", "harbour"], 900), session(&[], 950)];
+        assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");
+        assert_eq!(last_used(&project("harbour", 100), &sessions), 900, "one of several folders a session works in");
+        assert_eq!(last_used(&project("build", 300), &sessions), 300, "no session yet: when it was added");
+        assert_eq!(last_used(&project("gannet", 1000), &sessions), 1000, "added after its last session");
+        let ranked = most_recent_first(vec![
+            ("mac", project("build", 300), 300),
+            ("mac", project("tides", 100), 900),
+            ("pc", project("harbour", 100), 900),
+            ("pc", project("gannet", 1000), 1000),
+        ]);
+        let names: Vec<String> = ranked.into_iter().map(|(_, project, _)| project.name).collect();
+        assert_eq!(names, ["gannet", "tides", "harbour", "build"], "used at once, they keep their order");
+    }
+
+    #[test]
+    fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
         // As the computers list them: this Mac's, then the PC's. Gannet and build came before
         // hosts kept when a project was added.
         let listed = vec![

@@ -1,5 +1,7 @@
 //! The system bars and floating bottom docks for sessions on phones and tablets.
 
+use std::rc::Rc;
+
 use gannet_proto::SessionId;
 use nsh_core::prelude::*;
 
@@ -9,12 +11,15 @@ use super::{
         settings::{self, Open},
         simulator, terminal, tray,
     },
-    away, bar_title, beside, new_session, screen_name, shows_screen,
+    away, bar_title, beside, new_session, quota_entries, screen_name, shows_screen,
 };
 use crate::{
     desk::Desk,
     host::Host,
-    ui::{BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button},
+    ui::{
+        BarAction, BarButton, BarTitle, Dot, Icon, LineField, PageBar, QuotaTone, capsule, capsule_button,
+        quota_button_spoken, worst_quota_tone,
+    },
 };
 
 /// The GitHub button's glyph on iOS, the one Gannet draws elsewhere: SF Symbols has no pull request.
@@ -28,6 +33,7 @@ pub(super) struct Bars {
     pub open: Open,
     pub gh: github::Open,
     pub composing: Signal<bool>,
+    pub quota: Signal<bool>,
 }
 
 impl Bars {
@@ -56,6 +62,57 @@ impl Bars {
         .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
     }
 
+    /// The unified computer menu on phones: Screen (when available), Simulator (when available),
+    /// and Terminal — grouped under one bar button so the composer stays uncrowded.
+    fn computer(self) -> BarButton {
+        let host = move || self.desk.current();
+        let name = move || {
+            SharedString::from(if host().asking() { "Computer tools: its system is asking" } else { "Computer tools" })
+        };
+        let actions = move || {
+            let host = host();
+            let mut items = Vec::with_capacity(3);
+            if shows_screen(host) {
+                let symbol = if host.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
+                items.push(BarAction {
+                    key: "look-at-screen",
+                    icon: Icon::Screen,
+                    symbol,
+                    name: screen_name(host),
+                    checked: false,
+                    press: Rc::new(move || host.look_at_screen()),
+                });
+            }
+            let sims = host.simulators();
+            if sims.current().is_some() {
+                items.push(BarAction {
+                    key: simulator::KEY,
+                    icon: Icon::Phone,
+                    symbol: "iphone",
+                    name: simulator::name(sims),
+                    checked: sims.is_open(),
+                    press: Rc::new(move || sims.toggle()),
+                });
+            }
+            let shells = host.shells();
+            items.push(BarAction {
+                key: terminal::KEY,
+                icon: Icon::Terminal,
+                symbol: "terminal",
+                name: terminal::name(shells),
+                checked: shells.is_open(),
+                press: Rc::new(move || {
+                    shells.toggle(host.shell_start());
+                }),
+            });
+            items
+        };
+        BarButton::menu("computer-tools", Icon::Screen, "display", name, actions)
+            .shown_when(move || host().has_host())
+            .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
+            .open_while(move || host().simulators().is_open() || host().shells().is_open(), "display")
+    }
+
     fn settings(self) -> BarButton {
         let Self { desk, open, .. } = self;
         let first = move || open.set(Some(settings::first(desk)));
@@ -74,6 +131,23 @@ impl Bars {
             },
         )
         .shown_when(move || desk.current().has_host())
+    }
+
+    fn quota(self) -> BarButton {
+        let Self { desk, quota, .. } = self;
+        BarButton::new(
+            "open-quota",
+            Icon::Gauge,
+            "gauge.medium",
+            move || quota_button_spoken(&quota_entries(desk)),
+            move || quota.set(true),
+        )
+        .shown_when(move || quota_entries(desk).iter().any(|entry| entry.quota.is_some()))
+        .dot_when(move || match worst_quota_tone(&quota_entries(desk)) {
+            Some(QuotaTone::Spent) => Some(Dot::Danger),
+            Some(QuotaTone::Low) => Some(Dot::Attention),
+            _ => None,
+        })
     }
 
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
@@ -106,7 +180,7 @@ impl Bars {
                     .justify_between()
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(capsule([self.settings(), self.github(), self.screen()]))
+                    .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
                     .child(capsule_button(self.new_session()))
             },
         )
@@ -119,7 +193,7 @@ impl Bars {
             away if !away.is_empty() => away,
             _ => "New session".into(),
         };
-        PageBar::new(title).trail([self.screen()])
+        PageBar::new(title).trail([self.computer()])
     }
 
     /// The sessions beside the open one (tablets): just its title at the top; its controls sit at
@@ -176,8 +250,7 @@ impl Bars {
         PageBar::titled(title).lead(toggle).trail(trail)
     }
 
-    /// The tools that open the simulator and the terminal of the computer spoken to, which hang
-    /// their panels from the bar (see [`crate::ui::panels_hang`]).
+    /// The tools that open the simulator and the terminal of the computer spoken to (tablets).
     fn tools(self) -> [BarButton; 2] {
         let host = move || self.desk.current();
         let simulator = simulator::bar_button(move || host().simulators());
@@ -192,6 +265,6 @@ impl Bars {
             _ => host.session(&id.get()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
         };
         let results = tray::bar_button(move || Some((host, id.get())));
-        PageBar::new(title).trail([results, self.screen(), self.new_session()])
+        PageBar::new(title).trail([results, self.computer(), self.new_session()])
     }
 }

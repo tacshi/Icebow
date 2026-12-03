@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, Quote, SessionId, SessionState,
-    SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, Quote, SessionId,
+    SessionState, SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
@@ -32,12 +32,12 @@ use crate::{
         Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Quoting,
         Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
         add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, following,
-        foot_icon_button, for_form, frame, history, home, leave_room_underneath, list_head, listed as named_row,
-        listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture,
-        pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted, result_frame, row, row_button,
-        search_field, segmented, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion,
-        tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
-        where_chip, worktree_check,
+        foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath, list_head,
+        listed as named_row, listing_some, note, notice, offer_card, offer_list, open_in, pairing, panes, path_line,
+        pick, picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle,
+        quoted, result_frame, row, row_button, search_field, segmented, side_list, side_search, small_icon_button,
+        stack, stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting,
+        waiting_icon_button, waiting_list, way_button, where_chip, worktree_check,
     },
 };
 
@@ -117,6 +117,7 @@ struct Ways {
     gh: github::Open,
     history: History,
     composing: Signal<bool>,
+    quota: Signal<bool>,
 }
 
 impl Ways {
@@ -125,14 +126,18 @@ impl Ways {
         self.over() || self.desk.glancing()
     }
 
-    /// Whether something lies over the pane and the list: Settings, a result, GitHub, pictures.
+    /// Whether something lies over the pane and the list: Settings, Quota, a result, GitHub, pictures.
     fn over(&self) -> bool {
         let host = self.desk.current();
         let over = host.shown().is_some()
             || host.files().is_some()
             || host.background().is_some()
             || host.opened_file().is_some();
-        let over = over || host.reviewed().is_some() || host.tray().is_some() || self.gh.with(Option::is_some);
+        let over = over
+            || host.reviewed().is_some()
+            || host.tray().is_some()
+            || self.gh.with(Option::is_some)
+            || self.quota.get();
         self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
 
@@ -153,6 +158,9 @@ impl Ways {
         }
         if self.open.with_untracked(Option::is_some) {
             return settings::back(self.open);
+        }
+        if self.quota.get_untracked() {
+            return self.quota.set(false);
         }
         let host = self.desk.current();
         if untracked(|| host.pictures().is_some()) {
@@ -279,14 +287,13 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || away_mark(away));
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
-    let tools = panels_hang().then(|| tools(desk, field));
+    let tools = tools(desk, field);
     let results = tray::button(host, ways.gh);
     let trail = view().flex_row().items_center().gap_0p5().child(results).child(screen).child(tools).child(gear);
     bar(lead, title, move || host().open_session().is_none() && !desk.glancing(), trail)
 }
 
-/// The tools that open the terminal and the simulator of the computer spoken to
-/// (see [`panels_hang`] for where they sit).
+/// The tools that open the terminal and the simulator of the computer spoken to.
 fn tools(desk: Desk, field: LineField) -> impl IntoElement {
     let speaks_to = computed(move || desk.current());
     let terminal = dynamic(move || {
@@ -403,27 +410,38 @@ fn show_in_quota_strip(agent: &gannet_proto::AgentOffer) -> bool {
     agent.found && (agent.signed_in == Some(true) || (agent.signed_in != Some(false) && agent.quota.is_some()))
 }
 
+pub(super) fn quota_entries(desk: Desk) -> Vec<QuotaEntry> {
+    let Some(settings) = desk.current().settings() else { return Vec::new() };
+    settings
+        .agents
+        .into_iter()
+        .filter(show_in_quota_strip)
+        .map(|agent| QuotaEntry {
+            id: agent.id.into(),
+            glyph: Icon::of_agent(&agent.name),
+            name: agent.name.into(),
+            quota: agent.quota,
+        })
+        .collect()
+}
+
 fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
-    let entries = move || {
-        let Some(settings) = desk.current().settings() else { return Vec::new() };
-        settings
-            .agents
-            .into_iter()
-            .filter(show_in_quota_strip)
-            .map(|agent| QuotaEntry {
-                id: agent.id.into(),
-                glyph: Icon::of_agent(&agent.name),
-                name: agent.name.into(),
-                quota: agent.quota,
-            })
-            .collect::<Vec<_>>()
-    };
     quota_strip(
-        entries,
+        move || quota_entries(desk),
         move || desk.current().now_ms(),
         upward,
         move || desk.current().checking_agents(),
         move || desk.current().check_agents(),
+    )
+}
+
+fn agents_quota_sheet(desk: Desk, on_close: impl Fn() + Copy + 'static) -> impl IntoElement {
+    quota_sheet(
+        move || quota_entries(desk),
+        move || desk.current().now_ms(),
+        move || desk.current().checking_agents(),
+        move || desk.current().check_agents(),
+        on_close,
     )
 }
 
@@ -999,14 +1017,16 @@ fn column(
         if now == Showing::Sessions {
             return untracked(|| {
                 let (groups, folds) = inbox(desk);
-                let search = if bars.is_some() {
+                let head = if bars.is_some() {
                     quiet_head(desk, finder).into_element()
                 } else {
-                    search_head(desk, finder).into_element()
+                    let search = search_head(desk, finder);
+                    let quota = when(
+                        move || desk.searching().is_none(),
+                        move || view().pb_1().child(agents_quota(desk, false)),
+                    );
+                    view().gap_1p5().child(search).child(quota).into_element()
                 };
-                let quota =
-                    when(move || desk.searching().is_none(), move || view().pb_1().child(agents_quota(desk, false)));
-                let head = view().gap_1p5().child(search).child(quota);
                 column_list(head, groups, folds).into_element()
             });
         }
@@ -1039,29 +1059,129 @@ fn column(
     stack(stacked("under", bars.map(Bars::list), || {}, list), session)
 }
 
+/// How many projects the start page offers, the latest used first: the rest are under All
+/// projects.
+const RECENT: usize = 5;
+
+/// How long the start page takes what comes in before its projects keep their places.
+const SETTLES: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the list of where to work is open, from its chip or from All projects.
+#[derive(Clone, Copy)]
+struct WhereListed(Signal<bool>);
+
+/// `ranked` in the order `kept` already shows, so that using a project while the page shows moves
+/// none; one new comes after the one shown ranked just above it, or first. `kept` becomes what is
+/// shown.
+fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key: impl Fn(&T) -> K) -> Vec<T> {
+    let (mut first, mut known) = (Vec::new(), Vec::<(usize, T, Vec<T>)>::new());
+    for one in ranked {
+        match (kept.iter().position(|seen| *seen == key(&one)), known.last_mut()) {
+            (Some(at), _) => known.push((at, one, Vec::new())),
+            (None, Some((_, _, after))) => after.push(one),
+            (None, None) => first.push(one),
+        }
+    }
+    known.sort_by_key(|(at, ..)| *at);
+    first.extend(known.into_iter().flat_map(|(_, one, after)| std::iter::once(one).chain(after)));
+    *kept = first.iter().map(&key).collect();
+    first
+}
+
+fn shortcut_hint() -> &'static str {
+    if os() == nsh_core::platform::Os::MacOs {
+        "\u{2318}1 to \u{2318}5 picks a project"
+    } else {
+        "Ctrl+1 to Ctrl+5 picks a project"
+    }
+}
+
 fn start(desk: Desk, field: LineField) -> impl IntoElement {
-    let projects = move || desk.projects();
-    let project = move |known: ReadSignal<(Host, gannet_proto::Project)>, _| {
-        let (there, known) = known.get_untracked();
-        let name = SharedString::from(known.name.clone());
-        let path = path_line(there.written(&known.path));
-        let on =
-            view().flex_shrink_0().child(on_computer(desk, there).map(|computer| note(computer).number_of_lines(1)));
-        let row = tile_row(project_mark(&name, TILE), name.clone(), path, on)
-            .accessibility_label(SharedString::from(format!("Work in {name}")))
-            .on_press(move || {
-                there.close_session();
-                desk.work_on(&there);
-                there.work_in(&known.id);
-                field.focus();
+    let kept = std::cell::RefCell::new(Vec::new());
+    // While what the computers know comes in, the projects go as ranked; then they keep their
+    // places, so that sessions working elsewhere move none under the pointer.
+    let settling = signal(true);
+    set_timeout(SETTLES, move || {
+        let _ = settling.try_set(false);
+    });
+    let recent = computed(move || {
+        let ranked = desk.recent_projects();
+        if settling.get() {
+            kept.borrow_mut().clear();
+        }
+        let shown = keep_order(&mut kept.borrow_mut(), ranked, |(host, project, _)| (host.key(), project.id.clone()));
+        shown.into_iter().take(RECENT).collect::<Vec<_>>()
+    });
+    let pick = move |there: Host, project: &ProjectId| {
+        there.close_session();
+        desk.work_on(&there);
+        there.work_in(project);
+        field.focus();
+    };
+    let looked = std::cell::Cell::new(false);
+    effect(move || {
+        if looked.get() {
+            return;
+        }
+        let here = desk.current();
+        if !here.chose_none() {
+            return looked.set(true);
+        }
+        if let Some((_, latest, _)) = recent.get().into_iter().find(|(there, ..)| *there == here) {
+            looked.set(true);
+            untracked(|| here.work_in(&latest.id));
+        }
+    });
+    let desktop = is_desktop();
+    if desktop {
+        let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
+        for at in 0..RECENT {
+            on_key_with(&format!("mod+{}", at + 1), first, move |_| {
+                if let Some((there, project, _)) = recent.get_untracked().get(at) {
+                    pick(*there, &project.id);
+                }
             });
+        }
+    }
+    let project = move |known: ReadSignal<(Host, gannet_proto::Project, u64)>, _| {
+        let (there, project, _) = known.get_untracked();
+        let (id, name) = (project.id.clone(), SharedString::from(project.name.clone()));
+        let computer = on_computer(desk, there).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
+        let path = path_line(there.written(&project.path)).flex_shrink(1.0);
+        let under = view().flex_row().items_center().gap_1p5().min_w(px(0.0)).child(computer).child(path);
+        let used = move || SharedString::from(timeline::brief(there.now_ms(), known.with(|known| known.2)));
+        let ago = note(used).number_of_lines(1).tabular_nums();
+        let picked = {
+            let id = id.clone();
+            move || desk.current() == there && there.works_in(&id)
+        };
+        let picked = computed(picked);
+        let row = picked_tile_row(project_mark(&name, TILE), name.clone(), under, ago, move || picked.get())
+            .accessibility_label(SharedString::from(format!("Work in {name}")))
+            .on_press(move || pick(there, &id));
         view().px_1().child(row)
     };
-    let key = |(host, project): &(Host, gannet_proto::Project)| (host.key(), project.id.clone());
-    let listed = view()
-        .gap_5()
-        .child(when(move || !projects().is_empty(), move || listing("Projects", each(projects, key, project))));
-    home("Say what you want", listed)
+    let key = |(host, project, _): &(Host, gannet_proto::Project, u64)| (host.key(), project.id.clone());
+    let all = move || desk.projects().len();
+    let more = move || SharedString::from(format!("All projects ({})", all()));
+    let where_listed = use_context::<WhereListed>();
+    let open_all = move || {
+        if let Some(WhereListed(listed)) = where_listed {
+            listed.set(true);
+        }
+    };
+    let listed = move || {
+        let rows = each(move || recent.get(), key, project);
+        let listed = listing_some("Recent projects", more, move || all() > RECENT, open_all, rows);
+        let hint = desktop.then(|| note(shortcut_hint()).text_center().px_2p5());
+        view().gap_3().child(listed).child(hint)
+    };
+    let listed = view().child(when(move || !recent.with(Vec::is_empty), listed));
+    if desktop && panes() {
+        home_around_line("Say what you want", listed).into_element()
+    } else {
+        home("Say what you want", listed).into_element()
+    }
 }
 
 fn pane(desk: Desk, field: LineField, gh: github::Open, composing: Signal<bool>) -> impl IntoElement {
@@ -1116,6 +1236,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
     let project = |place: &SharedString| ProjectId(place.to_string());
     let picker = WherePicker {
         computers,
+        listed: use_context::<WhereListed>().map_or_else(|| signal(false), |WhereListed(listed)| listed),
         on_choose: move |computer: &SharedString| {
             if let Some(host) = host_of(computer) {
                 desk.work_on(&host);
@@ -1640,6 +1761,7 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
 
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     leave_room_underneath();
+    provide_context(WhereListed(signal(false)));
     let field = LineField::default();
     effect(move || desk.set_asked(field.asked()));
     let finder = element_ref();
@@ -1652,9 +1774,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     };
     let speaks_to = computed(move || desk.current());
     let composing = ways.composing;
-    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, composing });
+    let quota = ways.quota;
+    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, composing, quota });
     if !phone {
         composing.set(false);
+        quota.set(false);
     } else {
         effect(move || {
             let host = desk.current();
@@ -1711,7 +1835,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
             Some(agent(desk)),
             Some(scope(desk, ways.gh)),
-            (!panels_hang()).then(|| tools(desk, field)),
         )
     });
     let line = view()
@@ -1764,6 +1887,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             untracked(|| simulator::panel(host.simulators(), terminal::stands(host.shells()), field).into_element())
         }))
         .child(over(|host| looking::screen(host).into_element()))
+        .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
     if is_desktop() {
@@ -1856,7 +1980,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }
         !browser && github::open_url_in_app(host, gh, url)
     })));
-    let ways = Ways { desk, open, gh, history: History::start(desk), composing: signal(false) };
+    let ways = Ways { desk, open, gh, history: History::start(desk), composing: signal(false), quota: signal(false) };
     if is_desktop() {
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));
@@ -1946,5 +2070,17 @@ mod tests {
         assert!(show_in_quota_strip(&offer(true, Some(true), false)), "signed-in providers show while loading");
         assert!(show_in_quota_strip(&offer(true, Some(true), true)), "signed-in providers with quota show");
         assert!(show_in_quota_strip(&offer(true, None, true)), "passive quota snapshot still surfaces");
+    }
+
+    #[test]
+    fn the_projects_shown_keep_their_places_and_new_ones_come_in_by_how_recent_they_are() {
+        let mut kept = Vec::new();
+        assert_eq!(keep_order(&mut kept, vec!["tides", "harbour"], |name| *name), ["tides", "harbour"]);
+        let used = keep_order(&mut kept, vec!["harbour", "build", "tides"], |name| *name);
+        assert_eq!(used, ["tides", "harbour", "build"], "harbour used since moves nothing, build comes after it");
+        assert_eq!(keep_order(&mut kept, vec!["build", "tides"], |name| *name), ["tides", "build"], "one removed goes");
+        let added = keep_order(&mut kept, vec!["gannet", "build", "tides"], |name| *name);
+        assert_eq!(added, ["gannet", "tides", "build"], "one just added, ranked first, comes first");
+        assert_eq!(kept, ["gannet", "tides", "build"]);
     }
 }

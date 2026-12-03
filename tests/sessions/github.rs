@@ -154,8 +154,8 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
 }
 
 #[test]
-fn an_offer_to_resolve_a_pull_requests_conflicts_goes_once_the_agent_is_asked_to() -> Result<(), String> {
-    let bench = Bench::new("github-offer");
+fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Result<(), String> {
+    let bench = Bench::new("github-conflict-auto-wake");
     let gh = built("examples/fake_gh");
     let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
     let _host = bench.host_with_agent();
@@ -167,7 +167,8 @@ fn an_offer_to_resolve_a_pull_requests_conflicts_goes_once_the_agent_is_asked_to
     let remote = bench.home.join("tide-tables.git");
     git(&bench.home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
     git(&folder, &["config", "remote.origin.pushurl", remote.to_str().unwrap()]);
-    std::fs::write(folder.join(".git/fake-conflicting"), "").unwrap();
+    let conflicting = folder.join(".git/fake-conflicting");
+    std::fs::write(&conflicting, "").unwrap();
     app.press("label:Where: No folder")?;
     app.press("label:tide-tables")?;
     app.wait_for(ON_MAIN)?;
@@ -186,13 +187,10 @@ fn an_offer_to_resolve_a_pull_requests_conflicts_goes_once_the_agent_is_asked_to
     });
     assert!(watched, "the host never watched #12");
 
-    let offered = "text:/^PR #12 has merge conflicts$/";
-    app.wait_for_within(offered, Duration::from_secs(20))?;
-    app.press("text:/^Resolve conflicts$/")?;
-    app.wait_for_gone(offered, GONE)?;
-    app.wait_for("text:/^You said: Merge origin\\/main into this branch/")?;
-    // The agent's push still conflicts: news, and offered again.
-    app.wait_for_within(offered, Duration::from_secs(20))?;
+    // Even with auto_wake disabled, conflicts wake the agent directly without showing an offer card.
+    app.wait_for_within("text:/PR #12 now has merge conflicts with main/", Duration::from_secs(20))?;
+    assert_eq!(app.screen().count("text:/^Resolve conflicts$/")?, 0, "no conflict question card should appear");
+    let _ = std::fs::remove_file(&conflicting);
     Ok(())
 }
 

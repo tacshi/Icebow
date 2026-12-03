@@ -10,6 +10,7 @@ fn on_a_phone_the_simulator_fills_the_screen_across_and_the_line_comes_and_goes_
     let mut phone = bench.app(PHONE);
     phone.wait_for("Nothing here yet")?;
     compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
     phone.wait_for_within("id:simulator-button", GONE * 5)?;
     let line = top_of(&phone, LINE)?;
     phone.press("id:simulator-button")?;
@@ -36,6 +37,7 @@ fn on_a_phone_the_simulator_fills_the_screen_across_and_the_line_comes_and_goes_
     let mut wider = bench.app(COLUMN);
     wider.wait_for("Nothing here yet")?;
     compose(&mut wider)?;
+    wider.press("id:computer-tools")?;
     wider.wait_for_within("id:simulator-button", GONE * 5)?;
     wider.press("id:simulator-button")?;
     wider.wait_for("id:simulator")?;
