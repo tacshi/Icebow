@@ -1,27 +1,32 @@
 //! Phone-only voice dictation into the Line, backed by Apple's `Speech` + `AVFAudio` frameworks
-//! on iOS and disabled on desktop platforms.
+//! on iOS, Android's `SpeechRecognizer` on Android, and disabled on desktop platforms.
 
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+use android as system;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]
 use ios as system;
 
 /// Live events emitted while dictation is active.
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Event {
     Started,
+    Level(f32),
     Partial(String),
     Final(String),
     Stopped,
     Error(String),
 }
 
-/// Whether this device supports built-in voice input (iOS phones/tablets only).
+/// Whether this device supports built-in voice input (iOS and Android phones/tablets).
 pub(crate) fn available() -> bool {
-    cfg!(target_os = "ios")
+    cfg!(any(target_os = "ios", target_os = "android"))
 }
 
 /// Starts a new dictation session, returning a receiver of live transcript events.
@@ -46,14 +51,14 @@ pub(crate) fn merge_dictation(prefix: &str, spoken: &str) -> String {
     if prefix.ends_with(char::is_whitespace) { format!("{prefix}{spoken}") } else { format!("{prefix} {spoken}") }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod system {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::Event;
 
     pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
-        Err("Voice input is only built into Gannet on iOS.".to_owned())
+        Err("Voice input is only built into Gannet on iOS and Android.".to_owned())
     }
 
     pub(super) fn stop() {}

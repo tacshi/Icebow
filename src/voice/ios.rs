@@ -4,9 +4,10 @@
 use std::{
     cell::RefCell,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
 use block2::RcBlock;
@@ -38,13 +39,20 @@ const SPEECH_AUTHORIZED: isize = 3;
 const RECORD_UNDETERMINED: usize = 0x756e_6474; // 'undt'
 const RECORD_GRANTED: usize = 0x6772_616e; // 'gran'
 
+// AVAudioSessionCategoryOptions
+const OPTION_DUCK_OTHERS: usize = 0x2;
+const OPTION_ALLOW_BLUETOOTH: usize = 0x4;
+
 // AVAudioSessionSetActiveOptions
 const NOTIFY_OTHERS_ON_DEACTIVATION: usize = 1;
+
+const LEVEL_INTERVAL_MS: u64 = 50;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 struct Active {
     generation: u64,
+    _recognizer: Retained<AnyObject>,
     engine: Retained<AnyObject>,
     request: Retained<AnyObject>,
     task: Retained<AnyObject>,
@@ -176,7 +184,7 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
             session,
             setCategory: category,
             mode: mode,
-            options: 0_usize,
+            options: OPTION_DUCK_OTHERS | OPTION_ALLOW_BLUETOOTH,
             error: &mut err
         ]
     };
@@ -236,12 +244,22 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         return Err("No microphone is available on this device.".to_owned());
     }
 
-    // Install audio tap forwarding PCM buffers to the speech request.
+    // Install audio tap forwarding PCM buffers to the speech request and emitting live mic levels.
     let tap_request = request.clone();
+    let tx_level = tx.clone();
+    let last_level_ms = Arc::new(AtomicU64::new(0));
     let tap_block = RcBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
         if !buffer.is_null() {
             unsafe {
                 let _: () = msg_send![&*tap_request, appendAudioPCMBuffer: buffer];
+            }
+            let now_ms = monotonic_millis();
+            let prev_ms = last_level_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(prev_ms) >= LEVEL_INTERVAL_MS
+                && last_level_ms.compare_exchange(prev_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+            {
+                let level = buffer_level(buffer);
+                let _ = tx_level.send(Event::Level(level));
             }
         }
     });
@@ -326,9 +344,35 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
 
     let _ = tx.send(Event::Started);
     ACTIVE.with_borrow_mut(|slot| {
-        *slot = Some(Active { generation, engine, request, task, tx });
+        *slot = Some(Active { generation, _recognizer: recognizer, engine, request, task, tx });
     });
     Ok(())
+}
+
+fn monotonic_millis() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Normalized 0.0..=1.0 speech level from an `AVAudioPCMBuffer`'s first float channel.
+fn buffer_level(buffer: *mut AnyObject) -> f32 {
+    let frame_len: u32 = unsafe { msg_send![buffer, frameLength] };
+    if frame_len == 0 {
+        return 0.0;
+    }
+    let channel_data: *const *const f32 = unsafe { msg_send![buffer, floatChannelData] };
+    if channel_data.is_null() {
+        return 0.0;
+    }
+    let samples_ptr = unsafe { *channel_data };
+    if samples_ptr.is_null() {
+        return 0.0;
+    }
+    let samples = unsafe { std::slice::from_raw_parts(samples_ptr, frame_len as usize) };
+    let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
+    let rms = (sum_sq / samples.len() as f32).sqrt();
+    let db = 20.0 * rms.max(1e-5).log10();
+    ((db + 50.0) / 40.0).clamp(0.0, 1.0)
 }
 
 fn stop_on_main(notify: bool) {
