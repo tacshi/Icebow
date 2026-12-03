@@ -771,7 +771,7 @@ mod tests {
             glyph: Icon::OpenAi,
             quota: Some(sample_quota(0, 0, None)),
         };
-        assert_eq!(worst_quota_tone(&[healthy.clone()]), None);
+        assert_eq!(worst_quota_tone(std::slice::from_ref(&healthy)), None);
         assert_eq!(worst_quota_tone(&[healthy.clone(), low.clone()]), Some(QuotaTone::Low));
         assert_eq!(worst_quota_tone(&[healthy.clone(), low.clone(), spent.clone()]), Some(QuotaTone::Spent));
         assert_eq!(quota_button_spoken(&[]), "Quota");

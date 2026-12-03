@@ -165,10 +165,9 @@ fn parse_github_url(url: &str) -> Option<ParsedGitHubUrl> {
     let trimmed = url.trim();
     let rest = if let Some(prefix) = trimmed.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")) {
         &trimmed[prefix.len()..]
-    } else if let Some(prefix) = trimmed.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")) {
-        &trimmed[prefix.len()..]
     } else {
-        return None;
+        let prefix = trimmed.get(..7).filter(|s| s.eq_ignore_ascii_case("http://"))?;
+        &trimmed[prefix.len()..]
     };
     let (host, path_and_more) = rest.split_once('/')?;
     if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {

@@ -69,16 +69,17 @@ fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item
     app.wait_for("Nothing here yet")?;
     on_github(&bench, "tide-tables", true);
     on_github(&bench, "harbour-lights", false);
+    app.wait_for("label:Where: tide-tables")?;
     let faded = fades(&mut app);
     app.press("id:open-github")?;
-    app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.wait_for(&format!("{VIEW} >> label:Project: tide-tables"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.wait_for(&format!("{VIEW} >> text:Pick a pull request to see it here."))?;
     let view = app.screen().id(VIEW)?;
     assert!(faded.lock().unwrap().contains(&view), "the GitHub view fades in as it opens");
     faded.lock().unwrap().clear();
     let opened = Opened { view, faded };
-    app.press(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.press(&format!("{VIEW} >> label:Project: tide-tables"))?;
     app.press("label:Project: harbour-lights")?;
     opened.shows(&mut app, "text:No matching pull requests.")?;
     app.press(&format!("{VIEW} >> label:Project: harbour-lights"))?;
@@ -102,9 +103,9 @@ fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_
     let gh = built("examples/fake_gh");
     let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
     let _host = bench.host(5);
-    let mut app = bench.mac(COLUMN);
-    app.wait_for("Nothing here yet")?;
     on_github(&bench, "tide-tables", true);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("id:open-github")?;
     app.press("id:open-github")?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
@@ -169,10 +170,8 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
     git(&folder, &["config", "remote.origin.pushurl", remote.to_str().unwrap()]);
     let conflicting = folder.join(".git/fake-conflicting");
     std::fs::write(&conflicting, "").unwrap();
-    app.press("label:Where: No folder")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
-    done_choosing(&mut app)?;
     say(&mut app, "Look over the tide times")?;
     let watch = gannet_proto::Call::GitHubWatchPr {
         session: gannet_proto::SessionId("w1".into()),
@@ -205,8 +204,9 @@ fn on_a_wide_tablet_sheet_the_github_toolbar_sits_above_the_split_and_list_rows_
     app.wait_for("Nothing here yet")?;
     on_github(&bench, "tide-tables", true);
     on_github(&bench, "harbour-lights", false);
+    app.wait_for("label:Where: tide-tables")?;
     app.press("id:open-github")?;
-    app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.wait_for(&format!("{VIEW} >> label:Project: tide-tables"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
 
     let bounds = |app: &Headless, sel: &str| -> Result<Bounds<Points>, String> {
@@ -215,7 +215,7 @@ fn on_a_wide_tablet_sheet_the_github_toolbar_sits_above_the_split_and_list_rows_
     let sheet = bounds(&app, VIEW)?;
     let list_right = sheet.origin.x.0 + 340.0;
 
-    let project = bounds(&app, &format!("{VIEW} >> label:Project: All projects"))?;
+    let project = bounds(&app, &format!("{VIEW} >> label:Project: tide-tables"))?;
     let issues = bounds(&app, &format!("{VIEW} >> text:Issues"))?;
     let filter = bounds(&app, &format!("{VIEW} >> label:Filter\u{2026}"))?;
     let all_state = bounds(&app, &format!("{VIEW} >> text:All"))?;
@@ -295,9 +295,14 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
         let bench = Bench::new(&format!("github-merge-footer-{name}"));
         let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
         let _host = bench.host(5);
-        let mut app = make_app(&bench);
-        app.wait_for("Nothing here yet")?;
         on_github(&bench, "tide-tables", true);
+        let mut app = make_app(&bench);
+        if check_popover {
+            app.wait_for("text:tide-tables")?;
+        } else {
+            app.wait_for("Nothing here yet")?;
+            app.wait_for("id:open-github")?;
+        }
         app.press("id:open-github")?;
         app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))
             .map_err(|e| format!("{name}: {e}"))?;

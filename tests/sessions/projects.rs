@@ -9,10 +9,9 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
     compose(&mut app)?;
     app.wait_for("label:Where: No folder")?;
     bench.project("storefront");
-    app.press("label:Where: No folder")?;
-    app.press("label:storefront")?;
-    app.wait_for("label:storefront, chosen")?;
     app.wait_for("label:Where: storefront")?;
+    app.press("label:Where: storefront")?;
+    app.wait_for("label:storefront, chosen")?;
     done_choosing(&mut app)?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
@@ -28,17 +27,14 @@ fn on_a_computer_the_bar_names_the_open_session_by_its_folder_and_its_title() ->
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.project("storefront");
-    app.press("label:Where: No folder")?;
-    app.press("label:storefront")?;
-    app.press_key("Escape")?;
     app.wait_for("label:Where: storefront")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("text:storefront/Look around")?;
+    app.wait_for("text:storefront / Look around")?;
     let screen = app.screen();
-    let mark = screen.span_style("text:/^St$/")?.color.0;
-    let prefix = screen.span_style("text:storefront/")?.color.0;
-    let title = screen.span_style("text:storefront/Look around >> text:Look around")?.color.0;
+    let mark = screen.span_style("text:/^St$/ >> nth=0")?.color.0;
+    let prefix = screen.span_style("text:storefront / ")?.color.0;
+    let title = screen.span_style("text:storefront / Look around >> text:Look around")?.color.0;
     assert_eq!(prefix, mark, "the bar prefix wears the project's colour");
     assert_ne!(prefix, title, "the bar prefix stands apart from the session's title");
     Ok(())
@@ -60,10 +56,10 @@ fn projects_whose_names_give_the_same_hue_wear_colours_of_their_own_on_a_compute
 fn marks(app: &mut nsh_testing::Headless) -> Result<(u32, u32), String> {
     app.wait_for("Nothing here yet")?;
     compose(app)?;
-    app.wait_for("label:Where: No folder")?;
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:Gannet")?;
-    app.wait_for("label:Leaflet")?;
+    app.wait_for("label:/^Where: /")?;
+    app.press("label:/^Where: /")?;
+    app.wait_for("label:/^Gannet/")?;
+    app.wait_for("label:/^Leaflet/")?;
     let screen = app.screen();
     let letters = |of: &str| screen.span_style(&format!("text:/^{of}$/ >> nth=0")).map(|style| style.color.0);
     Ok((letters("Ga")?, letters("Le")?))
@@ -77,10 +73,8 @@ fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched()
     app.wait_for("Nothing here yet")?;
     compose(&mut app)?;
     bench.repository("tide-tables");
-    app.press("label:Where: No folder")?;
-    app.press("label:tide-tables")?;
+    app.wait_for("label:Where: tide-tables")?;
     app.wait_for(ON_MAIN)?;
-    done_choosing(&mut app)?;
     git(&bench.home.join("code/tide-tables"), &["switch", "--quiet", "-c", "tide-fix"]);
     app.wait_for("label:Branch: tide-fix, in the folder itself")?;
     say(&mut app, "Look around")?;
@@ -188,8 +182,9 @@ fn a_project_is_removed_in_settings_and_not_from_the_picker() -> Result<(), Stri
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     bench.project("storefront");
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:storefront")?;
+    app.wait_for("label:Where: storefront")?;
+    app.press("label:Where: storefront")?;
+    app.wait_for("label:storefront, chosen")?;
     assert_eq!(app.screen().count("label:Remove storefront")?, 0, "projects are removed in Settings");
     done_choosing(&mut app)?;
     app.press("label:Settings")?;
@@ -221,8 +216,9 @@ fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists()
     app.open_with_url(&format!("gannet1:{digits}"))?;
     app.wait_for("Nothing here yet")?;
     compose(&mut app)?;
-    app.press("label:Where: No folder")?;
-    app.wait_for("label:notes")?;
+    app.wait_for("label:Where: notes")?;
+    app.press("label:Where: notes")?;
+    app.wait_for("label:notes, chosen")?;
     app.press("text:/^Add a folder/")?;
     app.wait_for("Choose a folder")?;
     app.wait_for("text:/^Home$/")?;
@@ -237,7 +233,7 @@ fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists()
     app.wait_for("text:/^Add tide-tables$/")?;
     app.press("text:/^Add tide-tables$/")?;
     app.wait_for("label:tide-tables, chosen")?;
-    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for("text:notes +1")?;
     Ok(())
 }
 

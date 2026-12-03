@@ -69,6 +69,7 @@ fn a_settled_session_fades_until_pointed_at_or_opened() -> Result<(), String> {
     app.right_click(TIDY)?;
     app.press("text:/^Settle$/")?;
     app.wait_for("label:Settled: 1, folded")?;
+    app.press("label:New session")?;
     app.press("label:Settled: 1, folded")?;
     app.wait_for(TIDY)?;
     shows(&mut app, 0.5, "a settled session to fade")?;

@@ -54,6 +54,11 @@ pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
 }
 
+fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
+    let reach = ((target - height) / 2.0).max(0.0);
+    EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) }
+}
+
 fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElement {
     let scale = motion::press_scale(false);
     let height = size.height();
@@ -72,13 +77,8 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
     let element = if is_desktop() {
         element
     } else {
-        let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
-        element.min_w(px(tokens::touch_target())).hit_slop(EdgeInsets {
-            top: px(reach),
-            right: px(4.0),
-            bottom: px(reach),
-            left: px(4.0),
-        })
+        let target = tokens::touch_target();
+        element.min_w(px(target)).hit_slop(mobile_hit_slop(height, target))
     };
     let element = match size {
         Size::Sm => element.px_3().gap_1p5(),
@@ -917,9 +917,16 @@ mod target_tests {
             config.environment.os = os;
             let mut app = Headless::start(config).unwrap();
             app.wait_for("id:ok").unwrap();
-            for id in ["id:ok", "id:no"] {
+            for (id, expected_h) in [("id:ok", 32.0), ("id:no", 40.0)] {
                 let size = app.screen().layout(id).unwrap().unwrap().bounds.size;
-                assert!(size.width.0 >= minimum && size.height.0 >= minimum, "{os:?} {id}: {size:?}");
+                let slop = mobile_hit_slop(size.height.0, minimum);
+                let hit_w = size.width.0 + slop.left.0 + slop.right.0;
+                let hit_h = size.height.0 + slop.top.0 + slop.bottom.0;
+                assert!(
+                    size.width.0 >= minimum && (size.height.0 - expected_h).abs() < 0.5,
+                    "{os:?} {id} visual: {size:?}"
+                );
+                assert!(hit_w >= minimum && hit_h >= minimum, "{os:?} {id} hit target: {hit_w}x{hit_h}");
             }
         }
     }

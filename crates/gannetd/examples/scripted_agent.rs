@@ -1044,8 +1044,9 @@ test tides ... ok
 }
 
 fn main() {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let mut agent = Agent {
-        session: format!("scripted-{}", std::process::id()),
+        session: format!("scripted-{}-{stamp}", std::process::id()),
         place: String::new(),
         folder: String::new(),
         more: 0,

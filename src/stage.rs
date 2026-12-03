@@ -266,10 +266,7 @@ impl StageState {
     }
 
     fn toggle(&mut self, id: SurfaceId) -> bool {
-        if self.is_open() && self.primary.as_ref() == Some(&id) {
-            self.close_surface(&id);
-            false
-        } else if self.is_open() && self.split_bottom.as_ref() == Some(&id) {
+        if self.is_open() && (self.primary.as_ref() == Some(&id) || self.split_bottom.as_ref() == Some(&id)) {
             self.close_surface(&id);
             false
         } else {

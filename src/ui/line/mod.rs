@@ -49,8 +49,10 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     /// What its words can name: the sessions and files they name show as chips.
     pub naming: Option<Naming>,
     /// Where a picture quoted in `quotes` loads from, when its address points beside the session.
-    pub picture_at: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
+    pub picture_at: Option<PictureAt>,
 }
+
+pub type PictureAt = Rc<dyn Fn(&str) -> Option<SharedString>>;
 
 pub struct Stop {
     pub going: Box<dyn Fn() -> bool>,
@@ -124,10 +126,7 @@ pub fn quotes_going(quotes: Signal<Vec<Quote>>) -> impl IntoElement {
     quotes_going_with(quotes, None)
 }
 
-fn quotes_going_with(
-    quotes: Signal<Vec<Quote>>,
-    picture_at: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
-) -> impl IntoElement {
+fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) -> impl IntoElement {
     let one = move |quote: ReadSignal<Quote>, _| {
         let gone = quote.with_untracked(|quote| quote.words.clone());
         let picture = quote.with_untracked(|quote| {
