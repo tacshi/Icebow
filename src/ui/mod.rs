@@ -37,7 +37,7 @@ pub(crate) use line::{
     Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
-pub(crate) use motion::{BASE, INSTANT, glides, words_rise};
+pub(crate) use motion::{INSTANT, glides, stage_slides_in, stage_slides_out, words_rise};
 pub(crate) use open::open_in;
 pub(crate) use quota::{
     QuotaEntry, QuotaTone, quota_button_spoken, quota_details, quota_sheet, quota_strip, quota_subtitle,

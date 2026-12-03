@@ -13,25 +13,19 @@ use nsh_core::{
 use crate::{
     desk::Desk,
     stage::{
-        MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Stage, Surface, SurfaceContext, SurfaceId,
-        clamp_split_ratio, clamp_stage_width, should_park_side,
+        MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface, SurfaceContext,
+        SurfaceId, clamp_split_ratio, clamp_stage_width, should_park_side,
     },
     ui::{
-        BASE, Corner, INSTANT, Icon, LineField, MARGIN, Type, across_width, arriving, compact, corner,
-        foot_icon_button, icon_of, label, panes, room_above, room_below, wide_stage,
+        Corner, INSTANT, Icon, LineField, MARGIN, Type, across_width, arriving, compact, corner,
+        foot_icon_button, icon_of, label, panes, room_above, room_below, stage_slides_in, stage_slides_out,
+        wide_stage,
     },
 };
 
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
 const DOUBLE_TAP_MS: f64 = 400.0;
-
-fn animate_shell() {
-    if !reduce_motion() {
-        let slide = LayoutTransition::new(LayoutCurve::EaseOut, BASE);
-        animate_layout(LayoutAnimation { create: None, update: Some(slide), delete: None });
-    }
-}
 
 fn animate_split() {
     if !reduce_motion() {
@@ -96,24 +90,12 @@ pub(crate) fn controller(desk: Desk) {
         untracked(|| {
             if park {
                 if desk.side() {
-                    animate_shell();
                     desk.park_side();
                 }
             } else if stage.parked_side() {
-                animate_shell();
                 desk.unpark_side();
             }
         });
-    });
-
-    // Animate shell layout when Stage opens or closes in docked mode.
-    let docked_visible = computed(move || panes() && stage.is_open() && !desk.glancing());
-    let was_visible = Cell::new(false);
-    effect(move || {
-        let now = docked_visible.get();
-        if was_visible.replace(now) != now {
-            animate_shell();
-        }
     });
 
     // Prune surfaces that become unavailable or belong to another session.
@@ -197,9 +179,12 @@ fn close_button(label_text: Memo<SharedString>, on_close: impl Fn() + 'static) -
 
 /// Compact top surface switcher shown only when `> 1` surface is open and the Stage is not
 /// vertically split.
-fn switcher_bar(stage: Stage, can_split: impl Fn() -> bool + Copy + 'static, field: LineField) -> impl IntoElement {
-    let open = move || stage.open_order();
-    let primary = move || stage.primary();
+fn switcher_bar(
+    stage: Stage,
+    shown: Shown,
+    can_split: impl Fn() -> bool + Copy + 'static, field: LineField) -> impl IntoElement {
+    let open = move || shown.open_order();
+    let primary = move || shown.primary();
     let pills = each(
         open,
         |id: &SurfaceId| id.clone(),
@@ -267,7 +252,7 @@ fn switcher_bar(stage: Stage, can_split: impl Fn() -> bool + Copy + 'static, fie
         }
     };
     let close_label = move || -> SharedString {
-        stage
+        shown
             .primary()
             .and_then(|id| stage.surface(&id))
             .map(|s| s.spec().close_label.get())
@@ -300,6 +285,7 @@ fn switcher_bar(stage: Stage, can_split: impl Fn() -> bool + Copy + 'static, fie
 fn surface_pane(
     desk: Desk,
     stage: Stage,
+    shown: Shown,
     surface: Rc<dyn Surface>,
     panes_active: bool,
     split_active: impl Fn() -> bool + Copy + 'static,
@@ -316,20 +302,20 @@ fn surface_pane(
     let keep_alive = spec.keep_alive;
 
     let active = computed(move || {
-        if !stage.is_open() || (panes_active && desk.glancing()) {
+        if !shown.is_open() || (panes_active && desk.glancing()) {
             return false;
         }
-        let primary = stage.primary();
+        let primary = shown.primary();
         if primary.as_ref() == Some(&id_vis) {
             return true;
         }
-        split_active() && stage.split_bottom().as_ref() == Some(&id_vis)
+        split_active() && shown.split_bottom().as_ref() == Some(&id_vis)
     });
-    let presentation = computed(move || stage.presentation_of(&id_pres, panes_active, split_active()));
+    let presentation = computed(move || shown.presentation_of(&id_pres, panes_active, split_active()));
     let ctx = SurfaceContext { stage, presentation, active, field };
 
-    let is_split_top = computed(move || split_active() && stage.primary().as_ref() == Some(&id_top));
-    let is_split_bottom = computed(move || split_active() && stage.split_bottom().as_ref() == Some(&id_bot));
+    let is_split_top = computed(move || split_active() && shown.primary().as_ref() == Some(&id_top));
+    let is_split_bottom = computed(move || split_active() && shown.split_bottom().as_ref() == Some(&id_bot));
 
     let surface_owns = surface.clone();
     let owns_chrome = computed(move || surface_owns.owns_chrome(presentation.get()));
@@ -362,10 +348,10 @@ fn surface_pane(
         if owns_chrome.get() {
             return false;
         }
-        let multi_tabbed = !split_active() && stage.open_order().len() > 1;
+        let multi_tabbed = !split_active() && shown.open_order().len() > 1;
         !multi_tabbed || has_own_bar_parts
     };
-    let show_stage_actions = move || split_active() || stage.open_order().len() <= 1;
+    let show_stage_actions = move || split_active() || shown.open_order().len() <= 1;
 
     let close_aria = spec.close_label;
     let header = {
@@ -472,9 +458,9 @@ fn surface_pane(
 }
 
 /// Shared body of the Stage (switcher bar + mounted surfaces + optional vertical split handle).
-fn stage_inner(desk: Desk, stage: Stage, panes_active: bool, field: LineField) -> impl IntoElement {
+fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field: LineField) -> impl IntoElement {
     let room = signal(0.0_f32);
-    let split_active = move || panes_active && stage.split_bottom().is_some() && room.get() >= MIN_SPLIT_TOTAL_HEIGHT;
+    let split_active = move || panes_active && shown.split_bottom().is_some() && room.get() >= MIN_SPLIT_TOTAL_HEIGHT;
     let top_height = move || {
         let total = room.get();
         let ratio = clamp_split_ratio(stage.split_ratio(), total);
@@ -482,12 +468,12 @@ fn stage_inner(desk: Desk, stage: Stage, panes_active: bool, field: LineField) -
     };
 
     let primary_owns_chrome = move || {
-        let Some(id) = stage.primary() else { return false };
+        let Some(id) = shown.primary() else { return false };
         let Some(surface) = stage.surface(&id) else { return false };
-        let pres = stage.presentation_of(&id, panes_active, split_active());
+        let pres = shown.presentation_of(&id, panes_active, split_active());
         surface.owns_chrome(pres)
     };
-    let show_switcher = move || !split_active() && stage.open_order().len() > 1 && !primary_owns_chrome();
+    let show_switcher = move || !split_active() && shown.open_order().len() > 1 && !primary_owns_chrome();
 
     let split_grip = move || {
         let began = signal(0.0_f32);
@@ -529,9 +515,9 @@ fn stage_inner(desk: Desk, stage: Stage, panes_active: bool, field: LineField) -
             |id: &SurfaceId| id.clone(),
             move |id, _| {
                 let id = id.get_untracked();
-                stage
-                    .surface(&id)
-                    .map(|surface| surface_pane(desk, stage, surface, panes_active, split_active, top_height, field))
+                stage.surface(&id).map(|surface| {
+                    surface_pane(desk, stage, shown, surface, panes_active, split_active, top_height, field)
+                })
             },
         ))
         .child(when(split_active, split_grip));
@@ -541,7 +527,7 @@ fn stage_inner(desk: Desk, stage: Stage, panes_active: bool, field: LineField) -
         .min_h(px(0.0))
         .style_when(primary_owns_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
         .child(when(show_switcher, move || {
-            switcher_bar(stage, move || panes_active && room.get() >= MIN_SPLIT_TOTAL_HEIGHT, field)
+            switcher_bar(stage, shown, move || panes_active && room.get() >= MIN_SPLIT_TOTAL_HEIGHT, field)
         }))
         .child(host)
 }
@@ -549,6 +535,11 @@ fn stage_inner(desk: Desk, stage: Stage, panes_active: bool, field: LineField) -
 /// The Right Stage docked in the main flex row (used when `panes()` is true: `>= 820px`).
 /// Switches seamlessly between `Docked` (fixed resizable width) and `Full` (`flex_1()`) with zero
 /// surface unmounting.
+///
+/// Opening or closing it resizes the conversation at once: the feed pins its end by jumping its
+/// scroll offset, so rows gliding to new places in the same change would show the wrong part of
+/// it. Only the panel moves: it slides in from the window's edge, and when it closes it slides
+/// back out over the conversation, which has already taken the room it leaves.
 pub(crate) fn docked(
     desk: Desk,
     side_visible: impl Fn() -> bool + Copy + 'static,
@@ -558,10 +549,12 @@ pub(crate) fn docked(
     let whole = element_ref();
     hand_back(whole, stage, field);
 
-    let visible = move || stage.is_open() && !desk.glancing();
+    let on_screen = signal(false);
+    let shown = Shown::new(stage, computed(move || on_screen.get()));
+    let visible = computed(move || stage.is_open() && !desk.glancing());
     let full = move || stage.is_full();
     let min_surface = move || {
-        stage
+        shown
             .primary()
             .and_then(|id| stage.surface(&id))
             .map_or(MIN_STAGE_WIDTH, |s| s.spec().min_width)
@@ -570,6 +563,7 @@ pub(crate) fn docked(
         let side_up = side_visible() && wide_stage();
         clamp_stage_width(stage.width(), across_width(), side_up, min_surface())
     };
+    let slide = sliding(desk, visible, on_screen, width);
 
     let resize_grip = move || {
         let began = signal(0.0_f32);
@@ -603,24 +597,93 @@ pub(crate) fn docked(
         }
     };
 
-    view()
+    let panel = view()
         .element_ref(&whole)
-        .relative()
-        .min_w(px(0.0))
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .right(px(0.0))
         .min_h(px(0.0))
         .bg(|| theme().background)
         .overflow_hidden()
         .pt(tablet_top)
-        .style_when(move || !visible(), |s| s.hidden())
-        .style_when(full, |s| s.flex_1())
-        .style_when(
-            move || !full(),
-            |s| s.flex_shrink_0().border_l(px(1.0)).border_color(|| theme().border),
-        )
+        .style_when(full, |s| s.left(px(0.0)))
+        .style_when(move || !full(), |s| s.border_l(px(1.0)).border_color(|| theme().border))
         .w(move || if full() { auto() } else { Length::from(px(width())) })
+        .bind_motion(&slide)
         .test_id("stage")
-        .child(stage_inner(desk, stage, true, field))
-        .child(when(move || visible() && !full(), resize_grip))
+        .child(stage_inner(desk, stage, shown, true, field))
+        .child(when(move || visible.get() && !full(), resize_grip));
+
+    // The room the Stage takes in the row: none once it closes, while the panel, drawn over the
+    // conversation, slides away.
+    view()
+        .relative()
+        .flex_shrink_0()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .style_when(move || !on_screen.get(), |s| s.hidden())
+        .style_when(full, |s| s.flex_1())
+        .w(move || {
+            if full() {
+                auto()
+            } else if visible.get() {
+                Length::from(px(width()))
+            } else {
+                Length::from(px(0.0))
+            }
+        })
+        .child(panel)
+}
+
+/// The docked panel's slide, and whether it is `on_screen`: it slides in as `visible` turns on and
+/// out as it turns off, staying on screen until it is gone. Opening or leaving Full, Glance, and
+/// reduced motion show and hide it at once.
+fn sliding(
+    desk: Desk,
+    visible: Memo<bool>,
+    on_screen: Signal<bool>,
+    width: impl Fn() -> f32 + Copy + 'static,
+) -> Motion {
+    let stage = desk.stage();
+    let slide = motion();
+    let was = Cell::new(None::<(bool, bool, bool)>);
+    effect(move || {
+        let now = (visible.get(), desk.glancing(), stage.is_full());
+        let Some((was_visible, was_glancing, was_full)) = was.replace(Some(now)) else {
+            on_screen.set(now.0);
+            return;
+        };
+        let (open, glancing, full) = now;
+        if open == was_visible {
+            return;
+        }
+        untracked(|| {
+            let at_once = reduce_motion() || glancing != was_glancing || full || was_full;
+            // Past the window's edge, border and all.
+            let travel = width() + 1.0;
+            if open {
+                on_screen.set(true);
+                if at_once {
+                    slide.value(MotionChannel::TranslateX).set(0.0);
+                } else {
+                    let _ = slide.play(stage_slides_in(travel));
+                }
+            } else if at_once {
+                slide.value(MotionChannel::TranslateX).set(0.0);
+                on_screen.set(false);
+            } else {
+                let gone = slide.play(stage_slides_out(travel));
+                drop(spawn(async move {
+                    if gone.await && !visible.get_untracked() {
+                        on_screen.set(false);
+                        slide.value(MotionChannel::TranslateX).set(0.0);
+                    }
+                }));
+            }
+        });
+    });
+    slide
 }
 
 /// Sheet / overlay presentation of the Stage on phones and narrow windows (`!panes()`, `< 820px`).
@@ -629,12 +692,13 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
     let whole = element_ref();
     hand_back(whole, stage, field);
 
-    let (lift, shown) = arriving(move || stage.is_open());
+    let (lift, on_screen) = arriving(move || stage.is_open());
+    let shown = Shown::new(stage, computed(on_screen));
     let above = room_above();
     let below = room_below();
 
     let owns_sheet_chrome = move || {
-        stage
+        shown
             .primary()
             .and_then(|id| stage.surface(&id))
             .is_some_and(|s| s.owns_chrome(Presentation::Sheet))
@@ -666,11 +730,11 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
             move || !owns_sheet_chrome() && !fills_over_line(),
             |s| s.border_b(px(1.0)).border_color(|| theme().border).shadow_md(),
         )
-        .style_when(move || !shown(), |s| s.hidden())
+        .style_when(move || !on_screen(), |s| s.hidden())
         .bind_motion(&lift)
         .origin_top()
         .test_id("stage")
-        .child(stage_inner(desk, stage, false, field));
+        .child(stage_inner(desk, stage, shown, false, field));
 
     view()
         .absolute()
