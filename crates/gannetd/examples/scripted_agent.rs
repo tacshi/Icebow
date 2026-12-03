@@ -489,11 +489,17 @@ impl Agent {
             return self.ask_to_run();
         }
         if asked.contains("allow") {
-            let options = json!([
+            let mut options = json!([
                 { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
                 { "optionId": "always", "name": "Yes, and allow npm install commands in this folder", "kind": "allow_always" },
                 { "optionId": "no", "name": "No", "kind": "reject_once" }
             ]);
+            if asked.contains("permanent denial") {
+                options
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, json!({"optionId":"never","name":"Never","kind":"reject_always"}));
+            }
             let mut asking = vec![("ask-1", "t-ask", "npm install lru-cache")];
             if asked.contains("allow both") {
                 asking.push(("ask-2", "t-ask-2", "cargo add serde"));

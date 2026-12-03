@@ -463,7 +463,7 @@ fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64) ->
 }
 
 fn request_check_log(host: Host, project: ProjectId, commit: String, check: String, url: String) {
-    let key = (commit.clone(), check.clone());
+    let key = (commit.clone(), check.clone(), url.clone());
     host.github().update(|g| {
         g.check_log_errors.remove(&key);
         g.check_log_loading = Some(key.clone());
@@ -478,13 +478,13 @@ fn request_check_log(host: Host, project: ProjectId, commit: String, check: Stri
     }
 }
 
-fn request_pull_files(host: Host, project: ProjectId, repo: String, number: u64) {
-    let key = (repo, number);
+fn request_pull_files(host: Host, project: ProjectId, repo: String, number: u64, head: String) {
+    let key = (repo, number, head.clone());
     host.github().update(|g| {
         g.pull_files_errors.remove(&key);
         g.pull_files_loading = Some(key.clone());
     });
-    if !host.ask(Call::GitHubPullFiles { project, number }) {
+    if !host.ask(Call::GitHubPullFiles { project, number, head }) {
         host.github().update(|g| {
             if g.pull_files_loading.as_ref() == Some(&key) {
                 g.pull_files_loading = None;
@@ -1005,11 +1005,11 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
     let files_badge =
         (detail.changed_files > 0).then(|| (SharedString::from(detail.changed_files.to_string()), GitHubTone::Neutral));
 
-    let files_key = stored((s.repo.clone(), s.number));
+    let files_key = stored((s.repo.clone(), s.number, s.head_sha.clone()));
     let files_proj = stored(project.clone());
     let fetch_files = move || {
-        let (repo, number) = files_key.get();
-        request_pull_files(host, files_proj.get(), repo, number);
+        let (repo, number, head) = files_key.get();
+        request_pull_files(host, files_proj.get(), repo, number, head);
     };
     let ensure_files = move || {
         let needs = files_key.with(|k| {
@@ -1082,9 +1082,8 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
                 let (tone, state) = check_tone(c);
                 if tone == GitHubTone::Danger {
                     let expanded = signal(false);
-                    let key = stored((head_sha.clone(), c.name.clone()));
+                    let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
                     let proj = stored(checks_project.clone());
-                    let url_for_fetch = stored(c.url.clone());
                     let log_state = move || {
                         key.with(|k| {
                             host.github().with(|g| {
@@ -1101,8 +1100,8 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
                         })
                     };
                     let fetch = move || {
-                        let (commit, check) = key.get();
-                        request_check_log(host, proj.get(), commit, check, url_for_fetch.get());
+                        let (commit, check, url) = key.get();
+                        request_check_log(host, proj.get(), commit, check, url);
                     };
                     let on_toggle = move || {
                         let opening = !expanded.get_untracked();

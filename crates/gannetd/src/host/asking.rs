@@ -261,10 +261,7 @@ impl Asking {
     pub(super) fn dismiss_shown(&self, session: &SessionId) -> Option<(String, String)> {
         let asked = self.lock();
         let request = &asked.get(session)?.questions.front()?.request;
-        let back = request
-            .choices
-            .iter()
-            .find(|offered| matches!(offered.kind, ChoiceKind::RejectOnce | ChoiceKind::RejectAlways))?;
+        let back = request.choices.iter().find(|offered| offered.kind == ChoiceKind::RejectOnce)?;
         Some((request.id.clone(), back.id.clone()))
     }
 }

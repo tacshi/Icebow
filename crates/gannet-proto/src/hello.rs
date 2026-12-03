@@ -14,14 +14,19 @@ pub struct Hello {
 }
 
 const EVENT_PARTS: &str = "event_parts";
+const RESPONSE_PARTS: &str = "response_parts";
 const SCREEN: &str = "screen";
 const BRANCHES: &str = "branches";
 const JOBS: &str = "jobs";
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
-        let features = vec![EVENT_PARTS.into(), BRANCHES.into()];
+        let features = vec![EVENT_PARTS.into(), RESPONSE_PARTS.into(), BRANCHES.into()];
         Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None }
+    }
+
+    pub fn accepts_response_parts(&self) -> bool {
+        self.features.iter().any(|f| f == RESPONSE_PARTS)
     }
 
     pub fn accepts_event_parts(&self) -> bool {

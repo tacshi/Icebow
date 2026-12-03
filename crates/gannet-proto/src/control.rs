@@ -29,6 +29,10 @@ pub enum Frame {
         text: String,
         last: bool,
     },
+    ResponsePart {
+        text: String,
+        last: bool,
+    },
     Replay {
         session: SessionId,
         finished: bool,
@@ -168,7 +172,12 @@ pub enum Call {
     },
     /// Lists the changed files and unified diff patches for a pull request.
     #[serde(rename = "github.pullFiles")]
-    GitHubPullFiles { project: ProjectId, number: u64 },
+    GitHubPullFiles {
+        project: ProjectId,
+        number: u64,
+        #[serde(default)]
+        head: String,
+    },
     #[serde(rename = "github.review")]
     GitHubReview {
         project: ProjectId,

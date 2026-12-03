@@ -925,12 +925,18 @@ fn ignoring_a_card_and_sending_an_instruction_dismisses_the_card_and_continues()
     assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
     let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
 
-    // 1. Permission card ignored -> dismissed and user's instruction runs next.
-    device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
+    // Sending an instruction can decline once even when the first choice would persist.
+    device.send(
+        "Please allow it with permanent denial offered first",
+        std::slice::from_ref(&storefront.id),
+        None,
+        None,
+    );
     let session = started(&updates);
     let allow = asked(&updates, &session);
     assert!(allow.questions.is_empty());
     assert!(device.send("Keep the fmt. Continue", &[], Some(&session), None));
+    assert_eq!(answer_of(&updates, &session, "I was told"), "I was told no.");
     let reply = answer_of(&updates, &session, "Keep the fmt. Continue");
     assert!(reply.contains("Keep the fmt. Continue"), "{reply}");
     let done = ended(&updates, &session, SessionState::Done);

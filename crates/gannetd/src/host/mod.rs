@@ -295,11 +295,11 @@ impl Host {
             }
             Call::GitHubCheckLog { project, commit, check, url, tail_lines } => {
                 let log = self.github.check_log(&project, &commit, &check, &url, tail_lines).await?;
-                Ok(json!({ "check_log": { "commit": commit, "check": check, "log": log } }))
+                Ok(json!({ "check_log": { "commit": commit, "check": check, "url": url, "log": log } }))
             }
-            Call::GitHubPullFiles { project, number } => {
-                let (repo, files) = self.github.pull_files(&project, number).await?;
-                Ok(json!({ "pull_files": { "repo": repo, "number": number, "files": files } }))
+            Call::GitHubPullFiles { project, number, head } => {
+                let (repo, files) = self.github.pull_files(&project, number, &head).await?;
+                Ok(json!({ "pull_files": { "repo": repo, "number": number, "head": head, "files": files } }))
             }
             Call::GitHubReview { project, number, verdict, body, expected_head_sha, session } => {
                 let folder = self.github.project_folder(&project)?;

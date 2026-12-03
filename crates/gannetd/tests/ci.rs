@@ -204,6 +204,70 @@ fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_ar
 }
 
 #[test]
+fn revision_bound_files_thread_pages_and_job_logs_reach_the_client() {
+    unsafe {
+        std::env::set_var("GANNET_GH", fake_gh());
+    }
+    let (home, folder) = pushed_repository("gh-pages");
+    git(&folder, &["remote", "set-url", "origin", "https://github.com/ada/storefront.git"]);
+    let head = Command::new("git").arg("-C").arg(&folder).args(["rev-parse", "HEAD"]).output().unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder.to_str().unwrap()));
+    let project = until(&updates, |update| match update {
+        Update::Projects(projects) => projects.first().map(|p| p.id.clone()),
+        _ => None,
+    });
+    let files = |head| Call::GitHubPullFiles { project: project.clone(), number: 12, head };
+    assert!(device.does(files(head.clone())));
+    let (revision, files_seen) = until(&updates, |update| match update {
+        Update::GitHubPullFiles { head, files, .. } => Some((head.clone(), files.len())),
+        _ => None,
+    });
+    assert_eq!((revision, files_seen), (head.clone(), 101));
+    assert!(device.does(files("obsolete".into())));
+    assert!(
+        until(&updates, |update| match update {
+            Update::Refused(why) => Some(why.clone()),
+            _ => None,
+        })
+        .contains("pull request changed")
+    );
+    let url = "https://github.com/ada/storefront/actions/runs/77/job/88";
+    assert!(device.does(Call::GitHubCheckLog {
+        project: project.clone(),
+        commit: head,
+        check: "test".into(),
+        url: url.into(),
+        tail_lines: None
+    }));
+    let log = until(&updates, |update| match update {
+        Update::GitHubCheckLog { log, .. } => Some(log.clone()),
+        _ => None,
+    });
+    assert_eq!(log, "only job 88");
+    let latest: Vec<_> =
+        (2..=21).map(|i| serde_json::json!({"id":i.to_string(),"body":format!("reply {i}")})).collect();
+    let pr = serde_json::json!({"number":12,"title":"Review","reviewThreads":{"nodes":[{"id":"thread","comments":{"nodes":latest,"pageInfo":{"hasPreviousPage":true,"startCursor":"previous"}}}]}});
+    std::fs::write(
+        folder.join(".git/fake-graphql.json"),
+        serde_json::json!({"data":{"repository":{"pullRequest":pr}}}).to_string(),
+    )
+    .unwrap();
+    assert!(device.does(Call::GitHubDetail { project, kind: GitHubKind::PullRequest, number: 12 }));
+    let detail = until(&updates, |update| match update {
+        Update::GitHubDetail(d) => Some(d.clone()),
+        _ => None,
+    });
+    let GitHubDetail::Pull(pr) = *detail else { panic!("expected a pull request") };
+    assert_eq!(pr.threads[0].body, "reply 21");
+    assert_eq!(pr.threads[0].comments.len(), 21);
+    assert_eq!(pr.threads[0].comments[0].body, "First reply");
+}
+
+#[test]
 fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() {
     unsafe {
         std::env::set_var("GANNET_GH", fake_gh());

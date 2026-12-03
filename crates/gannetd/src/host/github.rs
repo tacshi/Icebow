@@ -298,9 +298,10 @@ impl GitHub {
         &self,
         project: &ProjectId,
         number: u64,
+        head: &str,
     ) -> Result<(String, Vec<gannet_proto::PullFile>)> {
         let folder = self.project_folder(project)?;
-        files::github::pull_files(&folder, number).await
+        files::github::pull_files(&folder, number, head).await
     }
 
     /// PR `number` of `project` as GitHub has it once what was `done` to it is done.

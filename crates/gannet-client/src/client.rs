@@ -483,7 +483,9 @@ impl Keeper {
                         self.shared.ask(Call::Subscribe { cursor: None });
                     }
                 },
-                Frame::EventPart { .. } => return Err("Incomplete event from the host.".into()),
+                Frame::ResponsePart { .. } | Frame::EventPart { .. } => {
+                    return Err("Incomplete event from the host.".into());
+                }
                 Frame::Replay { session, finished } => {
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     timeline.replaying = !finished;
@@ -705,9 +707,14 @@ impl Keeper {
                 if let (Some(commit), Some(check), Some(log)) =
                     (check_log["commit"].as_str(), check_log["check"].as_str(), check_log["log"].as_str())
                 {
+                    if check_log["url"].is_null() {
+                        (self.hear)(Update::Refused("Update the host to load logs for this check.".into()));
+                        return;
+                    }
                     (self.hear)(Update::GitHubCheckLog {
                         commit: commit.to_owned(),
                         check: check.to_owned(),
+                        url: check_log["url"].as_str().unwrap_or_default().to_owned(),
                         log: log.to_owned(),
                     });
                 }
@@ -717,7 +724,16 @@ impl Keeper {
                     pull_files["number"].as_u64(),
                     serde_json::from_value(pull_files["files"].clone()),
                 ) {
-                    (self.hear)(Update::GitHubPullFiles { repo: repo.to_owned(), number, files });
+                    if pull_files["head"].is_null() {
+                        (self.hear)(Update::Refused("Update the host to load files for this revision.".into()));
+                        return;
+                    }
+                    (self.hear)(Update::GitHubPullFiles {
+                        repo: repo.to_owned(),
+                        number,
+                        head: pull_files["head"].as_str().unwrap_or_default().to_owned(),
+                        files,
+                    });
                 }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     (self.hear)(Update::Computers(computers));
@@ -771,11 +787,25 @@ impl Keeper {
 const MAX_EVENT: usize = 64 * 1024 * 1024;
 
 pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, String> {
+    let mut response = String::new();
     let mut event = String::new();
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(value) = reader.next_frame().map_err(|e| e.to_string())? {
             match serde_json::from_value(value) {
+                Ok(Frame::ResponsePart { text, last }) if event.is_empty() => {
+                    if response.len().saturating_add(text.len()) > MAX_EVENT {
+                        return Err("A paged response from the host is too large.".into());
+                    }
+                    response.push_str(&text);
+                    if last {
+                        return match serde_json::from_str(&response) {
+                            Ok(frame @ Frame::Res { .. }) => Ok(frame),
+                            _ => Err("Invalid paged response from the host.".into()),
+                        };
+                    }
+                }
+                _ if !response.is_empty() => return Err("The host interrupted a paged response.".into()),
                 Ok(Frame::EventPart { text, last }) => {
                     if event.len().saturating_add(text.len()) > MAX_EVENT {
                         return Err("A paged event from the host is too large.".into());

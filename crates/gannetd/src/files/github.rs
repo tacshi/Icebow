@@ -257,10 +257,11 @@ pub(crate) async fn list_issues(folder: &Path, state: &str, query: &str) -> Resu
 /// branch it was merged from.
 pub(crate) async fn pull(folder: &Path, number: u64) -> Result<(PullDetail, Option<MergedBranch>)> {
     let slug = repo_slug(folder).unwrap_or_default();
-    if let Ok(told) = graphql_pull_detail(folder, &slug, number).await
-        && let Some(detail) = parse_graphql_pull_detail(&told, &slug)
-    {
-        return Ok((detail, MergedBranch::of(&told["data"]["repository"])));
+    if let Ok(mut told) = graphql_pull_detail(folder, &slug, number).await {
+        load_older_thread_comments(folder, &mut told).await?;
+        if let Some(detail) = parse_graphql_pull_detail(&told, &slug) {
+            return Ok((detail, MergedBranch::of(&told["data"]["repository"])));
+        }
     }
     let num = number.to_string();
     let fields = "number,title,url,state,author,body,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
@@ -344,7 +345,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 50) {
         nodes {
           id isResolved path line
-          comments(first: 20) { nodes { id body updatedAt author { login } } }
+          comments(last: 20) { pageInfo { hasPreviousPage startCursor } nodes { id body updatedAt author { login } } }
         }
       }
       comments(last: 30) {
@@ -425,6 +426,43 @@ async fn graphql_pull_detail(folder: &Path, slug: &str, number: u64) -> Result<V
         ],
     )
     .await
+}
+
+async fn load_older_thread_comments(folder: &Path, detail: &mut Value) -> Result<()> {
+    if let Some(threads) = detail["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"].as_array_mut() {
+        for thread in threads {
+            let mut page = thread["comments"]["pageInfo"].clone();
+            while page["hasPreviousPage"] == true {
+                let cursor = page["startCursor"].as_str().context("Missing review comment cursor.")?;
+                let id = thread["id"].as_str().context("Missing review thread ID.")?;
+                let query = "query($id:ID!, $cursor:String!) { node(id:$id) { ... on PullRequestReviewThread { comments(last:100,before:$cursor) { pageInfo { hasPreviousPage startCursor } nodes { id body updatedAt author { login } } } } } }";
+                let older = ask_json(
+                    folder,
+                    &[
+                        "api",
+                        "graphql",
+                        "-f",
+                        &format!("query={query}"),
+                        "-f",
+                        &format!("id={id}"),
+                        "-f",
+                        &format!("cursor={cursor}"),
+                    ],
+                )
+                .await?;
+                let connection = &older["data"]["node"]["comments"];
+                let mut nodes = connection["nodes"].as_array().context("Missing review comments.")?.clone();
+                nodes.append(thread["comments"]["nodes"].as_array_mut().context("Missing thread comments.")?);
+                thread["comments"]["nodes"] = Value::Array(nodes);
+                let previous = &connection["pageInfo"];
+                if previous["hasPreviousPage"] == true && previous["startCursor"] == cursor {
+                    bail!("GitHub repeated a review comment page.");
+                }
+                page = previous.clone();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Fetches a batched GraphQL snapshot of PR `number` for PR Watch (one request total).
@@ -685,11 +723,23 @@ fn parse_pull_files(told: &Value) -> Vec<PullFile> {
 }
 
 /// Lists the changed files and unified diff patches for pull request `number`.
-pub(crate) async fn pull_files(folder: &Path, number: u64) -> Result<(String, Vec<PullFile>)> {
+pub(crate) async fn pull_files(folder: &Path, number: u64, expected_head: &str) -> Result<(String, Vec<PullFile>)> {
     let slug = repo_slug(folder).context("This repository is not on GitHub.")?;
     let endpoint = format!("repos/{slug}/pulls/{number}/files?per_page=100");
-    let told = ask_json(folder, &["api", &endpoint]).await?;
-    Ok((slug, parse_pull_files(&told)))
+    if !expected_head.is_empty() && pr_head_sha(folder, number).await? != expected_head {
+        bail!("The pull request changed. Refresh its details to load the new diff.");
+    }
+    let pages = ask_json(folder, &["api", "--paginate", "--slurp", &endpoint]).await?;
+    let files: Vec<_> =
+        pages.as_array().context("Missing changed file pages.")?.iter().flat_map(parse_pull_files).collect();
+    let pr = ask_json(folder, &["api", &format!("repos/{slug}/pulls/{number}")]).await?;
+    if !expected_head.is_empty() && pr["head"]["sha"].as_str() != Some(expected_head) {
+        bail!("The pull request changed. Refresh its details to load the new diff.");
+    }
+    if pr["changed_files"].as_u64() != Some(files.len() as u64) {
+        bail!("GitHub returned an incomplete changed-file list. Open the pull request on GitHub.");
+    }
+    Ok((slug, files))
 }
 
 /// Reads the failing CI log tail for a specific check on `commit`, using the check's GitHub
@@ -702,13 +752,27 @@ pub(crate) async fn check_logs(
     tail_lines: Option<u32>,
 ) -> Result<String> {
     if let Some(run_id) = extract_actions_run_id(url) {
-        let raw = run_gh(folder, &["run", "view", run_id, "--log-failed"], ASKS_FOR).await?;
-        let label = if check.trim().is_empty() { "CI" } else { check.trim() };
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        let job = path
+            .split_once("/job/")
+            .map(|(_, job)| job.trim_end_matches('/'))
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        let mut args = vec!["run", "view", run_id, "--log-failed"];
+        if let Some(job) = job {
+            args.extend(["--job", job]);
+        }
+        let raw = run_gh(folder, &args, ASKS_FOR).await?;
+        if job.is_none() {
+            return Ok(format!("Workflow run {run_id}\n{}", format_log_tail(&raw, "workflow", run_id, tail_lines)));
+        }
+        let label = check.trim();
         return Ok(format_log_tail(&raw, label, run_id, tail_lines));
     }
     match ci_logs(folder, commit, Some(check), tail_lines).await {
-        Ok(log) => Ok(log),
-        Err(_) if !commit.is_empty() => ci_logs(folder, commit, None, tail_lines).await,
+        Ok(log) => Ok(format!("Workflow failure log\n{log}")),
+        Err(_) if !commit.is_empty() => {
+            Ok(format!("Workflow failure log\n{}", ci_logs(folder, commit, None, tail_lines).await?))
+        }
         Err(err) => Err(err),
     }
 }

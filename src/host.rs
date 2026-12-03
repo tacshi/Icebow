@@ -311,18 +311,18 @@ pub(crate) struct GitHubCache {
     /// What was asked of GitHub for the pull request shown, until GitHub has done it or refused;
     /// none once the GitHub view turns to another page, which then takes no answer to it.
     pub asked: Option<GitHubAct>,
-    /// Cached failing CI logs keyed by `(commit_sha, check_name)`.
-    pub check_logs: HashMap<(String, String), String>,
-    /// Inline error messages for checks whose logs could not be fetched, keyed by `(commit_sha, check_name)`.
-    pub check_log_errors: HashMap<(String, String), String>,
+    /// Cached failing CI logs keyed by `(commit_sha, check_name, url)`.
+    pub check_logs: HashMap<(String, String, String), String>,
+    /// Inline error messages for checks whose logs could not be fetched, keyed by `(commit_sha, check_name, url)`.
+    pub check_log_errors: HashMap<(String, String, String), String>,
     /// The check whose failure log is currently being fetched.
-    pub check_log_loading: Option<(String, String)>,
-    /// Cached changed files and diffs for a PR, keyed by `(repo_slug, pr_number)`.
-    pub pull_files: HashMap<(String, u64), Vec<gannet_proto::PullFile>>,
-    /// Inline error messages when changed files could not be fetched, keyed by `(repo_slug, pr_number)`.
-    pub pull_files_errors: HashMap<(String, u64), String>,
+    pub check_log_loading: Option<(String, String, String)>,
+    /// Cached changed files and diffs for a PR, keyed by `(repo_slug, pr_number, head_sha)`.
+    pub pull_files: HashMap<(String, u64, String), Vec<gannet_proto::PullFile>>,
+    /// Inline error messages when changed files could not be fetched, keyed by `(repo_slug, pr_number, head_sha)`.
+    pub pull_files_errors: HashMap<(String, u64, String), String>,
     /// The PR whose changed files are currently being fetched.
-    pub pull_files_loading: Option<(String, u64)>,
+    pub pull_files_loading: Option<(String, u64, String)>,
 }
 
 /// What the GitHub view asks GitHub to do with the pull request or issue it shows.
@@ -708,16 +708,16 @@ impl Host {
                     });
                 }
             }
-            Update::GitHubCheckLog { commit, check, log } => self.github.update(|g| {
-                let key = (commit, check);
+            Update::GitHubCheckLog { commit, check, url, log } => self.github.update(|g| {
+                let key = (commit, check, url);
                 g.check_log_errors.remove(&key);
                 if g.check_log_loading.as_ref() == Some(&key) {
                     g.check_log_loading = None;
                 }
                 g.check_logs.insert(key, log);
             }),
-            Update::GitHubPullFiles { repo, number, files } => self.github.update(|g| {
-                let key = (repo, number);
+            Update::GitHubPullFiles { repo, number, head, files } => self.github.update(|g| {
+                let key = (repo, number, head);
                 g.pull_files_errors.remove(&key);
                 if g.pull_files_loading.as_ref() == Some(&key) {
                     g.pull_files_loading = None;

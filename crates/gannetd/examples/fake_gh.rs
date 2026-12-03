@@ -79,6 +79,9 @@ const REVERTING: u64 = 13;
 fn fake_graphql(asked: &[&str]) -> Value {
     let dir = common_dir();
     let query = asked.iter().find_map(|arg| arg.strip_prefix("query=")).unwrap_or_default();
+    if query.contains("on PullRequestReviewThread") && asked.contains(&"cursor=previous") {
+        return json!({"data":{"node":{"comments":{"nodes":[{"id":"first","body":"First reply"}],"pageInfo":{"hasPreviousPage":false}}}}});
+    }
     if query.contains("deleteRef") {
         let _ = std::fs::write(dir.join("fake-branch-deleted"), asked.join(" "));
         return json!({ "data": { "deleteRef": { "clientMutationId": null } } });
@@ -192,6 +195,10 @@ fn main() {
     let ends = std::env::var("GANNET_FAKE_CI").unwrap_or_else(|_| "success".to_owned());
     let asked: Vec<&str> = args.iter().map(String::as_str).collect();
     match asked.as_slice() {
+        ["run", "view", "77", "--log-failed", "--job", "88"] => {
+            println!("only job 88");
+            return;
+        }
         ["run", "view", "77", "--log-failed"] => {
             println!("line 1\nerror: test_tuesday_times failed\nline 3");
             return;
@@ -212,6 +219,14 @@ fn main() {
         _ => {}
     }
     let told = match asked.as_slice() {
+        ["api", "--paginate", "--slurp", "repos/ada/storefront/pulls/12/files?per_page=100"] => {
+            let files: Vec<_> =
+                (0..101).map(|i| json!({"filename":format!("file-{i}"), "patch":"x".repeat(11000)})).collect();
+            json!([files[..100], files[100..]])
+        }
+        ["api", "repos/ada/storefront/pulls/12"] => {
+            json!({"head":{"sha":git(&["rev-parse","HEAD"])}, "changed_files":101})
+        }
         ["api", "rate_limit"] => {
             let rem = if std::env::var("GANNET_FAKE_QUOTA").as_deref() == Ok("low") { 100 } else { 4900 };
             json!({ "resources": { "core": { "remaining": rem, "reset": 9_999_999_999_u64 }, "graphql": { "remaining": rem, "reset": 9_999_999_999_u64 } } })

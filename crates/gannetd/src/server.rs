@@ -150,6 +150,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             errands: Some(errands.clone()),
             reader: Reader::default(),
             event_parts: false,
+            response_parts: false,
             shell: None,
             watching: HashMap::new(),
             following: Following::default(),
@@ -175,6 +176,7 @@ pub(crate) async fn serve(
         errands: None,
         reader: Reader::default(),
         event_parts: false,
+        response_parts: false,
         shell: None,
         watching: HashMap::new(),
         following: Following::default(),
@@ -207,6 +209,7 @@ struct Connection {
     errands: Option<Arc<Errands>>,
     reader: Reader,
     event_parts: bool,
+    response_parts: bool,
     shell: Option<Seq>,
     watching: HashMap<SessionId, Seq>,
     following: Following,
@@ -224,6 +227,7 @@ impl Connection {
         }
         match frame {
             Frame::Event(_) => {}
+            Frame::Res { .. } if self.response_parts && length <= 64 * 1024 * 1024 => {}
             Frame::Res { id, .. } => {
                 let refused =
                     Frame::Res { id: *id, answer: Answer::Error("This response is too large to send.".into()) };
@@ -245,7 +249,7 @@ impl Connection {
             }
             _ => bail!("This response exceeds the protocol frame limit."),
         }
-        if !self.event_parts {
+        if matches!(frame, Frame::Event(_)) && !self.event_parts {
             let bye = Frame::Bye { reason: "Update this app to read the host's session history.".into() };
             self.write.write_all(&encode(&serde_json::to_value(bye)?)).await?;
             bail!("The client cannot receive a paged event.")
@@ -255,7 +259,13 @@ impl Connection {
             // The serialized JSON has no literal control bytes. Quoting it can at most double its length.
             let end = rest.floor_char_boundary((gannet_proto::MAX_FRAME / 3).min(rest.len()));
             let (text, remaining) = rest.split_at(end);
-            let part = Frame::EventPart { text: text.to_owned(), last: remaining.is_empty() };
+            let last = remaining.is_empty();
+            let text = text.to_owned();
+            let part = if matches!(frame, Frame::Res { .. }) {
+                Frame::ResponsePart { text, last }
+            } else {
+                Frame::EventPart { text, last }
+            };
             self.write.write_all(&encode(&serde_json::to_value(part)?)).await?;
             rest = remaining;
         }
@@ -295,6 +305,7 @@ impl Connection {
             return self.send(&Frame::Bye { reason: reason.into() }).await;
         }
         self.event_parts = theirs.accepts_event_parts();
+        self.response_parts = theirs.accepts_response_parts();
         let mut changes = self.host.listen();
         let mut listing = self.terminals.listen();
         let (host, device) = (self.host.clone(), self.device.clone());
