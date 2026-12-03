@@ -1090,6 +1090,18 @@ impl Host {
         }
     }
 
+    pub(crate) fn uninstall_agent(&self, agent: &str) {
+        if !self.ask(Call::UninstallAgent { agent: agent.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn sign_out_agent(&self, agent: &str) {
+        if !self.ask(Call::SignOutAgent { agent: agent.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn open_files(&self, session: &SessionId, attached: bool) {
         let open = Files { session: session.clone(), from: None, files: Vec::new(), attached };
         let asks = open.asks();
@@ -1885,7 +1897,7 @@ impl Host {
 
     pub(crate) fn agents(&self) -> Vec<AgentOffer> {
         let all = self.settings().map(|settings| settings.agents).unwrap_or_default();
-        all.into_iter().filter(|agent| agent.found).collect()
+        all.into_iter().filter(|agent| agent.found && !agent.disabled).collect()
     }
 
     pub(crate) fn next_agent(&self) -> Option<String> {

@@ -29,7 +29,10 @@ pub enum Size {
 impl Size {
     pub(super) fn height(self) -> f32 {
         if !is_desktop() {
-            return tokens::touch_target();
+            return match self {
+                Size::Sm => 32.0,
+                Size::Md => 40.0,
+            };
         }
         match (self, tokens::fingers()) {
             (Size::Sm, false) => 30.0,
@@ -53,8 +56,9 @@ pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
 
 fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElement {
     let scale = motion::press_scale(false);
+    let height = size.height();
     let element = element
-        .h(px(size.height()))
+        .h(px(height))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -65,10 +69,20 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
         .ease_out()
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.5));
-    let element = if is_desktop() { element } else { element.min_w(px(tokens::touch_target())) };
+    let element = if is_desktop() {
+        element
+    } else {
+        let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
+        element.min_w(px(tokens::touch_target())).hit_slop(EdgeInsets {
+            top: px(reach),
+            right: px(4.0),
+            bottom: px(reach),
+            left: px(4.0),
+        })
+    };
     let element = match size {
-        Size::Sm => element.px_2p5().gap_1p5(),
-        Size::Md => element.px_3().gap_1p5(),
+        Size::Sm => element.px_3().gap_1p5(),
+        Size::Md => element.px_3p5().gap_1p5(),
     };
     match variant {
         Variant::Default => element
@@ -85,17 +99,20 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
             .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).scale(scale)),
         Variant::Danger => element
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(|| theme().destructive.opacity(0.28))
+            .bg(|| theme().destructive.opacity(0.05))
             .text_color(|| theme().destructive)
-            .hover(|s| s.bg(|| theme().destructive.opacity(0.08)))
-            .active(move |s| s.bg(|| theme().destructive.opacity(0.14)).scale(scale)),
+            .hover(|s| s.bg(|| theme().destructive.opacity(0.11)).border_color(|| theme().destructive.opacity(0.45)))
+            .active(move |s| s.bg(|| theme().destructive.opacity(0.18)).scale(scale)),
     }
 }
 
 fn label_text(content: impl IntoReactive<SharedString>, variant: Variant) -> Text {
     let content = label(content, Type::Step).number_of_lines(1);
-    if variant == Variant::Primary { content.font_weight(STRONG) } else { content }
+    match variant {
+        Variant::Primary => content.font_weight(STRONG),
+        Variant::Default | Variant::Danger => content.font_weight(FontWeight::MEDIUM),
+    }
 }
 
 pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedString>) -> ButtonElement {

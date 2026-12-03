@@ -1125,82 +1125,81 @@ where
             // Footer bar for Mode + any extra ACP select options (zero stacked popovers!)
             let has_footer = move || mode_of(&all()).is_some() || !extras_of(&all()).is_empty();
             let footer = when(has_footer, move || {
-                let render_option =
-                    move |option: Choosable, is_mode: bool| {
-                        let opt_key = option.key.clone();
-                        let opt_name = option.name.clone();
-                        let current_says = option.says.clone();
-                        let inline = fits_inline(&option.choices);
-                        // The setting's own name, as its agent gives it, before its choices: "Off | On"
-                        // alone says nothing of what it turns off. The mode has its shield instead.
-                        let caption = (!is_mode && !opt_name.is_empty()).then(|| {
-                            label(opt_name.clone(), Type::Micro)
-                                .number_of_lines(1)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .max_w(px(CAPTION_MAX_W))
-                                .text_color(|| theme().muted_foreground)
-                        });
+                let render_option = move |option: Choosable, is_mode: bool| {
+                    let opt_key = option.key.clone();
+                    let opt_name = option.name.clone();
+                    let current_says = option.says.clone();
+                    let inline = fits_inline(&option.choices);
+                    // The setting's own name, as its agent gives it, before its choices: "Off | On"
+                    // alone says nothing of what it turns off. The mode has its shield instead.
+                    let caption = (!is_mode && !opt_name.is_empty()).then(|| {
+                        label(opt_name.clone(), Type::Micro)
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .max_w(px(CAPTION_MAX_W))
+                            .text_color(|| theme().muted_foreground)
+                    });
 
-                        if inline {
-                            let pills: Vec<ButtonElement> = option
-                                .choices
-                                .into_iter()
-                                .map(|choice| {
-                                    let opt_k = stored(opt_key.clone());
-                                    let val = stored(choice.key.clone());
-                                    let label_name = choice.name.clone();
-                                    let chosen_now = move || {
-                                        all().into_iter().any(|o| o.key == opt_k.get() && o.chosen == val.get())
-                                    };
-                                    let spoken = {
-                                        let label_name = label_name.clone();
-                                        let opt_name = opt_name.clone();
-                                        move || {
-                                            if chosen_now() {
-                                                SharedString::from(format!("{opt_name}: {label_name}"))
-                                            } else {
-                                                label_name.clone()
-                                            }
+                    if inline {
+                        let pills: Vec<ButtonElement> = option
+                            .choices
+                            .into_iter()
+                            .map(|choice| {
+                                let opt_k = stored(opt_key.clone());
+                                let val = stored(choice.key.clone());
+                                let label_name = choice.name.clone();
+                                let chosen_now =
+                                    move || all().into_iter().any(|o| o.key == opt_k.get() && o.chosen == val.get());
+                                let spoken = {
+                                    let label_name = label_name.clone();
+                                    let opt_name = opt_name.clone();
+                                    move || {
+                                        if chosen_now() {
+                                            SharedString::from(format!("{opt_name}: {label_name}"))
+                                        } else {
+                                            label_name.clone()
                                         }
-                                    };
-                                    segment_button(label_name, chosen_now, spoken, move || {
-                                        on_choose(&opt_k.get(), &val.get())
-                                    })
+                                    }
+                                };
+                                segment_button(label_name, chosen_now, spoken, move || {
+                                    on_choose(&opt_k.get(), &val.get())
                                 })
-                                .collect();
-                            let lead = is_mode.then(|| {
-                                view()
-                                    .flex_shrink_0()
-                                    .text_color(|| theme().muted_foreground)
-                                    .child(icon(Icon::Shield, 13.0))
-                            });
-                            let track = view()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded(|| tokens::corner(Corner::Small))
-                                .border_1()
-                                .border_color(|| theme().border.opacity(0.45))
-                                .bg(|| tokens::ink(Ink::Stage).opacity(0.75))
-                                .child(pills);
-                            return view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1p5()
-                                .child(lead)
-                                .child(caption)
-                                .child(track)
-                                .into_element();
-                        }
+                            })
+                            .collect();
+                        let lead = is_mode.then(|| {
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| theme().muted_foreground)
+                                .child(icon(Icon::Shield, 13.0))
+                        });
+                        let track = view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_0p5()
+                            .p_0p5()
+                            .rounded(|| tokens::corner(Corner::Small))
+                            .border_1()
+                            .border_color(|| theme().border.opacity(0.45))
+                            .bg(|| tokens::ink(Ink::Stage).opacity(0.75))
+                            .child(pills);
+                        return view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(lead)
+                            .child(caption)
+                            .child(track)
+                            .into_element();
+                    }
 
-                        // Inline expandable pill when an option has >4 choices or very long labels
-                        let toggle_key = stored(opt_key.clone());
-                        let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
-                        let spoken = SharedString::from(format!("{opt_name}: {current_says}"));
-                        let pill = nsh_base::button()
+                    // Inline expandable pill when an option has >4 choices or very long labels
+                    let toggle_key = stored(opt_key.clone());
+                    let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
+                    let spoken = SharedString::from(format!("{opt_name}: {current_says}"));
+                    let pill =
+                        nsh_base::button()
                             .h(px(28.0))
                             .px_2()
                             .flex_row()
@@ -1238,8 +1237,8 @@ where
                                 move || if is_open() { Icon::ChevronUp } else { Icon::ChevronDown },
                                 12.0,
                             )));
-                        view().flex_row().items_center().gap_1p5().child(caption).child(pill).into_element()
-                    };
+                    view().flex_row().items_center().gap_1p5().child(caption).child(pill).into_element()
+                };
 
                 let bar = dynamic(move || {
                     let options = all();

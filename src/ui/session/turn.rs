@@ -893,7 +893,9 @@ fn sent_quote(
     let reply = move || SharedString::from(quote.with(|quote| quote.reply.clone()));
     // A quote is known by its words, so what it quotes stays what it was.
     let picture = quote.with_untracked(|quote| {
-        quote.quoted_picture().map(|(name, at)| (SharedString::from(name.to_owned()), SharedString::from(at.to_owned())))
+        quote
+            .quoted_picture()
+            .map(|(name, at)| (SharedString::from(name.to_owned()), SharedString::from(at.to_owned())))
     });
     let shown = match picture {
         Some((name, address)) => quoted_picture(name, address, on_look),

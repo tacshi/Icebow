@@ -52,10 +52,11 @@ pub(crate) use session::{
     turn::{OpenLink, Quoting, Unfolded, history, printout, reading, reading_document},
 };
 pub(crate) use settings::{
-    AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
-    grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button, rule, scope_pick, segmented,
-    segmented_words, setting, settings_frame, settings_list, spaced, swatches, ways, workings,
+    AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances,
+    danger_row_button, group_of, grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button,
+    rule, scope_pick, segmented, segmented_words, setting, settings_frame, settings_list, spaced, swatches, ways,
+    workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};
-pub(crate) use tokens::{Brand, Corner, MARGIN, compact, corner, grouped_here, take_the_systems_colours};
+pub(crate) use tokens::{Brand, Corner, Ink, MARGIN, compact, corner, grouped_here, ink, take_the_systems_colours};

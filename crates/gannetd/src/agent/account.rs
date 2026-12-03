@@ -68,6 +68,40 @@ fn status_of(id: &str, server: &[String]) -> Option<Vec<String>> {
     Some(argv)
 }
 
+/// What signs an agent out, for the agents whose CLI supports it.
+pub(crate) fn logout_of(id: &str, server: &[String]) -> Option<Vec<String>> {
+    let (mut argv, asks): (Vec<String>, &[&str]) = match id {
+        CLAUDE => (server.to_vec(), &["--cli", "auth", "logout"]),
+        CODEX => (codex_cli(server)?, &["logout"]),
+        _ => return None,
+    };
+    argv.extend(asks.iter().map(|word| (*word).to_owned()));
+    Some(argv)
+}
+
+/// Signs an agent out using its own CLI.
+pub(crate) async fn sign_out(id: &str, server: &[String]) -> anyhow::Result<()> {
+    let Some(argv) = logout_of(id, server) else {
+        anyhow::bail!("This agent does not support signing out from Gannet.");
+    };
+    let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("Missing sign-out command."))?;
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(ASKED_FOR, cmd.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("Signing out timed out."))??;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        if detail.is_empty() {
+            anyhow::bail!("Sign out exited with status {}.", out.status);
+        }
+        anyhow::bail!("{detail}");
+    }
+    Ok(())
+}
+
 /// Asks an agent who is signed in, when it says; `None` for one that does not, or did not answer.
 pub(crate) async fn ask(id: &str, server: &[String]) -> Option<Account> {
     let argv = status_of(id, server)?;
@@ -161,5 +195,8 @@ mod tests {
         assert_eq!(status_of("agy", &["agy".to_owned()]), None);
         let claude = status_of(CLAUDE, &["/opt/claude-agent-acp".to_owned()]).unwrap();
         assert_eq!(claude, ["/opt/claude-agent-acp", "--cli", "auth", "status"]);
+        let claude_out = logout_of(CLAUDE, &["/opt/claude-agent-acp".to_owned()]).unwrap();
+        assert_eq!(claude_out, ["/opt/claude-agent-acp", "--cli", "auth", "logout"]);
+        assert_eq!(logout_of("agy", &["agy".to_owned(), "acp".to_owned()]), None);
     }
 }

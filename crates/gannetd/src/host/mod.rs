@@ -315,6 +315,15 @@ impl Host {
                 setup.install_agent(&agent)?;
                 Ok(json!({ "settings": setup.settings() }))
             }
+            Call::UninstallAgent { agent } => {
+                own_screen(screen, "Agents are uninstalled")?;
+                setup.uninstall_agent(&agent).await?;
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::SignOutAgent { agent } => {
+                setup.sign_out_agent(&agent).await?;
+                Ok(json!({ "settings": setup.settings() }))
+            }
             Call::UpdateAgents {} => {
                 own_screen(screen, "Agents are updated")?;
                 setup.update_agents();

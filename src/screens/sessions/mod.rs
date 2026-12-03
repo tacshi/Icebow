@@ -222,7 +222,14 @@ fn open_search(desk: Desk, finder: ElementRef) {
     finder.focus();
 }
 
-fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef) -> impl IntoElement {
+fn top(
+    desk: Desk,
+    field: LineField,
+    open: Open,
+    ways: Ways,
+    finder: ElementRef,
+    terminal_host: Signal<Option<Host>>,
+) -> impl IntoElement {
     let host = move || desk.current();
     let title = move || match host().open_session() {
         _ if desk.glancing() => BarTitle::plain(glance::title(desk)),
@@ -287,18 +294,20 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || away_mark(away));
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
-    let tools = tools(desk, field);
+    let tools = tools(desk, terminal_host, field);
     let results = tray::button(host, ways.gh);
     let trail = view().flex_row().items_center().gap_0p5().child(results).child(screen).child(tools).child(gear);
     bar(lead, title, move || host().open_session().is_none() && !desk.glancing(), trail)
 }
 
 /// The tools that open the terminal and the simulator of the computer spoken to.
-fn tools(desk: Desk, field: LineField) -> impl IntoElement {
+fn tools(desk: Desk, terminal_host: Signal<Option<Host>>, field: LineField) -> impl IntoElement {
     let speaks_to = computed(move || desk.current());
+    let term_host = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
     let terminal = dynamic(move || {
-        let host = speaks_to.get();
-        untracked(|| terminal::button(host.shells(), move || host.shell_start(), field).into_element())
+        let host = term_host.get();
+        let start = move || if host == desk.current() { host.shell_start() } else { crate::terminal::Start::default() };
+        untracked(|| terminal::button(host.shells(), start, field).into_element())
     });
     let simulator = dynamic(move || {
         let host = speaks_to.get();
@@ -407,7 +416,9 @@ fn updates_of(settings: &HostSettings) -> Updates {
 }
 
 fn show_in_quota_strip(agent: &gannet_proto::AgentOffer) -> bool {
-    agent.found && (agent.signed_in == Some(true) || (agent.signed_in != Some(false) && agent.quota.is_some()))
+    agent.found
+        && !agent.disabled
+        && (agent.signed_in == Some(true) || (agent.signed_in != Some(false) && agent.quota.is_some()))
 }
 
 pub(super) fn quota_entries(desk: Desk) -> Vec<QuotaEntry> {
@@ -1156,10 +1167,9 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             move || desk.current() == there && there.works_in(&id)
         };
         let picked = computed(picked);
-        let row = picked_tile_row(project_mark(&name, TILE), name.clone(), under, ago, move || picked.get())
+        picked_tile_row(project_mark(&name, TILE), name.clone(), under, ago, move || picked.get())
             .accessibility_label(SharedString::from(format!("Work in {name}")))
-            .on_press(move || pick(there, &id));
-        view().px_1().child(row)
+            .on_press(move || pick(there, &id))
     };
     let key = |(host, project, _): &(Host, gannet_proto::Project, u64)| (host.key(), project.id.clone());
     let all = move || desk.projects().len();
@@ -1177,7 +1187,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         view().gap_3().child(listed).child(hint)
     };
     let listed = view().child(when(move || !recent.with(Vec::is_empty), listed));
-    if desktop && panes() {
+    if panes() {
         home_around_line("Say what you want", listed).into_element()
     } else {
         home("Say what you want", listed).into_element()
@@ -1773,9 +1783,36 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
     };
     let speaks_to = computed(move || desk.current());
+    let terminal_host: Signal<Option<Host>> = signal(None);
+    let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
+    effect(move || {
+        let _ = speaks_to.get();
+        untracked(|| {
+            if let Some(picked) = terminal_host.get_untracked()
+                && !picked.shells().is_open()
+            {
+                terminal_host.set(None);
+            }
+        });
+    });
+    let pick_terminal_host = move |target: Host| {
+        let prev = active_terminal.get_untracked();
+        if prev != target {
+            let was_full = untracked(|| prev.shells().full());
+            prev.shells().close();
+            terminal_host.set(Some(target));
+            let start = if target == untracked(|| desk.current()) {
+                target.shell_start()
+            } else {
+                crate::terminal::Start::default()
+            };
+            target.shells().open_as(start, was_full);
+        }
+    };
     let composing = ways.composing;
     let quota = ways.quota;
-    let (phone, bars) = (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, composing, quota });
+    let (phone, bars) =
+        (!panes() && !is_desktop(), Bars { desk, field, open, gh: ways.gh, composing, quota, terminal_host });
     if !phone {
         composing.set(false);
         quota.set(false);
@@ -1878,18 +1915,26 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             untracked(|| looked_at(host, field).into_element())
         }))
         .child(dynamic(move || {
-            let host = speaks_to.get();
+            let host = active_terminal.get();
             let visit = move |session: &SessionId| desk.open(host.place().home(), session);
-            untracked(|| terminal::panel(host, visit, field).into_element())
+            untracked(|| terminal::panel(desk, host, pick_terminal_host, visit, field).into_element())
         }))
         .child(dynamic(move || {
             let host = speaks_to.get();
-            untracked(|| simulator::panel(host.simulators(), terminal::stands(host.shells()), field).into_element())
+            let term = active_terminal.get();
+            untracked(|| simulator::panel(host.simulators(), terminal::stands(term.shells()), field).into_element())
         }))
         .child(over(|host| looking::screen(host).into_element()))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, open));
-    terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
+    terminal::toggle_keys(
+        move || active_terminal.get().shells(),
+        move || {
+            let h = active_terminal.get();
+            if h == desk.current() { h.shell_start() } else { crate::terminal::Start::default() }
+        },
+        field,
+    );
     if is_desktop() {
         let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
         on_key_with("escape", escape, move |_| ways.escape());
@@ -1926,14 +1971,14 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let top = Top::<View>::System;
         frame(top, side, pane, move || beside(desk), trouble, line, cover)
     } else if panes() {
-        let bar = top(desk, field, open, ways, finder);
+        let bar = top(desk, field, open, ways, finder, terminal_host);
         let pane = glance::over(desk, pane(desk, field, ways.gh, composing));
         let (groups, folds) = inbox(desk);
         let side = side_list(side_head(desk, field, finder, composing), groups, folds, side_foot(desk, open, ways.gh));
         let line = steps_aside(move || desk.glancing(), line);
         frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
     } else if is_desktop() {
-        let bar = top(desk, field, open, ways, finder);
+        let bar = top(desk, field, open, ways, finder, terminal_host);
         frame(
             Top::Own(bar),
             column(desk, field, finder, None, ways.gh, composing),

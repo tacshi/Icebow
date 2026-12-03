@@ -131,8 +131,52 @@ impl Agents {
         self.started(self.known.iter().find(|agent| agent.id == id)?)
     }
 
-    pub(crate) fn first(&self) -> Option<(String, Vec<String>)> {
-        self.known.iter().find_map(|agent| self.started(agent))
+    pub(crate) fn first_enabled(&self, disabled: &HashSet<String>) -> Option<(String, Vec<String>)> {
+        self.known.iter().filter(|agent| !disabled.contains(&agent.id)).find_map(|agent| self.started(agent))
+    }
+
+    pub(crate) fn can_sign_out(&self, id: &str) -> bool {
+        self.start(id).is_some_and(|(_, server)| account::logout_of(id, &server).is_some())
+    }
+
+    pub(crate) async fn sign_out(&self, id: &str) -> Result<String> {
+        let Some((name, server)) = self.start(id) else {
+            bail!("That agent is not installed on this computer.");
+        };
+        account::sign_out(id, &server).await?;
+        let mut now = self.now();
+        now.accounts.insert(id.to_owned(), Account { signed_in: Some(false), who: String::new() });
+        now.quotas.remove(id);
+        now.quota_checked.remove(id);
+        Ok(name)
+    }
+
+    pub(crate) async fn uninstall(&self, id: &str) -> Result<String> {
+        let Some(agent) = self.known.iter().find(|agent| agent.id == id) else {
+            bail!("This host does not know an agent called {id}.");
+        };
+        let name = agent.name.clone();
+        {
+            let now = self.now();
+            if now.installing.contains(id) {
+                bail!("{name} is installing right now.");
+            }
+            if !now.installed.contains_key(id) {
+                bail!("Only Gannet\u{2019}s own copy of {name} can be uninstalled here.");
+            }
+        }
+        let dir = self.folder.join(id);
+        if dir.exists() {
+            tokio::fs::remove_dir_all(&dir).await?;
+        }
+        let mut now = self.now();
+        now.installed.remove(id);
+        now.trouble.remove(id);
+        now.fetched.remove(id);
+        now.accounts.remove(id);
+        now.quotas.remove(id);
+        now.quota_checked.remove(id);
+        Ok(name)
     }
 
     pub(crate) fn knows(&self, id: &str) -> bool {

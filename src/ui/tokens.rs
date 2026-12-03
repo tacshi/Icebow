@@ -6,10 +6,10 @@ use nsh_core::{color::rgb, platform::Os, prelude::*};
 /// waits for the person and red for what failed or destroys; and iOS's own
 /// font. The Mac keeps Gannet's theme, and a project's mark wears the same
 /// hue on every device. Values as iOS draws them, light then dark.
-const IOS: [(&str, u32, u32); 32] = [
-    ("background", 0xFFFFFF, 0x000000),
+const IOS: [(&str, u32, u32); 33] = [
+    ("background", 0xF9F9FB, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
-    ("card", 0xF2F2F7, 0x1C1C1E),
+    ("card", 0xFFFFFF, 0x1C1C1E),
     ("card-foreground", 0x000000, 0xFFFFFF),
     ("popover", 0xFFFFFF, 0x1C1C1E),
     ("popover-foreground", 0x000000, 0xFFFFFF),
@@ -25,8 +25,8 @@ const IOS: [(&str, u32, u32); 32] = [
     ("accent", 0xEEEEF0, 0x2C2C2E),
     ("accent-foreground", 0x000000, 0xFFFFFF),
     ("destructive", 0xFF3B30, 0xFF453A),
-    ("border", 0xC6C6C8, 0x38383A),
-    ("input", 0xC6C6C8, 0x38383A),
+    ("border", 0xE5E5EA, 0x38383A),
+    ("input", 0xE5E5EA, 0x38383A),
     ("ring", 0x8A8A8E, 0x8D8D93),
     ("attention", 0xFF9500, 0xFF9F0A),
     ("attention-foreground", 0xFFFFFF, 0xFFFFFF),
@@ -36,6 +36,7 @@ const IOS: [(&str, u32, u32); 32] = [
     ("live-wash", 0xEEEEF0, 0x2C2C2E),
     ("link", 0x000000, 0xFFFFFF),
     ("success", 0x8A8A8E, 0x8D8D93),
+    ("stage", 0xEFEFF4, 0x0B0B0A),
     ("toast-action", 0xFF9500, 0xFF9F0A),
     ("grouped-background", 0xF2F2F7, 0x000000),
     ("grouped-card", 0xFFFFFF, 0x1C1C1E),
