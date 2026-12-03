@@ -435,7 +435,12 @@ struct Choosing {
     value: String,
 }
 
+/// Whether to ask the agent's session for `value`: one it offers and does not have yet, or any,
+/// when it has not said what it offers, as an agent picking a session up again may not.
 fn wanted(options: &[AgentOption], option: &str, value: &str) -> bool {
+    if options.is_empty() {
+        return true;
+    }
     let offered = options.iter().find(|offered| offered.id == option);
     offered
         .is_some_and(|offered| offered.current != value && offered.choices.iter().any(|choice| choice.value == value))
@@ -891,8 +896,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if !opened.replayed.is_empty() {
             (self.did)(turn, Did::Replayed(opened.replayed));
         }
-        self.offered(opened.options);
-        (self.did)(turn, Did::Offers(self.options.clone()));
+        // Nothing said of its options is not that it offers none: what is known of them is kept.
+        if !opened.options.is_empty() {
+            self.offered(opened.options);
+            (self.did)(turn, Did::Offers(self.options.clone()));
+        }
         (self.did)(turn, Did::Steers(opened.wire.dialect.steering != Steering::Waits));
         self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
         Ok(kept)
