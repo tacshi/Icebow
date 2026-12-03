@@ -146,10 +146,23 @@ define_class!(
             inset(bounds, self.ivars().insets.get())
         }
 
+        /// Hides the caret with zero size while keeping its origin in the
+        /// visible viewport: returning `CGRect::ZERO` on a scrolled sink
+        /// (`contentOffset.y > 0`) puts UIKit's cursor/language indicator
+        /// above the view by `contentOffset.y` and drags any enclosing
+        /// `UIScrollEdgeElementContainerInteraction` blur up with it.
         #[unsafe(method(caretRectForPosition:))]
         fn caret_rect(&self, position: Option<&objc2::runtime::AnyObject>) -> CGRect {
             if self.ivars().caret_hidden.get() {
-                return CGRect::ZERO;
+                let origin = if self.ivars().sink.get() {
+                    self.bounds().origin
+                } else {
+                    // SAFETY: calling the superclass implementation.
+                    let rect: CGRect =
+                        unsafe { msg_send![super(self), caretRectForPosition: position] };
+                    rect.origin
+                };
+                return CGRect::new(origin, CGSize::ZERO);
             }
             // SAFETY: calling the superclass implementation.
             unsafe { msg_send![super(self), caretRectForPosition: position] }
@@ -374,10 +387,23 @@ define_class!(
             )
         }
 
+        /// Hides the caret with zero size while keeping its origin in the
+        /// visible viewport: returning `CGRect::ZERO` on a scrolled sink
+        /// (`contentOffset.y > 0`) puts UIKit's cursor/language indicator
+        /// above the view by `contentOffset.y` and drags any enclosing
+        /// `UIScrollEdgeElementContainerInteraction` blur up with it.
         #[unsafe(method(caretRectForPosition:))]
         fn caret_rect(&self, position: Option<&objc2::runtime::AnyObject>) -> CGRect {
             if self.ivars().caret_hidden.get() {
-                return CGRect::ZERO;
+                let origin = if self.ivars().sink.get() {
+                    self.bounds().origin
+                } else {
+                    // SAFETY: calling the superclass implementation.
+                    let rect: CGRect =
+                        unsafe { msg_send![super(self), caretRectForPosition: position] };
+                    rect.origin
+                };
+                return CGRect::new(origin, CGSize::ZERO);
             }
             // SAFETY: calling the superclass implementation.
             unsafe { msg_send![super(self), caretRectForPosition: position] }
