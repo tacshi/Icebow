@@ -255,14 +255,11 @@ fn top(
         let side = small_icon_button(Icon::Sidebar, name)
             .test_id("toggle-sessions")
             .on_press(move || glance::toggle_side(desk));
-        view()
-            .flex_row()
-            .items_center()
-            .gap_0p5()
-            .mr_1()
-            .child(side)
-            .child(glance::button(desk))
-            .child(new_button(desk, field, ways.composing))
+        view().flex_row().items_center().gap_0p5().mr_1().child(side).child(glance::button(desk)).child(new_button(
+            desk,
+            field,
+            ways.composing,
+        ))
     });
     let way = move |go: Go, glyph: Icon, name: &'static str, key: &str| {
         way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go))
@@ -1941,7 +1938,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let host = active_terminal.get_untracked();
         desk.open(host.place().home(), session);
     };
-    right_stage.register(terminal::TerminalSurface::new(desk, active_terminal, pick_terminal_host, visit_terminal_session));
+    right_stage.register(terminal::TerminalSurface::new(
+        desk,
+        active_terminal,
+        pick_terminal_host,
+        visit_terminal_session,
+    ));
     right_stage.register(simulator::SimulatorSurface::new(desk));
     stage::controller(desk);
     let composing = ways.composing;

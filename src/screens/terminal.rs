@@ -157,17 +157,13 @@ pub(crate) fn toggle_keys(
 
 /// The terminal's tool: opens Terminal in the Right Stage, or puts it away while it is open.
 pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl IntoElement {
-    tool_button(
-        Icon::Terminal,
-        move || name(stage, shells),
-        move || stage.is_surface_open(&SurfaceId::terminal()),
-    )
-    .test_id(KEY)
-    .on_press(move || {
-        if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
-            field.focus();
-        }
-    })
+    tool_button(Icon::Terminal, move || name(stage, shells), move || stage.is_surface_open(&SurfaceId::terminal()))
+        .test_id(KEY)
+        .on_press(move || {
+            if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
+                field.focus();
+            }
+        })
 }
 
 /// The terminal's tool in the system's bar (tablets), for the computer spoken to.

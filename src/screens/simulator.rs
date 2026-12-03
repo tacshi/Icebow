@@ -43,21 +43,24 @@ pub(crate) fn button(stage: Stage, simulators: Simulators) -> impl IntoElement {
     when(
         move || simulators.current().is_some(),
         move || {
-            tool_button(Icon::Phone, move || name(simulators), open)
-                .mr_1()
-                .test_id(KEY)
-                .on_press(move || {
-                    stage.toggle(SurfaceId::simulator());
-                })
+            tool_button(Icon::Phone, move || name(simulators), open).mr_1().test_id(KEY).on_press(move || {
+                stage.toggle(SurfaceId::simulator());
+            })
         },
     )
 }
 
 /// The simulator's tool in the system's bar (tablets), for the computer spoken to.
 pub(crate) fn bar_button(stage: Stage, simulators: impl Fn() -> Simulators + Copy + 'static) -> BarButton {
-    BarButton::new(KEY, Icon::Phone, "iphone", move || name(simulators()), move || {
-        stage.toggle(SurfaceId::simulator());
-    })
+    BarButton::new(
+        KEY,
+        Icon::Phone,
+        "iphone",
+        move || name(simulators()),
+        move || {
+            stage.toggle(SurfaceId::simulator());
+        },
+    )
     .shown_when(move || simulators().current().is_some())
     .open_while(move || stage.is_surface_open(&SurfaceId::simulator()), "iphone")
 }
