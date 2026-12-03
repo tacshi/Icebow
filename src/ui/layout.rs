@@ -555,12 +555,23 @@ pub fn dialog_frame<B>(
     on_close: impl Fn() + Copy + 'static,
     body: impl IntoChild<B>,
 ) -> AnyElement {
+    dialog_frame_with(name, of, on_close, None::<View>, body)
+}
+
+pub fn dialog_frame_with<T, B>(
+    name: &'static str,
+    of: impl IntoReactive<SharedString>,
+    on_close: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+) -> AnyElement {
     if !is_desktop() {
         let body = scroll().flex_1().label(name).child(body);
         let rests = vec![SheetDetent::Medium, SheetDetent::Large];
-        return result_sheet(name, of, on_close, None::<View>, body, rests).into_element();
+        return result_sheet(name, of, on_close, tools, body, rests).into_element();
     }
     let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close);
+    let actions = view().flex_row().items_center().gap_1().child(tools).child(close);
     let card = view()
         .w(|| px(tokens::floating(DIALOG)))
         .max_h(|| relative(if tokens::compact() { 0.85 } else { 0.8 }))
@@ -571,7 +582,7 @@ pub fn dialog_frame<B>(
         .bg(|| theme().card)
         .shadow_xl()
         .test_id("dialog")
-        .child(result_bar(None::<View>, None, name, of, None::<View>, close).pl(px(tokens::inset())))
+        .child(result_bar(None::<View>, None, name, of, None::<View>, actions).pl(px(tokens::inset())))
         .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name).child(body));
     let backdrop = overlay()
         .inset_0()
@@ -958,7 +969,11 @@ pub fn pictures(
         .test_id("copy-picture")
         .on_press(copy_current);
     let quote = quote_current.map(|quote| {
-        icon_button(Icon::Quote, "Quote picture").bg(|| theme().card).shadow_lg().test_id("quote-picture").on_press(quote)
+        icon_button(Icon::Quote, "Quote picture")
+            .bg(|| theme().card)
+            .shadow_lg()
+            .test_id("quote-picture")
+            .on_press(quote)
     });
     let close = icon_button(Icon::Close, "Close").bg(|| theme().card).shadow_lg().on_press(on_back);
     let corner =

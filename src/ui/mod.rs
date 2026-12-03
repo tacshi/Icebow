@@ -15,7 +15,7 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
+    BarButton, Dot, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
     corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, small_icon_button, small_icon_button_of,
     system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
@@ -39,7 +39,10 @@ pub(crate) use line::{
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{INSTANT, glides};
 pub(crate) use open::open_in;
-pub(crate) use quota::{QuotaEntry, quota_details, quota_strip, quota_subtitle};
+pub(crate) use quota::{
+    QuotaEntry, QuotaTone, quota_button_spoken, quota_details, quota_sheet, quota_strip, quota_subtitle,
+    worst_quota_tone,
+};
 pub(crate) use session::{
     Act, Answers, Face, Glanced, SessionRow, Spot, Waiting, asking_card, glance, glanced, offer_card, offering,
     picture, plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
