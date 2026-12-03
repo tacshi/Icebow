@@ -21,7 +21,9 @@
         "_gannet._udp"
       ],
       "NSCameraUsageDescription": "Gannet reads the pairing code your host shows.",
-      "NSFaceIDUsageDescription": "Gannet unlocks your computer with the password you kept here, once Face ID knows it is you."
+      "NSFaceIDUsageDescription": "Gannet unlocks your computer with the password you kept here, once Face ID knows it is you.",
+      "NSMicrophoneUsageDescription": "Gannet listens while you dictate into the Line.",
+      "NSSpeechRecognitionUsageDescription": "Gannet turns your speech into text in the Line."
     }
   }
 }

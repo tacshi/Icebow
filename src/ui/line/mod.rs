@@ -40,6 +40,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub ready: Ready,
     pub on_send: Send,
     pub on_talk: Option<Box<dyn Fn()>>,
+    pub talking: Option<Signal<bool>>,
     pub stop: Option<Stop>,
     pub over: Option<AnyElement>,
     pub on_files: Option<Box<dyn Fn(Given)>>,
@@ -251,6 +252,7 @@ where
             ready,
             on_send,
             on_talk,
+            talking,
             stop,
             over,
             on_files,
@@ -371,27 +373,54 @@ where
             None => (None, None),
         };
         let going = computed(move || going.as_ref().is_some_and(|going| going()));
-        let stops = move || going.get() && empty();
+        let listening = move || talking.is_some_and(|sig| sig.get());
+        let stops = move || !listening() && going.get() && empty();
+        let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(Rc::from);
         let can_talk = on_talk.is_some();
-        let talks = move || !stops() && can_talk && fingers && empty();
-        let glyph = move || match (stops(), talks()) {
-            (true, _) => Icon::Stop,
-            (_, true) => Icon::Talk,
+        let talks = move || !listening() && !stops() && can_talk && fingers && empty();
+        let glyph = move || match (listening(), stops(), talks()) {
+            (true, _, _) | (_, true, _) => Icon::Stop,
+            (_, _, true) => Icon::Talk,
             _ => Icon::Send,
         };
-        let name = move || match (stops(), talks()) {
-            (true, _) => "Stop",
-            (_, true) => "Talk",
+        let name = move || match (listening(), stops(), talks()) {
+            (true, _, _) => "Stop listening",
+            (_, true, _) => "Stop",
+            (_, _, true) => "Talk",
             _ => "Send",
         };
-        let commit = move || match (&on_stop, &on_talk) {
+        let talk_commit = on_talk.clone();
+        let commit = move || match (&on_stop, &talk_commit) {
+            (_, Some(talk)) if listening() => talk(),
             (Some(stop), _) if stops() => stop(),
             (_, Some(talk)) if talks() => talk(),
             _ => send(),
         };
         let commit = commit_icon_button(glyph, name)
-            .disabled(move || !ready() || (!stops() && !talks() && empty()))
+            .disabled(move || !listening() && (!ready() || (!stops() && !talks() && empty())))
             .on_press(commit);
+        let listening_chip = when(listening, move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(px(tokens::small()))
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(|| theme().primary.opacity(0.14))
+                .text_color(|| theme().primary)
+                .child(icon(Icon::Talk, 13.0))
+                .child(label("Listening\u{2026}", Type::Micro).text_color(|| theme().primary))
+        });
+        let talk_extra = on_talk.map(|talk| {
+            when(
+                move || can_talk && fingers && !listening() && !talks(),
+                move || {
+                    let talk = talk.clone();
+                    small_icon_button(Icon::Talk, || "Talk".into()).on_press(move || talk())
+                },
+            )
+        });
         let line = view()
             .p_2p5()
             .rounded(|| tokens::corner(Corner::Largest))
@@ -423,7 +452,16 @@ where
             true => between,
             false => between.on_press(move || handle.focus()),
         };
-        let controls = view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(commit);
+        let controls = view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(adds)
+            .child(agent)
+            .child(between)
+            .child(listening_chip)
+            .child(talk_extra)
+            .child(commit);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {
@@ -541,6 +579,7 @@ mod tests {
                 ready: || true,
                 on_send: |_| {},
                 on_talk: None,
+                talking: None,
                 stop: None,
                 over: None,
                 on_files: None,
@@ -590,6 +629,7 @@ mod tests {
                 ready: || true,
                 on_send: move |words| sent.set(words),
                 on_talk: None,
+                talking: None,
                 stop: None,
                 over: None,
                 on_files: None,
@@ -629,5 +669,63 @@ mod tests {
         // Pressing Send still sends the multiline draft.
         app.press("label:Send").unwrap();
         app.wait_for("text:sent:Run the tests\nnow").unwrap();
+    }
+
+    #[test]
+    fn phone_line_toggles_voice_dictation_and_keeps_dictated_draft_for_send() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn VoiceLine() -> impl IntoElement {
+            let draft = signal(String::new());
+            let listening = signal(false);
+            let sent = signal(String::new());
+            let line = Line {
+                draft,
+                quotes: signal(Vec::new()),
+                predicts: || None,
+                asks: || "Say what you want\u{2026}",
+                field: LineField::default(),
+                ready: || true,
+                on_send: move |words| sent.set(words),
+                on_talk: Some(Box::new(move || {
+                    if listening.get_untracked() {
+                        listening.set(false);
+                    } else {
+                        listening.set(true);
+                        draft.set("run the tests".to_owned());
+                    }
+                })),
+                talking: Some(listening),
+                stop: None,
+                over: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+            }
+            .build(None::<View>, None::<View>, None::<View>);
+            view().w_full().p_4().child(line).child(text(move || format!("sent:{}", sent.get())))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<VoiceLine>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Talk").unwrap();
+
+        app.press("label:Talk").unwrap();
+        app.wait_for("label:Stop listening").unwrap();
+        app.wait_for("text:Listening\u{2026}").unwrap();
+
+        app.press("label:Stop listening").unwrap();
+        app.wait_for("label:Send").unwrap();
+        app.wait_for("label:Talk").unwrap();
+
+        app.press("label:Send").unwrap();
+        app.wait_for("text:sent:run the tests").unwrap();
     }
 }

@@ -11,6 +11,7 @@ mod terminal;
 mod timeline;
 mod ui;
 mod unlock;
+mod voice;
 
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowPlacement},
