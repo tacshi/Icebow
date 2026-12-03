@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use gannet_proto::{Cells, SessionId, Shell, TerminalId};
 use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, theme};
@@ -10,10 +10,10 @@ mod ghostty;
 use crate::{
     desk::Desk,
     host::Host,
+    stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, Icon, LineField, MARGIN, Type, arriving, away_glyph, compact, corner, foot_icon_button,
-        icon_of, label, room_above, room_below, system_menu, tool_button,
+        BarButton, Corner, Icon, LineField, Type, corner, foot_icon_button, icon_of, label, system_menu, tool_button,
     },
 };
 
@@ -22,13 +22,8 @@ pub(crate) fn emulators() {
     provide_context(ghostty::factory());
 }
 
-const WIDEST: f32 = 760.0;
-const TALLEST: f32 = 480.0;
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
-const NARROWEST: f32 = 320.0;
-const LOWEST: f32 = 180.0;
-const EDGE: f32 = 6.0;
 
 fn folder_name(folder: &str) -> String {
     let trimmed = folder.trim_end_matches(['/', '\\']);
@@ -116,6 +111,7 @@ fn resolved_titles(shells: Shells) -> Vec<SharedString> {
 }
 
 pub(crate) fn toggle_keys(
+    stage: Stage,
     shells: impl Fn() -> Shells + Copy + 'static,
     start: impl Fn() -> Start + Copy + 'static,
     field: LineField,
@@ -125,7 +121,7 @@ pub(crate) fn toggle_keys(
     }
     let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
     let toggle = move |_: &str| {
-        if !shells().toggle(start()) {
+        if !stage.toggle(SurfaceId::terminal()) {
             field.focus();
         }
     };
@@ -133,12 +129,12 @@ pub(crate) fn toggle_keys(
     if os() == Os::MacOs {
         on_key_with("mod+j", first, toggle);
     }
-    let open = move || untracked(|| shells().is_open());
+    let visible = move || untracked(|| stage.is_surface_visible(&SurfaceId::terminal()));
     let keys = [("ctrl+shift+left", Way::Left), ("ctrl+shift+right", Way::Right)];
     let more = [("ctrl+shift+up", Way::Up), ("ctrl+shift+down", Way::Down)];
     for (key, way) in keys.into_iter().chain(more) {
         on_key_with(key, first, move |_| {
-            if open() {
+            if visible() {
                 shells().go(way);
             }
         });
@@ -146,44 +142,47 @@ pub(crate) fn toggle_keys(
     let tabs = [("ctrl+pagedown", 1), ("ctrl+pageup", -1)];
     for (key, by) in tabs {
         on_key_with(key, first, move |_| {
-            if open() {
+            if visible() {
                 shells().step_tab(by);
             }
         });
     }
     let split = if os() == Os::MacOs { "mod+d" } else { "ctrl+shift+5" };
     on_key_with(split, first, move |_| {
-        if open() {
+        if visible() {
             shells().split(Across::Right, start());
         }
     });
 }
 
-/// The terminal's tool: it opens the terminal, and puts it away while it is open.
-pub(crate) fn button(shells: Shells, start: impl Fn() -> Start + Copy + 'static, field: LineField) -> impl IntoElement {
-    tool_button(Icon::Terminal, move || name(shells), move || shells.is_open()).test_id(KEY).on_press(move || {
-        if !shells.toggle(start()) && is_desktop() {
+/// The terminal's tool: opens Terminal in the Right Stage, or puts it away while it is open.
+pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl IntoElement {
+    tool_button(
+        Icon::Terminal,
+        move || name(stage, shells),
+        move || stage.is_surface_open(&SurfaceId::terminal()),
+    )
+    .test_id(KEY)
+    .on_press(move || {
+        if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
             field.focus();
         }
     })
 }
 
 /// The terminal's tool in the system's bar (tablets), for the computer spoken to.
-pub(crate) fn bar_button(
-    shells: impl Fn() -> Shells + Copy + 'static,
-    start: impl Fn() -> Start + Copy + 'static,
-) -> BarButton {
+pub(crate) fn bar_button(stage: Stage, shells: impl Fn() -> Shells + Copy + 'static) -> BarButton {
     let toggle = move || {
-        shells().toggle(start());
+        stage.toggle(SurfaceId::terminal());
     };
-    BarButton::new(KEY, Icon::Terminal, "terminal", move || name(shells()), toggle)
-        .open_while(move || shells().is_open(), "terminal.fill")
+    BarButton::new(KEY, Icon::Terminal, "terminal", move || name(stage, shells()), toggle)
+        .open_while(move || stage.is_surface_open(&SurfaceId::terminal()), "terminal.fill")
 }
 
 pub(crate) const KEY: &str = "terminal-button";
 
-pub(crate) fn name(shells: Shells) -> SharedString {
-    match (shells.is_open(), shells.count()) {
+pub(crate) fn name(stage: Stage, shells: Shells) -> SharedString {
+    match (stage.is_surface_open(&SurfaceId::terminal()), shells.count()) {
         (true, _) | (false, 0) => "Terminal".into(),
         (false, 1) => "Terminal: 1 shell running".into(),
         (false, n) => format!("Terminal: {n} shells running").into(),
@@ -281,13 +280,15 @@ fn tab(
 
 /// The agents of other sessions, kept out of the tabs: choosing one opens its session, and with it
 /// the agent's tab.
-fn elsewhere(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl IntoElement {
+fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
     let shells = host.shells();
     let listed = signal(false);
     let agents = move || shells.elsewhere();
+    let visit_row = visit.clone();
     let row = move |agent: ReadSignal<Shell>, _| {
         let session = stored(agent.with_untracked(|agent| agent.session.clone()));
         let name = move || agent_name(host, &agent.get());
+        let visit = visit_row.clone();
         nsh_base::button()
             .flex_row()
             .items_center()
@@ -307,27 +308,34 @@ fn elsewhere(host: Host, visit: impl Fn(&SessionId) + Copy + 'static) -> impl In
             .child(icon_of(|| Icon::Agent, 12.0))
             .child(label(name, Type::Step).flex_1().number_of_lines(1))
     };
-    let list = move || {
-        view()
-            .w(px(240.0))
-            .p_1p5()
-            .gap_0p5()
-            .rounded(|| corner(Corner::Large))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_lg()
-            .child(
-                label("Agents of other sessions", Type::Meta).px_2().py_1p5().text_color(|| theme().muted_foreground),
-            )
-            .child(each(agents, |agent: &Shell| agent.id.clone(), row))
-    };
     let count = move || -> SharedString { agents().len().to_string().into() };
-    let open = move |id: &str| {
-        visit(&SessionId(id.to_owned()));
-        shells.show_agent();
-    };
     let more = move || {
+        let visit_menu = visit.clone();
+        let open = move |id: &str| {
+            visit_menu(&SessionId(id.to_owned()));
+            shells.show_agent();
+        };
+        let list = {
+            let row = row.clone();
+            move || {
+                view()
+                    .w(px(240.0))
+                    .p_1p5()
+                    .gap_0p5()
+                    .rounded(|| corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .child(
+                        label("Agents of other sessions", Type::Meta)
+                            .px_2()
+                            .py_1p5()
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(each(agents, |agent: &Shell| agent.id.clone(), row.clone()))
+            }
+        };
         let trigger = nsh_base::button()
             .flex_row()
             .items_center()
@@ -379,17 +387,19 @@ fn agent_items(agents: &[Shell], name: impl Fn(&Shell) -> SharedString) -> Vec<M
 
 /// Picker at the leading end of the terminal bar so the person can open or switch to a shell on
 /// any paired computer without opening a repo or session there first.
-fn machine_picker(desk: Desk, active: Host, on_pick: impl Fn(Host) + Copy + 'static) -> impl IntoElement {
+fn machine_picker(desk: Desk, active: Host, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
     let listed = signal(false);
     let computers =
         move || desk.hosts().into_iter().filter(|host| host.has_host() || *host == active).collect::<Vec<_>>();
     let active_name = move || active.computer_name();
+    let on_pick_row = on_pick.clone();
     let row = move |host: ReadSignal<Host>, _| {
         let host = host.get_untracked();
         let chosen = host == active;
         let name = move || host.computer_name();
         let here = move || host.connected();
         let state = move || -> SharedString { if here() { SharedString::default() } else { "Away".into() } };
+        let on_pick = on_pick_row.clone();
         nsh_base::button()
             .flex_row()
             .items_center()
@@ -414,25 +424,29 @@ fn machine_picker(desk: Desk, active: Host, on_pick: impl Fn(Host) + Copy + 'sta
                 || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
             ))
     };
-    let list = move || {
-        view()
-            .w(px(220.0))
-            .p_1p5()
-            .gap_0p5()
-            .rounded(|| corner(Corner::Large))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_lg()
-            .child(label("Computer", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
-            .child(each(computers, |host: &Host| host.key(), row))
-    };
-    let pick_by_key = move |key: &str| {
-        if let Some(target) = computers().into_iter().find(|host| host.key().as_ref() == key) {
-            on_pick(target);
-        }
-    };
     let trigger = move || {
+        let on_pick_menu = on_pick.clone();
+        let pick_by_key = move |key: &str| {
+            if let Some(target) = computers().into_iter().find(|host| host.key().as_ref() == key) {
+                on_pick_menu(target);
+            }
+        };
+        let list = {
+            let row = row.clone();
+            move || {
+                view()
+                    .w(px(220.0))
+                    .p_1p5()
+                    .gap_0p5()
+                    .rounded(|| corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .child(label("Computer", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                    .child(each(computers, |host: &Host| host.key(), row.clone()))
+            }
+        };
         let trigger = nsh_base::button()
             .flex_row()
             .items_center()
@@ -479,18 +493,12 @@ fn machine_picker(desk: Desk, active: Host, on_pick: impl Fn(Host) + Copy + 'sta
     when(move || desk.several(), trigger)
 }
 
-fn head(
-    desk: Desk,
-    host: Host,
-    on_pick: impl Fn(Host) + Copy + 'static,
-    visit: impl Fn(&SessionId) + Copy + 'static,
-) -> impl IntoElement {
+fn leading_bar(desk: Desk, host: Host, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
     let shells = host.shells();
     let start = move || if host == desk.current() { host.shell_start() } else { Start::default() };
     let heads = move || shells.heads();
     let titles = computed(move || resolved_titles(shells));
     let shown = move || shells.shown_tab();
-    let full = move || shells.full();
     let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
     let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).label("Shells").child(
         view()
@@ -500,28 +508,27 @@ fn head(
             .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown, titles)))
             .child(tool(Icon::Plus, "New shell").on_press(move || shells.new_tab(start()))),
     );
-    let resize = move || {
-        dynamic(move || {
-            let (glyph, name) =
-                if full() { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
-            untracked(|| tool(glyph, name).on_press(move || shells.toggle_full()))
-        })
-    };
+    view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .child(machine_picker(desk, host, on_pick))
+        .child(tabs)
+}
+
+fn tools_bar(desk: Desk, host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
+    let shells = host.shells();
+    let start = move || if host == desk.current() { host.shell_start() } else { Start::default() };
+    let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
     view()
         .flex_row()
         .items_center()
         .gap_1()
-        .h(px(HEAD))
-        .px_1p5()
-        .border_b(px(1.0))
-        .border_color(|| theme().border)
-        .child(machine_picker(desk, host, on_pick))
-        .child(tabs)
         .child(elsewhere(host, visit))
         .child(tool(Icon::SideBySide, "Split right").on_press(move || shells.split(Across::Right, start())))
         .child(tool(Icon::Stacked, "Split down").on_press(move || shells.split(Across::Down, start())))
-        .child(when(move || !compact(), resize))
-        .child(tool(away_glyph(), "Hide the terminal").on_press(move || shells.close()))
 }
 
 /// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
@@ -565,7 +572,7 @@ fn waiting_view(shells: Shells, slot: ReadSignal<Slot>) -> impl IntoElement {
     view().flex_1().relative().child(measured).child(starting)
 }
 
-fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl IntoElement {
+fn shell_view(stage: Stage, shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl IntoElement {
     let view_of = component_ref::<nsh_base::Terminal>();
     shells.mounted(&id, view_of);
     let alive = std::rc::Rc::new(std::cell::Cell::new(true));
@@ -582,7 +589,7 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
                 return false;
             }
             let slot = slot.get_untracked();
-            slot.focused && slot.shown && untracked(|| shells.is_open())
+            slot.focused && slot.shown && untracked(|| shells.is_visible())
         }
     };
     let focus = move || {
@@ -600,7 +607,7 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
     };
     effect(move || {
         let slot = slot.get();
-        let open = shells.is_open();
+        let open = shells.is_visible();
         let _ = shells.focus_tick();
         if slot.focused && slot.shown && open {
             untracked(focus);
@@ -615,7 +622,7 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
     screen()
         .component_ref(&view_of)
         .leaves_on_escape(true)
-        .on_escape(move || shells.close())
+        .on_escape(move || stage.close_surface(&SurfaceId::terminal()))
         .on_data(move |data: &SharedString| {
             if !shells.shell(&typing).is_some_and(|shell| shell.agent) {
                 shells.typed(&typing, data);
@@ -631,7 +638,7 @@ fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl In
         })
 }
 
-fn pane(shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> impl IntoElement {
+fn pane(stage: Stage, shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> impl IntoElement {
     let rect = move || slot.get().rect;
     let several = computed(move || {
         let slot = slot.get();
@@ -653,7 +660,7 @@ fn pane(shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> i
         .style_when(move || rect().y > 0.0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
         .on_mouse_up(move |_: &MouseEvent| shells.focus(slot.get_untracked().pane))
         .child(dynamic(move || match shell.get() {
-            Some(id) => untracked(|| shell_view(shells, id, slot).into_element()),
+            Some(id) => untracked(|| shell_view(stage, shells, id, slot).into_element()),
             None => untracked(|| waiting_view(shells, slot).into_element()),
         }))
         .child(when(several, move || {
@@ -708,7 +715,7 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
     )
 }
 
-fn body(shells: Shells) -> impl IntoElement {
+fn body(stage: Stage, shells: Shells) -> impl IntoElement {
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
@@ -721,169 +728,127 @@ fn body(shells: Shells) -> impl IntoElement {
                 room.set(bounds.size);
             }
         })
-        .child(each(slots, |slot: &Slot| slot.pane, move |slot, _| pane(shells, slot, room)))
+        .child(each(slots, |slot: &Slot| slot.pane, move |slot, _| pane(stage, shells, slot, room)))
         .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)))
 }
 
-/// When the terminal goes away with the keyboard in it (after `exit` in its last shell, its last
-/// tab closed, or Hide), gives the keyboard to the Line on a computer, and puts it away on a touch
-/// screen, where the hidden terminal would otherwise keep it up with nothing to type into. The
-/// keyboard typing elsewhere stays there. The keyboard the terminal takes stays in it when
-/// something that covered the Line goes.
-fn hand_back(window: ElementRef, shells: Shells, field: LineField) {
-    let inside = signal(false);
-    window.on_focus_in(move || {
-        inside.set(true);
-        field.let_go();
-    });
-    window.on_focus_out(move || {
-        if untracked(|| shells.is_open()) {
-            inside.set(false);
-        }
-    });
-    effect(move || {
-        if !shells.is_open() && inside.get_untracked() {
-            inside.set(false);
-            if is_desktop() {
-                field.focus();
-            } else {
-                dismiss_keyboard();
-            }
-        }
-    });
+/// Terminal registered as a built-in [`Surface`] inside the Right Stage.
+pub(crate) struct TerminalSurface {
+    desk: Desk,
+    active_host: Memo<Host>,
+    on_pick: Rc<dyn Fn(Host)>,
+    visit: Rc<dyn Fn(&SessionId)>,
 }
 
-fn float_size(shells: Shells, below: f32) -> (f32, f32) {
-    let widest = window().width.0 - 4.0 * MARGIN;
-    let tallest = window().height.0 - below - 2.0 * HEAD - 2.0 * MARGIN;
-    let first = || ((window().width.0 * 0.6).clamp(360.0, WIDEST), (window().height.0 * 0.55).clamp(240.0, TALLEST));
-    let (width, height) = shells.float_size().unwrap_or_else(first);
-    (width.clamp(NARROWEST, widest.max(NARROWEST)), height.clamp(LOWEST, tallest.max(LOWEST)))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Stands {
-    Away,
-    Floating(f32),
-    Filling,
-}
-
-/// Whether the terminal fills the window, over the Line too: as the person chose, and always in a
-/// narrow window, which leaves it no room to stand beside the conversation.
-fn fills(shells: Shells) -> bool {
-    shells.full() || compact()
-}
-
-pub(crate) fn stands(shells: Shells) -> impl Fn() -> Stands + Copy + 'static {
-    let below = room_below();
-    move || match (shells.is_open(), fills(shells)) {
-        (false, _) => Stands::Away,
-        (true, true) => Stands::Filling,
-        (true, false) => Stands::Floating(float_size(shells, below()).0),
+impl TerminalSurface {
+    pub(crate) fn new(
+        desk: Desk,
+        active_host: Memo<Host>,
+        on_pick: impl Fn(Host) + 'static,
+        visit: impl Fn(&SessionId) + 'static,
+    ) -> Self {
+        Self { desk, active_host, on_pick: Rc::new(on_pick), visit: Rc::new(visit) }
     }
 }
 
-fn window_of(
-    desk: Desk,
-    host: Host,
-    on_pick: impl Fn(Host) + Copy + 'static,
-    visit: impl Fn(&SessionId) + Copy + 'static,
-    field: LineField,
-) -> impl IntoElement {
-    let shells = host.shells();
-    let whole = element_ref();
-    hand_back(whole, shells, field);
-    let below = room_below();
-    let filled = move || fills(shells);
-    let (lift, shown) = arriving(move || shells.is_open());
-    let size = move || float_size(shells, below());
-    let wide = move || size().0;
-    let tall = move || size().1;
-    // Its edges that move are those away from the bar it hangs from: the left and the bottom.
-    let edge = move |across: bool, down: bool| {
-        let began = signal((0.0_f32, 0.0_f32));
-        let handle = view().absolute().left(px(0.0));
-        let handle = if down { handle.bottom(px(0.0)) } else { handle.top(px(0.0)) };
-        let handle = handle
-            .w(move || {
-                if across && !down {
-                    px(EDGE)
-                } else if down && !across {
-                    px(wide())
-                } else {
-                    px(3.0 * EDGE)
-                }
-            })
-            .h(move || {
-                if down && !across {
-                    px(EDGE)
-                } else if across && !down {
-                    px(tall())
-                } else {
-                    px(3.0 * EDGE)
-                }
-            })
-            .hover(|s| s.bg(|| theme().ring));
-        dragged(
-            handle,
-            move || began.set(untracked(size)),
-            move |moved| {
-                let (width, height) = began.get_untracked();
-                let width = if across { width - moved.x.0 } else { width };
-                let height = if down { height + moved.y.0 } else { height };
-                shells.size_float(width, height);
-            },
-        )
-    };
-    let edges = move || {
-        view()
-            .absolute()
-            .inset(px(0.0))
-            .pointer_events(PointerEvents::BoxNone)
-            .child(edge(true, false))
-            .child(edge(false, true))
-            .child(edge(true, true).test_id("terminal-resize"))
-    };
-    let above = room_above();
-    let top = move || Length::from(px(if filled() { 0.0 } else { above() + MARGIN }));
-    let bottom = move || if filled() { Length::from(px(0.0)) } else { auto() };
-    view()
-        .element_ref(&whole)
-        .absolute()
-        .bg(|| theme().background)
-        .overflow_hidden()
-        .style_when(move || !shown(), |s| s.hidden())
-        .bind_motion(&lift)
-        .origin_top_right()
-        .style_when(filled, |s| s.origin_top())
-        .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
-        .top(top)
-        .right(move || px(if filled() { 0.0 } else { 2.0 * MARGIN }))
-        .bottom(bottom)
-        .w(move || if filled() { auto() } else { Length::from(px(wide())) })
-        .h(move || if filled() { auto() } else { Length::from(px(tall())) })
-        .style_when(
-            move || !filled(),
-            |s| s.border_1().border_color(|| theme().border).rounded(corner(Corner::Large)).shadow_xl(),
-        )
-        .test_id("terminal")
-        .child(head(desk, host, on_pick, visit))
-        .child(body(shells))
-        .child(when(move || !filled(), edges))
-}
+impl Surface for TerminalSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let active_host = self.active_host;
+        SurfaceSpec {
+            id: SurfaceId::terminal(),
+            scope: SurfaceScope::Host,
+            title: computed(|| SharedString::from("Terminal")),
+            close_label: computed(|| SharedString::from("Hide the terminal")),
+            icon: Icon::Terminal,
+            symbol: "terminal",
+            min_width: 320.0,
+            can_split_bottom: true,
+            keep_alive: true,
+            available: computed(|| true),
+            badge: computed(move || {
+                let count = active_host.get().shells().count();
+                (count > 0).then_some(SurfaceBadge::Count(count))
+            }),
+        }
+    }
 
-pub(crate) fn panel(
-    desk: Desk,
-    host: Host,
-    on_pick: impl Fn(Host) + Copy + 'static,
-    visit: impl Fn(&SessionId) + Copy + 'static,
-    field: LineField,
-) -> impl IntoElement {
-    view()
-        .absolute()
-        .inset(px(0.0))
-        .pointer_events(PointerEvents::BoxNone)
-        .child(window_of(desk, host, on_pick, visit, field))
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let active_host = self.active_host;
+        let on_pick = self.on_pick.clone();
+        Some(
+            dynamic(move || {
+                let host = active_host.get();
+                let on_pick = on_pick.clone();
+                untracked(|| leading_bar(desk, host, on_pick).into_element())
+            })
+            .into_element(),
+        )
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let active_host = self.active_host;
+        let visit = self.visit.clone();
+        Some(
+            dynamic(move || {
+                let host = active_host.get();
+                let visit = visit.clone();
+                untracked(|| tools_bar(desk, host, visit).into_element())
+            })
+            .into_element(),
+        )
+    }
+
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
+        let active_host = self.active_host;
+        let prev_host = stored(None::<Host>);
+        let last_emptied = stored(HashMap::<String, u64>::new());
+
+        // Keep the active host's `Shells` visibility in sync with the Stage surface, and ensure a
+        // shell tab opens whenever Terminal becomes active with no open tabs.
+        effect(move || {
+            let host = active_host.get();
+            let active = ctx.active.get();
+            untracked(|| {
+                if let Some(prev) = prev_host.get()
+                    && prev != host
+                {
+                    prev.shells().set_visible(false);
+                }
+                prev_host.replace(Some(host));
+                let shells = host.shells();
+                shells.set_visible(active);
+                if active {
+                    let start = if host == desk.current() { host.shell_start() } else { Start::default() };
+                    shells.ensure_tab(start);
+                }
+            });
+        });
+
+        // Close Terminal in Stage when the last shell exits or its last tab is closed.
+        effect(move || {
+            let host = active_host.get();
+            let tick = host.shells().emptied_tick();
+            let key = host.key().to_string();
+            untracked(|| {
+                let changed = last_emptied.with(|map| {
+                    let prev = map.insert(key, tick);
+                    prev.is_some_and(|p| p != tick)
+                });
+                if changed && ctx.stage.is_surface_open(&SurfaceId::terminal()) {
+                    ctx.stage.close_surface(&SurfaceId::terminal());
+                }
+            });
+        });
+
+        dynamic(move || {
+            let host = active_host.get();
+            untracked(|| body(ctx.stage, host.shells()).into_element())
+        })
+        .into_element()
+    }
 }
 
 #[cfg(test)]

@@ -20,6 +20,7 @@ for (const colorScheme of schemes) {
     await app.screenshot(`out/simulator-${colorScheme}-swiped.png`);
     await app.press("id:terminal-button");
     await app.waitFor("id:terminal");
+    await app.press("label:Split below");
     await app.wait(1500);
     await app.screenshot(`out/simulator-${colorScheme}-beside-terminal.png`);
     await app.press("label:Hide the terminal");

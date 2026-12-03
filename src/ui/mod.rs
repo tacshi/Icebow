@@ -37,7 +37,7 @@ pub(crate) use line::{
     Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
-pub(crate) use motion::{INSTANT, glides, words_rise};
+pub(crate) use motion::{BASE, INSTANT, glides, words_rise};
 pub(crate) use open::open_in;
 pub(crate) use quota::{
     QuotaEntry, QuotaTone, quota_button_spoken, quota_details, quota_sheet, quota_strip, quota_subtitle,
@@ -59,4 +59,6 @@ pub(crate) use settings::{
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};
-pub(crate) use tokens::{Brand, Corner, Ink, MARGIN, compact, corner, grouped_here, ink, take_the_systems_colours};
+pub(crate) use tokens::{
+    Brand, Corner, Ink, MARGIN, across_width, compact, corner, grouped_here, ink, take_the_systems_colours, wide_stage,
+};

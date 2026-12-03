@@ -20,12 +20,13 @@ use super::{
     history::{Go, History},
     looking, requests, review,
     settings::{self, Open},
-    simulator, terminal, tray,
+    simulator, stage, terminal, tray,
 };
 use crate::{
     desk::{self, Desk, Offered},
     host::{Host, Saved, this_device},
     scanner::scans,
+    stage::SurfaceId,
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
@@ -189,6 +190,14 @@ impl Ways {
     }
 
     fn escape(&self) {
+        if untracked(|| self.desk.stage().is_full()) && !untracked(|| self.over()) {
+            self.desk.stage().exit_full();
+            return;
+        }
+        if !panes() && untracked(|| self.desk.stage().is_open()) && !untracked(|| self.over()) {
+            self.desk.stage().close();
+            return;
+        }
         if !panes() || untracked(|| self.covered()) {
             self.leave();
         }
@@ -244,7 +253,14 @@ fn top(
         let side = small_icon_button(Icon::Sidebar, name)
             .test_id("toggle-sessions")
             .on_press(move || glance::toggle_side(desk));
-        view().flex_row().items_center().gap_0p5().mr_1().child(side).child(glance::button(desk))
+        view()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .mr_1()
+            .child(side)
+            .child(glance::button(desk))
+            .child(new_button(desk, field, ways.composing))
     });
     let way = move |go: Go, glyph: Icon, name: &'static str, key: &str| {
         way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go))
@@ -300,18 +316,18 @@ fn top(
     bar(lead, title, move || host().open_session().is_none() && !desk.glancing(), trail)
 }
 
-/// The tools that open the terminal and the simulator of the computer spoken to.
+/// The tools that open the terminal and the simulator in the Right Stage.
 fn tools(desk: Desk, terminal_host: Signal<Option<Host>>, field: LineField) -> impl IntoElement {
+    let stage = desk.stage();
     let speaks_to = computed(move || desk.current());
     let term_host = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
     let terminal = dynamic(move || {
         let host = term_host.get();
-        let start = move || if host == desk.current() { host.shell_start() } else { crate::terminal::Start::default() };
-        untracked(|| terminal::button(host.shells(), start, field).into_element())
+        untracked(|| terminal::button(stage, host.shells(), field).into_element())
     });
     let simulator = dynamic(move || {
         let host = speaks_to.get();
-        untracked(|| simulator::button(host.simulators()).into_element())
+        untracked(|| simulator::button(stage, host.simulators()).into_element())
     });
     view().flex_row().items_center().child(simulator).child(terminal)
 }
@@ -921,12 +937,12 @@ fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     view().mt_1().mb_1p5().child(search)
 }
 
-/// Above the sessions beside the open one on a computer: the field that searches them, and New
-/// session.
-fn side_head(desk: Desk, field: LineField, finder: ElementRef, composing: Signal<bool>) -> impl IntoElement {
+/// Above the sessions beside the open one on a computer: the field that searches them.
+/// (New session sits in the top bar beside Glance so it stays reachable when the list hides.)
+fn side_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
     let search = side_search(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
-    list_head(search, new_button(desk, field, composing))
+    list_head(search, None::<View>)
 }
 
 const TRY: [&str; 3] = [
@@ -1785,12 +1801,14 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let speaks_to = computed(move || desk.current());
     let terminal_host: Signal<Option<Host>> = signal(None);
     let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
+    let right_stage = desk.stage();
     effect(move || {
         let _ = speaks_to.get();
         untracked(|| {
             if let Some(picked) = terminal_host.get_untracked()
-                && !picked.shells().is_open()
+                && !right_stage.is_surface_open(&SurfaceId::terminal())
             {
+                let _ = picked;
                 terminal_host.set(None);
             }
         });
@@ -1798,17 +1816,43 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let pick_terminal_host = move |target: Host| {
         let prev = active_terminal.get_untracked();
         if prev != target {
-            let was_full = untracked(|| prev.shells().full());
-            prev.shells().close();
             terminal_host.set(Some(target));
-            let start = if target == untracked(|| desk.current()) {
-                target.shell_start()
-            } else {
-                crate::terminal::Start::default()
-            };
-            target.shells().open_as(start, was_full);
+            right_stage.open(SurfaceId::terminal());
         }
     };
+    // Reveal Terminal in the Stage whenever a host starts a command (`run`) or agent `sign_in`.
+    let seen_reveals = stored(std::collections::HashMap::<String, u64>::new());
+    effect(move || {
+        let hosts = desk.hosts();
+        let ticks: Vec<(Host, String, u64)> =
+            hosts.into_iter().map(|h| (h, h.key().to_string(), h.shells().reveal_tick())).collect();
+        untracked(|| {
+            let mut reveal = None;
+            seen_reveals.with(|map| {
+                for (host, key, tick) in ticks {
+                    let prev = map.insert(key, tick);
+                    if prev.is_some_and(|p| p != tick) {
+                        reveal = Some(host);
+                    }
+                }
+            });
+            if let Some(host) = reveal {
+                if host != desk.current() {
+                    terminal_host.set(Some(host));
+                } else {
+                    terminal_host.set(None);
+                }
+                right_stage.open(SurfaceId::terminal());
+            }
+        });
+    });
+    let visit_terminal_session = move |session: &SessionId| {
+        let host = active_terminal.get_untracked();
+        desk.open(host.place().home(), session);
+    };
+    right_stage.register(terminal::TerminalSurface::new(desk, active_terminal, pick_terminal_host, visit_terminal_session));
+    right_stage.register(simulator::SimulatorSurface::new(desk));
+    stage::controller(desk);
     let composing = ways.composing;
     let quota = ways.quota;
     let (phone, bars) =
@@ -1894,7 +1938,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
         .child(when(
-            move || is_desktop() && panes() && desk.side() && !beside(desk),
+            move || is_desktop() && panes() && desk.side() && !beside(desk) && !right_stage.is_full(),
             move || corner_foot(desk, open, ways.gh),
         ))
         .child(dynamic(move || {
@@ -1914,20 +1958,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             let host = speaks_to.get();
             untracked(|| looked_at(host, field).into_element())
         }))
-        .child(dynamic(move || {
-            let host = active_terminal.get();
-            let visit = move |session: &SessionId| desk.open(host.place().home(), session);
-            untracked(|| terminal::panel(desk, host, pick_terminal_host, visit, field).into_element())
-        }))
-        .child(dynamic(move || {
-            let host = speaks_to.get();
-            let term = active_terminal.get();
-            untracked(|| simulator::panel(host.simulators(), terminal::stands(term.shells()), field).into_element())
-        }))
+        .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(over(|host| looking::screen(host).into_element()))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(
+        right_stage,
         move || active_terminal.get().shells(),
         move || {
             let h = active_terminal.get();
@@ -1954,12 +1990,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }
         let was = std::cell::Cell::new(false);
         effect(move || {
-            let covered = ways.covered();
+            let covered = ways.covered() || right_stage.is_full();
             if was.replace(covered) != covered {
                 field.covered(covered);
             }
         });
     }
+    let stage_full = move || right_stage.is_full() && !desk.glancing();
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk);
         let foot =
@@ -1969,14 +2006,16 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, composing));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
-        frame(top, side, pane, move || beside(desk), trouble, line, cover)
+        let docked_stage = stage::docked(desk, move || beside(desk), field);
+        frame(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover)
     } else if panes() {
         let bar = top(desk, field, open, ways, finder, terminal_host);
         let pane = glance::over(desk, pane(desk, field, ways.gh, composing));
         let (groups, folds) = inbox(desk);
-        let side = side_list(side_head(desk, field, finder, composing), groups, folds, side_foot(desk, open, ways.gh));
+        let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh));
         let line = steps_aside(move || desk.glancing(), line);
-        frame(Top::Own(bar), side, pane, move || beside(desk), trouble, line, cover)
+        let docked_stage = stage::docked(desk, move || beside(desk), field);
+        frame(Top::Own(bar), side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover)
     } else if is_desktop() {
         let bar = top(desk, field, open, ways, finder, terminal_host);
         frame(
@@ -1984,6 +2023,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             column(desk, field, finder, None, ways.gh, composing),
             None::<View>,
             || true,
+            None::<View>,
+            || false,
             trouble,
             line,
             cover,
@@ -1995,6 +2036,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             column(desk, field, finder, Some(bars), ways.gh, composing),
             None::<View>,
             || true,
+            None::<View>,
+            || false,
             trouble,
             line,
             cover,

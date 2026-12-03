@@ -10,13 +10,6 @@ use nsh_core::prelude::*;
 pub(crate) use self::layout::{Across, Divider, PaneId, Rect, Slot, TabHead, Way};
 use self::layout::{Tabs, in_scope};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Closed,
-    Float,
-    Full,
-}
-
 /// What a shell printed, on its way to the view that shows it: kept until the view has its size,
 /// so that it is drawn at the size the shell drew it for, not the emulator's first one, nor while
 /// the view is hidden and has none.
@@ -69,9 +62,9 @@ pub(crate) struct Shells {
     listed: Signal<Vec<Shell>>,
     scope: Signal<Option<SessionId>>,
     tabs: Signal<Tabs>,
-    mode: Signal<Mode>,
-    opens_as: Signal<Mode>,
-    float: Signal<Option<(f32, f32)>>,
+    visible: Signal<bool>,
+    reveal_tick: Signal<u64>,
+    emptied_tick: Signal<u64>,
     focus_tick: Signal<u64>,
     labels: Signal<HashMap<PaneId, SharedString>>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
@@ -103,9 +96,9 @@ impl Shells {
             listed: signal(Vec::new()),
             scope: signal(None),
             tabs: signal(Tabs::default()),
-            mode: signal(Mode::Closed),
-            opens_as: signal(Mode::Float),
-            float: signal(None),
+            visible: signal(false),
+            reveal_tick: signal(0),
+            emptied_tick: signal(0),
             focus_tick: signal(0),
             labels: signal(HashMap::new()),
             feeds: stored(HashMap::new()),
@@ -154,16 +147,49 @@ impl Shells {
         }
     }
 
-    /// Gives the shells their tabs, the agent's of the session in view among them, and puts the
-    /// terminal away once none is left.
+    /// Gives the shells their tabs, the agent's of the session in view among them, and signals
+    /// the Stage to put the terminal away once none is left.
     fn adopt(&self, shells: &[Shell]) {
         let mut tabs = self.tabs.get_untracked();
         if tabs.known(shells, self.scope.get_untracked().as_ref()) {
             self.tabs.set(tabs);
         }
-        if self.tabs.with_untracked(Tabs::is_empty) && self.mode.get_untracked() != Mode::Closed {
-            self.close();
+        if self.tabs.with_untracked(Tabs::is_empty) && self.visible.get_untracked() {
+            self.notify_emptied();
         }
+    }
+
+    fn notify_emptied(&self) {
+        self.emptied_tick.update(|tick| *tick += 1);
+    }
+
+    pub(crate) fn reveal_tick(&self) -> u64 {
+        self.reveal_tick.get()
+    }
+
+    pub(crate) fn emptied_tick(&self) -> u64 {
+        self.emptied_tick.get()
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
+    pub(crate) fn set_visible(&self, visible: bool) {
+        let was = self.visible.get_untracked();
+        if was != visible {
+            self.visible.set(visible);
+            if visible {
+                self.refocus();
+            }
+        }
+    }
+
+    pub(crate) fn ensure_tab(&self, start: Start) {
+        if self.tabs.with_untracked(Tabs::is_empty) {
+            self.new_tab(start);
+        }
+        self.refocus();
     }
 
     /// The session in view changed: its agent has a tab, and no other session's does.
@@ -193,23 +219,6 @@ impl Shells {
         self.focus_tick.update(|tick| *tick += 1);
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.mode.get() != Mode::Closed
-    }
-
-    /// Whether it fills the window when it shows, as it does still while it goes away.
-    pub(crate) fn full(&self) -> bool {
-        self.opens_as.get() == Mode::Full
-    }
-
-    pub(crate) fn float_size(&self) -> Option<(f32, f32)> {
-        self.float.get()
-    }
-
-    pub(crate) fn size_float(&self, width: f32, height: f32) {
-        self.float.set(Some((width, height)));
-    }
-
     pub(crate) fn heads(&self) -> Vec<TabHead> {
         self.tabs.with(Tabs::heads)
     }
@@ -232,23 +241,6 @@ impl Shells {
             .with(|all| all.iter().filter(|shell| shell.ended.is_none() && in_scope(shell, scope.as_ref())).count())
     }
 
-    /// Opens it, or puts it away when it is open; says whether it is open now.
-    pub(crate) fn toggle(&self, start: Start) -> bool {
-        let opening = self.mode.get_untracked() == Mode::Closed;
-        if opening {
-            self.open(start);
-        } else {
-            self.close();
-        }
-        opening
-    }
-
-    pub(crate) fn open_as(&self, start: Start, full: bool) {
-        let mode = if full { Mode::Full } else { Mode::Float };
-        self.opens_as.set(mode);
-        self.open(start);
-    }
-
     pub(crate) fn label(&self, pane: PaneId) -> Option<SharedString> {
         self.labels.with(|labels| labels.get(&pane).cloned())
     }
@@ -264,40 +256,19 @@ impl Shells {
         });
     }
 
-    fn open(&self, start: Start) {
-        self.show();
-        if self.tabs.with_untracked(Tabs::is_empty) {
-            self.new_tab(start);
-        }
-    }
-
-    /// Runs `command` for `session` in a tab of its own.
+    /// Runs `command` for `session` in a tab of its own and asks the Stage to reveal Terminal.
     pub(crate) fn run(&self, session: SessionId, command: String) {
-        self.show();
         let pane = self.change(Tabs::new_tab);
         self.wait(pane, Opening::Run { session, command });
-    }
-
-    /// Runs one way `agent` signs in, its own login, in a tab of its own.
-    pub(crate) fn sign_in(&self, agent: String, way: String) {
-        self.show();
-        let pane = self.change(Tabs::new_tab);
-        self.wait(pane, Opening::SignIn { agent, way });
-    }
-
-    fn show(&self) {
-        self.mode.set(self.opens_as.get_untracked());
+        self.reveal_tick.update(|tick| *tick += 1);
         self.refocus();
     }
 
-    pub(crate) fn close(&self) {
-        self.mode.set(Mode::Closed);
-    }
-
-    pub(crate) fn toggle_full(&self) {
-        let next = if self.mode.get_untracked() == Mode::Full { Mode::Float } else { Mode::Full };
-        self.opens_as.set(next);
-        self.mode.set(next);
+    /// Runs one way `agent` signs in, its own login, in a tab of its own and reveals Terminal.
+    pub(crate) fn sign_in(&self, agent: String, way: String) {
+        let pane = self.change(Tabs::new_tab);
+        self.wait(pane, Opening::SignIn { agent, way });
+        self.reveal_tick.update(|tick| *tick += 1);
         self.refocus();
     }
 
@@ -365,7 +336,7 @@ impl Shells {
             self.ask(Call::CloseTerminal { terminal: shell });
         }
         if self.tabs.with_untracked(Tabs::is_empty) {
-            self.close();
+            self.notify_emptied();
         }
     }
 
@@ -376,7 +347,7 @@ impl Shells {
         self.pending.with(|pending| pending.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
         self.labels.update(|labels| labels.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
         if self.tabs.with_untracked(Tabs::is_empty) {
-            self.close();
+            self.notify_emptied();
         }
     }
 

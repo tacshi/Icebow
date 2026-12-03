@@ -17,7 +17,7 @@ for (const colorScheme of schemes) {
     await app.waitUntil(() => !app.texts().some((text) => text.includes("Starting a shell")), { timeout: 20000 });
     await app.wait(1500);
     await app.screenshot(`out/terminal-${colorScheme}-split.png`);
-    await app.drag("id:terminal-resize", { x: -160, y: 120 });
+    await app.drag("id:stage-resize", { x: -160, y: 0 });
     await app.wait(800);
     await app.screenshot(`out/terminal-${colorScheme}-resized.png`);
     await app.press("label:Fill the window");

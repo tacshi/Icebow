@@ -57,21 +57,12 @@ pub(crate) fn touch((x, y): (f64, f64), (to_x, to_y): (f64, f64)) -> Option<Touc
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Closed,
-    Float,
-    Full,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Simulators {
     client: Stored<Client>,
     running: Signal<Vec<Simulator>>,
     seen: Signal<Seen>,
-    mode: Signal<Mode>,
-    opens_as: Signal<Mode>,
-    float: Signal<Option<f32>>,
+    active: Signal<bool>,
     width: Stored<u32>,
 }
 
@@ -81,9 +72,7 @@ impl Simulators {
             client,
             running: signal(Vec::new()),
             seen: signal(Seen::default()),
-            mode: signal(Mode::Closed),
-            opens_as: signal(Mode::Float),
-            float: signal(None),
+            active: signal(false),
             width: stored(FIRST_WIDTH),
         }
     }
@@ -99,7 +88,7 @@ impl Simulators {
                 self.running.set(running);
                 let after = self.current_untracked().map(|current| current.id);
                 if after.is_none() {
-                    self.close();
+                    self.active.set(false);
                 } else if after != before {
                     self.seen.update(Seen::lost);
                     self.look();
@@ -107,12 +96,12 @@ impl Simulators {
             }
             Update::SimulatorPicture(picture) => {
                 let wanted = self.current_untracked().is_some_and(|current| current.id == picture.simulator);
-                if wanted && self.mode.get_untracked() != Mode::Closed {
+                if wanted && self.active.get_untracked() {
                     self.seen.update(|seen| seen.shown(*picture));
                     self.look_in(AGAIN);
                 } else if !wanted {
                     self.seen.update(|seen| seen.waiting = false);
-                    if self.mode.get_untracked() != Mode::Closed {
+                    if self.active.get_untracked() {
                         self.look();
                     }
                 }
@@ -158,50 +147,23 @@ impl Simulators {
         self.seen.with(|seen| seen.refused.clone())
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.mode.get() != Mode::Closed
-    }
-
-    pub(crate) fn full(&self) -> bool {
-        self.opens_as.get() == Mode::Full
-    }
-
-    pub(crate) fn float_height(&self) -> Option<f32> {
-        self.float.get()
-    }
-
-    pub(crate) fn size_float(&self, height: f32) {
-        self.float.set(Some(height));
+    pub(crate) fn set_active(&self, active: bool) {
+        let was = self.active.get_untracked();
+        if active && self.current_untracked().is_none() {
+            self.active.set(false);
+            return;
+        }
+        if was != active {
+            self.active.set(active);
+            if active {
+                self.seen.update(Seen::lost);
+                self.look();
+            }
+        }
     }
 
     pub(crate) fn sharpen(&self, width: u32) {
         self.width.replace(width.max(1));
-    }
-
-    pub(crate) fn toggle(&self) {
-        match self.mode.get_untracked() {
-            Mode::Closed => self.open(),
-            Mode::Float | Mode::Full => self.close(),
-        }
-    }
-
-    fn open(&self) {
-        if self.current_untracked().is_none() {
-            return;
-        }
-        self.mode.set(self.opens_as.get_untracked());
-        self.seen.update(Seen::lost);
-        self.look();
-    }
-
-    pub(crate) fn close(&self) {
-        self.mode.set(Mode::Closed);
-    }
-
-    pub(crate) fn toggle_full(&self) {
-        let next = if self.mode.get_untracked() == Mode::Full { Mode::Float } else { Mode::Full };
-        self.opens_as.set(next);
-        self.mode.set(next);
     }
 
     pub(crate) fn try_again(&self) {
@@ -224,7 +186,7 @@ impl Simulators {
     }
 
     fn look(&self) {
-        if self.mode.get_untracked() == Mode::Closed {
+        if !self.active.get_untracked() {
             return;
         }
         let ready = self.seen.with_untracked(|seen| !seen.waiting && seen.refused.is_none());
