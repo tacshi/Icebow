@@ -348,21 +348,47 @@ fn waiting_view(shells: Shells, slot: ReadSignal<Slot>) -> impl IntoElement {
 fn shell_view(shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl IntoElement {
     let view_of = component_ref::<nsh_base::Terminal>();
     shells.mounted(&id, view_of);
+    let alive = std::rc::Rc::new(std::cell::Cell::new(true));
     let gone = id.clone();
-    cleanup(move || shells.unmounted(&gone));
-    let wants_focus = move || {
-        let slot = slot.get_untracked();
-        slot.focused && slot.shown && untracked(|| shells.is_open())
+    let ended = alive.clone();
+    cleanup(move || {
+        ended.set(false);
+        shells.unmounted(&gone);
+    });
+    let wants_focus = {
+        let alive = alive.clone();
+        move || {
+            if !alive.get() {
+                return false;
+            }
+            let slot = slot.get_untracked();
+            slot.focused && slot.shown && untracked(|| shells.is_open())
+        }
     };
     let focus = move || {
         if let Some(api) = view_of.api::<nsh_base::TerminalApi>() {
             api.focus();
         }
     };
+    let focus_later = {
+        let wants_focus = wants_focus.clone();
+        move || {
+            if wants_focus() {
+                focus();
+            }
+        }
+    };
     effect(move || {
         let slot = slot.get();
-        if slot.focused && slot.shown && shells.is_open() {
+        let open = shells.is_open();
+        let _ = shells.focus_tick();
+        if slot.focused && slot.shown && open {
             untracked(focus);
+            // When the terminal window or tab was hidden (`display: none`), its unhide style
+            // update can commit after this effect; focusing again on the next tick runs once the
+            // native view is visible and can accept first responder.
+            let focus_later = focus_later.clone();
+            set_timeout(std::time::Duration::ZERO, focus_later);
         }
     });
     let (typing, sizing) = (id.clone(), id.clone());
@@ -482,10 +508,14 @@ fn body(shells: Shells) -> impl IntoElement {
 /// When the terminal goes away with the keyboard in it (after `exit` in its last shell, its last
 /// tab closed, or Hide), gives the keyboard to the Line on a computer, and puts it away on a touch
 /// screen, where the hidden terminal would otherwise keep it up with nothing to type into. The
-/// keyboard typing elsewhere stays there.
+/// keyboard typing elsewhere stays there. The keyboard the terminal takes stays in it when
+/// something that covered the Line goes.
 fn hand_back(window: ElementRef, shells: Shells, field: LineField) {
     let inside = signal(false);
-    window.on_focus_in(move || inside.set(true));
+    window.on_focus_in(move || {
+        inside.set(true);
+        field.let_go();
+    });
     window.on_focus_out(move || {
         if untracked(|| shells.is_open()) {
             inside.set(false);
