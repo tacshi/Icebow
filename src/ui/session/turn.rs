@@ -652,7 +652,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
                 }
             }
             Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
-            Block::Visual(_) => {}
+            Block::Visual(visual) => all.push(super::drawing::shot(visual)),
         }
     }
     all
@@ -719,7 +719,7 @@ pub fn history(
                         _ => Visual { title: SharedString::default(), svg: SharedString::default() },
                     })
                 };
-                drawn(shown).into_element()
+                drawn(shown, on_look).into_element()
             }
             Shape::Work => {
                 let shown = move || {

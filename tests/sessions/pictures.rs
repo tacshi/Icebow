@@ -96,13 +96,16 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     phone.paste(LINE, &shot)?;
     phone.wait_for("label:Attached: Pasted image.png")?;
     phone.press("label:Look at Pasted image.png")?;
-    phone.wait_for("text:/^1 of 1$/")?;
+    phone.wait_for("id:pictures")?;
+    phone.wait_for("id:picture-bar")?;
+    assert_eq!(phone.screen().count("text:/^1 of 1$/")?, 0, "one picture full screen is not counted");
     phone.wait_for("id:copy-picture")?;
+    phone.wait_for("id:save-picture")?;
     assert_eq!(phone.screen().count("id:quote-picture")?, 0, "a picture still waiting in the Line is not quoted");
     phone.press("id:copy-picture")?;
     phone.wait_for("label:Copied")?;
     assert_eq!(phone.screen().count("label:Next picture")?, 0, "a phone turns its pictures by a swipe");
-    phone.press("label:Back to sessions")?;
+    phone.press("label:Close")?;
     phone.wait_for_gone("id:pictures", GONE)?;
     phone.wait_for("label:Attached: Pasted image.png")?;
     Ok(())
@@ -119,11 +122,11 @@ fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() ->
     app.wait_for("label:Look at shot.png")?;
     assert_eq!(app.screen().count("text:/^Read shot\\.png$/")?, 0, "the step folds, the picture stays");
     app.press("label:Look at shot.png")?;
-    app.wait_for("text:/^1 of 1$/")?;
+    app.wait_for("id:pictures")?;
     app.press("id:copy-picture")?;
     app.wait_for("label:Copied")?;
     assert_eq!(app.screen().count("label:Next picture")?, 0, "one picture has nowhere to turn to");
-    app.press("label:Back to sessions")?;
+    app.press("label:Close")?;
     app.wait_for_gone("id:pictures", GONE)?;
     let chart = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tide-chart.png")).unwrap();
     let mut pasted = nsh_core::PasteEvent::new("");
@@ -136,7 +139,7 @@ fn a_picture_the_agent_looks_at_shows_in_its_turn_and_opens_to_be_looked_at() ->
     app.wait_for("text:/^3 of 3$/")?;
     app.press("label:Previous picture")?;
     app.wait_for("text:/^2 of 3$/")?;
-    app.wait_for("id:result >> label:Picture: Pasted image.png")?;
+    app.wait_for("id:pictures >> label:Picture: Pasted image.png")?;
     Ok(())
 }
 
@@ -157,9 +160,9 @@ fn a_picture_in_the_agents_words_sits_under_them_large_enough_to_make_out_and_op
     let tall = bottom_of(&app, THE_SHOT)? - top_of(&app, THE_SHOT)?;
     assert!(tall > 100.0, "as tall as a picture is read at, not as a line: {tall}");
     app.press(THE_SHOT)?;
-    app.wait_for("text:/^1 of 1$/")?;
+    app.wait_for("id:pictures")?;
     app.wait_for("label:Picture: The shot")?;
-    app.press("label:Back to sessions")?;
+    app.press("label:Close")?;
     app.wait_for_gone("id:pictures", GONE)?;
     // One that cannot load is its name, with nothing to look at.
     app.fail_images("*shot.png*")?;
