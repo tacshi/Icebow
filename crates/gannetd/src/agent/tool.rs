@@ -843,6 +843,7 @@ mod tests {
             chosen: Vec::new(),
             held: Vec::new(),
             agent: "Codex".into(),
+            agents: Vec::new(),
             since_ms: 0,
             turns: 1,
             archived: false,

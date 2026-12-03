@@ -19,7 +19,7 @@ pub use tile::{Glanced, glanced};
 
 use super::{
     button::{focus_ring, small_icon_button},
-    icons::{Icon, icon, icon_of},
+    icons::{Icon, icon},
     motion,
     status::{session_badge, spoken},
     text::{STRONG, Type, code_tile, label},
@@ -35,7 +35,8 @@ pub struct Face {
     pub title: SharedString,
     /// The computer it runs on.
     pub computer: SharedString,
-    pub agent: SharedString,
+    /// Agents that have worked on this session, oldest first and ending with the active one.
+    pub agents: Vec<SharedString>,
     pub when: SharedString,
     pub settles: bool,
     /// Settled or archived once its work finished: its row fades until pointed at, focused or
@@ -88,8 +89,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .font_weight(STRONG)
             .line_height(px(line))
             .number_of_lines(1_u32);
-        let (computer, agent) =
-            (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agent.clone()));
+        let (computer, agents) =
+            (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agents.clone()));
         let holds = move || face.with(|face| face.holds.clone());
         let row = nsh_base::button()
             .items_stretch()
@@ -109,7 +110,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .on_press(on_press)
             .child(top)
             .child(name)
-            .child(place(computer, holds, agent, small).mt_1());
+            .child(place(computer, holds, agents, small).mt_1());
         let settle = when(settles, move || {
             small_icon_button(Icon::Settle, || "Settle".into())
                 .absolute()
@@ -166,11 +167,80 @@ pub fn unfolded<D>(detail: impl IntoChild<D>) -> View {
     view().bind_motion(&arrives).pt_2().gap_4().child(detail)
 }
 
-/// Where a session runs: its computer and what it holds there, and its agent at the end.
+/// At most this many distinct provider icons are stacked on a session row.
+const MAX_AGENT_ICONS: usize = 3;
+/// Diameter of each overlapping provider chip when a session has switched providers.
+const AGENT_CHIP: f32 = 18.0;
+/// Size of the glyph inside a stacked provider chip.
+const AGENT_CHIP_GLYPH: f32 = 11.0;
+/// Horizontal overlap between adjacent stacked provider chips.
+const AGENT_CHIP_OVERLAP: f32 = -6.0;
+/// Opacity of prior (inactive) provider glyphs inside a stack so the active one always wins.
+const PRIOR_AGENT_OPACITY: f32 = 0.5;
+
+/// Distinct provider icons for a session's agent history, oldest first and ending with the active
+/// provider, capped at `MAX_AGENT_ICONS`.
+fn agent_icons(agents: &[SharedString]) -> Vec<Icon> {
+    let mut icons = Vec::new();
+    for agent in agents {
+        if agent.trim().is_empty() {
+            continue;
+        }
+        let mark = Icon::of_agent(agent);
+        icons.retain(|&seen| seen != mark);
+        icons.push(mark);
+    }
+    if icons.len() > MAX_AGENT_ICONS {
+        let drop_count = icons.len() - MAX_AGENT_ICONS;
+        icons.drain(..drop_count);
+    }
+    icons
+}
+
+fn agent_stack(icons: &[Icon]) -> Option<View> {
+    match icons {
+        [] => None,
+        [only] => Some(view().flex_shrink_0().items_center().justify_center().child(icon(*only, 14.0))),
+        many => {
+            let last = many.len() - 1;
+            let chips = many.iter().enumerate().map(|(index, &mark)| {
+                let active = index == last;
+                let glyph = if active {
+                    view().text_color(|| theme().foreground).child(icon(mark, AGENT_CHIP_GLYPH))
+                } else {
+                    view().opacity(PRIOR_AGENT_OPACITY).child(icon(mark, AGENT_CHIP_GLYPH))
+                };
+                let chip = view()
+                    .size(px(AGENT_CHIP))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(|| theme().card)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(glyph);
+                if index > 0 { chip.ml(px(AGENT_CHIP_OVERLAP)) } else { chip }
+            });
+            Some(view().flex_row().items_center().flex_shrink_0().children(chips))
+        }
+    }
+}
+
+fn spoken_agents(agents: &[SharedString]) -> Option<String> {
+    let names: Vec<&str> = agents.iter().map(|agent| agent.trim()).filter(|agent| !agent.is_empty()).collect();
+    match names.as_slice() {
+        [] => None,
+        [only] => Some((*only).to_owned()),
+        [prior @ .., current] => Some(format!("{current} (earlier {})", prior.join(", "))),
+    }
+}
+
+/// Where a session runs: its computer and what it holds there, and its agent(s) at the end.
 fn place(
     computer: impl Fn() -> SharedString + Copy + 'static,
     holds: impl Fn() -> SharedString + Copy + 'static,
-    agent: impl Fn() -> SharedString + Copy + 'static,
+    agents: impl Fn() -> Vec<SharedString> + Copy + 'static,
     size: Type,
 ) -> View {
     let held = when(
@@ -189,14 +259,18 @@ fn place(
         .child(icon(Icon::Computer, 14.0))
         .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
         .child(held);
-    let by = when(move || !agent().is_empty(), move || icon_of(move || Icon::of_agent(&agent()), 14.0));
+    let marks = computed(move || agent_icons(&agents()));
+    let by = dynamic(move || {
+        let icons = marks.get();
+        untracked(|| agent_stack(&icons))
+    });
     let spoken = move || {
         let mut said = computer().to_string();
         if !holds().is_empty() {
             said.push_str(&format!(", holds {}", holds()));
         }
-        if !agent().is_empty() {
-            said.push_str(&format!(", {}", agent()));
+        if let Some(used) = spoken_agents(&agents()) {
+            said.push_str(&format!(", {used}"));
         }
         SharedString::from(said)
     };
@@ -364,4 +438,37 @@ fn card<W, M>(
         .child(what)
         .child(label(place, Type::Meta).text_color(|| theme().muted_foreground))
         .child(view().gap_2().child(choices).child(means))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(all: &[&'static str]) -> Vec<SharedString> {
+        all.iter().map(|&name| SharedString::from(name)).collect()
+    }
+
+    #[test]
+    fn stacked_provider_icons_deduplicate_keep_active_last_and_cap_at_three() {
+        assert_eq!(agent_icons(&names(&["Claude Code"])), vec![Icon::Claude]);
+        assert_eq!(agent_icons(&names(&["Claude Code", "Antigravity"])), vec![Icon::Claude, Icon::Antigravity]);
+        assert_eq!(
+            agent_icons(&names(&["Claude Code", "Antigravity", "Claude Code"])),
+            vec![Icon::Antigravity, Icon::Claude]
+        );
+        assert_eq!(
+            agent_icons(&names(&["Custom", "Claude Code", "Codex", "Antigravity"])),
+            vec![Icon::Claude, Icon::OpenAi, Icon::Antigravity]
+        );
+    }
+
+    #[test]
+    fn spoken_agents_names_the_active_provider_first_and_earlier_ones_after() {
+        assert_eq!(spoken_agents(&names(&[])), None);
+        assert_eq!(spoken_agents(&names(&["Antigravity"])), Some("Antigravity".into()));
+        assert_eq!(
+            spoken_agents(&names(&["Claude Code", "Codex", "Antigravity"])),
+            Some("Antigravity (earlier Claude Code, Codex)".into())
+        );
+    }
 }
