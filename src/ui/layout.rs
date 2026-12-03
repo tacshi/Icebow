@@ -1223,11 +1223,12 @@ impl PageBar {
         let Self { title, title_view, lead, trail } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
         // The bar is Gannet's own background: under it, the system's would
-        // show its own white, not the page's.
+        // show its own white, not the page's. Its title takes Gannet's ink:
+        // Android's own follows the system theme, black on a dark page.
         let page = page
             .header_visible(move || !squeezed())
             .title(title)
-            .header_style_with(move |s| s.bg(ground))
+            .header_style_with(move |s| s.bg(ground).text_color(|| theme().foreground).tint_color(|| theme().foreground))
             .header_shadow_visible(false);
         let page = match title_view {
             Some(view) => page.header_title(view),

@@ -49,20 +49,22 @@ fn place_named(
         move || {
             view()
                 .flex_row()
-                .flex_shrink_0()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
                 .items_center()
                 .gap_1()
-                .child(icon(Icon::Branch, 12.0))
+                .child(icon(Icon::Branch, 12.0).flex_shrink_0())
                 .child(one_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
         },
     );
+    // Short of room, the branch gives way before the folders: their names say where it works.
     view()
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
         .gap_1p5()
-        .child(one_line(move || on(computer(), chosen(&names()))))
+        .child(one_line(move || on(computer(), chosen(&names()))).flex_shrink_0().max_w(px(BRANCH_MOST)))
         .child(checked_out)
 }
 
@@ -95,8 +97,7 @@ pub fn pull_request_chip(says: impl Fn() -> SharedString + Copy + 'static) -> Bu
     nsh_base::button()
         .h(px(tokens::small()))
         .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
+        .flex_shrink_0()
         .items_center()
         .gap_1p5()
         .px_2()

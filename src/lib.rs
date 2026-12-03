@@ -34,6 +34,11 @@ fn components(components: &nsh_platform_ios::Components) {
     scanner::register(components);
 }
 
+#[native_components(android)]
+fn android_components(components: &nsh::Components) {
+    scanner::register(components);
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
     ui::take_the_systems_colours();

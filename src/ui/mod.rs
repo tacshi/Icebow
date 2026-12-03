@@ -60,5 +60,6 @@ pub(crate) use settings::{
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, path_line, quoted};
 pub(crate) use tokens::{
-    Brand, Corner, Ink, MARGIN, across_width, compact, corner, grouped_here, ink, take_the_systems_colours, wide_stage,
+    Brand, Corner, Ink, MARGIN, across_width, compact, corner, fingers, grouped_here, ink, take_the_systems_colours,
+    wide_stage,
 };
