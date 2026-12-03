@@ -13,8 +13,8 @@ use crate::{
     host::Host,
     timeline,
     ui::{
-        BarButton, Corner, Icon, Running, Type, corner, dialog_frame, icon_of, label, listed, pull_request_chip,
-        running_chip, small_icon_button,
+        BarButton, Corner, Icon, Ink, Running, STRONG, Type, corner, dialog_frame, icon, icon_of, ink, label, listed,
+        pull_request_chip, running_chip,
     },
 };
 
@@ -77,11 +77,23 @@ struct Row {
     merged: bool,
 }
 
-fn link_says(link: &GitHubLink) -> String {
-    if link.title.is_empty() {
-        format!("#{} \u{b7} {}", link.number, link.state)
-    } else {
-        format!("#{} {}", link.number, link.title)
+fn ci_status_word(state: CiState) -> Option<&'static str> {
+    match state {
+        CiState::Running => Some("Running"),
+        CiState::Passed => Some("Passed"),
+        CiState::Failed => Some("Failed"),
+        CiState::Merged => Some("Merged"),
+        CiState::Offered | CiState::PrOffered | CiState::PrOpening | CiState::Unknown => None,
+    }
+}
+
+fn link_says(link: &GitHubLink, ci_state: Option<CiState>) -> String {
+    let status = ci_state.and_then(ci_status_word);
+    match (status, link.title.is_empty()) {
+        (Some(status), true) => format!("#{} \u{b7} {status}", link.number),
+        (Some(status), false) => format!("#{} \u{b7} {status} \u{b7} {}", link.number, link.title),
+        (None, true) => format!("#{} \u{b7} {}", link.number, link.state),
+        (None, false) => format!("#{} {}", link.number, link.title),
     }
 }
 
@@ -90,25 +102,39 @@ fn pr_watch_says(watch: &PrWatchState) -> String {
 }
 
 /// The session's lines, in an order that stays: what it changed and handed over first, what it
-/// was given last; one only when there is something to say.
+/// was given last; one only when there is something to say. When CI checks belong to a linked pull
+/// request, their status folds into that pull request's row instead of duplicating it.
 fn rows(session: &SessionSummary) -> Vec<Row> {
     let row = |kind, says: String, live| Row { kind, says, live, merged: false };
     let changes =
         session.changes.as_ref().map(|changes| row(Kind::Changes, files_of(changes, session.projects.len()), false));
     let handed =
         session.handed.as_ref().map(|handed| row(Kind::Files, format!("{} to save", file_count(handed.files)), false));
-    let checks = session.ci.as_ref().and_then(|ci| {
-        let line = row(Kind::Checks, checks_say(ci)?, ci.state == CiState::Running);
-        Some(Row { merged: ci.state == CiState::Merged, ..line })
+    let ci_pr_number = session.ci.as_ref().and_then(|ci| ci.pr.as_ref()).map(|pr| pr.number);
+    let pr_linked = ci_pr_number.is_some_and(|number| {
+        session.links.iter().any(|link| link.kind == GitHubKind::PullRequest && link.number == number)
     });
+    let checks = (!pr_linked)
+        .then(|| {
+            session.ci.as_ref().and_then(|ci| {
+                let line = row(Kind::Checks, checks_say(ci)?, ci.state == CiState::Running);
+                Some(Row { merged: ci.state == CiState::Merged, ..line })
+            })
+        })
+        .flatten();
     let links: Vec<Row> = session
         .links
         .iter()
-        .map(|link| Row {
-            kind: Kind::GitHubLink(link.kind, link.number, link.repo.clone()),
-            says: link_says(link),
-            live: false,
-            merged: link.state.eq_ignore_ascii_case("merged"),
+        .map(|link| {
+            let matching_ci = (link.kind == GitHubKind::PullRequest && Some(link.number) == ci_pr_number)
+                .then(|| session.ci.as_ref().map(|ci| ci.state))
+                .flatten();
+            Row {
+                kind: Kind::GitHubLink(link.kind, link.number, link.repo.clone()),
+                says: link_says(link, matching_ci),
+                live: matching_ci == Some(CiState::Running),
+                merged: link.state.eq_ignore_ascii_case("merged") || matching_ci == Some(CiState::Merged),
+            }
         })
         .collect();
     let pr_watch = session.pr_watch.as_ref().map(|watch| row(Kind::PrAutoWake, pr_watch_says(watch), watch.auto_wake));
@@ -119,6 +145,28 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
     all.extend(links);
     all.extend([pr_watch, background, attached].into_iter().flatten());
     all
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayTone {
+    Quiet,
+    Live,
+    Failed,
+}
+
+fn tray_summary(session: &SessionSummary) -> (usize, TrayTone) {
+    let count = rows(session).len();
+    let failed = session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
+    let live =
+        session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Running) || session.tasks.iter().any(timeline::live);
+    let tone = if failed {
+        TrayTone::Failed
+    } else if live {
+        TrayTone::Live
+    } else {
+        TrayTone::Quiet
+    };
+    (count, tone)
 }
 
 fn holds(session: &SessionSummary) -> bool {
@@ -273,26 +321,75 @@ fn lines(
 /// the keyboard), and a line pressed closes it as its view opens.
 pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open) -> impl IntoElement {
     let session = move || host().open_session();
-    let shown = computed(move || session().is_some_and(|session| holds(&session)));
+    let summary = computed(move || session().map(|session| tray_summary(&session)).unwrap_or((0, TrayTone::Quiet)));
     when(
-        move || shown.get(),
+        move || summary.get().0 > 0,
         move || {
             let open = signal(false);
             let of = move || session().map(|session| session.id);
             let list = move || {
+                let count_text = move || {
+                    let count = summary.get().0;
+                    SharedString::from(if count == 1 { "1 item".to_owned() } else { format!("{count} items") })
+                };
+                let header = view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px_3p5()
+                    .py_2p5()
+                    .border_b(px(1.0))
+                    .border_color(|| theme().border)
+                    .child(label(NAME, Type::Step).font_weight(STRONG))
+                    .child(label(count_text, Type::Micro).text_color(|| theme().muted_foreground));
                 view()
                     .w(px(WIDE))
-                    .p_1p5()
-                    .gap_0p5()
+                    .overflow_hidden()
                     .rounded(|| corner(Corner::Large))
                     .border_1()
                     .border_color(|| theme().border)
                     .bg(|| theme().card)
                     .shadow_lg()
-                    .child(label(NAME, Type::Meta).px_2().py_1p5().text_color(|| theme().muted_foreground))
-                    .child(lines(host(), gh, of, move || open.set(false)))
+                    .child(header)
+                    .child(view().p_2().child(lines(host(), gh, of, move || open.set(false))))
             };
-            let trigger = small_icon_button(Icon::Tray, || NAME.into()).test_id("open-results");
+            let trigger = nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .h(px(26.0))
+                .px_2()
+                .rounded(|| corner(Corner::Small))
+                .text_color(|| theme().muted_foreground)
+                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                .style_when(move || open.get(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                .test_id("open-results")
+                .accessibility_label(move || {
+                    let (count, tone) = summary.get();
+                    let note = match tone {
+                        TrayTone::Failed => "checks failed",
+                        TrayTone::Live => "running",
+                        TrayTone::Quiet if count == 1 => "1 item",
+                        TrayTone::Quiet => return Some(SharedString::from(format!("{NAME}: {count} items"))),
+                    };
+                    Some(SharedString::from(format!("{NAME}: {note}")))
+                })
+                .child(icon(Icon::Tray, 14.0))
+                .child(when(
+                    move || summary.get().1 != TrayTone::Quiet,
+                    move || {
+                        view().size(px(6.0)).rounded_full().bg(move || match summary.get().1 {
+                            TrayTone::Failed => theme().destructive,
+                            TrayTone::Live => ink(Ink::Live),
+                            TrayTone::Quiet => theme().muted_foreground,
+                        })
+                    },
+                ))
+                .child(
+                    label(move || SharedString::from(summary.get().0.to_string()), Type::Micro)
+                        .tabular_nums()
+                        .font_weight(STRONG),
+                );
             popover()
                 .open(move || Some(open.get()))
                 .on_open_change(move |event: &PopoverEvent| {
@@ -302,7 +399,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                 })
                 .placement(Placement::Bottom)
                 .align(Align::End)
-                .offset(px(8.0))
+                .offset(px(6.0))
                 .margin(px(8.0))
                 .trigger(trigger)
                 .child(dynamic(list))
@@ -575,5 +672,32 @@ mod tests {
         assert_eq!(files_of(&changes(2, &["storefront-web"]), 3), "2 files in storefront-web");
         assert_eq!(files_of(&changes(4, &["storefront", "storefront-web"]), 3), "4 files in 2 projects");
         assert_eq!(files_in(&changes(5, &["storefront", "storefront-web", "storefront-ios"])), "5 files · 3 projects");
+    }
+
+    #[test]
+    fn checks_fold_into_linked_pull_request_instead_of_duplicating_it() {
+        let mut session = session();
+        session.ci = Some(ci(CiState::Merged, Some(112)));
+        session.links = vec![GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 112,
+            title: "Rex-inspired UX improvements".into(),
+            url: "https://example.com/pull/112".into(),
+            state: "merged".into(),
+            repo: "tacshi/Gannet".into(),
+            head_sha: None,
+            draft: false,
+        }];
+        let all = rows(&session);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind.name(), "Pull request");
+        assert_eq!(all[0].says, "#112 \u{b7} Merged \u{b7} Rex-inspired UX improvements");
+        assert!(all[0].merged);
+
+        session.ci = Some(ci(CiState::Failed, Some(112)));
+        assert_eq!(tray_summary(&session), (1, TrayTone::Failed));
+        session.ci = Some(ci(CiState::Running, Some(112)));
+        assert_eq!(tray_summary(&session), (1, TrayTone::Live));
+        assert!(rows(&session)[0].live);
     }
 }
