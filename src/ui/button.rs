@@ -960,11 +960,11 @@ mod target_tests {
         assert_eq!(items[1].icon.as_deref(), Some("terminal"));
         assert_eq!(items[1].checked, Some(true));
 
-        let empty = BarButton::menu("computer-tools", Icon::Screen, "display", || "Computer tools".into(), Vec::new);
+        let empty = BarButton::menu("computer-tools", Icon::Computer, "display", || "Computer tools".into(), Vec::new);
         assert!(empty.item().is_none(), "an empty bar menu produces no header item");
         let full = BarButton::menu(
             "computer-tools",
-            Icon::Screen,
+            Icon::Computer,
             "display",
             || "Computer tools".into(),
             move || actions.clone(),

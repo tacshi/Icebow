@@ -114,7 +114,7 @@ impl Bars {
             items
         };
         let stage = self.desk.stage();
-        BarButton::menu("computer-tools", Icon::Screen, "display", name, actions)
+        BarButton::menu("computer-tools", Icon::Computer, "display", name, actions)
             .shown_when(move || host().has_host())
             .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
             .open_while(move || stage.is_open(), "display")
