@@ -23,7 +23,7 @@ pub(crate) use chip::{Running, place_mark, pull_request_chip, running_chip, sugg
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
     GH_READING, GitHubTone, gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill,
-    gh_search_input, gh_state, gh_status, gh_thread_row,
+    gh_search_input, gh_session_link, gh_state, gh_status, gh_thread_row,
 };
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
