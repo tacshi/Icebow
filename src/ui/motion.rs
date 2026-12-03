@@ -5,6 +5,7 @@ pub const BASE: f32 = 260.0;
 pub const ARRIVE: f32 = 520.0;
 const WAIT: f32 = 400.0;
 const BREATH: f32 = 1100.0;
+const TIDE: f32 = 2400.0;
 const FLOW: f32 = 1400.0;
 pub const SINK: f32 = 170.0;
 const PANEL_TRAVEL: f32 = 14.0;
@@ -88,11 +89,43 @@ pub fn wait_shows() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(2.0 * WAIT).easing(OUT)).values(MotionChannel::Opacity, [0.0, 0.0, 1.0])
 }
 
-pub fn breathes() -> MotionSpec {
-    let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
-    MotionSpec::new(timing.direction(PlaybackDirection::Alternate))
-        .values(MotionChannel::Opacity, [0.35, 1.0])
-        .values(MotionChannel::Scale, [0.7, 1.0])
+fn tide_timing() -> KeyframeTiming {
+    KeyframeTiming::new(TIDE).easing(Easing::Bezier(0.42, 0.0, 0.58, 1.0)).infinite()
+}
+
+/// The main droplet of Tidal Drop: dwells at rest, counter-shifts as the satellite orbits,
+/// and swells softly as they coalesce.
+pub fn tide_core() -> MotionSpec {
+    MotionSpec::new(tide_timing())
+        .values(MotionChannel::TranslateX, [0.0, 0.2, 0.3, -1.0, -1.5, -0.8, 0.4, 0.0, 0.0])
+        .values(MotionChannel::TranslateY, [0.0, -0.1, -0.2, 0.7, 1.0, 0.4, -0.2, 0.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 1.03, 0.96, 0.88, 0.86, 0.90, 0.96, 1.08, 1.0])
+        .values(MotionChannel::Opacity, [1.0, 1.0, 1.0, 0.95, 0.92, 0.95, 1.0, 1.0, 1.0])
+}
+
+/// The companion bead of Tidal Drop: buds out, glides along an elliptical crest, and melts back in.
+pub fn tide_satellite() -> MotionSpec {
+    MotionSpec::new(tide_timing())
+        .values(MotionChannel::TranslateX, [0.0, 0.6, 2.8, 4.2, 3.6, -0.4, -2.7, -0.4, 0.0])
+        .values(MotionChannel::TranslateY, [0.0, -0.4, -1.7, -2.8, 1.6, 3.6, 1.6, 0.2, 0.0])
+        .values(MotionChannel::Scale, [0.45, 0.60, 0.88, 1.0, 0.96, 0.92, 0.85, 0.55, 0.45])
+        .values(MotionChannel::Opacity, [0.0, 0.35, 0.95, 1.0, 0.95, 0.92, 0.90, 0.30, 0.0])
+}
+
+/// The surface-tension neck bridging core and satellite as they part and reunite.
+pub fn tide_neck() -> MotionSpec {
+    MotionSpec::new(tide_timing())
+        .values(MotionChannel::TranslateX, [0.0, 0.3, 1.6, 1.6, 0.0, -0.8, -1.2, -0.2, 0.0])
+        .values(MotionChannel::TranslateY, [0.0, -0.2, -1.0, -1.0, 0.0, 1.5, 0.8, 0.1, 0.0])
+        .values(MotionChannel::Scale, [0.5, 0.7, 1.0, 0.5, 0.4, 0.5, 1.0, 0.5, 0.5])
+        .values(MotionChannel::Opacity, [0.0, 0.2, 0.85, 0.0, 0.0, 0.0, 0.85, 0.1, 0.0])
+}
+
+/// The soft settle bloom around Tidal Drop when both droplets fuse back together.
+pub fn tide_halo() -> MotionSpec {
+    MotionSpec::new(tide_timing())
+        .values(MotionChannel::Scale, [0.62, 0.64, 0.58, 0.55, 0.55, 0.56, 0.64, 1.0, 0.62])
+        .values(MotionChannel::Opacity, [0.14, 0.14, 0.10, 0.08, 0.08, 0.10, 0.14, 0.28, 0.14])
 }
 
 /// A breath of light with no change of size: a bar's while how far it has come is not known.
