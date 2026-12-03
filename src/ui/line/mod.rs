@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn on_ipad_tab_accepts_a_suggestion_and_enter_adds_a_new_line_instead_of_sending() {
+    fn on_ipad_software_return_adds_a_new_line_and_magic_keyboard_enter_sends() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
@@ -725,7 +725,7 @@ mod tests {
                 .child(line)
                 .child(text(move || format!("focused:{}", field.is_focused())))
                 .child(text(move || format!("draft:{}", draft.get().replace('\n', "|"))))
-                .child(text(move || format!("sent:{}", sent.get())))
+                .child(text(move || format!("sent:{}", sent.get().replace('\n', "|"))))
         }
 
         let mut config = EngineConfig::new(Root::of::<IpadLine>());
@@ -740,15 +740,20 @@ mod tests {
         app.wait_for("text:draft:Run the tests").unwrap();
         app.wait_for("text:sent:").unwrap();
 
-        // Enter on iOS inserts a new line instead of sending.
-        app.press_key("enter").unwrap();
-        app.press_keys(&["n", "o", "w"]).unwrap();
+        // Software keyboard Return (entering "\n" through the sink) inserts a new line instead of sending.
+        app.type_text("id:line", "\nnow").unwrap();
         app.wait_for("text:draft:Run the tests|now").unwrap();
         app.wait_for("text:sent:").unwrap();
 
-        // Pressing Send still sends the multiline draft.
-        app.press("label:Send").unwrap();
-        app.wait_for("text:sent:Run the tests\nnow").unwrap();
+        // Shift+Enter on Magic Keyboard also inserts a new line instead of sending.
+        app.press_key("shift+enter").unwrap();
+        app.press_keys(&["p", "l", "s"]).unwrap();
+        app.wait_for("text:draft:Run the tests|now|pls").unwrap();
+        app.wait_for("text:sent:").unwrap();
+
+        // Plain Enter on Magic Keyboard sends the multiline draft.
+        app.press_key("enter").unwrap();
+        app.wait_for("text:sent:Run the tests|now|pls").unwrap();
     }
 
     #[test]

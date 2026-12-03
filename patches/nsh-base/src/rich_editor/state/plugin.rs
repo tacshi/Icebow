@@ -85,6 +85,11 @@ pub struct KeyEvent {
     pub shift: bool,
     /// Whether Meta (⌘, the Windows key) is held.
     pub meta: bool,
+    /// Whether the key was synthesized from text entered into the soft
+    /// keyboard's sink (such as Return on an on-screen keyboard inserting
+    /// `"\n"`, or Backspace on an empty sink), rather than a hardware key
+    /// press.
+    pub soft: bool,
 }
 
 impl KeyEvent {

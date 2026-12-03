@@ -18,7 +18,7 @@ use nsh_base::rich_editor::{
     },
     formats::{DocFormat, MarkdownFormat, MarkdownNames},
     model::{AttrSpec, Attrs, Fragment, Mark, Node, NodeSpec, Schema, TextRender},
-    state::{EditorState, EditorStateConfig, Selection, TextSelection},
+    state::{EditorState, EditorStateConfig, KeyEvent, Plugin, PluginKey, PluginSpec, Selection, TextSelection, Transaction},
     view::{
         EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi, RichEditorClasses,
         RichEditorPastedFiles, SessionEventKind, rich_editor,
@@ -494,19 +494,40 @@ fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
     session.dispatch(tr).is_ok()
 }
 
+struct SubmitOnEnter {
+    returned: Signal<u64>,
+}
+
+impl PluginSpec for SubmitOnEnter {
+    fn key(&self) -> PluginKey {
+        PluginKey::new("composer-submit")
+    }
+
+    fn handle_key_down(
+        &self,
+        _state: &EditorState,
+        event: &KeyEvent,
+        _dispatch: &mut dyn FnMut(Transaction),
+    ) -> bool {
+        let plain = !(event.mod_key || event.ctrl || event.alt || event.meta || event.shift);
+        if event.key == "Enter" && plain && !event.soft {
+            self.returned.update(|times| *times += 1);
+            return true;
+        }
+        false
+    }
+}
+
 fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
     let kit = as_typed();
     let schema = kit.schema().clone();
-    let mut bindings = vec![("Mod-u".to_owned(), counts(chose_files))];
-    if os() == nsh_core::platform::Os::Ios {
-        bindings.push(("Mod-Enter".to_owned(), counts(returned)));
-    } else {
-        let enters: Vec<BoxCommand> =
-            kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
-        bindings.push(("Enter".to_owned(), counts(returned)));
-        bindings.push(("Shift-Enter".to_owned(), chain_commands(enters)));
-    }
-    let mut plugins = vec![keymap(bindings)];
+    let enters: Vec<BoxCommand> =
+        kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
+    let bindings = vec![
+        ("Mod-u".to_owned(), counts(chose_files)),
+        ("Shift-Enter".to_owned(), chain_commands(enters)),
+    ];
+    let mut plugins: Vec<Plugin> = vec![Arc::new(SubmitOnEnter { returned }), keymap(bindings)];
     plugins.extend(markdown(MarkdownOptions::default()));
     plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
