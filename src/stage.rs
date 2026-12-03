@@ -210,6 +210,25 @@ impl StageState {
         self.mode != StageMode::Closed && self.primary.is_some()
     }
 
+    /// The presentation of `id` given current viewport state.
+    fn presentation_of(&self, id: &SurfaceId, panes_active: bool, split_allowed: bool) -> Presentation {
+        if !panes_active {
+            return Presentation::Sheet;
+        }
+        if self.mode == StageMode::Full {
+            return Presentation::Full;
+        }
+        if split_allowed && self.split_bottom.is_some() {
+            if self.split_bottom.as_ref() == Some(id) {
+                return Presentation::SplitBottom;
+            }
+            if self.primary.as_ref() == Some(id) {
+                return Presentation::SplitTop;
+            }
+        }
+        Presentation::Docked
+    }
+
     fn is_surface_open(&self, id: &SurfaceId) -> bool {
         self.is_open() && self.open_order.iter().any(|open| open == id)
     }
@@ -360,6 +379,58 @@ impl StageState {
         } else {
             self.primary = Some(chosen);
         }
+    }
+}
+
+/// What a Stage panel shows: the [`Stage`] as it is, except while the panel is still on screen
+/// after the Stage closed (sliding or fading away), when it goes on showing the Stage as it was
+/// last open rather than going blank.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown {
+    stage: Stage,
+    last_open: Stored<StageState>,
+    on_screen: Memo<bool>,
+}
+
+impl Shown {
+    pub(crate) fn new(stage: Stage, on_screen: Memo<bool>) -> Self {
+        let last_open = stored(stage.state.get_untracked());
+        effect(move || {
+            stage.state.with(|s| {
+                if s.is_open() {
+                    last_open.replace(s.clone());
+                }
+            });
+        });
+        Self { stage, last_open, on_screen }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&StageState) -> R) -> R {
+        if !self.stage.is_open() && self.on_screen.get() {
+            self.last_open.with(|s| f(s))
+        } else {
+            self.stage.state.with(f)
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.with(StageState::is_open)
+    }
+
+    pub(crate) fn primary(&self) -> Option<SurfaceId> {
+        self.with(|s| s.primary.clone())
+    }
+
+    pub(crate) fn split_bottom(&self) -> Option<SurfaceId> {
+        self.with(|s| s.split_bottom.clone())
+    }
+
+    pub(crate) fn open_order(&self) -> Vec<SurfaceId> {
+        self.with(|s| s.open_order.clone())
+    }
+
+    pub(crate) fn presentation_of(&self, id: &SurfaceId, panes_active: bool, split_allowed: bool) -> Presentation {
+        self.with(|s| s.presentation_of(id, panes_active, split_allowed))
     }
 }
 
@@ -573,27 +644,6 @@ impl Stage {
     pub(crate) fn reset_split_ratio(&self) {
         self.state.update(|s| s.split_ratio = DEFAULT_SPLIT_RATIO);
         self.prefs.set_stage_split(None);
-    }
-
-    /// Computes the active presentation of `id` given current viewport state.
-    pub(crate) fn presentation_of(&self, id: &SurfaceId, panes_active: bool, split_allowed: bool) -> Presentation {
-        self.state.with(|s| {
-            if !panes_active {
-                return Presentation::Sheet;
-            }
-            if s.mode == StageMode::Full {
-                return Presentation::Full;
-            }
-            if split_allowed && s.split_bottom.is_some() {
-                if s.split_bottom.as_ref() == Some(id) {
-                    return Presentation::SplitBottom;
-                }
-                if s.primary.as_ref() == Some(id) {
-                    return Presentation::SplitTop;
-                }
-            }
-            Presentation::Docked
-        })
     }
 
     /// Returns the first open surface that allows bottom splitting (other than `primary`), if any.

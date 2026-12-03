@@ -64,6 +64,16 @@ pub fn panel_leaves() -> MotionSpec {
         .values(MotionChannel::TranslateY, [0.0, -PANEL_TRAVEL])
 }
 
+/// The Stage docked beside the conversation sliding in by `travel` points from the window's edge.
+pub fn stage_slides_in(travel: f32) -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::TranslateX, [travel, 0.0])
+}
+
+/// The docked Stage sliding `travel` points out past the window's edge.
+pub fn stage_slides_out(travel: f32) -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN)).values(MotionChannel::TranslateX, [0.0, travel])
+}
+
 pub fn along_arrives() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])

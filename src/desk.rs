@@ -868,11 +868,7 @@ impl Desk {
         batch(|| {
             self.stage.set_parked_side(false);
             if opening
-                && should_park_side(
-                    crate::ui::across_width(),
-                    crate::ui::panes(),
-                    untracked(|| self.stage.is_docked()),
-                )
+                && should_park_side(crate::ui::across_width(), crate::ui::panes(), untracked(|| self.stage.is_docked()))
             {
                 self.stage.close();
             }
@@ -903,11 +899,7 @@ impl Desk {
     pub(crate) fn search(&self) {
         batch(|| {
             self.stage.set_parked_side(false);
-            if should_park_side(
-                crate::ui::across_width(),
-                crate::ui::panes(),
-                untracked(|| self.stage.is_docked()),
-            ) {
+            if should_park_side(crate::ui::across_width(), crate::ui::panes(), untracked(|| self.stage.is_docked())) {
                 self.stage.close();
             }
             self.side.set(true);

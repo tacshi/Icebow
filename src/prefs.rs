@@ -182,9 +182,19 @@ mod tests {
         std::fs::write(folder.join("prefs"), "appearance=dark\n").unwrap();
         assert_eq!(
             Chosen::read(&folder),
-            Chosen { look: Appearance::Dark, icon: AppIcon::Ink, pinned: Vec::new(), stage_width: None, stage_split: None }
+            Chosen {
+                look: Appearance::Dark,
+                icon: AppIcon::Ink,
+                pinned: Vec::new(),
+                stage_width: None,
+                stage_split: None
+            }
         );
-        std::fs::write(folder.join("prefs"), "appearance = sepia\nicon=tartan\nstage_width=9999\nstage_split=0.05\nlater=1\n").unwrap();
+        std::fs::write(
+            folder.join("prefs"),
+            "appearance = sepia\nicon=tartan\nstage_width=9999\nstage_split=0.05\nlater=1\n",
+        )
+        .unwrap();
         assert_eq!(Chosen::read(&folder), Chosen::default());
         let _ = std::fs::remove_dir_all(&folder);
     }

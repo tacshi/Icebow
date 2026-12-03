@@ -258,8 +258,8 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
         Some(project) => s.text_color(paint(&project)),
         None => s,
     });
-    let slash = text(move || if project.with(Option::is_some) { " / " } else { "" })
-        .text_color(|| theme().muted_foreground);
+    let slash =
+        text(move || if project.with(Option::is_some) { " / " } else { "" }).text_color(|| theme().muted_foreground);
     let rest = text(move || title.with(|title| title.text.clone()));
     let words = label("", step)
         .font_weight(STRONG)

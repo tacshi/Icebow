@@ -1480,11 +1480,7 @@ fn a_same_repo_pr_works_when_its_branch_is_checked_out_and_worktree_errors_keep_
     let pr_review = gannet_proto::Saying {
         text: "Review PR #93".into(),
         projects: vec![project.id.clone()],
-        branching: Some(gannet_proto::Branching::PullRequest {
-            number: 93,
-            branch: "tide-fix".into(),
-            fork: false,
-        }),
+        branching: Some(gannet_proto::Branching::PullRequest { number: 93, branch: "tide-fix".into(), fork: false }),
         ..gannet_proto::Saying::default()
     };
     let pr_said = device.say(Call::Send(pr_review)).unwrap();
