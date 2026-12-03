@@ -28,11 +28,12 @@ gannet-client = { path = "crates/gannet-client" }
 gannet-link = { path = "crates/gannet-link" }
 gannet-proto = { path = "crates/gannet-proto" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
-nsh-core = { version = "0.8.0" }
+nsh-core = { version = "0.8.0", features = ["svg"] }
 nsh-base = { version = "0.8.0" }
 nsh-extra = { version = "0.8.0", default-features = false, features = ["share"] }
 nsh-system-controls = { version = "0.2.0" }
 log = "0.4"
+png = "0.18"
 qrcodegen = "1.8.0"
 regex = "1"
 serde = { workspace = true }

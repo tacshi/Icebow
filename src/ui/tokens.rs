@@ -6,7 +6,7 @@ use nsh_core::{color::rgb, platform::Os, prelude::*};
 /// waits for the person and red for what failed or destroys; and iOS's own
 /// font. The Mac keeps Gannet's theme, and a project's mark wears the same
 /// hue on every device. Values as iOS draws them, light then dark.
-const IOS: [(&str, u32, u32); 33] = [
+const IOS: [(&str, u32, u32); 35] = [
     ("background", 0xF9F9FB, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
     ("card", 0xFFFFFF, 0x1C1C1E),
@@ -40,6 +40,8 @@ const IOS: [(&str, u32, u32); 33] = [
     ("toast-action", 0xFF9500, 0xFF9F0A),
     ("grouped-background", 0xF2F2F7, 0x000000),
     ("grouped-card", 0xFFFFFF, 0x1C1C1E),
+    ("scrim", 0x000000, 0x000000),
+    ("scrim-foreground", 0xFFFFFF, 0xFFFFFF),
 ];
 
 pub fn take_the_systems_colours() {
@@ -90,6 +92,7 @@ pub enum Ink {
     Success,
     Link,
     Scrim,
+    ScrimForeground,
     Segment,
     SegmentActive,
     Stage,
@@ -110,6 +113,7 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::Success => role("success", theme().ring),
         Ink::Link => role("link", theme().ring),
         Ink::Scrim => role("scrim", theme().foreground),
+        Ink::ScrimForeground => role("scrim-foreground", theme().primary_foreground),
         Ink::Segment => role("segment", theme().muted),
         Ink::SegmentActive => role("segment-active", theme().card),
         Ink::Stage => role("stage", theme().muted),

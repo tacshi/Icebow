@@ -687,6 +687,7 @@ fn looked_at(host: Host, field: LineField) -> impl IntoElement {
                 all,
                 first,
                 move |shot, on_copied| host.copy_picture(shot.src, on_copied),
+                move |shot, on_saved| host.save_picture(shot.name, shot.src, on_saved),
                 said_in.map(|session| move |shot| quote_picture(host, session.clone(), shot, field)),
                 move || host.close_pictures(),
             )

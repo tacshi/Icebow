@@ -1,10 +1,14 @@
 use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, theme, title_bar};
 use nsh_core::{
-    LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, element::IntoChild, prelude::*, time::unix_ms,
+    LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, ScrollbarSetting, StatusBarSetting,
+    StatusBarStyle,
+    element::{IntoChild, Orientation},
+    prelude::*,
+    time::unix_ms,
 };
 
 use super::{
-    button::{BarButton, focus_ring, icon_button, icon_button_of, small_icon_button, small_icon_button_of},
+    button::{BarButton, focus_ring, icon_button, icon_button_of, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::{self, Tone},
@@ -880,30 +884,66 @@ fn on_picture(at: Point<Points>, shown: (f32, f32), room: (f32, f32)) -> bool {
     (left..=left + shown.0).contains(&at.x.0) && (top..=top + shown.1).contains(&at.y.0)
 }
 
+/// Whether `src` is an inline SVG picture (such as an agent sketch).
+fn is_svg(src: &str) -> bool {
+    src.starts_with("data:image/svg+xml")
+}
+
+/// A circular translucent icon button over the dark full-screen picture canvas.
+fn scrim_icon_button(glyph: impl Fn() -> Icon + 'static, name: impl Fn() -> SharedString + 'static) -> ButtonElement {
+    nsh_base::button()
+        .size(px(40.0))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(|| tokens::ink(Ink::ScrimForeground).opacity(0.14))
+        .text_color(|| tokens::ink(Ink::ScrimForeground))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .active(|s| s.bg(|| tokens::ink(Ink::ScrimForeground).opacity(0.24)))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .child(icon_of(glyph, 18.0))
+}
+
+const MAX_ZOOM: f32 = 4.0;
+const DOUBLE_TAP_ZOOM: f32 = 2.5;
+const DOUBLE_TAP_MS: f64 = 280.0;
+const SINGLE_TAP_DELAY_MS: u64 = 260;
+
 /// Pictures to look at one after another, from the `first`. On a computer they show over the
 /// window, dimmed around them, and a press beside a picture puts them away, as Escape does; the
-/// buttons that turn them do not. On a phone or a tablet they show in the system's sheet. The one
-/// shown can be copied, or quoted to say something about it.
+/// buttons that turn them do not. On a phone or a tablet they fill the screen edge-to-edge on a
+/// dark ground with a floating translucent top bar, pinch and double-tap zoom, landscape rotation,
+/// and tap-to-hide chrome that preserves zoom. The one shown can be copied, saved, or quoted.
 pub fn pictures(
     all: impl Fn() -> Vec<Shot> + Copy + 'static,
     first: usize,
     on_copy: impl Fn(Shot, std::rc::Rc<dyn Fn()>) + Copy + 'static,
+    on_save: impl Fn(Shot, std::rc::Rc<dyn Fn()>) + Copy + 'static,
     on_quote: Option<impl Fn(Shot) + Clone + 'static>,
     on_back: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let over = is_desktop();
     let pager = element_ref();
     let room = signal((0.0_f32, 0.0_f32));
+    let last_width = stored(0.0_f32);
     let at = signal(first);
+    let chrome = signal(true);
+    let zoomed = signal(false);
     let count = move || all().len();
     let go = move |to: usize| {
         let to = to.min(count().saturating_sub(1));
         at.set(to);
+        zoomed.set(false);
         let x = Points(to as f32 * room.get_untracked().0);
         pager.scroll_to(Point::new(x, Points(0.0)), !reduce_motion());
     };
     let page = move |shot: ReadSignal<(usize, Shot)>, _| {
+        let page_index = shot.with_untracked(|(index, _)| *index);
         let name = move || shot.with(|(_, shot)| shot.name.clone());
+        let src_is_svg = move || shot.with(|(_, shot)| is_svg(&shot.src));
         let natural = signal(None::<(f32, f32)>);
         let shown = move || natural.get().map(|natural| fitted(natural, room.get()));
         let picture = image(move || nsh_core::element::ImageSrc::from(shot.with(|(_, shot)| shot.src.clone())))
@@ -915,10 +955,94 @@ pub fn pictures(
             view().accessible(true).label(move || SharedString::from(format!("Picture: {}", name()))).child(picture);
         let page = view().w(move || px(room.get().0)).h_full();
         if !over {
-            return page.p_3().child(framed.flex_1());
+            let zoom_ref = element_ref();
+            let page_scale = signal(1.0_f32);
+            effect(move || {
+                if at.get() != page_index && page_scale.get_untracked() > 1.01 {
+                    zoom_ref.zoom_to(1.0, None, false);
+                    page_scale.set(1.0);
+                }
+            });
+            let last_tap = stored(0.0_f64);
+            let tap_gen = stored(0_u64);
+            let on_tap = move |event: &PressEvent| {
+                let now = unix_ms();
+                let generation = tap_gen.with(|g| {
+                    *g += 1;
+                    *g
+                });
+                let prev = last_tap.with(|t| *t);
+                if now - prev <= DOUBLE_TAP_MS {
+                    last_tap.replace(0.0);
+                    let current = page_scale.get_untracked();
+                    if current > 1.05 {
+                        zoom_ref.zoom_to(1.0, None, !reduce_motion());
+                    } else {
+                        zoom_ref.zoom_to(DOUBLE_TAP_ZOOM, Some(event.position), !reduce_motion());
+                    }
+                } else {
+                    last_tap.replace(now);
+                    let next = !chrome.get_untracked();
+                    spawn(async move {
+                        timer(std::time::Duration::from_millis(SINGLE_TAP_DELAY_MS)).await;
+                        if tap_gen.try_with(|g| *g == generation) == Some(true) {
+                            let _ = chrome.try_set(next);
+                        }
+                    });
+                }
+            };
+            let content = framed.style_with(move |s| {
+                if src_is_svg() {
+                    let (rw, rh) = room.get();
+                    let pad = 24.0;
+                    let avail = ((rw - pad * 2.0).max(0.0), (rh - pad * 2.0).max(0.0));
+                    let s = s.p_3().rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).overflow_hidden();
+                    match natural.get().map(|nat| fitted(nat, avail)) {
+                        Some((w, h)) if w > 0.0 && h > 0.0 => s.w(px(w + pad)).h(px(h + pad)),
+                        _ => s.w(px(avail.0.max(1.0))).h(px(avail.1.max(1.0))),
+                    }
+                } else {
+                    s.w_full().h_full()
+                }
+            });
+            let zoomable = scroll()
+                .element_ref(&zoom_ref)
+                .w_full()
+                .h_full()
+                .zoom_range(1.0, MAX_ZOOM)
+                .center_content(true)
+                .bounces_zoom(true)
+                .scrollbar(ScrollbarSetting::Hidden)
+                .on_scroll(move |moved: &ScrollEvent| {
+                    let scale = moved.zoom_scale;
+                    if (scale - page_scale.get_untracked()).abs() > 0.005 {
+                        page_scale.set(scale);
+                    }
+                    if at.get_untracked() == page_index {
+                        let is_zoomed = scale > 1.01;
+                        if zoomed.get_untracked() != is_zoomed {
+                            zoomed.set(is_zoomed);
+                        }
+                    }
+                })
+                .child(
+                    view()
+                        .w(move || px(room.get().0))
+                        .h(move || px(room.get().1))
+                        .items_center()
+                        .justify_center()
+                        .focusable(false)
+                        .test_id(&format!("picture-page-{page_index}"))
+                        .on_press(on_tap)
+                        .child(content),
+                );
+            return page.child(zoomable);
         }
-        let framed =
-            framed.rounded(|| tokens::corner(Corner::Medium)).overflow_hidden().style_with(move |s| match shown() {
+        let framed = framed
+            .rounded(|| tokens::corner(Corner::Medium))
+            .overflow_hidden()
+            .style_when(src_is_svg, |s| s.p_3())
+            .style_with(move |s| match shown() {
                 Some((wide, high)) => s.w(px(wide)).h(px(high)).bg(|| theme().card),
                 None => s.w_full().h_full(),
             });
@@ -933,14 +1057,20 @@ pub fn pictures(
     let strip = scroll()
         .horizontal()
         .paging(true)
+        .scrollable(move || over || !zoomed.get())
+        .scrollbar(ScrollbarSetting::Hidden)
         .flex_1()
         .element_ref(&pager)
         .test_id("pictures")
         .label("Pictures")
         .on_layout(move |bounds: &Bounds<Points>| {
-            room.set((bounds.size.width.0, bounds.size.height.0));
-            let x = Points(at.get_untracked() as f32 * bounds.size.width.0);
-            pager.scroll_to(Point::new(x, Points(0.0)), false);
+            let (w, h) = (bounds.size.width.0, bounds.size.height.0);
+            room.set((w, h));
+            if (w - last_width.with(|lw| *lw)).abs() > 0.5 {
+                last_width.replace(w);
+                let x = Points(at.get_untracked() as f32 * w);
+                pager.scroll_to(Point::new(x, Points(0.0)), false);
+            }
         })
         .on_scroll(move |moved: &ScrollEvent| {
             let width = room.get_untracked().0;
@@ -948,6 +1078,7 @@ pub fn pictures(
                 let shown = (moved.offset.x.0 / width).round().max(0.0) as usize;
                 if shown != at.get_untracked() {
                     at.set(shown);
+                    zoomed.set(false);
                 }
             }
         })
@@ -972,17 +1103,25 @@ pub fn pictures(
         view()
             .absolute()
             .inset_0()
-            .pointer_events(PointerEvents::BoxNone)
+            .transition_opacity()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .style_when(move || !over && !chrome.get(), |s| s.opacity(0.0))
+            .pointer_events(move || if over || chrome.get() { PointerEvents::BoxNone } else { PointerEvents::None })
             .child(step(Icon::ChevronLeft, "Previous picture", |at| at.checked_sub(1)))
             .child(step(Icon::ChevronRight, "Next picture", |at| Some(at + 1)))
     });
     let options = || KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() };
     let copied = signal(false);
     let copy_gen = stored(0_u64);
+    let saved = signal(false);
+    let save_gen = stored(0_u64);
     effect(move || {
         let _ = at.get();
         copy_gen.with(|g| *g += 1);
         copied.set(false);
+        save_gen.with(|g| *g += 1);
+        saved.set(false);
     });
     let copy_current = move || {
         let Some(shot) = untracked(all).get(at.get_untracked()).cloned() else { return };
@@ -1003,6 +1142,25 @@ pub fn pictures(
         });
         on_copy(shot, done);
     };
+    let save_current = move || {
+        let Some(shot) = untracked(all).get(at.get_untracked()).cloned() else { return };
+        let generation = save_gen.with(|g| {
+            *g += 1;
+            *g
+        });
+        let done: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+            if save_gen.try_with(|g| *g == generation) == Some(true) {
+                let _ = saved.try_set(true);
+                spawn(async move {
+                    timer(std::time::Duration::from_millis(1500)).await;
+                    if save_gen.try_with(|g| *g == generation) == Some(true) {
+                        let _ = saved.try_set(false);
+                    }
+                });
+            }
+        });
+        on_save(shot, done);
+    };
     on_key_with("left", options(), move |_| go(at.get_untracked().saturating_sub(1)));
     on_key_with("right", options(), move |_| go(at.get_untracked() + 1));
     if over {
@@ -1018,16 +1176,77 @@ pub fn pictures(
     let quote_label = || SharedString::from("Quote picture");
     let copy_glyph = move || if copied.get() { Icon::Check } else { Icon::Copy };
     let copy_label = move || -> SharedString { if copied.get() { "Copied".into() } else { "Copy picture".into() } };
+    let save_glyph = move || if saved.get() { Icon::Check } else { Icon::Download };
+    let save_label = move || -> SharedString { if saved.get() { "Saved".into() } else { "Save picture".into() } };
     let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
     let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
     if !over {
-        let body = view().flex_1().relative().child(strip).child(chevrons);
-        let copy = (!cfg!(target_os = "android"))
-            .then(|| small_icon_button_of(copy_glyph, copy_label).test_id("copy-picture").on_press(copy_current));
+        let close = scrim_icon_button(|| Icon::Close, || "Close".into()).test_id("close-picture").on_press(on_back);
         let quote = quote_current
-            .map(|quote| small_icon_button(Icon::Quote, quote_label).test_id("quote-picture").on_press(quote));
-        let tools = view().flex_row().items_center().gap_1().child(quote).child(copy);
-        return result_frame(Icon::File, name, of, on_back, tools, body);
+            .map(|quote| scrim_icon_button(|| Icon::Quote, quote_label).test_id("quote-picture").on_press(quote));
+        let copy = (!cfg!(target_os = "android"))
+            .then(|| scrim_icon_button(copy_glyph, copy_label).test_id("copy-picture").on_press(copy_current));
+        let save = scrim_icon_button(save_glyph, save_label).test_id("save-picture").on_press(save_current);
+        let title_col = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap_0p5()
+            .pointer_events(PointerEvents::None)
+            .child(
+                label(name, Type::Step)
+                    .font_weight(STRONG)
+                    .number_of_lines(1)
+                    .text_color(|| tokens::ink(Ink::ScrimForeground)),
+            )
+            .child(when(
+                move || count() > 1,
+                move || {
+                    label(of, Type::Micro)
+                        .number_of_lines(1)
+                        .tabular_nums()
+                        .text_color(|| tokens::ink(Ink::ScrimForeground).opacity(0.72))
+                },
+            ));
+        let bar = view()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .pt_safe_area()
+            .px_safe_area()
+            .bg(|| tokens::ink(Ink::Scrim).opacity(0.45))
+            .transition_opacity()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .style_when(move || !chrome.get(), |s| s.opacity(0.0))
+            .pointer_events(move || if chrome.get() { PointerEvents::BoxNone } else { PointerEvents::None })
+            .test_id("picture-bar")
+            .child(
+                view()
+                    .h(px(52.0))
+                    .px_3()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(close)
+                    .child(title_col)
+                    .child(view().flex_row().items_center().gap_1p5().child(quote).child(copy).child(save)),
+            );
+        let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim));
+        let front = overlay().inset_0().child(strip).child(chevrons).child(bar);
+        return nsh_base::dialog()
+            .label("Pictures")
+            .animation(ModalAnimation::Fade)
+            .presentation(ModalPresentation::FullScreen)
+            .supported_orientations([Orientation::Portrait, Orientation::Landscape])
+            .status_bar_translucent(true)
+            .status_bar(move || {
+                StatusBarSetting::default().foreground(StatusBarStyle::Light).hidden(!chrome.get()).animated(true)
+            })
+            .on_cancel(on_back)
+            .child(ground)
+            .child(front)
+            .into_element();
     }
     let caption = view()
         .self_center()
@@ -1061,6 +1280,11 @@ pub fn pictures(
         .shadow_lg()
         .test_id("copy-picture")
         .on_press(copy_current);
+    let save = icon_button_of(save_glyph, save_label)
+        .bg(|| theme().card)
+        .shadow_lg()
+        .test_id("save-picture")
+        .on_press(save_current);
     let quote = quote_current.map(|quote| {
         icon_button(Icon::Quote, "Quote picture")
             .bg(|| theme().card)
@@ -1069,8 +1293,17 @@ pub fn pictures(
             .on_press(quote)
     });
     let close = icon_button(Icon::Close, "Close").bg(|| theme().card).shadow_lg().on_press(on_back);
-    let corner =
-        view().absolute().top_2().right_2().flex_row().items_center().gap_2().child(quote).child(copy).child(close);
+    let corner = view()
+        .absolute()
+        .top_2()
+        .right_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(quote)
+        .child(copy)
+        .child(save)
+        .child(close);
     let backdrop = overlay()
         .inset_0()
         .focusable(false)
@@ -1510,5 +1743,84 @@ mod tests {
         assert!(on_picture(at(330.0, 0.0), shown, room), "its edge is on it");
         assert!(!on_picture(at(320.0, 300.0), shown, room), "beside it, on the left");
         assert!(!on_picture(at(640.0, 300.0), shown, room), "and on the right");
+    }
+
+    #[test]
+    fn mobile_fullscreen_viewer_overlays_bar_without_pushing_image_down_and_supports_save() -> Result<(), String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        static COPIED: AtomicUsize = AtomicUsize::new(0);
+        static SAVED: AtomicUsize = AtomicUsize::new(0);
+        static CLOSED: AtomicUsize = AtomicUsize::new(0);
+        COPIED.store(0, Ordering::SeqCst);
+        SAVED.store(0, Ordering::SeqCst);
+        CLOSED.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn Viewer() -> impl IntoElement {
+            let svg_src: SharedString =
+                "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%2060%22%3E%3C%2Fsvg%3E"
+                    .into();
+            let shots = stored(vec![
+                Shot { name: "Screenshot".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+                Shot { name: "Architecture sketch".into(), src: svg_src },
+            ]);
+            pictures(
+                move || shots.with(|all| all.clone()),
+                0,
+                move |_, done| {
+                    COPIED.fetch_add(1, Ordering::SeqCst);
+                    done();
+                },
+                move |_, done| {
+                    SAVED.fetch_add(1, Ordering::SeqCst);
+                    done();
+                },
+                None::<fn(Shot)>,
+                move || {
+                    CLOSED.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        }
+
+        let mut config = EngineConfig::new(Root::of::<Viewer>());
+        config.environment.os = nsh_core::platform::Os::Ios;
+        config.viewport = Size::new(Points(844.0), Points(390.0));
+        config.environment.safe_area =
+            nsh_core::Edges { top: Points(0.0), right: Points(62.0), bottom: Points(21.0), left: Points(62.0) };
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:pictures")?;
+        app.wait_for("id:picture-bar")?;
+        app.wait_for("text:/^1 of 2$/")?;
+
+        // In landscape (844x390), the image strip fills the full height from y=0 — not pushed down by the bar.
+        let strip_bounds =
+            app.screen().layout("id:pictures")?.ok_or_else(|| "pictures not laid out".to_owned())?.bounds;
+        let bar_bounds =
+            app.screen().layout("id:picture-bar")?.ok_or_else(|| "picture-bar not laid out".to_owned())?.bounds;
+        assert!(strip_bounds.origin.y.0 <= 1.0, "strip starts at top edge, not pushed down: {:?}", strip_bounds);
+        assert!(
+            (strip_bounds.size.height.0 - 390.0).abs() <= 1.0,
+            "strip fills full landscape height: {:?}",
+            strip_bounds
+        );
+        assert!(bar_bounds.origin.y.0 <= 1.0, "floating bar overlays top edge: {:?}", bar_bounds);
+
+        // Copy and Save buttons work and show confirmation labels.
+        app.press("id:copy-picture")?;
+        app.wait_for("label:Copied")?;
+        assert_eq!(COPIED.load(Ordering::SeqCst), 1);
+
+        app.press("id:save-picture")?;
+        app.wait_for("label:Saved")?;
+        assert_eq!(SAVED.load(Ordering::SeqCst), 1);
+
+        // Close button fires on_back.
+        app.press("label:Close")?;
+        assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
+        Ok(())
     }
 }

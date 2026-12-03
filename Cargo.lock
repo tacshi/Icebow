@@ -1659,6 +1659,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-ui-kit",
+ "png",
  "qrcodegen",
  "regex",
  "rqrr",

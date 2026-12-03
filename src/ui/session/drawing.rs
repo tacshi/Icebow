@@ -18,6 +18,7 @@ use self::flowchart::{Chart, Ink, Mark, Picture, Step, Text, Type as Words, Type
 use crate::{
     timeline::Visual,
     ui::{
+        button::focus_ring,
         icons::data_url,
         text::{Type, label},
         tokens::{self, Corner},
@@ -31,21 +32,47 @@ pub(super) const WIDE: f32 = 16.0 / 9.0;
 /// The least a chart is scaled down to fit its card: past that it scrolls across instead.
 const LEAST_SCALE: f32 = 0.7;
 
-/// A picture the agent drew, in the text color.
-pub(super) fn drawn(shown: impl Fn() -> Visual + Copy + 'static) -> View {
+/// Replaces `currentColor` in `svg` with the theme's foreground ink hex.
+pub(super) fn ink_svg(svg: &str) -> String {
+    let ink = Rgba::from(color(theme().foreground));
+    let hex = format!("#{:02x}{:02x}{:02x}", to_byte(ink.r), to_byte(ink.g), to_byte(ink.b));
+    svg.replace("currentColor", &hex).replace("currentcolor", &hex)
+}
+
+/// `visual` as a picture entry `(name, data_url)` for the fullscreen viewer.
+pub(super) fn shot(visual: &Visual) -> (SharedString, SharedString) {
+    let name = if visual.title.trim().is_empty() { SharedString::from("Sketch") } else { visual.title.clone() };
+    (name, data_url(&ink_svg(&visual.svg)).into())
+}
+
+/// A picture the agent drew, in the text color, pressed to open fullscreen.
+pub(super) fn drawn(
+    shown: impl Fn() -> Visual + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+) -> View {
     let ratio = move || shown().proportion().unwrap_or(WIDE);
-    let inked = move || {
-        let ink = Rgba::from(color(theme().foreground));
-        let hex = format!("#{:02x}{:02x}{:02x}", to_byte(ink.r), to_byte(ink.g), to_byte(ink.b));
-        let svg = shown().svg.replace("currentColor", &hex).replace("currentcolor", &hex);
-        ImageSrc::from(data_url(&svg))
-    };
+    let inked = move || ImageSrc::from(data_url(&ink_svg(&shown().svg)));
     let picture = image(inked).w_full().aspect_ratio(ratio).object_fit(ResizeMode::Contain);
     let spoken = move || match shown().title {
-        title if title.is_empty() => SharedString::from("Picture"),
-        title => SharedString::from(format!("Picture: {title}")),
+        title if title.is_empty() => SharedString::from("Look at Sketch"),
+        title => SharedString::from(format!("Look at {title}")),
     };
-    carded(spoken, move || shown().title, picture)
+    let card = nsh_base::button()
+        .w_full()
+        .p_3()
+        .rounded(|| tokens::corner(Corner::Large))
+        .bg(|| theme().card)
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .on_press(move || on_look(vec![shot(&untracked(shown))], 0))
+        .child(picture);
+    view()
+        .gap_1p5()
+        .child(when(
+            move || !shown().title.is_empty(),
+            move || label(move || shown().title, Type::Meta).text_color(|| theme().muted_foreground),
+        ))
+        .child(card)
 }
 
 fn to_byte(part: f32) -> u8 {

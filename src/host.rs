@@ -949,6 +949,7 @@ impl Host {
     }
 
     /// Copies the picture at `src` to the system clipboard, calling `on_copied` once written.
+    /// Inline SVG sketches are rasterized to PNG on the current card background so pasting works everywhere.
     pub(crate) fn copy_picture(&self, src: SharedString, on_copied: Rc<dyn Fn()>) {
         if cfg!(target_os = "android") {
             self.say("Copying pictures is not supported on Android.");
@@ -956,14 +957,49 @@ impl Host {
         }
         let host = *self;
         let src = src.to_string();
+        let bg = card_rgb();
         self.task(async move {
-            match off_thread(move || picture_data_uri(&src)).await {
+            match off_thread(move || picture_data_uri(&src, bg)).await {
                 Some(Ok(uri)) => {
                     set_clipboard_image(uri);
                     on_copied();
                 }
                 Some(Err(why)) => host.say(why),
                 None => host.say("That picture could not be copied."),
+            }
+        });
+    }
+
+    /// Saves the picture (or sketch, rasterized to PNG) at `src` to downloads and, on mobile,
+    /// opens the system share sheet so it can be saved to Photos or Files.
+    pub(crate) fn save_picture(&self, name: SharedString, src: SharedString, on_saved: Rc<dyn Fn()>) {
+        let host = *self;
+        let name = name.to_string();
+        let src = src.to_string();
+        let bg = card_rgb();
+        self.task(async move {
+            let saved = off_thread(move || {
+                let (bytes, ext) = picture_bytes(&src, bg)?;
+                let folder = downloads();
+                std::fs::create_dir_all(&folder).map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+                let file_name = unique_file_name(&folder, &picture_file_name(&name, ext));
+                let place = folder.join(&file_name);
+                std::fs::write(&place, bytes).map_err(|why| format!("That picture could not be saved: {why}"))?;
+                Ok::<_, String>((place, file_name))
+            })
+            .await;
+            match saved {
+                Some(Ok((place, file_name))) => {
+                    if cfg!(any(target_os = "ios", target_os = "android")) {
+                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
+                        on_saved();
+                    } else {
+                        on_saved();
+                        host.say(format!("Saved {file_name} to {}.", folder_name(&place)));
+                    }
+                }
+                Some(Err(why)) => host.say(why),
+                None => host.say("That picture could not be saved."),
             }
         });
     }
@@ -2165,8 +2201,155 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&str> {
     }
 }
 
-fn picture_data_uri(src: &str) -> Result<String, String> {
-    use nsh_core::platform::clipboard::{MAX_IMAGE_BYTES, data_uri, decode_data_uri};
+fn card_rgb() -> [u8; 3] {
+    let rgba = nsh_core::color::Rgba::from(color(nsh_base::theme().card));
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [byte(rgba.r), byte(rgba.g), byte(rgba.b)]
+}
+
+fn decode_svg_data_uri(src: &str) -> Option<Vec<u8>> {
+    let rest = src.strip_prefix("data:image/svg+xml")?;
+    if let Some(encoded) = rest.strip_prefix(',') {
+        return Some(percent_decode(encoded).into_bytes());
+    }
+    if rest.starts_with(';') {
+        let (_, bytes) = nsh_core::platform::clipboard::decode_data_uri(src)?;
+        return Some(bytes);
+    }
+    None
+}
+
+/// Rasterizes an SVG sketch to an opaque PNG at crisp resolution, composited over `bg` with
+/// comfortable padding so text and lines stay legible on any viewer background.
+fn svg_to_png(svg_bytes: &[u8], bg: [u8; 3]) -> Result<Vec<u8>, String> {
+    const SCALE: f32 = 3.0;
+    const PAD_PT: f32 = 24.0;
+    let raster = nsh_core::svg::rasterize_scaled(svg_bytes, SCALE)
+        .map_err(|why| format!("That sketch could not be rendered as PNG: {why}"))?;
+    let pad = (PAD_PT * SCALE).round() as u32;
+    let out_w = raster.width.saturating_add(pad * 2);
+    let out_h = raster.height.saturating_add(pad * 2);
+    let mut rgb = vec![0u8; (out_w as usize) * (out_h as usize) * 3];
+    for px in rgb.as_chunks_mut::<3>().0 {
+        *px = bg;
+    }
+    let (rw, rh) = (raster.width as usize, raster.height as usize);
+    let (ow, pad_u) = (out_w as usize, pad as usize);
+    for y in 0..rh {
+        let src_row = &raster.pixels[y * rw * 4..(y + 1) * rw * 4];
+        let dst_row = &mut rgb[(y + pad_u) * ow * 3..(y + pad_u + 1) * ow * 3];
+        for x in 0..rw {
+            let sr = src_row[x * 4] as u16;
+            let sg = src_row[x * 4 + 1] as u16;
+            let sb = src_row[x * 4 + 2] as u16;
+            let sa = src_row[x * 4 + 3] as u16;
+            let inv = 255 - sa;
+            let dx = (x + pad_u) * 3;
+            dst_row[dx] = (sr + (bg[0] as u16 * inv + 127) / 255).min(255) as u8;
+            dst_row[dx + 1] = (sg + (bg[1] as u16 * inv + 127) / 255).min(255) as u8;
+            dst_row[dx + 2] = (sb + (bg[2] as u16 * inv + 127) / 255).min(255) as u8;
+        }
+    }
+    let mut png_bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png_bytes, out_w, out_h);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|why| format!("Could not encode PNG: {why}"))?;
+    writer.write_image_data(&rgb).map_err(|why| format!("Could not write PNG: {why}"))?;
+    drop(writer);
+    Ok(png_bytes)
+}
+
+fn ext_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/tiff" => "tiff",
+        _ => "png",
+    }
+}
+
+fn picture_file_name(name: &str, ext: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.');
+    let stem = if cleaned.is_empty() {
+        "Picture"
+    } else if let Some((stem, existing)) = cleaned.rsplit_once('.')
+        && !stem.is_empty()
+        && existing.len() <= 5
+        && existing.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        stem
+    } else {
+        cleaned
+    };
+    format!("{stem}.{ext}")
+}
+
+fn unique_file_name(folder: &std::path::Path, name: &str) -> String {
+    if !folder.join(name).exists() {
+        return name.to_owned();
+    }
+    let (stem, ending) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    for n in 2..10_000 {
+        let candidate = format!("{stem} {n}{ending}");
+        if !folder.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    name.to_owned()
+}
+
+fn picture_bytes(src: &str, bg: [u8; 3]) -> Result<(Vec<u8>, &'static str), String> {
+    use nsh_core::platform::clipboard::{MAX_IMAGE_BYTES, decode_data_uri};
+    if let Some(svg_bytes) = decode_svg_data_uri(src) {
+        return Ok((svg_to_png(&svg_bytes, bg)?, "png"));
+    }
+    if src.starts_with("data:") {
+        let (mime, bytes) = decode_data_uri(src).ok_or_else(|| "That picture could not be read.".to_owned())?;
+        if !mime.starts_with("image/") {
+            return Err("That file is not a picture.".to_owned());
+        }
+        return Ok((bytes, ext_for_mime(mime)));
+    }
+    let bytes = if src.starts_with("http://") {
+        gannet_client::fetch_bytes(src, MAX_IMAGE_BYTES)?
+    } else if let Some(path) = local_file_path(src) {
+        let meta = std::fs::metadata(&path).map_err(|_| "That picture is no longer on this computer.".to_owned())?;
+        if meta.len() > MAX_IMAGE_BYTES as u64 {
+            return Err("That picture is too large.".to_owned());
+        }
+        std::fs::read(&path).map_err(|_| "That picture could not be read.".to_owned())?
+    } else {
+        return Err("That picture cannot be read from this address.".to_owned());
+    };
+    if nsh_core::svg::sniff(&bytes) {
+        return Ok((svg_to_png(&bytes, bg)?, "png"));
+    }
+    let ext = ext_for_mime(sniff_image_mime(&bytes).ok_or_else(|| "That picture format is not supported.".to_owned())?);
+    Ok((bytes, ext))
+}
+
+fn picture_data_uri(src: &str, bg: [u8; 3]) -> Result<String, String> {
+    use nsh_core::platform::clipboard::{data_uri, decode_data_uri};
+    if let Some(svg_bytes) = decode_svg_data_uri(src) {
+        let png = svg_to_png(&svg_bytes, bg)?;
+        return Ok(data_uri("image/png", &png));
+    }
     if src.starts_with("data:") {
         let (mime, _) = decode_data_uri(src).ok_or_else(|| "That picture could not be copied.".to_owned())?;
         if !mime.starts_with("image/") {
@@ -2174,18 +2357,16 @@ fn picture_data_uri(src: &str) -> Result<String, String> {
         }
         return Ok(src.to_owned());
     }
-    let bytes = if src.starts_with("http://") {
-        gannet_client::fetch_bytes(src, MAX_IMAGE_BYTES)?
-    } else if let Some(path) = local_file_path(src) {
-        let meta = std::fs::metadata(&path).map_err(|_| "That picture is no longer on this computer.".to_owned())?;
-        if meta.len() > MAX_IMAGE_BYTES as u64 {
-            return Err("That picture is too large to copy.".to_owned());
-        }
-        std::fs::read(&path).map_err(|_| "That picture could not be read.".to_owned())?
-    } else {
-        return Err("That picture cannot be copied from this address.".to_owned());
+    let (bytes, ext) = picture_bytes(src, bg)?;
+    let mime = match ext {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tiff" => "image/tiff",
+        _ => "image/png",
     };
-    let mime = sniff_image_mime(&bytes).ok_or_else(|| "That picture format cannot be copied.".to_owned())?;
     Ok(data_uri(mime, &bytes))
 }
 
@@ -2238,15 +2419,38 @@ mod tests {
 
     #[test]
     fn picture_data_uri_handles_data_and_file_uris() {
+        let bg = [0x1D, 0x1D, 0x1B];
         let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
         let expected = nsh_core::platform::clipboard::data_uri("image/png", &png);
-        assert_eq!(picture_data_uri(&expected).unwrap(), expected);
+        assert_eq!(picture_data_uri(&expected, bg).unwrap(), expected);
 
         let path = std::env::temp_dir().join(format!("gannet-copy-test-{}.png", std::process::id()));
         std::fs::write(&path, png).unwrap();
         let file_uri = nsh_core::platform::clipboard::file_url(&path.to_string_lossy());
-        assert_eq!(picture_data_uri(&file_uri).unwrap(), expected);
-        assert_eq!(picture_data_uri(&path.to_string_lossy()).unwrap(), expected);
+        assert_eq!(picture_data_uri(&file_uri, bg).unwrap(), expected);
+        assert_eq!(picture_data_uri(&path.to_string_lossy(), bg).unwrap(), expected);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn svg_sketches_rasterize_to_png_for_copy_and_save() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><rect x="10" y="10" width="80" height="40" fill="#4f8ef7"/></svg>"##;
+        let encoded = format!(
+            "data:image/svg+xml,{}",
+            svg.bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        );
+        let (bytes, ext) = picture_bytes(&encoded, [0x1D, 0x1D, 0x1B]).unwrap();
+        assert_eq!(ext, "png");
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        let uri = picture_data_uri(&encoded, [0x1D, 0x1D, 0x1B]).unwrap();
+        assert!(uri.starts_with("data:image/png;base64,"));
+        assert_eq!(picture_file_name("Architecture: Mobile / Sketch", "png"), "Architecture- Mobile - Sketch.png");
+        assert_eq!(picture_file_name("diagram.svg", "png"), "diagram.png");
+        assert_eq!(picture_file_name("", "png"), "Picture.png");
     }
 }
