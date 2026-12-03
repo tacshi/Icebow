@@ -78,6 +78,27 @@ impl AgentQuota {
         })
     }
 
+    /// Windows to surface in the collapsed quota strip:
+    /// all 5-hour windows (`window_mins == 300`) when any exist, otherwise
+    /// all weekly windows (`window_mins == 10_080`) when any exist, otherwise
+    /// the single binding window (if any).
+    pub fn summary_windows(&self) -> Vec<&QuotaWindow> {
+        const FIVE_HOUR_MINS: u64 = 300;
+        const WEEKLY_MINS: u64 = 10_080;
+
+        let five_hour: Vec<&QuotaWindow> =
+            self.windows.iter().filter(|window| window.window_mins == FIVE_HOUR_MINS).collect();
+        if !five_hour.is_empty() {
+            return five_hour;
+        }
+        let weekly: Vec<&QuotaWindow> =
+            self.windows.iter().filter(|window| window.window_mins == WEEKLY_MINS).collect();
+        if !weekly.is_empty() {
+            return weekly;
+        }
+        self.binding_window().into_iter().collect()
+    }
+
     /// Whether the agent's included quota is currently exhausted.
     pub fn is_spent(&self) -> bool {
         self.spent || self.windows.iter().any(|window| window.remaining_pct == 0)
@@ -329,5 +350,95 @@ mod tests {
             ..AgentQuota::default()
         };
         assert!(spent.is_spent());
+    }
+
+    #[test]
+    fn summary_windows_prefers_all_five_hour_then_weekly_then_binding() {
+        let single_5h = AgentQuota {
+            windows: vec![
+                QuotaWindow {
+                    id: "5h".into(),
+                    label: "5-hour".into(),
+                    remaining_pct: 100,
+                    window_mins: 300,
+                    resets_at_ms: 0,
+                },
+                QuotaWindow {
+                    id: "7d".into(),
+                    label: "Weekly".into(),
+                    remaining_pct: 75,
+                    window_mins: 10_080,
+                    resets_at_ms: 0,
+                },
+            ],
+            ..AgentQuota::default()
+        };
+        assert_eq!(single_5h.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), vec!["5h"]);
+
+        let multi_5h = AgentQuota {
+            windows: vec![
+                QuotaWindow {
+                    id: "gemini-5h".into(),
+                    label: "Gemini · 5-hour".into(),
+                    remaining_pct: 45,
+                    window_mins: 300,
+                    resets_at_ms: 0,
+                },
+                QuotaWindow {
+                    id: "gemini-7d".into(),
+                    label: "Gemini · Weekly".into(),
+                    remaining_pct: 56,
+                    window_mins: 10_080,
+                    resets_at_ms: 0,
+                },
+                QuotaWindow {
+                    id: "claude-5h".into(),
+                    label: "Claude/GPT · 5-hour".into(),
+                    remaining_pct: 0,
+                    window_mins: 300,
+                    resets_at_ms: 0,
+                },
+                QuotaWindow {
+                    id: "claude-7d".into(),
+                    label: "Claude/GPT · Weekly".into(),
+                    remaining_pct: 50,
+                    window_mins: 10_080,
+                    resets_at_ms: 0,
+                },
+            ],
+            ..AgentQuota::default()
+        };
+        assert_eq!(
+            multi_5h.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+            vec!["gemini-5h", "claude-5h"]
+        );
+
+        let weekly_only = AgentQuota {
+            windows: vec![QuotaWindow {
+                id: "7d".into(),
+                label: "Weekly".into(),
+                remaining_pct: 75,
+                window_mins: 10_080,
+                resets_at_ms: 0,
+            }],
+            ..AgentQuota::default()
+        };
+        assert_eq!(weekly_only.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), vec!["7d"]);
+
+        let session_fallback = AgentQuota {
+            windows: vec![QuotaWindow {
+                id: "session".into(),
+                label: "Session".into(),
+                remaining_pct: 0,
+                window_mins: 0,
+                resets_at_ms: 1_000,
+            }],
+            spent: true,
+            ..AgentQuota::default()
+        };
+        assert_eq!(
+            session_fallback.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+            vec!["session"]
+        );
     }
 }
