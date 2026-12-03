@@ -210,6 +210,14 @@ pub fn tiles_close_up(tiles: ElementRef) {
     }
 }
 
+/// The Line gliding in the next change of layout, between the bottom of the pane and the middle
+/// of a home page, while what else that change moves moves at once.
+pub fn line_moves(line: ElementRef) {
+    if !reduce_motion() {
+        line.animate_layout(GLIDE);
+    }
+}
+
 /// The Line stepping down out of the way while Glance shows.
 pub fn line_steps_aside() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
