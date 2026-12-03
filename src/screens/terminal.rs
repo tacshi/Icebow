@@ -1,8 +1,8 @@
 use std::{collections::HashMap, rc::Rc};
 
-use gannet_proto::{Cells, SessionId, Shell, TerminalId};
+use gannet_proto::{Cells, Quote, SessionId, Shell, TerminalId};
 use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, theme};
-use nsh_core::{keymap::When, platform::Os, prelude::*, time::unix_ms};
+use nsh_core::{element::desktop::MenuItem, keymap::When, platform::Os, prelude::*, time::unix_ms};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
@@ -568,7 +568,25 @@ fn waiting_view(shells: Shells, slot: ReadSignal<Slot>) -> impl IntoElement {
     view().flex_1().relative().child(measured).child(starting)
 }
 
-fn shell_view(stage: Stage, shells: Shells, id: TerminalId, slot: ReadSignal<Slot>) -> impl IntoElement {
+/// Normalizes selected terminal lines into quoted text: trims trailing cell padding per line,
+/// drops leading and trailing blank lines, and trims a single-line selection while keeping
+/// multi-line indentation intact.
+fn terminal_quote_text(raw: &str) -> String {
+    let lines: Vec<&str> = raw.lines().map(str::trim_end).collect();
+    let Some(first) = lines.iter().position(|line| !line.is_empty()) else {
+        return String::new();
+    };
+    let last = lines.iter().rposition(|line| !line.is_empty()).unwrap_or(first);
+    if first == last { lines[first].trim().to_owned() } else { lines[first..=last].join("\n") }
+}
+
+fn shell_view(
+    stage: Stage,
+    shells: Shells,
+    id: TerminalId,
+    slot: ReadSignal<Slot>,
+    on_quote: Rc<dyn Fn(Quote)>,
+) -> impl IntoElement {
     let view_of = component_ref::<nsh_base::Terminal>();
     shells.mounted(&id, view_of);
     let alive = std::rc::Rc::new(std::cell::Cell::new(true));
@@ -614,27 +632,57 @@ fn shell_view(stage: Stage, shells: Shells, id: TerminalId, slot: ReadSignal<Slo
             set_timeout(std::time::Duration::ZERO, focus_later);
         }
     });
+    let selected = signal(String::new());
+    let quote_selection = move || {
+        let text = selected.with_untracked(|raw| terminal_quote_text(raw));
+        if !text.is_empty() {
+            on_quote(Quote::from(text.as_str()));
+        }
+    };
+    let selection_menu = move || {
+        if selected.with(|raw| !terminal_quote_text(raw).is_empty()) {
+            vec![MenuItem::new("Quote").on_select(quote_selection.clone())]
+        } else {
+            Vec::new()
+        }
+    };
     let (typing, sizing) = (id.clone(), id.clone());
-    screen()
-        .component_ref(&view_of)
-        .leaves_on_escape(true)
-        .on_escape(move || stage.close_surface(&SurfaceId::terminal()))
-        .on_data(move |data: &SharedString| {
-            if !shells.shell(&typing).is_some_and(|shell| shell.agent) {
-                shells.typed(&typing, data);
-            }
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .selectable(true)
+        .selection_menu(selection_menu)
+        .on_text_selection_change(move |event: &TextSelectionEvent| {
+            selected.set(event.text.clone());
         })
-        .on_resize(move |event: &TerminalEvent| {
-            if let Some(size) = cells_of(event) {
-                shells.sized(&sizing, size);
-                if wants_focus() {
-                    focus();
-                }
-            }
-        })
+        .child(
+            screen()
+                .component_ref(&view_of)
+                .leaves_on_escape(true)
+                .on_escape(move || stage.close_surface(&SurfaceId::terminal()))
+                .on_data(move |data: &SharedString| {
+                    if !shells.shell(&typing).is_some_and(|shell| shell.agent) {
+                        shells.typed(&typing, data);
+                    }
+                })
+                .on_resize(move |event: &TerminalEvent| {
+                    if let Some(size) = cells_of(event) {
+                        shells.sized(&sizing, size);
+                        if wants_focus() {
+                            focus();
+                        }
+                    }
+                }),
+        )
 }
 
-fn pane(stage: Stage, shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<Points>>) -> impl IntoElement {
+fn pane(
+    stage: Stage,
+    shells: Shells,
+    slot: ReadSignal<Slot>,
+    room: Signal<Size<Points>>,
+    on_quote: Rc<dyn Fn(Quote)>,
+) -> impl IntoElement {
     let rect = move || slot.get().rect;
     let several = computed(move || {
         let slot = slot.get();
@@ -656,7 +704,10 @@ fn pane(stage: Stage, shells: Shells, slot: ReadSignal<Slot>, room: Signal<Size<
         .style_when(move || rect().y > 0.0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
         .on_mouse_up(move |_: &MouseEvent| shells.focus(slot.get_untracked().pane))
         .child(dynamic(move || match shell.get() {
-            Some(id) => untracked(|| shell_view(stage, shells, id, slot).into_element()),
+            Some(id) => {
+                let on_quote = on_quote.clone();
+                untracked(|| shell_view(stage, shells, id, slot, on_quote).into_element())
+            }
             None => untracked(|| waiting_view(shells, slot).into_element()),
         }))
         .child(when(several, move || {
@@ -714,7 +765,7 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
     )
 }
 
-fn body(stage: Stage, shells: Shells) -> impl IntoElement {
+fn body(stage: Stage, shells: Shells, on_quote: Rc<dyn Fn(Quote)>) -> impl IntoElement {
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
@@ -727,7 +778,7 @@ fn body(stage: Stage, shells: Shells) -> impl IntoElement {
                 room.set(bounds.size);
             }
         })
-        .child(each(slots, |slot: &Slot| slot.pane, move |slot, _| pane(stage, shells, slot, room)))
+        .child(each(slots, |slot: &Slot| slot.pane, move |slot, _| pane(stage, shells, slot, room, on_quote.clone())))
         .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)))
 }
 
@@ -737,6 +788,7 @@ pub(crate) struct TerminalSurface {
     active_host: Memo<Host>,
     on_pick: Rc<dyn Fn(Host)>,
     visit: Rc<dyn Fn(&SessionId)>,
+    on_quote: Rc<dyn Fn(Quote)>,
 }
 
 impl TerminalSurface {
@@ -745,8 +797,15 @@ impl TerminalSurface {
         active_host: Memo<Host>,
         on_pick: impl Fn(Host) + 'static,
         visit: impl Fn(&SessionId) + 'static,
+        on_quote: impl Fn(Quote) + 'static,
     ) -> Self {
-        Self { desk, active_host, on_pick: Rc::new(on_pick), visit: Rc::new(visit) }
+        Self {
+            desk,
+            active_host,
+            on_pick: Rc::new(on_pick),
+            visit: Rc::new(visit),
+            on_quote: Rc::new(on_quote),
+        }
     }
 }
 
@@ -842,9 +901,11 @@ impl Surface for TerminalSurface {
             });
         });
 
+        let on_quote = self.on_quote.clone();
         dynamic(move || {
             let host = active_host.get();
-            untracked(|| body(ctx.stage, host.shells()).into_element())
+            let on_quote = on_quote.clone();
+            untracked(|| body(ctx.stage, host.shells(), on_quote).into_element())
         })
         .into_element()
     }
@@ -892,5 +953,15 @@ mod tests {
             (None, "Leaflet".into(), 1, true),
         ];
         assert_eq!(disambiguate_titles(&entries), vec!["Gannet 1", "Gannet 2 +1", "Server", "Leaflet (ended)"]);
+    }
+
+    #[test]
+    fn terminal_quote_text_trims_blank_edges_and_keeps_multiline_indentation() {
+        assert_eq!(terminal_quote_text("   \n\t\n  "), "");
+        assert_eq!(terminal_quote_text("  error[E0499]  "), "error[E0499]");
+        assert_eq!(
+            terminal_quote_text("\n  257 |   add_action(\"Open\");   \n      |   ----------   \n\n"),
+            "  257 |   add_action(\"Open\");\n      |   ----------"
+        );
     }
 }

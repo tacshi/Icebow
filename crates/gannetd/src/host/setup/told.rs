@@ -104,7 +104,8 @@ const PIECES: [Piece; 9] = [
         "tools",
         "Gannet\u{2019}s tools",
         "Gannet's own tools (its gannet MCP server) each say how to use them: list_computers, start_session and \
-         message_session to work on the person's other computers and sessions; claim and release_claim to take \
+         message_session to work on the person's other computers and sessions; list_terminals and read_terminal to \
+         inspect open terminals and read their recent output; claim and release_claim to take \
          turns with other sessions here on the screen, a simulator, a shared build folder or a push; draw to show \
          a diagram; link_github_item, watch_pull_request and read_ci_logs to follow GitHub work in Gannet.",
         Goes::Tools,

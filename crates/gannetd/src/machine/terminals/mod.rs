@@ -20,13 +20,22 @@ use gannet_proto::{Bytes, Cells, DeviceId, Ran, SessionId, Shell, TerminalId};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{broadcast, oneshot};
 
-use self::{asks::Asks, job::Tree, printed::printed};
+use self::{
+    asks::Asks,
+    job::Tree,
+    printed::{printed, printed_tail},
+};
 
 const KEPT: usize = 256 * 1024;
 const CHUNK: usize = 16 * 1024;
 const MOST: usize = 32;
 const AGENT: &str = "Agent";
 const DRAINS: Duration = Duration::from_secs(2);
+const READ_DEFAULT_LINES: u32 = 200;
+const READ_MAX_LINES: u32 = 2000;
+const READ_MAX_CHARS: usize = 32 * 1024;
+
+static TOUCH: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 pub(crate) enum Out {
@@ -147,6 +156,7 @@ struct Pty {
     tail: Mutex<Tail>,
     out: broadcast::Sender<Out>,
     closed: AtomicBool,
+    touched: AtomicU64,
 }
 
 impl Pty {
@@ -157,10 +167,16 @@ impl Pty {
             tail: Mutex::new(Tail::default()),
             out: broadcast::channel(1024).0,
             closed: AtomicBool::new(false),
+            touched: AtomicU64::new(TOUCH.fetch_add(1, Ordering::Relaxed)),
         })
     }
 
+    fn touch(&self) {
+        self.touched.store(TOUCH.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+    }
+
     fn show(&self, data: &[u8]) {
+        self.touch();
         if let Some(copied) = self.process.as_ref().and_then(|process| process.heard(data)) {
             let _ = self.out.send(copied);
         }
@@ -234,6 +250,19 @@ fn named(shell: &Path) -> String {
 
 fn agent_of(session: &SessionId) -> TerminalId {
     TerminalId(format!("agent-{}", session.0))
+}
+
+fn describe_shell(shell: &Shell) -> String {
+    let label = match shell.command.as_deref() {
+        Some(cmd) if !cmd.trim().is_empty() => cmd.trim().lines().next().unwrap_or(cmd).to_owned(),
+        _ => shell.title.clone(),
+    };
+    let status = match shell.ended {
+        None => "running".to_owned(),
+        Some(code) => format!("ended, exit {code}"),
+    };
+    let folder = shell.folder.trim();
+    if folder.is_empty() { format!("{label}, {status}") } else { format!("{label}, {folder}, {status}") }
 }
 
 impl Terminals {
@@ -421,16 +450,86 @@ impl Terminals {
             return Err(anyhow!("That shell has ended."));
         }
         *held(&process.used_from) = from.cloned();
+        pty.touch();
         Ok(())
     }
 
     /// Terminal `id` was opened from `device` (`None`: this computer's own screen): what its
     /// programs copy goes there until someone types into it.
     pub(crate) fn opened_from(&self, id: &TerminalId, device: Option<&DeviceId>) -> Result<()> {
-        if let Some(process) = &self.pty(id)?.process {
+        let pty = self.pty(id)?;
+        if let Some(process) = &pty.process {
             *held(&process.used_from) = device.cloned();
         }
+        pty.touch();
         Ok(())
+    }
+
+    /// Reads recent plain-text output from an open terminal (ANSI stripped). When `id` is omitted,
+    /// prefers the most recently active non-agent shell for `session`, then any non-agent shell.
+    pub(crate) fn read(
+        &self,
+        session: Option<&SessionId>,
+        id: Option<&TerminalId>,
+        tail_lines: Option<u32>,
+    ) -> Result<String> {
+        let max_lines = tail_lines.unwrap_or(READ_DEFAULT_LINES).clamp(1, READ_MAX_LINES) as usize;
+        let entries: Vec<(Arc<Pty>, Shell, u64)> = held(&self.all)
+            .values()
+            .map(|pty| (pty.clone(), held(&pty.shell).clone(), pty.touched.load(Ordering::Relaxed)))
+            .collect();
+        if entries.is_empty() {
+            return Ok("No terminals are open on this computer.".to_owned());
+        }
+        let chosen = match id {
+            Some(target) => entries
+                .iter()
+                .find(|(_, shell, _)| shell.id == *target)
+                .ok_or_else(|| {
+                    let open = entries
+                        .iter()
+                        .map(|(_, s, _)| format!("{} ({})", s.id.0, describe_shell(s)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    anyhow!("No open terminal with id `{}`. Open terminals: {open}", target.0)
+                })?,
+            None => entries
+                .iter()
+                .max_by_key(|(_, shell, touched)| {
+                    let is_user = !shell.agent;
+                    let matches_session = is_user && session.is_some() && shell.session.as_ref() == session;
+                    let running = shell.ended.is_none();
+                    (matches_session, is_user, running, *touched)
+                })
+                .expect("entries is non-empty"),
+        };
+        let (pty, shell, _) = chosen;
+        let (shown, cut) = {
+            let tail = held(&pty.tail);
+            (tail.replay(), tail.cut)
+        };
+        let rendered = printed_tail(&shown, shell.rows, max_lines, READ_MAX_CHARS);
+        let mut out = format!("Terminal {} ({})", shell.id.0, describe_shell(shell));
+        if cut || rendered.cut {
+            out.push_str(&format!("\n(showing the last {} lines; earlier output truncated)", max_lines));
+        }
+        if rendered.text.is_empty() {
+            out.push_str("\n\n(no output yet)");
+        } else {
+            out.push_str("\n\n");
+            out.push_str(&rendered.text);
+        }
+        if id.is_none() {
+            let others: Vec<String> = entries
+                .iter()
+                .filter(|(_, other, _)| other.id != shell.id && !other.agent)
+                .map(|(_, other, _)| format!("{} ({})", other.id.0, describe_shell(other)))
+                .collect();
+            if !others.is_empty() {
+                out.push_str(&format!("\n\nOther open terminals: {}", others.join(", ")));
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn resize(&self, id: &TerminalId, size: Cells) -> Result<()> {
@@ -718,5 +817,65 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         }
         assert_eq!(running(), 0, "the child ended with its shell");
+    }
+
+    #[test]
+    fn reading_terminal_strips_ansi_and_prefers_session_user_shell() {
+        let terminals = Terminals::default();
+        assert_eq!(terminals.read(None, None, None).unwrap(), "No terminals are open on this computer.");
+
+        let session = SessionId("w9".into());
+        let folder = PathBuf::from("/repo");
+        terminals.agent_ran(&session, &folder, "agent output\r\n");
+
+        let other = Pty::new(
+            Shell {
+                id: TerminalId("t1".into()),
+                title: "pwsh".into(),
+                folder: "/other".into(),
+                session: None,
+                ended: None,
+                cols: 80,
+                rows: 24,
+                agent: false,
+                command: None,
+            },
+            None,
+        );
+        other.show(b"other shell\r\n");
+
+        let mine = Pty::new(
+            Shell {
+                id: TerminalId("t2".into()),
+                title: "pwsh".into(),
+                folder: "/repo".into(),
+                session: Some(session.clone()),
+                ended: None,
+                cols: 80,
+                rows: 24,
+                agent: false,
+                command: None,
+            },
+            None,
+        );
+        mine.show(b"\x1b[31merror[E0499]\x1b[0m: borrow\r\nline 2\r\n");
+
+        {
+            let mut all = held(&terminals.all);
+            all.insert(TerminalId("t1".into()), other);
+            all.insert(TerminalId("t2".into()), mine);
+        }
+
+        let got = terminals.read(Some(&session), None, Some(200)).unwrap();
+        assert!(got.starts_with("Terminal t2 (pwsh, /repo, running)"), "{got}");
+        assert!(got.contains("error[E0499]: borrow\nline 2"), "{got}");
+        assert!(got.contains("Other open terminals: t1 (pwsh, /other, running)"), "{got}");
+
+        let explicit = terminals.read(Some(&session), Some(&TerminalId("t1".into())), Some(10)).unwrap();
+        assert!(explicit.starts_with("Terminal t1 (pwsh, /other, running)"), "{explicit}");
+        assert!(explicit.contains("other shell"), "{explicit}");
+        assert!(!explicit.contains("Other open terminals:"), "{explicit}");
+
+        assert!(terminals.read(Some(&session), Some(&TerminalId("missing".into())), None).is_err());
     }
 }

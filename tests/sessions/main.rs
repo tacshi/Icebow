@@ -1104,6 +1104,11 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.wait_for("label:Back to sessions")?;
     app.wait_for("2 files · tide-tables")?;
     app.wait_for("text:/^Side by side$/")?;
+    app.wait_for("label:Wrap long lines")?;
+    app.press("label:Wrap long lines")?;
+    app.wait_for("label:Turn off line wrap")?;
+    app.press("label:Turn off line wrap")?;
+    app.wait_for("label:Wrap long lines")?;
     app.wait_for("text:/tides\\.csv/")?;
     app.press("text:/^Inline$/")?;
     app.wait_for("text:/tides\\.csv/")?;
@@ -1124,6 +1129,38 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.press("label:Back to sessions")?;
     app.wait_for_gone("label:Back to sessions", GONE)?;
     app.wait_for("label:Send")?;
+    Ok(())
+}
+
+#[test]
+fn changes_supports_non_wrap_and_fullscreen_on_touch() -> Result<(), String> {
+    let bench = Bench::new("changes-wrap-full");
+    std::fs::create_dir_all(&bench.home).unwrap();
+    std::fs::write(bench.home.join("prefs"), "local_host=on\n").unwrap();
+    let _host = bench.host_with_agent();
+    let mut app = bench.touch(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    app.wait_for(ON_MAIN)?;
+    say(&mut app, "Please note it")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    results(&mut app)?;
+    app.wait_for("label:Changes, 2 files")?;
+    app.press("label:Changes, 2 files")?;
+    app.wait_for_gone("id:results", GONE)?;
+    app.wait_for("text:/^Side by side$/")?;
+    app.wait_for("label:Wrap long lines")?;
+    app.press("label:Wrap long lines")?;
+    app.wait_for("label:Turn off line wrap")?;
+    app.wait_for("label:Full screen")?;
+    app.press("label:Full screen")?;
+    app.wait_for("label:Exit full screen")?;
+    // Wrap state persists across toggling full screen.
+    app.wait_for("label:Turn off line wrap")?;
+    app.press("label:Turn off line wrap")?;
+    app.wait_for("label:Wrap long lines")?;
+    app.press("label:Exit full screen")?;
+    app.wait_for("label:Full screen")?;
     Ok(())
 }
 

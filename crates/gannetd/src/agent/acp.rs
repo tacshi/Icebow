@@ -1468,8 +1468,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 if let Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } = &mut self.doing
                     && let Some(named) = speaking.seen.ours(&call, &busy)
                 {
-                    eprintln!(
-                        "gannetd: the agent named a call of Gannet's own tool {named:?}, a form Gannet does not know"
+                    crate::host_log!(
+                        "the agent named a call of Gannet's own tool {named:?}, a form Gannet does not know"
                     );
                 }
                 Ok(())

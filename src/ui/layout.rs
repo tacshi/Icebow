@@ -492,6 +492,36 @@ pub fn result_frame<T, B>(
     result_frame_with(glyph, name, of, None::<View>, on_back, tools, Vec::new(), body)
 }
 
+/// A result over the sessions that can expand to full screen on touch devices (e.g. an iPad sheet
+/// expanding edge-to-edge for wide diffs). On desktop it already fills the window.
+#[allow(clippy::too_many_arguments)]
+pub fn result_frame_expandable<T, B>(
+    glyph: impl IntoReactive<Icon>,
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    on_back: impl Fn() + Copy + 'static,
+    full_screen: bool,
+    on_toggle_full_screen: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+) -> AnyElement {
+    if !is_desktop() {
+        return result_sheet_in(
+            name,
+            of,
+            None::<View>,
+            on_back,
+            tools,
+            Vec::new(),
+            Some((full_screen, on_toggle_full_screen)),
+            body,
+            Vec::new(),
+        )
+        .into_element();
+    }
+    result_frame_with(glyph, name, of, None::<View>, on_back, tools, Vec::new(), body)
+}
+
 /// A result over the sessions, as `result_frame`, with `middle` in its bar between its name and
 /// its tools on a computer, or under the sheet's title bar on a touch device; `bar_tools`, when
 /// given, sit in the sheet's own navigation bar beside Close rather than in an extra strip under it.
@@ -543,13 +573,40 @@ fn result_sheet_with<M, T, B>(
     middle: Option<impl IntoChild<M>>,
     on_back: impl Fn() + Copy + 'static,
     tools: impl IntoChild<T>,
-    mut bar_tools: Vec<BarButton>,
+    bar_tools: Vec<BarButton>,
     body: impl IntoChild<B>,
     rests: Vec<SheetDetent>,
 ) -> impl IntoElement {
+    result_sheet_in(name, of, middle, on_back, tools, bar_tools, None::<(bool, fn())>, body, rests)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn result_sheet_in<M, T, B, F>(
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    mut bar_tools: Vec<BarButton>,
+    expandable: Option<(bool, F)>,
+    body: impl IntoChild<B>,
+    rests: Vec<SheetDetent>,
+) -> impl IntoElement
+where
+    F: Fn() + Copy + 'static,
+{
     let name = name.into_reactive();
-    let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
     let has_bar_tools = !bar_tools.is_empty();
+    let full_screen = expandable.as_ref().is_some_and(|(full, _)| *full);
+    if let Some((full, toggle)) = expandable {
+        let (icon, symbol, label) = if full {
+            (Icon::Shrink, "arrow.down.right.and.arrow.up.left", "Exit full screen")
+        } else {
+            (Icon::Expand, "arrow.up.left.and.arrow.down.right", "Full screen")
+        };
+        bar_tools.push(BarButton::new("toggle-full-screen", icon, symbol, move || label.into(), toggle));
+    }
+    let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
     bar_tools.push(close);
     let head = (!has_bar_tools).then(|| {
         let of = label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground);
@@ -567,15 +624,17 @@ fn result_sheet_with<M, T, B>(
     let content = view()
         .flex_1()
         .min_h(px(0.0))
+        .when(full_screen, |v| v.bg(|| theme().background))
         .test_id("result")
         .child(head)
         .child(middle)
         .child(view().flex_1().min_h(px(0.0)).child(body));
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
+    let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
     nsh_base::dialog()
-        .presentation(ModalPresentation::PageSheet)
-        .grabber(rests.len() > 1)
-        .detents(rests)
+        .presentation(presentation)
+        .grabber(!full_screen && rests.len() > 1)
+        .detents(if full_screen { Vec::new() } else { rests })
         .test_id("sheet")
         .on_cancel(on_back)
         .child(stack(page, None::<View>))

@@ -1041,10 +1041,14 @@ impl Rv {
             self.cx.emit(RichEditorEvent::ReadonlyInput);
         }
         for _ in 0..edit.backspaces {
-            self.key(&KeyEvent::new("Backspace"));
+            let mut key = KeyEvent::new("Backspace");
+            key.soft = true;
+            self.key(&key);
         }
         for _ in 0..edit.deletes {
-            self.key(&KeyEvent::new("Delete"));
+            let mut key = KeyEvent::new("Delete");
+            key.soft = true;
+            self.key(&key);
         }
         let mut parts = edit.inserted.split('\n').peekable();
         while let Some(part) = parts.next() {
@@ -1052,7 +1056,9 @@ impl Rv {
                 self.text_input(piece, composed);
             }
             if parts.peek().is_some() {
-                self.key(&KeyEvent::new("Enter"));
+                let mut key = KeyEvent::new("Enter");
+                key.soft = true;
+                self.key(&key);
             }
         }
         let context = self.sink_context();
@@ -1265,7 +1271,9 @@ impl Rv {
     /// (`range`, UTF-16 in its text).
     pub(crate) fn sink_key(&self, key: &str, range: Option<(usize, usize)>) {
         if key == "Backspace" && self.sink.borrow().text.is_empty() {
-            self.key(&KeyEvent::new("Backspace"));
+            let mut event = KeyEvent::new("Backspace");
+            event.soft = true;
+            self.key(&event);
             return;
         }
         let mut sink = self.sink.borrow_mut();

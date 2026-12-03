@@ -877,12 +877,15 @@ impl Dv {
         });
         let dv = self.clone();
         effect(move || {
-            dv.props.layout.get();
+            let layout = dv.props.layout.get();
             dv.props.context_lines.get();
             dv.props.expand_all.get();
-            dv.props.soft_wrap.get();
+            let soft_wrap = dv.props.soft_wrap.get();
             dv.props.render_file_header.get();
             dv.st.borrow_mut().relayout(&dv.props);
+            if soft_wrap || layout != DiffLayout::Split {
+                dv.reset_hscroll();
+            }
             dv.bump();
         });
         let dv = self.clone();

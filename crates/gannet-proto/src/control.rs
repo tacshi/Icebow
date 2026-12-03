@@ -450,6 +450,15 @@ pub enum Call {
     TouchSimulator { simulator: SimulatorId, touch: Touch },
     #[serde(rename = "terminals.list")]
     Terminals {},
+    #[serde(rename = "terminals.read")]
+    ReadTerminal {
+        #[serde(default)]
+        session: Option<SessionId>,
+        #[serde(default)]
+        terminal: Option<TerminalId>,
+        #[serde(default)]
+        tail_lines: Option<u32>,
+    },
     #[serde(rename = "terminals.open")]
     OpenTerminal {
         #[serde(default)]

@@ -531,7 +531,7 @@ impl Sessions {
             let Ok(ran) = ran.await else { return };
             let Some(host) = host.upgrade() else { return };
             if let Err(why) = host.tell_ran(&session, ran, screen) {
-                eprintln!("gannetd: the agent of {} was not told what was run: {why:#}", session.0);
+                crate::host_log!("the agent of {} was not told what was run: {why:#}", session.0);
             }
         });
         Ok(shell)
@@ -1288,7 +1288,7 @@ impl Sessions {
                     self.ci.remember(session, &place.path, remotes);
                     let _ = self.store().keep_before(session, turn, &place);
                 }
-                Ok(Err(why)) => eprintln!("gannetd: {} was not kept before a turn: {why:#}", place.path.display()),
+                Ok(Err(why)) => crate::host_log!("{} was not kept before a turn: {why:#}", place.path.display()),
                 Err(_) => {}
             }
         }
@@ -1320,7 +1320,7 @@ impl Sessions {
                         projects.push(repository.name);
                     }
                 }
-                Ok(Err(why)) => eprintln!("gannetd: {} was not kept after a turn: {why:#}", repository.path.display()),
+                Ok(Err(why)) => crate::host_log!("{} was not kept after a turn: {why:#}", repository.path.display()),
                 Err(_) => {}
             }
         }
@@ -1379,7 +1379,7 @@ impl Sessions {
                 let says = agent::opening(&message);
                 let says = if says.is_empty() { "Done." } else { &says };
                 if let Err(why) = self.record(session, Item::Message { text: message.clone(), turn }, None) {
-                    eprintln!("gannetd: finished message for {} was not kept: {why:#}", session.0);
+                    crate::host_log!("finished message for {} was not kept: {why:#}", session.0);
                 }
                 if let Some(name) = self.speaking(session) {
                     self.go_on_with(&name);
@@ -1458,7 +1458,7 @@ impl Sessions {
             Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).map(drop),
         };
         if let Err(why) = outcome {
-            eprintln!("gannetd: an agent update for {} was not kept: {why:#}", session.0);
+            crate::host_log!("an agent update for {} was not kept: {why:#}", session.0);
         }
     }
 

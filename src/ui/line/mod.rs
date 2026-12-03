@@ -41,6 +41,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub on_send: Send,
     pub on_talk: Option<Box<dyn Fn()>>,
     pub talking: Option<Signal<bool>>,
+    pub voice_level: Option<Signal<f32>>,
     pub stop: Option<Stop>,
     pub over: Option<AnyElement>,
     pub on_files: Option<Box<dyn Fn(Given)>>,
@@ -252,6 +253,7 @@ where
             on_send,
             on_talk,
             talking,
+            voice_level,
             stop,
             over,
             on_files,
@@ -393,39 +395,98 @@ where
         let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(Rc::from);
         let can_talk = on_talk.is_some();
         let talks = move || !listening() && !stops() && can_talk && fingers && empty();
-        let glyph = move || match (listening(), stops(), talks()) {
-            (true, _, _) | (_, true, _) => Icon::Stop,
-            (_, _, true) => Icon::Talk,
+        let show_commit = move || !listening() || !empty();
+        let glyph = move || match (stops(), talks()) {
+            (true, _) => Icon::Stop,
+            (_, true) => Icon::Talk,
             _ => Icon::Send,
         };
-        let name = move || match (listening(), stops(), talks()) {
-            (true, _, _) => "Stop listening",
-            (_, true, _) => "Stop",
-            (_, _, true) => "Talk",
+        let name = move || match (stops(), talks()) {
+            (true, _) => "Stop",
+            (_, true) => "Talk",
             _ => "Send",
         };
         let talk_commit = on_talk.clone();
-        let commit = move || match (&on_stop, &talk_commit) {
-            (_, Some(talk)) if listening() => talk(),
-            (Some(stop), _) if stops() => stop(),
-            (_, Some(talk)) if talks() => talk(),
-            _ => send(),
-        };
-        let commit = commit_icon_button(glyph, name)
-            .disabled(move || !listening() && (!ready() || (!stops() && !talks() && empty())))
-            .on_press(commit);
-        let listening_chip = when(listening, move || {
-            view()
+        let on_stop: Option<Rc<dyn Fn()>> = on_stop.map(Rc::from);
+        let commit = when(show_commit, move || {
+            let on_stop = on_stop.clone();
+            let talk_commit = talk_commit.clone();
+            commit_icon_button(glyph, name)
+                .disabled(move || !ready() || (!stops() && !talks() && empty()))
+                .on_press(move || match (&on_stop, &talk_commit) {
+                    (Some(stop), _) if stops() => stop(),
+                    (_, Some(talk)) if talks() => talk(),
+                    _ => send(),
+                })
+        });
+        let talk_pill = on_talk.clone();
+        let listening_pill = when(listening, move || {
+            let talk_pill = talk_pill.clone();
+            let bars: [(f32, f32); 5] = [(4.0, 0.38), (7.0, 0.78), (5.0, 0.56), (8.0, 1.0), (4.5, 0.48)];
+            let mut waveform = view()
                 .flex_row()
                 .items_center()
-                .gap_1()
-                .px_2()
-                .h(px(tokens::small()))
-                .rounded(|| tokens::corner(Corner::Small))
-                .bg(|| theme().primary.opacity(0.14))
-                .text_color(|| theme().primary)
-                .child(icon(Icon::Talk, 13.0))
-                .child(label("Listening\u{2026}", Type::Micro).text_color(|| theme().primary))
+                .gap(px(2.5))
+                .h(px(18.0))
+                .accessibility_elements_hidden(true);
+            for (idle, weight) in bars {
+                waveform = waveform.child(
+                    view()
+                        .w(px(3.0))
+                        .h(move || {
+                            let level = voice_level.map_or(0.0, |sig| sig.get()).clamp(0.0, 1.0);
+                            let h = if reduce_motion() {
+                                idle
+                            } else {
+                                (idle + level * (18.0 - idle) * weight).clamp(4.0, 18.0)
+                            };
+                            px(h)
+                        })
+                        .rounded_full()
+                        .bg(|| theme().destructive)
+                        .transition_all()
+                        .duration(motion::INSTANT)
+                        .ease_out(),
+                );
+            }
+            let pill_height = 34.0_f32;
+            let scale = motion::press_scale(false);
+            let pill = nsh_base::button()
+                .h(px(pill_height))
+                .px_3()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .rounded_full()
+                .border_1()
+                .border_color(|| theme().destructive.opacity(0.32))
+                .bg(|| theme().destructive.opacity(0.14))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().destructive.opacity(0.20)))
+                .active(move |s| s.bg(|| theme().destructive.opacity(0.26)).scale(scale))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0)))
+                .accessibility_label(|| Some(SharedString::from("Stop listening")))
+                .on_press(move || {
+                    if let Some(talk) = talk_pill.as_ref() {
+                        talk();
+                    }
+                })
+                .child(waveform)
+                .child(label("Done", Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().destructive));
+            if is_desktop() {
+                pill
+            } else {
+                let reach = ((tokens::touch_target() - pill_height) / 2.0).max(0.0);
+                pill.hit_slop(EdgeInsets {
+                    top: px(reach),
+                    right: px(4.0),
+                    bottom: px(reach),
+                    left: px(4.0),
+                })
+            }
         });
         let talk_extra = on_talk.map(|talk| {
             when(
@@ -445,7 +506,8 @@ where
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .focus_within(|s| s.border_color(|| theme().ring));
+            .focus_within(|s| s.border_color(|| theme().ring))
+            .style_when(listening, |s| s.border_color(|| theme().destructive.opacity(0.45)));
         let held = signal(false);
         let line = match on_files {
             Some(on_files) => line
@@ -474,7 +536,7 @@ where
             .child(adds)
             .child(agent)
             .child(between)
-            .child(listening_chip)
+            .child(listening_pill)
             .child(talk_extra)
             .child(commit);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
@@ -595,6 +657,7 @@ mod tests {
                 on_send: |_| {},
                 on_talk: None,
                 talking: None,
+                voice_level: None,
                 stop: None,
                 over: None,
                 on_files: None,
@@ -624,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn on_ipad_tab_accepts_a_suggestion_and_enter_adds_a_new_line_instead_of_sending() {
+    fn on_ipad_software_return_adds_a_new_line_and_magic_keyboard_enter_sends() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
@@ -645,6 +708,7 @@ mod tests {
                 on_send: move |words| sent.set(words),
                 on_talk: None,
                 talking: None,
+                voice_level: None,
                 stop: None,
                 over: None,
                 on_files: None,
@@ -660,7 +724,7 @@ mod tests {
                 .child(line)
                 .child(text(move || format!("focused:{}", field.is_focused())))
                 .child(text(move || format!("draft:{}", draft.get().replace('\n', "|"))))
-                .child(text(move || format!("sent:{}", sent.get())))
+                .child(text(move || format!("sent:{}", sent.get().replace('\n', "|"))))
         }
 
         let mut config = EngineConfig::new(Root::of::<IpadLine>());
@@ -675,15 +739,20 @@ mod tests {
         app.wait_for("text:draft:Run the tests").unwrap();
         app.wait_for("text:sent:").unwrap();
 
-        // Enter on iOS inserts a new line instead of sending.
-        app.press_key("enter").unwrap();
-        app.press_keys(&["n", "o", "w"]).unwrap();
+        // Software keyboard Return (entering "\n" through the sink) inserts a new line instead of sending.
+        app.type_text("id:line", "\nnow").unwrap();
         app.wait_for("text:draft:Run the tests|now").unwrap();
         app.wait_for("text:sent:").unwrap();
 
-        // Pressing Send still sends the multiline draft.
-        app.press("label:Send").unwrap();
-        app.wait_for("text:sent:Run the tests\nnow").unwrap();
+        // Shift+Enter on Magic Keyboard also inserts a new line instead of sending.
+        app.press_key("shift+enter").unwrap();
+        app.press_keys(&["p", "l", "s"]).unwrap();
+        app.wait_for("text:draft:Run the tests|now|pls").unwrap();
+        app.wait_for("text:sent:").unwrap();
+
+        // Plain Enter on Magic Keyboard sends the multiline draft.
+        app.press_key("enter").unwrap();
+        app.wait_for("text:sent:Run the tests|now|pls").unwrap();
     }
 
     #[test]
@@ -696,6 +765,7 @@ mod tests {
         fn VoiceLine() -> impl IntoElement {
             let draft = signal(String::new());
             let listening = signal(false);
+            let voice_level = signal(0.6_f32);
             let sent = signal(String::new());
             let line = Line {
                 draft,
@@ -710,10 +780,10 @@ mod tests {
                         listening.set(false);
                     } else {
                         listening.set(true);
-                        draft.set("run the tests".to_owned());
                     }
                 })),
                 talking: Some(listening),
+                voice_level: Some(voice_level),
                 stop: None,
                 over: None,
                 on_files: None,
@@ -723,7 +793,19 @@ mod tests {
                 picture_at: None,
             }
             .build(None::<View>, None::<View>, None::<View>);
-            view().w_full().p_4().child(line).child(text(move || format!("sent:{}", sent.get())))
+            view()
+                .w_full()
+                .p_4()
+                .child(line)
+                .child(
+                    nsh_base::button()
+                        .accessibility_label(|| Some("Speak".into()))
+                        .on_press(move || {
+                            draft.set("run the tests".to_owned());
+                        })
+                        .child(text("Speak")),
+                )
+                .child(text(move || format!("sent:{}", sent.get())))
         }
 
         let mut config = EngineConfig::new(Root::of::<VoiceLine>());
@@ -732,10 +814,18 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         app.wait_for("label:Talk").unwrap();
 
+        // While listening with an empty draft, only the Done live pill is shown (no ambiguous Stop/Send).
         app.press("label:Talk").unwrap();
         app.wait_for("label:Stop listening").unwrap();
-        app.wait_for("text:Listening\u{2026}").unwrap();
+        app.wait_for("text:Done").unwrap();
+        assert!(app.screen().layout("label:Send").unwrap().is_none());
 
+        // Once words arrive, Send appears beside the live pill.
+        app.press("label:Speak").unwrap();
+        app.wait_for("label:Send").unwrap();
+        app.wait_for("label:Stop listening").unwrap();
+
+        // Pressing the live pill stops dictation and keeps the dictated draft.
         app.press("label:Stop listening").unwrap();
         app.wait_for("label:Send").unwrap();
         app.wait_for("label:Talk").unwrap();
