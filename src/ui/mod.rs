@@ -22,8 +22,8 @@ pub(crate) use button::{
 pub(crate) use chip::{Running, place_mark, pull_request_chip, running_chip, suggestion, where_chip, worktree_check};
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
-    GH_READING, GitHubTone, gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill,
-    gh_search_input, gh_session_link, gh_state, gh_status, gh_thread_row,
+    GH_READING, GitHubTone, gh_badge, gh_check_row, gh_detail_foot, gh_detail_head, gh_item_row, gh_merge_summary,
+    gh_meta_pill, gh_search_input, gh_session_link, gh_state, gh_status, gh_thread_row,
 };
 pub(crate) use icons::{Icon, icon_of};
 pub(crate) use layout::{
@@ -37,7 +37,7 @@ pub(crate) use line::{
     Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
-pub(crate) use motion::{INSTANT, glides};
+pub(crate) use motion::{INSTANT, glides, words_rise};
 pub(crate) use open::open_in;
 pub(crate) use quota::{
     QuotaEntry, QuotaTone, quota_button_spoken, quota_details, quota_sheet, quota_strip, quota_subtitle,
@@ -53,7 +53,7 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     AgentRow, Allowance, FolderBrowser, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances, group_of,
-    grouped_page, habits, kept_field, kept_words, listed, note, pick, row_button, rule, scope_pick, segmented,
+    grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button, rule, scope_pick, segmented,
     segmented_words, setting, settings_frame, settings_list, spaced, swatches, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};

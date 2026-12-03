@@ -1,13 +1,13 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
-use nsh_base::{ButtonElement, LinkElement, input, theme};
-use nsh_core::{color::rgb, prelude::*};
+use nsh_base::{LinkElement, input, theme};
+use nsh_core::{color::rgb, element::IntoChild, prelude::*};
 
 use super::{
-    button::{Size, focus_ring, small_icon_button},
+    button::{focus_ring, small_icon_button},
     icons::{Icon, icon},
     motion,
-    text::{STRONG, Type, label},
+    text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink, corner},
 };
 
@@ -95,44 +95,68 @@ pub fn gh_state(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) ->
 /// a glyph in its tone, what is so, and what follows from it.
 pub fn gh_status(glyph: Icon, tone: GitHubTone, says: impl Into<SharedString>, then: Option<SharedString>) -> View {
     let says: SharedString = says.into();
+    let single = then.is_none();
     let then =
         then.map(|then| label(move || then.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+    let mark = view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0));
+    let mark = if single { mark } else { mark.pt_0p5() };
+    let row = view().flex_row().gap_2().min_h(px(20.0));
+    let row = if single { row.items_center() } else { row.items_start() };
+    row.child(mark).child(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap_0p5()
+            .child(label(move || says.clone(), Type::Step).font_weight(STRONG).text_pretty())
+            .child(then),
+    )
+}
+
+/// Single-line merge confirmation summary sharing the exact leading spine and height of a
+/// single-line [`gh_status`]: merge glyph, dynamic action + target branch, and the pinned head
+/// commit SHA in monospace.
+pub fn gh_merge_summary(says: impl Fn() -> SharedString + Copy + 'static, short_sha: SharedString) -> View {
+    let spoken = {
+        let sha = short_sha.clone();
+        move || SharedString::from(format!("{} at commit {sha}. Refuses if a newer commit lands first.", says()))
+    };
     view()
         .flex_row()
-        .items_start()
+        .items_center()
         .gap_2()
-        .child(view().flex_shrink_0().pt_0p5().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
+        .min_h(px(20.0))
+        .accessible(true)
+        .label(spoken)
+        .child(view().flex_shrink_0().text_color(|| GitHubTone::Success.fg()).child(icon(Icon::Merged, 16.0)))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap_0p5()
-                .child(label(move || says.clone(), Type::Step).font_weight(STRONG).text_pretty())
-                .child(then),
+                .flex_row()
+                .items_baseline()
+                .gap_1p5()
+                .child(label(says, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+                .child(label("\u{b7}", Type::Meta).flex_shrink_0().text_color(|| theme().muted_foreground))
+                .child(
+                    mono(move || short_sha.clone(), Type::Meta)
+                        .tabular_nums()
+                        .number_of_lines(1)
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground),
+                ),
         )
 }
 
-/// The button that merges a pull request, green as GitHub's is.
-pub fn gh_merge_button(content: impl IntoReactive<SharedString>) -> ButtonElement {
-    let tone = GitHubTone::Success;
-    nsh_base::button()
-        .h(px(Size::Sm.height()))
-        .flex_row()
+/// Bottom action footer shared by pull request and issue detail views: one full-width hairline
+/// over the reading column so states swap in place without shifting height or nesting cards.
+pub fn gh_detail_foot<M>(content: impl IntoChild<M>) -> View {
+    view()
         .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .px_2p5()
-        .rounded(|| corner(Corner::Medium))
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.5))
-        .bg(move || tone.solid())
-        .text_color(white)
-        .hover(move |s| s.bg(move || tone.solid().opacity(0.9)))
-        .active(move |s| s.bg(move || tone.solid().opacity(0.8)).scale(motion::press_scale(false)))
-        .child(label(content, Type::Step).number_of_lines(1).font_weight(STRONG))
+        .border_t_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().background)
+        .test_id("gh-detail-foot")
+        .child(view().w_full().max_w(px(GH_READING)).self_center().px_5().py_3().child(content))
 }
 
 /// Compact badge pairing a glyph and readable label (never color-only).

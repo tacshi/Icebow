@@ -1302,6 +1302,131 @@ pub fn pick(
         .into_element()
 }
 
+/// A compact picker matching [`Size::Sm`] buttons in height and surface, opening upward from a
+/// bottom bar (and as the system's menu on phones and tablets).
+pub fn pick_sm(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> AnyElement {
+    let says = move || all().into_iter().find(|one| one.key == chosen()).map_or_else(chosen, |one| one.name);
+    let spoken = move || SharedString::from(format!("{}: {}", name(), says()));
+    let listed = signal(false);
+    let scale = motion::press_scale(false);
+    let trigger = nsh_base::button()
+        .h(px(Size::Sm.height()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .pl_2p5()
+        .pr_2()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .focus_visible(focus_ring)
+        .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.5))
+        .selected(move || listed.get())
+        .style_when(move || listed.get(), |s| s.bg(|| theme().muted))
+        .accessibility_label(move || Some(spoken()))
+        .child(label(says, Type::Step).number_of_lines(1))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+    let trigger = if is_desktop() { trigger } else { trigger.min_w(px(tokens::touch_target())) };
+    if !is_desktop() {
+        let items = move || pick_items(&all(), &chosen());
+        let choose = move |key: &str| {
+            if !disabled() {
+                on_pick(&SharedString::from(key.to_owned()));
+            }
+        };
+        return system_menu(spoken, items, choose, trigger).into_element();
+    }
+    let list = move || {
+        let row = move |one: ReadSignal<Pick>, _| {
+            let key = one.with_untracked(|one| one.key.clone());
+            let is_chosen = {
+                let key = key.clone();
+                move || chosen() == key
+            };
+            let words = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(label(move || one.with(|one| one.name.clone()), Type::Step).font_weight(FontWeight::MEDIUM))
+                .child(when(
+                    move || one.with(|one| !one.about.is_empty()),
+                    move || {
+                        label(move || one.with(|one| one.about.clone()), Type::Micro)
+                            .text_pretty()
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ));
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || {
+                    Some(SharedString::from(format!("{}: {}", name(), one.with(|one| one.name.clone()))))
+                })
+                .on_press(move || {
+                    listed.set(false);
+                    on_pick(&key);
+                })
+                .child(words)
+                .child(
+                    view()
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .text_color(|| tokens::ink(Ink::Live))
+                        .style_when(move || !is_chosen(), |s| s.opacity(0.0))
+                        .child(icon(Icon::Check, 16.0)),
+                )
+        };
+        let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
+        view()
+            .w(px(tokens::floating(240.0)))
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(scroll().max_h(px(PICK_LIST)).child(choices))
+    };
+    popover()
+        .open(move || Some(listed.get()))
+        .on_open_change(move |event: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(open, _) = event {
+                listed.set(*open && !disabled());
+            }
+        })
+        .placement(Placement::Top)
+        .align(Align::Start)
+        .offset(px(6.0))
+        .margin(px(tokens::MARGIN))
+        .trigger(trigger)
+        .child(dynamic(list))
+        .into_element()
+}
+
 /// The choices as the system's menu shows them, one of them checked.
 fn pick_items(all: &[Pick], chosen: &str) -> Vec<MenuButtonItem> {
     let one = |one: &Pick| MenuButtonItem::new(one.key.clone(), one.name.clone()).checked(one.key == chosen);
