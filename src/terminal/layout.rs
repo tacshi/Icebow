@@ -79,6 +79,13 @@ impl Node {
         }
     }
 
+    fn contains(&self, pane: PaneId) -> bool {
+        match self {
+            Node::Pane { id, .. } => *id == pane,
+            Node::Split { first, second, .. } => first.contains(pane) || second.contains(pane),
+        }
+    }
+
     fn find(&mut self, pane: PaneId) -> Option<&mut Node> {
         match self {
             Node::Pane { id, .. } if *id == pane => Some(self),
@@ -135,6 +142,7 @@ struct Tab {
     root: Node,
     focus: PaneId,
     pinned: bool,
+    zoomed: Option<PaneId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +152,8 @@ pub(crate) struct Slot {
     pub rect: Rect,
     pub shown: bool,
     pub focused: bool,
+    pub split: bool,
+    pub zoomed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,7 +208,7 @@ impl Tabs {
 
     pub(crate) fn new_tab(&mut self) -> PaneId {
         let id = self.fresh();
-        self.tabs.push(Tab { root: Node::Pane { id, shell: None }, focus: id, pinned: false });
+        self.tabs.push(Tab { root: Node::Pane { id, shell: None }, focus: id, pinned: false, zoomed: None });
         self.shown = self.tabs.len() - 1;
         id
     }
@@ -211,7 +221,22 @@ impl Tabs {
         *node =
             Node::Split { across, at: 0.5, first: Box::new(before), second: Box::new(Node::Pane { id, shell: None }) };
         tab.focus = id;
+        tab.zoomed = None;
         Some(id)
+    }
+
+    pub(crate) fn toggle_zoom(&mut self, pane: PaneId) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.root.contains(pane)) else { return };
+        if !matches!(tab.root, Node::Split { .. }) {
+            tab.zoomed = None;
+            return;
+        }
+        if tab.zoomed == Some(pane) {
+            tab.zoomed = None;
+        } else {
+            tab.focus = pane;
+            tab.zoomed = Some(pane);
+        }
     }
 
     pub(crate) fn opened(&mut self, pane: PaneId, shell: TerminalId) -> bool {
@@ -258,12 +283,12 @@ impl Tabs {
             let root = Node::Pane { id, shell: Some(shell.id.clone()) };
             if shell.agent {
                 let at = self.tabs.iter().take_while(|tab| tab.pinned).count();
-                self.tabs.insert(at, Tab { root, focus: id, pinned: true });
+                self.tabs.insert(at, Tab { root, focus: id, pinned: true, zoomed: None });
                 if self.tabs.len() > 1 && self.shown >= at {
                     self.shown += 1;
                 }
             } else {
-                self.tabs.push(Tab { root, focus: id, pinned: false });
+                self.tabs.push(Tab { root, focus: id, pinned: false, zoomed: None });
             }
         }
         if on_agent {
@@ -289,11 +314,12 @@ impl Tabs {
         self.tabs[at].root.panes(Rect::WHOLE, &mut all);
         let shell = all.into_iter().find(|(id, ..)| *id == pane).and_then(|(_, shell, _)| shell);
         let tab = self.tabs.remove(at);
-        let (focus, pinned) = (tab.focus, tab.pinned);
+        let (focus, pinned, zoomed) = (tab.focus, tab.pinned, tab.zoomed);
         match tab.root.without(pane) {
             Some(root) => {
                 let focus = if focus == pane { root.first_pane() } else { focus };
-                self.tabs.insert(at, Tab { root, focus, pinned });
+                let zoomed = zoomed.filter(|&z| z != pane && matches!(root, Node::Split { .. }));
+                self.tabs.insert(at, Tab { root, focus, pinned, zoomed });
             }
             None if self.shown > at || self.shown >= self.tabs.len() => {
                 self.shown = self.shown.saturating_sub(1);
@@ -374,12 +400,12 @@ impl Tabs {
         for (at, tab) in self.tabs.iter().enumerate() {
             let mut all = Vec::new();
             tab.root.panes(Rect::WHOLE, &mut all);
-            slots.extend(all.into_iter().map(|(pane, shell, rect)| Slot {
-                pane,
-                shell,
-                rect,
-                shown: at == self.shown,
-                focused: at == self.shown && pane == tab.focus,
+            let split = matches!(tab.root, Node::Split { .. });
+            slots.extend(all.into_iter().map(|(pane, shell, rect)| {
+                let is_zoomed = tab.zoomed == Some(pane);
+                let rect = if is_zoomed { Rect::WHOLE } else { rect };
+                let shown = at == self.shown && tab.zoomed.is_none_or(|z| z == pane);
+                Slot { pane, shell, rect, shown, focused: shown && pane == tab.focus, split, zoomed: is_zoomed }
             }));
         }
         slots.sort_by_key(|slot| slot.pane);
@@ -388,7 +414,9 @@ impl Tabs {
 
     pub(crate) fn dividers(&self) -> Vec<Divider> {
         let mut all = Vec::new();
-        if let Some(tab) = self.tabs.get(self.shown) {
+        if let Some(tab) = self.tabs.get(self.shown)
+            && tab.zoomed.is_none()
+        {
             tab.root.dividers(Rect::WHOLE, &mut Vec::new(), &mut all);
         }
         all
@@ -570,5 +598,29 @@ mod tests {
     fn a_pane_is_told_apart_by_its_tag() {
         assert_eq!(PaneId::of_tag(&PaneId(7).tag()), Some(PaneId(7)));
         assert_eq!(PaneId::of_tag("t7"), None);
+    }
+
+    #[test]
+    fn zooming_a_split_pane_fills_the_tab_and_restores_the_split() {
+        let mut tabs = Tabs::default();
+        let left = tabs.new_tab();
+        let right = tabs.split(Across::Right).unwrap();
+        assert_eq!(tabs.dividers().len(), 1);
+        tabs.toggle_zoom(left);
+        assert_eq!(tabs.dividers().len(), 0);
+        let slots = tabs.slots();
+        let shown: Vec<&Slot> = slots.iter().filter(|slot| slot.shown).collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].pane, left);
+        assert_eq!(shown[0].rect, Rect::WHOLE);
+        assert!(shown[0].zoomed);
+        assert!(shown[0].split);
+        tabs.toggle_zoom(left);
+        assert_eq!(tabs.dividers().len(), 1);
+        assert_eq!(rects(&tabs).len(), 2);
+        tabs.toggle_zoom(right);
+        tabs.close(right);
+        assert_eq!(rects(&tabs), vec![(left.0, Rect::WHOLE)]);
+        assert!(!tabs.slots()[0].zoomed);
     }
 }

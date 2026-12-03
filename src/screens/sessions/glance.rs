@@ -131,13 +131,13 @@ fn tile(desk: Desk, (home, id): Key, spot: Spot) -> AnyElement {
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
-    let face = face(host, of);
+    let face = face(desk, host, of);
     let seen = move || {
         let session = of();
         Glanced { face: face(), glimpse: host.glimpse(&session), asks: asks(&session), pull: pull(&session) }
     };
     let shown = glanced(seen, spot, move || desk.open_on(&host, &id()));
-    acted_on(host, id, shown).into_element()
+    acted_on(desk, host, id, shown).into_element()
 }
 
 /// What a session that needs the person asks of them: its request, or what Gannet offers after its

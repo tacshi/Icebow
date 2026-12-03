@@ -241,6 +241,9 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             missed.replace(0);
         }
         for (news, notice, listed) in heard.into_iter().filter(|_| away) {
+            if desk.is_muted(&listed.host, &listed.session.id) {
+                continue;
+            }
             if news != News::NeedsYou {
                 missed.with(|missed| *missed += 1);
             }
@@ -250,7 +253,14 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             let answers = notice.answers.clone().map(|asked| answers(listed, asked));
             show(shown(notice, listed), answers);
         }
-        let needing = sessions.iter().filter(|listed| listed.session.state == SessionState::Waiting).count() as u32;
+        let needing = sessions
+            .iter()
+            .filter(|listed| {
+                !desk.is_muted(&listed.host, &listed.session.id)
+                    && (listed.session.state == SessionState::Waiting
+                        || desk.is_unread(&listed.host, &listed.session.id))
+            })
+            .count() as u32;
         set_badge(needing + missed.get());
     });
     let asked = stored(HashMap::<PathBuf, bool>::new());

@@ -44,6 +44,10 @@ pub struct Face {
     pub recedes: bool,
     /// What it holds that only one session at a time uses, as its agent claimed it.
     pub holds: SharedString,
+    /// Explicitly marked as unread by the person until they open it again.
+    pub unread: bool,
+    /// Muted: notifications and badge increments are suppressed for this session.
+    pub muted: bool,
 }
 
 /// How much of a receding row shows.
@@ -62,7 +66,9 @@ fn project_line(folders: &[SharedString]) -> SharedString {
 /// shows them, rather than every word on it run together.
 fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
-    let parts = [face.title.as_str(), project.trim(), spoken(face.state)];
+    let unread = if face.unread { "unread" } else { "" };
+    let muted = if face.muted { "muted" } else { "" };
+    let parts = [face.title.as_str(), project.trim(), spoken(face.state), unread, muted];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
@@ -79,7 +85,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
     ) -> View {
         let face = computed(self.0);
         let settles = move || face.with(|face| face.settles);
-        let recedes = move || face.with(|face| face.recedes) && !open();
+        let recedes = move || face.with(|face| face.recedes && !face.unread) && !open();
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
@@ -151,6 +157,13 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
     });
     let named = view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id);
+    let unread = move || face.with(|face| face.unread);
+    let muted = move || face.with(|face| face.muted);
+    let unread_dot =
+        when(unread, || view().size(px(6.0)).rounded_full().flex_shrink_0().bg(|| tokens::ink(Ink::Attention)));
+    let muted_icon = when(muted, || {
+        view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::BellOff, 11.0))
+    });
     view()
         .flex_row()
         .h(px(height))
@@ -159,6 +172,8 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .text_color(|| theme().muted_foreground)
         .child(glyph)
         .child(named)
+        .child(unread_dot)
+        .child(muted_icon)
         .child(time)
 }
 
