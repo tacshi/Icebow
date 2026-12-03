@@ -185,7 +185,8 @@ pub fn pairing(
     on_pair: impl Fn() + std::marker::Copy + 'static,
     on_given: impl Fn(&str) -> bool + std::marker::Copy + 'static,
 ) -> View {
-    let cell = if tokens::fingers() { (36.0, 48.0, 22.0) } else { (30.0, 40.0, 18.0) };
+    // Eight boxes and their gaps (288 points) fit a phone's narrowest card, about 295 inside.
+    let cell = if tokens::fingers() { (30.0, 44.0, 22.0) } else { (30.0, 40.0, 18.0) };
     let field = otp_input()
         .length(DIGITS)
         .groups(2u32)
@@ -195,7 +196,7 @@ pub fn pairing(
         .accessibility_label("Pairing code")
         .flex_row()
         .justify_center()
-        .gap_4()
+        .gap_3()
         .group_style(|s| s.flex_row().gap_1p5())
         .cell_style(move |s| {
             s.w(px(cell.0))

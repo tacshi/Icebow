@@ -11,6 +11,11 @@
   "schemes": [
     "gannet1"
   ],
+  "android": {
+    "permissions": [
+      "android.permission.CAMERA"
+    ]
+  },
   "ios": {
     "infoPlist": {
       "NSAppTransportSecurity": {

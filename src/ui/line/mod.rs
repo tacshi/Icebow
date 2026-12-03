@@ -353,14 +353,30 @@ where
                 let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
                 handle.bind_while_focused(move || on_key_with("tab", takes, move |_| take()));
                 if fingers {
+                    // A whole finger's target, drawn as a small outlined pill beside the
+                    // suggestion, the way the desktop shows its Tab hint: a filled block
+                    // the field's height read as a second field.
+                    let pill = view()
+                        .h(px(26.0))
+                        .px_2p5()
+                        .flex_row()
+                        .items_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            label("Use", Type::Meta)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().muted_foreground),
+                        );
                     nsh_base::button()
                         .h(px(tokens::small()))
-                        .px_2p5()
+                        .pl_1()
                         .justify_center()
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .bg(|| theme().muted)
+                        .rounded_full()
+                        .active(|s| s.opacity(0.6))
                         .on_press(take)
-                        .child(label("Use", Type::Step))
+                        .child(pill)
                         .into_element()
                 } else {
                     view().into_element()

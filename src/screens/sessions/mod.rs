@@ -33,7 +33,7 @@ use crate::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
         Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Quoting,
         Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
-        add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, following,
+        add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, fingers, following,
         foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath, list_head,
         listed as named_row, listing_some, note, notice, offer_card, offer_list, open_in, pairing, panes, path_line,
         pick, picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle,
@@ -1082,13 +1082,6 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
                      code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
                     this_device()
                 )
-            } else if cfg!(target_os = "android") {
-                format!(
-                    "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the \
-                     code it shows, or point this {0}\u{2019}s camera at it. This {0} needs to be on the same \
-                     Wi\u{2011}Fi.",
-                    this_device()
-                )
             } else {
                 "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows. On another network, paste its long code instead."
@@ -1536,10 +1529,12 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         .gap(px(CHIP_GAP))
         .child(place)
         .child(branching(desk));
+    // On a phone each chip is a whole finger tall, so a second line of them
+    // opens a gap a line high: the branch gives way instead, cut short.
     view()
         .flex_1()
         .flex_row()
-        .flex_wrap()
+        .when(!fingers(), |row| row.flex_wrap())
         .min_w(px(0.0))
         .items_center()
         .gap(px(CHIP_GAP))
