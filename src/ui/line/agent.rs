@@ -22,6 +22,8 @@ const HEADER_H: f32 = 38.0;
 const MODELS_MAX_H: f32 = 264.0;
 const INLINE_MAX_CHOICES: usize = 4;
 const INLINE_MAX_CHARS: usize = 36;
+/// How wide a setting's name grows, beside its choices in the footer, before it truncates.
+const CAPTION_MAX_W: f32 = 132.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taker {
@@ -1123,6 +1125,16 @@ where
                         let opt_name = option.name.clone();
                         let current_says = option.says.clone();
                         let inline = fits_inline(&option.choices);
+                        // The setting's own name, as its agent gives it, before its choices: "Off | On"
+                        // alone says nothing of what it turns off. The mode has its shield instead.
+                        let caption = (!is_mode && !opt_name.is_empty()).then(|| {
+                            label(opt_name.clone(), Type::Micro)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .max_w(px(CAPTION_MAX_W))
+                                .text_color(|| theme().muted_foreground)
+                        });
 
                         if inline {
                             let pills: Vec<ButtonElement> = option
@@ -1168,14 +1180,21 @@ where
                                 .border_color(|| theme().border.opacity(0.45))
                                 .bg(|| tokens::ink(Ink::Stage).opacity(0.75))
                                 .child(pills);
-                            return view().flex_row().items_center().gap_1p5().child(lead).child(track).into_element();
+                            return view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(lead)
+                                .child(caption)
+                                .child(track)
+                                .into_element();
                         }
 
                         // Inline expandable pill when an option has >4 choices or very long labels
                         let toggle_key = stored(opt_key.clone());
                         let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
                         let spoken = SharedString::from(format!("{opt_name}: {current_says}"));
-                        nsh_base::button()
+                        let pill = nsh_base::button()
                             .h(px(28.0))
                             .px_2()
                             .flex_row()
@@ -1212,8 +1231,8 @@ where
                             .child(view().text_color(|| theme().muted_foreground).child(icon_of(
                                 move || if is_open() { Icon::ChevronUp } else { Icon::ChevronDown },
                                 12.0,
-                            )))
-                            .into_element()
+                            )));
+                        view().flex_row().items_center().gap_1p5().child(caption).child(pill).into_element()
                     };
 
                 let bar = dynamic(move || {
@@ -1228,15 +1247,7 @@ where
                         for extra in extras {
                             controls.push(render_option(extra, false));
                         }
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_2p5()
-                            .py_2()
-                            .child(controls)
+                        view().flex_row().flex_wrap().items_center().gap_x_5().gap_y_2().px_2p5().py_2().child(controls)
                     })
                 });
 
@@ -1744,6 +1755,9 @@ mod tests {
         app.wait_for("label:Extra High, chosen").unwrap();
         app.wait_for("label:Mode: Auto").unwrap();
         app.wait_for("label:Speed: Standard").unwrap();
+        // An extra setting says its own name beside its choices; the mode has its shield instead.
+        app.wait_for("text:/^Speed$/").unwrap();
+        assert_eq!(app.screen().count("text:/^Mode$/").unwrap(), 0, "the mode is not named twice");
 
         // 1-click reasoning, mode, and speed updates without drill-down.
         app.press("label:High").unwrap();
