@@ -641,6 +641,7 @@ pub(super) fn options(said: &Value) -> Vec<AgentOption> {
             id,
             name: text(&declared["name"]),
             about: text(&declared["description"]),
+            category: text(&declared["category"]),
             choices,
             current: text(&declared["currentValue"]),
             chosen: String::new(),

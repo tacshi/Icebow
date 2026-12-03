@@ -91,6 +91,7 @@ pub enum Ink {
     Scrim,
     Segment,
     SegmentActive,
+    Stage,
 }
 
 fn role(name: &str, fallback: AdaptiveColor) -> AdaptiveColor {
@@ -110,6 +111,7 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::Scrim => role("scrim", theme().foreground),
         Ink::Segment => role("segment", theme().muted),
         Ink::SegmentActive => role("segment-active", theme().card),
+        Ink::Stage => role("stage", theme().muted),
     }
 }
 

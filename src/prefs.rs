@@ -6,6 +6,7 @@ use crate::app_icon::{self, AppIcon};
 
 const LOOK: &str = "appearance";
 const ICON: &str = "icon";
+const PIN: &str = "pin";
 
 fn named(look: Appearance) -> &'static str {
     match look {
@@ -15,10 +16,11 @@ fn named(look: Appearance) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Chosen {
     look: Appearance,
     icon: AppIcon,
+    pinned: Vec<(String, String)>,
 }
 
 impl Chosen {
@@ -30,16 +32,30 @@ impl Chosen {
                 (LOOK, "light") => chosen.look = Appearance::Light,
                 (LOOK, "dark") => chosen.look = Appearance::Dark,
                 (ICON, icon) => chosen.icon = AppIcon::from_key(icon).unwrap_or_default(),
+                (PIN, pair) => {
+                    if let Some((agent, model)) = pair.split_once('\t')
+                        && !agent.is_empty()
+                        && !model.is_empty()
+                    {
+                        let entry = (agent.to_owned(), model.to_owned());
+                        if !chosen.pinned.contains(&entry) {
+                            chosen.pinned.push(entry);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         chosen
     }
 
-    fn write(self, folder: &Path) {
+    fn write(&self, folder: &Path) {
         let _ = std::fs::create_dir_all(folder);
-        let _ =
-            std::fs::write(folder.join("prefs"), format!("{LOOK}={}\n{ICON}={}\n", named(self.look), self.icon.key()));
+        let mut out = format!("{LOOK}={}\n{ICON}={}\n", named(self.look), self.icon.key());
+        for (agent, model) in &self.pinned {
+            out.push_str(&format!("{PIN}={agent}\t{model}\n"));
+        }
+        let _ = std::fs::write(folder.join("prefs"), out);
     }
 }
 
@@ -75,6 +91,26 @@ impl Prefs {
         self.keep(|chosen| chosen.icon = icon);
     }
 
+    pub(crate) fn pinned(&self) -> Vec<(SharedString, SharedString)> {
+        self.chosen.with(|chosen| {
+            chosen.pinned.iter().map(|(a, m)| (SharedString::from(a.clone()), SharedString::from(m.clone()))).collect()
+        })
+    }
+
+    pub(crate) fn toggle_pin(&self, agent: &str, model: &str) {
+        if agent.is_empty() || model.is_empty() {
+            return;
+        }
+        let target = (agent.to_owned(), model.to_owned());
+        self.keep(|chosen| {
+            if let Some(at) = chosen.pinned.iter().position(|entry| *entry == target) {
+                chosen.pinned.remove(at);
+            } else {
+                chosen.pinned.push(target);
+            }
+        });
+    }
+
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
         self.chosen.update(change);
         let chosen = self.chosen.get_untracked();
@@ -93,12 +129,14 @@ mod tests {
         assert_eq!(Chosen::read(&folder), Chosen::default());
         for look in [Appearance::Dark, Appearance::Light, Appearance::System] {
             for icon in AppIcon::ALL {
-                Chosen { look, icon }.write(&folder);
-                assert_eq!(Chosen::read(&folder), Chosen { look, icon });
+                let pinned = vec![("claude-agent-acp".to_owned(), "opus".to_owned())];
+                let entry = Chosen { look, icon, pinned };
+                entry.write(&folder);
+                assert_eq!(Chosen::read(&folder), entry);
             }
         }
         std::fs::write(folder.join("prefs"), "appearance=dark\n").unwrap();
-        assert_eq!(Chosen::read(&folder), Chosen { look: Appearance::Dark, icon: AppIcon::Ink });
+        assert_eq!(Chosen::read(&folder), Chosen { look: Appearance::Dark, icon: AppIcon::Ink, pinned: Vec::new() });
         std::fs::write(folder.join("prefs"), "appearance = sepia\nicon=tartan\nlater=1\n").unwrap();
         assert_eq!(Chosen::read(&folder), Chosen::default());
         let _ = std::fs::remove_dir_all(&folder);

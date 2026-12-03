@@ -114,7 +114,7 @@ pub fn pull_request_chip(says: impl Fn() -> SharedString + Copy + 'static) -> Bu
         .child(one_line(says))
 }
 
-fn unpraised(model: &str) -> &str {
+pub(crate) fn unpraised(model: &str) -> &str {
     const PRAISE: &str = "(recommended)";
     let bare = model.trim_end();
     let cut = bare.len().checked_sub(PRAISE.len()).filter(|&cut| bare.is_char_boundary(cut));
@@ -126,33 +126,52 @@ fn unpraised(model: &str) -> &str {
     }
 }
 
-/// The agent and its model, flat in the Line beside its `+`, as the Line's other controls are.
+/// The agent, its model, and its reasoning/effort level (when offered), flat in the Line beside
+/// its `+`, staying visibly active while its picker is open.
 pub fn agent_chip(
     agent: impl Fn() -> SharedString + Copy + 'static,
     model: impl Fn() -> SharedString + Copy + 'static,
+    effort: impl Fn() -> SharedString + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     let says = move || match model() {
         model if model.is_empty() => agent(),
         model => SharedString::from(unpraised(&model).to_owned()),
     };
-    let spoken = agent_spoken(agent, model);
-    menu_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), one_line(says), spoken)
+    let spoken = agent_spoken(agent, model, effort);
+    let has_effort = move || !model().is_empty() && !effort().is_empty();
+    let detail = when(has_effort, move || {
+        view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(label("\u{00b7}", Type::Meta).text_color(|| theme().muted_foreground.opacity(0.65)))
+            .child(label(effort, Type::Meta).number_of_lines(1).max_w(px(96.0)).text_color(|| theme().muted_foreground))
+    });
+    let body =
+        view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(one_line(says)).child(detail);
+    menu_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), body, spoken)
         .min_w(px(LEAST_AGENT))
         .max_w(px(AGENT_MOST))
+        .selected(open)
+        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
 }
 
 pub fn agent_spoken(
     agent: impl Fn() -> SharedString + Copy + 'static,
     model: impl Fn() -> SharedString + Copy + 'static,
+    effort: impl Fn() -> SharedString + Copy + 'static,
 ) -> impl Fn() -> SharedString + Copy + 'static {
-    move || match (agent(), model()) {
-        (agent, model) if model.is_empty() => format!("Agent: {agent}").into(),
-        (agent, model) => format!("Agent: {agent} \u{00b7} {model}").into(),
+    move || match (agent(), model(), effort()) {
+        (agent, model, _) if model.is_empty() => format!("Agent: {agent}").into(),
+        (agent, model, effort) if effort.is_empty() => format!("Agent: {agent} \u{00b7} {model}").into(),
+        (agent, model, effort) => format!("Agent: {agent} \u{00b7} {model} \u{00b7} {effort}").into(),
     }
 }
 
 const LEAST_AGENT: f32 = 92.0;
-const AGENT_MOST: f32 = 280.0;
+const AGENT_MOST: f32 = 340.0;
 const WHERE_MOST: f32 = 360.0;
 
 const BACKED: f32 = 0.88;

@@ -156,6 +156,8 @@ pub struct AgentOption {
     pub name: String,
     #[serde(default)]
     pub about: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
     #[serde(default)]
     pub choices: Vec<OptionChoice>,
     #[serde(default)]

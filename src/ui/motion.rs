@@ -6,7 +6,7 @@ pub const ARRIVE: f32 = 520.0;
 const WAIT: f32 = 400.0;
 const BREATH: f32 = 1100.0;
 const FLOW: f32 = 1400.0;
-const SINK: f32 = 170.0;
+pub const SINK: f32 = 170.0;
 const PANEL_TRAVEL: f32 = 14.0;
 
 const OUT: Easing = Easing::Bezier(0.2, 0.8, 0.2, 1.0);
