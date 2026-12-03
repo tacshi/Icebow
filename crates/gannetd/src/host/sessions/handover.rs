@@ -222,8 +222,15 @@ mod tests {
             brief.text
         );
         assert!(!brief.text.contains("Now open a PR") && !brief.text.contains("Ran the tests"), "{}", brief.text);
-        assert!(told(home, None, conversation, None).unwrap().text.contains("Now open a PR"), "a request it stopped on is told");
-        assert_eq!(told(home, None, vec![timed(1, said("Only this"))], Some(1)), None, "nothing came before a first request");
+        assert!(
+            told(home, None, conversation, None).unwrap().text.contains("Now open a PR"),
+            "a request it stopped on is told"
+        );
+        assert_eq!(
+            told(home, None, vec![timed(1, said("Only this"))], Some(1)),
+            None,
+            "nothing came before a first request"
+        );
     }
 
     #[test]
@@ -261,7 +268,10 @@ mod tests {
         let home = Path::new("/nonexistent");
         let quote = gannet_proto::Quote { words: "Use a cache".into(), reply: "Keep it bounded".into() };
         let conversation = vec![
-            timed(1, Item::Said { delivery: None, text: String::new(), about: vec![quote], from: None, files: Vec::new() }),
+            timed(
+                1,
+                Item::Said { delivery: None, text: String::new(), about: vec![quote], from: None, files: Vec::new() },
+            ),
             timed(2, said("continue")),
         ];
         let brief = told(home, None, conversation, Some(2)).unwrap();
@@ -318,6 +328,7 @@ mod tests {
             id: "model".into(),
             name: "Model".into(),
             about: String::new(),
+            category: "model".into(),
             current: "large".into(),
             chosen: String::new(),
             choices: vec![OptionChoice { value: "large".into(), name: "Large".into(), about: String::new() }],

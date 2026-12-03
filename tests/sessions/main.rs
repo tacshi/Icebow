@@ -1311,7 +1311,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
     app.wait_for("Nothing here yet")?;
     app.wait_for("label:/^Agent: Quill/")?;
     app.press("label:/^Agent: Quill/")?;
-    app.wait_for("Which agent")?;
+    app.wait_for("id:agent-picker")?;
     app.wait_for("label:Quill, chosen")?;
     app.press("label:Wren")?;
     app.wait_for("label:/^Agent: Wren/")?;
@@ -1321,7 +1321,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
     app.wait_for("label:/^Agent: Wren/")?;
     app.press("label:/^Agent: Wren/")?;
     app.wait_for("text:/^For this session$/")?;
-    assert_eq!(app.screen().count("Which agent")?, 0, "a session keeps the agent it began with");
+    app.wait_for("label:Wren, chosen")?;
     Ok(())
 }
 
@@ -1756,10 +1756,10 @@ fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), Str
     app.wait_for(AGENT)?;
     app.press(AGENT)?;
     app.wait_for("text:/^For the next session$/")?;
-    assert_eq!(app.screen().count("Which agent")?, 0, "with one agent there is none to choose");
-    app.wait_for("label:Model: Default")?;
-    app.press("label:Mode: Ask first")?;
-    app.wait_for("label:Plan only")?;
+    assert_eq!(app.screen().count("label:Pinned models")?, 0, "with one agent there is none to choose");
+    app.wait_for("label:Default, chosen")?;
+    app.wait_for("label:Large")?;
+    app.wait_for("label:Mode: Ask first")?;
     app.press("label:Plan only")?;
     app.wait_for("label:Mode: Plan only")?;
     app.press_key("Escape")?;
@@ -1768,7 +1768,6 @@ fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), Str
     app.press(AGENT)?;
     app.wait_for("text:/^For this session$/")?;
     app.wait_for("label:Mode: Plan only")?;
-    app.press("label:Model: Default")?;
     app.wait_for("label:Large")?;
     Ok(())
 }

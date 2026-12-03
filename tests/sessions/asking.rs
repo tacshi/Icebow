@@ -10,8 +10,7 @@ fn planned(app: &mut Headless, words: &str) -> Result<(), String> {
     app.wait_for("text:/^Looked\\./")?;
     app.press(AGENT)?;
     app.wait_for("text:/^For this session$/")?;
-    app.press("label:Mode: Ask first")?;
-    app.wait_for("label:Plan only")?;
+    app.wait_for("label:Mode: Ask first")?;
     app.press("label:Plan only")?;
     app.wait_for("label:Mode: Plan only")?;
     app.press_key("Escape")?;

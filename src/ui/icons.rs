@@ -73,6 +73,8 @@ pub enum Icon {
     Lock,
     Onward,
     Ticket,
+    Star,
+    StarFilled,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -241,6 +243,12 @@ impl Icon {
             Icon::Onward => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
             Icon::Ticket => {
                 r#"<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>"#
+            }
+            Icon::Star => {
+                r#"<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>"#
+            }
+            Icon::StarFilled => {
+                r#"<polygon fill="currentColor" points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>"#
             }
         }
     }

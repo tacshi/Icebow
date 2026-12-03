@@ -1427,8 +1427,31 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
 }
 
+fn model_picks(options: &[gannet_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
+    let found = options.iter().find(|o| {
+        o.category.eq_ignore_ascii_case("model")
+            || o.id.eq_ignore_ascii_case("model")
+            || o.name.eq_ignore_ascii_case("model")
+    });
+    match found {
+        Some(opt) => (
+            opt.id.clone().into(),
+            opt.choices
+                .iter()
+                .map(|c| Pick {
+                    key: c.value.clone().into(),
+                    name: c.name.clone().into(),
+                    about: c.about.clone().into(),
+                })
+                .collect(),
+        ),
+        None => (SharedString::default(), Vec::new()),
+    }
+}
+
 fn agent(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
+    let prefs = desk.prefs();
     let takers = move || {
         let host = host();
         let now = host.now_ms();
@@ -1440,7 +1463,16 @@ fn agent(desk: Desk) -> impl IntoElement {
             let taker = |agent: gannet_proto::AgentOffer| {
                 let chosen = agent.name == open.agent;
                 let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
-                Taker { key: agent.id.into(), name: agent.name.into(), chosen, quota: agent.quota, quota_note }
+                let (model_option, models) = model_picks(&agent.options);
+                Taker {
+                    key: agent.id.into(),
+                    name: agent.name.into(),
+                    chosen,
+                    quota: agent.quota,
+                    quota_note,
+                    model_option,
+                    models,
+                }
             };
             return host.agents().into_iter().map(taker).collect::<Vec<_>>();
         }
@@ -1450,7 +1482,16 @@ fn agent(desk: Desk) -> impl IntoElement {
             let is_usual = usual.as_deref() == Some(agent.name.as_str());
             let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
             let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
-            Taker { key: agent.id.into(), name: agent.name.into(), chosen, quota: agent.quota, quota_note }
+            let (model_option, models) = model_picks(&agent.options);
+            Taker {
+                key: agent.id.into(),
+                name: agent.name.into(),
+                chosen,
+                quota: agent.quota,
+                quota_note,
+                model_option,
+                models,
+            }
         };
         host.agents().into_iter().map(taker).collect::<Vec<_>>()
     };
@@ -1484,8 +1525,10 @@ fn agent(desk: Desk) -> impl IntoElement {
             Choosable {
                 key: option.id.clone().into(),
                 name: option.name.clone().into(),
+                category: option.category.clone().into(),
                 says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
                 own: own.is_some(),
+                default_value: option.current.clone().into(),
                 choices,
                 chosen: chosen.into(),
             }
@@ -1507,12 +1550,9 @@ fn agent(desk: Desk) -> impl IntoElement {
         name if name.is_empty() => SharedString::from("Agent"),
         name => name,
     };
-    let model = move || {
-        all()
-            .into_iter()
-            .find(|option| option.name.eq_ignore_ascii_case("model"))
-            .map(|option| option.says)
-            .unwrap_or_default()
+    let pick_model = move |agent_key: &SharedString, option_key: &SharedString, model_key: &SharedString| {
+        take(agent_key);
+        host().prefer(option_key, model_key);
     };
     let shows = move || !named().is_empty() || takers().len() > 1 || !all().is_empty();
     when(shows, move || {
@@ -1523,8 +1563,11 @@ fn agent(desk: Desk) -> impl IntoElement {
             options: all,
             on_open: move || host().look_settings(),
             on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
+            on_pick_model: pick_model,
+            pinned: move || prefs.pinned(),
+            on_pin: move |agent_key: &SharedString, model_key: &SharedString| prefs.toggle_pin(agent_key, model_key),
         }
-        .build(agent, model)
+        .build(agent)
     })
 }
 
