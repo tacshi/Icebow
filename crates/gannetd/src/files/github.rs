@@ -9,11 +9,13 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    BranchLeft, CheckItem, CheckRollup, GitHubComment, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull,
-    PullDetail, PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    BranchLeft, CheckItem, CheckRollup, GitHubComment, GitHubKind, IssueDetail, IssueSummary, MergeMethod,
+    Mergeability, OpenPull, PullDetail, PullFile, PullRequest, PullSummary, ReviewDecision, ReviewThread,
+    ReviewVerdict,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::AsyncWriteExt;
 
 use super::{git, word};
 
@@ -342,7 +344,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 50) {
         nodes {
           id isResolved path line
-          comments(last: 1) { nodes { id body updatedAt author { login } } }
+          comments(first: 20) { nodes { id body updatedAt author { login } } }
         }
       }
       comments(last: 30) {
@@ -585,6 +587,132 @@ pub(crate) async fn submit_review(
     Ok(live)
 }
 
+/// Runs `gh` with `args` in `folder`, piping `input` on stdin.
+async fn run_gh_stdin(folder: &Path, args: &[&str], input: &[u8], timeout: Duration) -> Result<Vec<u8>> {
+    let mut child = tokio::process::Command::new(gh())
+        .args(args)
+        .current_dir(folder)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("Could not run `gh`. Install GitHub CLI and sign in with `gh auth login`.")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input).await.context("Could not send input to `gh`.")?;
+        drop(stdin);
+    }
+    let told = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .context("GitHub (`gh`) did not answer in time.")?
+        .context("Could not read `gh` output.")?;
+    if !told.status.success() {
+        let err = String::from_utf8_lossy(&told.stderr).trim().to_owned();
+        let msg = if err.is_empty() { "GitHub (`gh`) returned an error.".to_owned() } else { err };
+        bail!("{msg}");
+    }
+    Ok(told.stdout)
+}
+
+/// Posts a conversation comment on a pull request or issue using `--body-file -` on stdin.
+pub(crate) async fn post_comment(folder: &Path, kind: GitHubKind, number: u64, body: &str) -> Result<()> {
+    let body = body.trim();
+    if body.is_empty() {
+        bail!("Comment cannot be empty.");
+    }
+    let sub = match kind {
+        GitHubKind::PullRequest => "pr",
+        GitHubKind::Issue => "issue",
+        GitHubKind::Unknown => bail!("Unsupported GitHub item kind."),
+    };
+    let num = number.to_string();
+    run_gh_stdin(folder, &[sub, "comment", &num, "--body-file", "-"], body.as_bytes(), MUTATES_FOR).await?;
+    Ok(())
+}
+
+/// Extracts a GitHub Actions workflow run ID from a check URL like
+/// `https://github.com/owner/repo/actions/runs/12345/job/67890`.
+pub(crate) fn extract_actions_run_id(url: &str) -> Option<&str> {
+    let after = url.split_once("/actions/runs/")?.1;
+    let id = after.split(['/', '?', '#']).next()?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// Formats the trimmed tail of a `gh run view --log-failed` output.
+fn format_log_tail(raw: &[u8], label: &str, id: &str, tail_lines: Option<u32>) -> String {
+    let tail = tail_lines.unwrap_or(DEFAULT_TAIL_LINES).clamp(1, MAX_TAIL_LINES) as usize;
+    let text = String::from_utf8_lossy(raw);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(tail);
+    let truncated = if start > 0 {
+        format!("(showing last {tail} of {} lines from {label}, run {id})\n", lines.len())
+    } else {
+        String::new()
+    };
+    format!("{truncated}{}", lines[start..].join("\n"))
+}
+
+/// Parses GitHub's `/pulls/{number}/files` REST array into [`PullFile`] entries with unified
+/// diff headers ready for `diff_view`.
+fn parse_pull_files(told: &Value) -> Vec<PullFile> {
+    told.as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|f| {
+            let path = f["filename"].as_str()?.to_owned();
+            let status = f["status"].as_str().unwrap_or("modified").to_lowercase();
+            let additions = f["additions"].as_u64().unwrap_or(0) as u32;
+            let deletions = f["deletions"].as_u64().unwrap_or(0) as u32;
+            let patch = f["patch"]
+                .as_str()
+                .filter(|p| !p.trim().is_empty())
+                .map(|raw| {
+                    let prev = f["previous_filename"].as_str().unwrap_or(&path);
+                    let (old_hdr, new_hdr) = match status.as_str() {
+                        "added" => ("/dev/null".to_owned(), format!("b/{path}")),
+                        "removed" => (format!("a/{prev}"), "/dev/null".to_owned()),
+                        _ => (format!("a/{prev}"), format!("b/{path}")),
+                    };
+                    format!("--- {old_hdr}\n+++ {new_hdr}\n{raw}")
+                })
+                .unwrap_or_default();
+            Some(PullFile { path, status, additions, deletions, patch })
+        })
+        .collect()
+}
+
+/// Lists the changed files and unified diff patches for pull request `number`.
+pub(crate) async fn pull_files(folder: &Path, number: u64) -> Result<(String, Vec<PullFile>)> {
+    let slug = repo_slug(folder).context("This repository is not on GitHub.")?;
+    let endpoint = format!("repos/{slug}/pulls/{number}/files?per_page=100");
+    let told = ask_json(folder, &["api", &endpoint]).await?;
+    Ok((slug, parse_pull_files(&told)))
+}
+
+/// Reads the failing CI log tail for a specific check on `commit`, using the check's GitHub
+/// Actions run URL directly when available and falling back to commit run lookup.
+pub(crate) async fn check_logs(
+    folder: &Path,
+    commit: &str,
+    check: &str,
+    url: &str,
+    tail_lines: Option<u32>,
+) -> Result<String> {
+    if let Some(run_id) = extract_actions_run_id(url) {
+        let raw = run_gh(folder, &["run", "view", run_id, "--log-failed"], ASKS_FOR).await?;
+        let label = if check.trim().is_empty() { "CI" } else { check.trim() };
+        return Ok(format_log_tail(&raw, label, run_id, tail_lines));
+    }
+    match ci_logs(folder, commit, Some(check), tail_lines).await {
+        Ok(log) => Ok(log),
+        Err(_) if !commit.is_empty() => ci_logs(folder, commit, None, tail_lines).await,
+        Err(err) => Err(err),
+    }
+}
+
 /// Reads the trimmed failing CI log tail for a commit SHA (or one named check).
 pub(crate) async fn ci_logs(
     folder: &Path,
@@ -592,7 +720,6 @@ pub(crate) async fn ci_logs(
     check: Option<&str>,
     tail_lines: Option<u32>,
 ) -> Result<String> {
-    let tail = tail_lines.unwrap_or(DEFAULT_TAIL_LINES).clamp(1, MAX_TAIL_LINES) as usize;
     let fields = "databaseId,workflowName,status,conclusion,url";
     let runs = ask_json(folder, &["run", "list", "--commit", commit, "--json", fields, "--limit", "20"]).await?;
     let list = runs.as_array().map(Vec::as_slice).unwrap_or_default();
@@ -617,15 +744,7 @@ pub(crate) async fn ci_logs(
     let id = run["databaseId"].as_u64().context("CI run has no databaseId.")?.to_string();
     let workflow = run["workflowName"].as_str().unwrap_or("CI");
     let raw = run_gh(folder, &["run", "view", &id, "--log-failed"], ASKS_FOR).await?;
-    let text = String::from_utf8_lossy(&raw);
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(tail);
-    let truncated = if start > 0 {
-        format!("(showing last {tail} of {} lines from {workflow}, run {id})\n", lines.len())
-    } else {
-        String::new()
-    };
-    Ok(format!("{truncated}{}", lines[start..].join("\n")))
+    Ok(format_log_tail(&raw, workflow, &id, tail_lines))
 }
 
 fn sha_matches(live: &str, expected: &str) -> bool {
@@ -859,7 +978,9 @@ fn graphql_threads(pr: &Value) -> Vec<ReviewThread> {
         .unwrap_or_default()
         .iter()
         .filter_map(|t| {
-            let last = t["comments"]["nodes"].as_array()?.last()?;
+            let nodes = t["comments"]["nodes"].as_array()?;
+            let comments = parse_comments(nodes);
+            let last = nodes.last()?;
             Some(ReviewThread {
                 id: last["id"].as_str().or_else(|| t["id"].as_str())?.to_owned(),
                 path: t["path"].as_str().unwrap_or_default().to_owned(),
@@ -868,6 +989,7 @@ fn graphql_threads(pr: &Value) -> Vec<ReviewThread> {
                 body: last["body"].as_str().unwrap_or_default().to_owned(),
                 resolved: t["isResolved"].as_bool().unwrap_or(false),
                 updated_ms: parse_iso_ms(last["updatedAt"].as_str()),
+                comments,
             })
         })
         .collect()
@@ -1120,5 +1242,76 @@ mod tests {
         let status = parse_rate_limit(&payload, now).unwrap();
         assert_eq!(status.graphql, 200);
         assert_eq!(status.reset_ms, ((now / 1000) + 300) * 1000);
+    }
+
+    #[test]
+    fn graphql_threads_preserves_all_thread_comments_and_latest_summary() {
+        let pr = json!({
+            "reviewThreads": { "nodes": [
+                {
+                    "id": "t1",
+                    "isResolved": false,
+                    "path": "src/screens/github.rs",
+                    "line": 42,
+                    "comments": { "nodes": [
+                        { "id": "c1", "body": "Initial question", "updatedAt": "2026-12-01T10:00:00Z", "author": { "login": "ada" } },
+                        { "id": "c2", "body": "Updated with `fix`", "updatedAt": "2026-12-01T10:05:00Z", "author": { "login": "bob" } }
+                    ]}
+                }
+            ]}
+        });
+        let threads = graphql_threads(&pr);
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].author, "bob");
+        assert_eq!(threads[0].body, "Updated with `fix`");
+        assert_eq!(threads[0].comments.len(), 2);
+        assert_eq!(threads[0].comments[0].author, "ada");
+        assert_eq!(threads[0].comments[1].body, "Updated with `fix`");
+    }
+
+    #[test]
+    fn extracts_actions_run_id_from_check_urls() {
+        assert_eq!(
+            extract_actions_run_id("https://github.com/tacshi/Gannet/actions/runs/987654321/job/123456"),
+            Some("987654321")
+        );
+        assert_eq!(
+            extract_actions_run_id("https://github.com/tacshi/Gannet/actions/runs/42?check_suite_focus=true"),
+            Some("42")
+        );
+        assert_eq!(extract_actions_run_id("https://vercel.com/example/deploy/abc"), None);
+        assert_eq!(extract_actions_run_id("https://github.com/tacshi/Gannet/actions/runs/not-digits"), None);
+    }
+
+    #[test]
+    fn parse_pull_files_builds_unified_patches_and_handles_binary_files() {
+        let payload = json!([
+            {
+                "filename": "src/new.rs",
+                "status": "added",
+                "additions": 2,
+                "deletions": 0,
+                "patch": "@@ -0,0 +1,2 @@\n+fn a() {}\n+fn b() {}"
+            },
+            {
+                "filename": "src/renamed.rs",
+                "previous_filename": "src/old.rs",
+                "status": "renamed",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-old\n+new"
+            },
+            {
+                "filename": "assets/icon.png",
+                "status": "modified",
+                "additions": 0,
+                "deletions": 0
+            }
+        ]);
+        let files = parse_pull_files(&payload);
+        assert_eq!(files.len(), 3);
+        assert!(files[0].patch.starts_with("--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1,2 @@"));
+        assert!(files[1].patch.starts_with("--- a/src/old.rs\n+++ b/src/renamed.rs\n@@ -1 +1 @@"));
+        assert!(files[2].patch.is_empty());
     }
 }

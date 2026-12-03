@@ -14,10 +14,12 @@ use crate::{
     host::{GitHubAct, GitHubCache, Host},
     timeline,
     ui::{
-        BarButton, GH_READING, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant, button, for_form, gh_badge,
-        gh_check_row, gh_detail_foot, gh_detail_head, gh_item_row, gh_merge_summary, gh_meta_pill, gh_search_input,
-        gh_session_link, gh_state, gh_status, gh_thread_row, label, note, offer_card, panes, pick as pick_one, pick_sm,
-        reading, result_frame_with, segmented, segmented_words, small_icon_button, words_rise,
+        BarButton, GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant,
+        button, for_form, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
+        gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_item_row, gh_merge_summary, gh_meta_pill,
+        gh_review_thread_card, gh_search_input, gh_section_toggle, gh_session_link, gh_state, gh_status, label, note,
+        offer_card, panes, pick as pick_one, pick_sm, reading_document, result_frame_with, segmented, segmented_words,
+        small_icon_button, words_rise,
     },
 };
 
@@ -431,6 +433,125 @@ fn trimmed_body(body: &str) -> String {
     }
 }
 
+fn display_body(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() { "(No description provided.)".to_owned() } else { trimmed.to_owned() }
+}
+
+fn gh_markdown(host: Host, text: String) -> View {
+    let words = stored(SharedString::from(text));
+    reading_document(move || words.get(), |_| {}, |_| {}, move |all, first| host.show_pictures(all, first, None))
+}
+
+fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64) -> View {
+    let draft = signal(String::new());
+    let proj = stored(project);
+    let asked_now = asked(host);
+    gh_comment_composer(
+        move || draft.get(),
+        move || asked_now() == Some(GitHubAct::Comment),
+        move || asked_now().is_some(),
+        move |text| draft.set(text),
+        move || {
+            let body = draft.get_untracked();
+            if body.trim().is_empty() {
+                return;
+            }
+            act(host, GitHubAct::Comment, Call::GitHubComment { project: proj.get(), kind, number, body });
+        },
+    )
+}
+
+fn request_check_log(host: Host, project: ProjectId, commit: String, check: String, url: String) {
+    let key = (commit.clone(), check.clone());
+    host.github().update(|g| {
+        g.check_log_errors.remove(&key);
+        g.check_log_loading = Some(key.clone());
+    });
+    if !host.ask(Call::GitHubCheckLog { project, commit, check, url, tail_lines: None }) {
+        host.github().update(|g| {
+            if g.check_log_loading.as_ref() == Some(&key) {
+                g.check_log_loading = None;
+            }
+            g.check_log_errors.insert(key, "Could not reach the host to load failure logs.".to_owned());
+        });
+    }
+}
+
+fn request_pull_files(host: Host, project: ProjectId, repo: String, number: u64) {
+    let key = (repo, number);
+    host.github().update(|g| {
+        g.pull_files_errors.remove(&key);
+        g.pull_files_loading = Some(key.clone());
+    });
+    if !host.ask(Call::GitHubPullFiles { project, number }) {
+        host.github().update(|g| {
+            if g.pull_files_loading.as_ref() == Some(&key) {
+                g.pull_files_loading = None;
+            }
+            g.pull_files_errors.insert(key, "Could not reach the host to load changed files.".to_owned());
+        });
+    }
+}
+
+fn check_sort_rank(item: &CheckItem) -> u8 {
+    if item.awaiting_approval {
+        return 1;
+    }
+    match item.conclusion.as_str() {
+        "failure" | "timed_out" | "startup_failure" | "error" => 0,
+        "success" => 3,
+        "skipped" | "neutral" | "cancelled" => 4,
+        _ => 2,
+    }
+}
+
+fn checks_tab_badge(checks: &[CheckItem]) -> Option<(SharedString, GitHubTone)> {
+    if checks.is_empty() {
+        return None;
+    }
+    let failed = checks.iter().filter(|c| check_sort_rank(c) == 0).count();
+    if failed > 0 {
+        return Some((SharedString::from(format!("{failed} failed")), GitHubTone::Danger));
+    }
+    let waiting = checks.iter().filter(|c| matches!(check_sort_rank(c), 1 | 2)).count();
+    if waiting > 0 {
+        return Some((SharedString::from(format!("{waiting} running")), GitHubTone::Warning));
+    }
+    let passed = checks.iter().filter(|c| check_sort_rank(c) == 3).count();
+    let tone = if passed > 0 { GitHubTone::Success } else { GitHubTone::Neutral };
+    Some((SharedString::from(checks.len().to_string()), tone))
+}
+
+fn checks_summary_status(checks: &[CheckItem]) -> View {
+    let total = checks.len();
+    let failed = checks.iter().filter(|c| check_sort_rank(c) == 0).count();
+    let awaiting = checks.iter().filter(|c| check_sort_rank(c) == 1).count();
+    let running = checks.iter().filter(|c| check_sort_rank(c) == 2).count();
+    let passed = checks.iter().filter(|c| check_sort_rank(c) == 3).count();
+    if failed > 0 {
+        let noun = if failed == 1 { "check" } else { "checks" };
+        gh_status(
+            Icon::Conflict,
+            GitHubTone::Danger,
+            format!("{failed} of {total} {noun} failed"),
+            (running > 0).then(|| SharedString::from(format!("{running} still running"))),
+        )
+    } else if awaiting > 0 {
+        let noun = if awaiting == 1 { "check" } else { "checks" };
+        gh_status(Icon::Eye, GitHubTone::Warning, format!("{awaiting} {noun} awaiting approval"), None)
+    } else if running > 0 {
+        let noun = if running == 1 { "check" } else { "checks" };
+        gh_status(Icon::Arc, GitHubTone::Warning, format!("{running} of {total} {noun} running"), None)
+    } else if passed > 0 {
+        let noun = if total == 1 { "check" } else { "checks" };
+        gh_status(Icon::Check, GitHubTone::Success, format!("All {total} {noun} passed"), None)
+    } else {
+        let noun = if total == 1 { "check" } else { "checks" };
+        gh_status(Icon::Check, GitHubTone::Neutral, format!("{total} {noun} completed"), None)
+    }
+}
+
 /// A pull request's glyph in the colour GitHub gives its state: open green, a draft grey, merged
 /// purple, closed red. What fails or conflicts is said beside it.
 fn pr_glyph_tone(state: &str, draft: bool) -> (Icon, GitHubTone) {
@@ -778,6 +899,10 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
         }
     }
 
+    let now_ms = host.now_ms();
+    let active_tab = signal("conversation");
+    let show_resolved = signal(false);
+
     let branch_line = SharedString::from(format!(
         "{} \u{2192} {} \u{b7} +{} -{} ({} files)",
         s.head_branch, s.base_branch, detail.additions, detail.deletions, detail.changed_files
@@ -787,38 +912,132 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
         .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
         .child(linked_sessions_bar(host, open, &s.linked_sessions));
 
-    let body_text = stored(trimmed_body(&detail.body));
-    let prose = reading(move || SharedString::from(body_text.get()), |_| {}, |_| {});
+    let prose = gh_markdown(host, display_body(&detail.body));
 
-    let checks_section = (!detail.checks.is_empty()).then(|| {
-        let rows: Vec<AnyElement> = detail
-            .checks
+    let comments_section = (!detail.comments.is_empty()).then(|| {
+        let heading = SharedString::from(format!("Comments ({})", detail.comments.len()));
+        let rows: Vec<View> = detail
+            .comments
             .iter()
             .map(|c| {
-                let (tone, state) = check_tone(c);
-                gh_check_row(c.name.clone(), state, tone, c.url.clone()).into_element()
+                let age = if c.updated_ms > 0 { timeline::brief(now_ms, c.updated_ms) } else { String::new() };
+                gh_comment_card(c.author.clone(), age, gh_markdown(host, c.body.trim().to_owned()))
             })
             .collect();
         view()
-            .gap_1p5()
-            .child(label("Checks", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
-            .children(rows)
-    });
-
-    let unresolved: Vec<_> = detail.threads.iter().filter(|t| !t.resolved).collect();
-    let threads_section = (!unresolved.is_empty()).then(|| {
-        let heading = SharedString::from(format!("Unresolved review comments ({})", unresolved.len()));
-        let rows: Vec<View> = unresolved
-            .into_iter()
-            .map(|t| gh_thread_row(t.path.clone(), t.line, t.author.clone(), t.body.clone()))
-            .collect();
-        view()
-            .gap_1p5()
+            .gap_2()
             .child(
                 label(move || heading.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
             )
             .children(rows)
     });
+
+    let build_thread_card = |t: &gannet_proto::ReviewThread| {
+        let entries: Vec<(String, String, View)> = t
+            .entries()
+            .into_iter()
+            .map(|c| {
+                let age = if c.updated_ms > 0 { timeline::brief(now_ms, c.updated_ms) } else { String::new() };
+                (c.author, age, gh_markdown(host, c.body.trim().to_owned()))
+            })
+            .collect();
+        gh_review_thread_card(t.path.clone(), t.line, t.resolved, entries)
+    };
+
+    let unresolved: Vec<_> = detail.threads.iter().filter(|t| !t.resolved).collect();
+    let threads_section = (!unresolved.is_empty()).then(|| {
+        let heading = SharedString::from(format!("Review comments ({})", unresolved.len()));
+        let rows: Vec<View> = unresolved.into_iter().map(build_thread_card).collect();
+        view()
+            .gap_2()
+            .child(
+                label(move || heading.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
+            )
+            .children(rows)
+    });
+
+    let resolved: Vec<_> = detail.threads.iter().filter(|t| t.resolved).cloned().collect();
+    let resolved_count = resolved.len();
+    let resolved_stored = stored(resolved);
+    let resolved_section = (resolved_count > 0).then(|| {
+        let noun = if resolved_count == 1 { "resolved thread" } else { "resolved threads" };
+        let toggle = gh_section_toggle(
+            move || show_resolved.get(),
+            SharedString::from(format!("Hide {resolved_count} {noun}")),
+            SharedString::from(format!("Show {resolved_count} {noun}")),
+            move || show_resolved.update(|open| *open = !*open),
+        );
+        let list = when(
+            move || show_resolved.get(),
+            move || {
+                let rows: Vec<View> = resolved_stored.with(|threads| {
+                    threads
+                        .iter()
+                        .map(|t| {
+                            let entries: Vec<(String, String, View)> = t
+                                .entries()
+                                .into_iter()
+                                .map(|c| {
+                                    let age = if c.updated_ms > 0 {
+                                        timeline::brief(now_ms, c.updated_ms)
+                                    } else {
+                                        String::new()
+                                    };
+                                    (c.author, age, gh_markdown(host, c.body.trim().to_owned()))
+                                })
+                                .collect();
+                            gh_review_thread_card(t.path.clone(), t.line, t.resolved, entries)
+                        })
+                        .collect()
+                });
+                view().gap_2().children(rows)
+            },
+        );
+        view().gap_2().child(toggle).child(list)
+    });
+
+    let mut sorted_checks = detail.checks.clone();
+    sorted_checks.sort_by_key(check_sort_rank);
+    let checks_badge = checks_tab_badge(&sorted_checks);
+    let conversation_total = detail.comments.len() + detail.threads.len();
+    let conversation_badge =
+        (conversation_total > 0).then(|| (SharedString::from(conversation_total.to_string()), GitHubTone::Neutral));
+    let files_badge =
+        (detail.changed_files > 0).then(|| (SharedString::from(detail.changed_files.to_string()), GitHubTone::Neutral));
+
+    let files_key = stored((s.repo.clone(), s.number));
+    let files_proj = stored(project.clone());
+    let fetch_files = move || {
+        let (repo, number) = files_key.get();
+        request_pull_files(host, files_proj.get(), repo, number);
+    };
+    let ensure_files = move || {
+        let needs = files_key.with(|k| {
+            host.github().with_untracked(|g| !g.pull_files.contains_key(k) && g.pull_files_loading.as_ref() != Some(k))
+        });
+        if needs {
+            fetch_files();
+        }
+    };
+
+    let tab_bar = gh_detail_tabs(
+        vec![
+            GhDetailTab { key: "conversation", glyph: Icon::Comment, label: "Conversation", badge: conversation_badge },
+            GhDetailTab { key: "checks", glyph: Icon::Check, label: "Checks", badge: checks_badge },
+            GhDetailTab { key: "files", glyph: Icon::Changes, label: "Files", badge: files_badge },
+        ],
+        move || active_tab.get(),
+        move |key| {
+            active_tab.set(key);
+            if key == "files" {
+                ensure_files();
+            }
+        },
+    );
+
+    let comment_composer = comment_box(host, project.clone(), GitHubKind::PullRequest, s.number);
+    let checks_project = project.clone();
+    let head_sha = s.head_sha.clone();
 
     let head = {
         let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
@@ -832,21 +1051,269 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
     };
     let foot = gh_detail_foot(offers);
 
-    let page = scroll().flex_1().min_h(px(0.0)).child(
+    let conversation_body = view()
+        .w_full()
+        .max_w(px(READING))
+        .self_center()
+        .px_5()
+        .py_5()
+        .gap_4()
+        .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
+        .child(meta_block)
+        .child(prose)
+        .child(comments_section)
+        .child(threads_section)
+        .child(resolved_section)
+        .child(comment_composer);
+
+    let checks_body = if sorted_checks.is_empty() {
+        view()
+            .w_full()
+            .max_w(px(READING))
+            .self_center()
+            .px_5()
+            .py_6()
+            .child(quiet("No checks reported for this pull request."))
+    } else {
+        let summary = checks_summary_status(&sorted_checks);
+        let rows: Vec<AnyElement> = sorted_checks
+            .iter()
+            .map(|c| {
+                let (tone, state) = check_tone(c);
+                if tone == GitHubTone::Danger {
+                    let expanded = signal(false);
+                    let key = stored((head_sha.clone(), c.name.clone()));
+                    let proj = stored(checks_project.clone());
+                    let url_for_fetch = stored(c.url.clone());
+                    let log_state = move || {
+                        key.with(|k| {
+                            host.github().with(|g| {
+                                if let Some(text) = g.check_logs.get(k) {
+                                    GhCheckLogState::Loaded(SharedString::from(text.clone()))
+                                } else if g.check_log_loading.as_ref() == Some(k) {
+                                    GhCheckLogState::Loading
+                                } else if let Some(err) = g.check_log_errors.get(k) {
+                                    GhCheckLogState::Error(SharedString::from(err.clone()))
+                                } else {
+                                    GhCheckLogState::Idle
+                                }
+                            })
+                        })
+                    };
+                    let fetch = move || {
+                        let (commit, check) = key.get();
+                        request_check_log(host, proj.get(), commit, check, url_for_fetch.get());
+                    };
+                    let on_toggle = move || {
+                        let opening = !expanded.get_untracked();
+                        expanded.set(opening);
+                        if opening && matches!(untracked(log_state), GhCheckLogState::Idle) {
+                            fetch();
+                        }
+                    };
+                    gh_check_log_row(
+                        c.name.clone(),
+                        state,
+                        c.url.clone(),
+                        move || expanded.get(),
+                        log_state,
+                        on_toggle,
+                        fetch,
+                    )
+                    .into_element()
+                } else {
+                    gh_check_row(c.name.clone(), state, tone, c.url.clone()).into_element()
+                }
+            })
+            .collect();
         view()
             .w_full()
             .max_w(px(READING))
             .self_center()
             .px_5()
             .py_5()
-            .gap_4()
-            .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
-            .child(meta_block)
-            .child(prose)
-            .child(checks_section)
-            .child(threads_section),
-    );
-    view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
+            .gap_3()
+            .child(summary)
+            .child(view().gap_1().children(rows))
+    };
+
+    let all_threads = stored(detail.threads.clone());
+    let total_add = detail.additions;
+    let total_del = detail.deletions;
+    let files_body = dynamic(move || {
+        let state = files_key.with(|k| {
+            host.github().with(|g| {
+                if let Some(files) = g.pull_files.get(k) {
+                    Ok(Some(files.clone()))
+                } else if g.pull_files_loading.as_ref() == Some(k) {
+                    Ok(None)
+                } else if let Some(err) = g.pull_files_errors.get(k) {
+                    Err(err.clone())
+                } else {
+                    Ok(None)
+                }
+            })
+        });
+        match state {
+            Ok(None) => view()
+                .w_full()
+                .max_w(px(READING))
+                .self_center()
+                .px_5()
+                .py_6()
+                .child(quiet("Loading changed files\u{2026}"))
+                .into_element(),
+            Err(why) => view()
+                .w_full()
+                .max_w(px(READING))
+                .self_center()
+                .px_5()
+                .py_5()
+                .gap_3()
+                .child(
+                    label(move || SharedString::from(why.clone()), Type::Meta)
+                        .text_pretty()
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(fetch_files))
+                .into_element(),
+            Ok(Some(files)) if files.is_empty() => view()
+                .w_full()
+                .max_w(px(READING))
+                .self_center()
+                .px_5()
+                .py_6()
+                .child(quiet("No changed files."))
+                .into_element(),
+            Ok(Some(files)) => {
+                let count = files.len();
+                let auto_expand_all = count <= 5;
+                let expanded_map: Signal<std::collections::HashSet<String>> = signal(
+                    files
+                        .iter()
+                        .filter(|f| {
+                            auto_expand_all || all_threads.with(|ts| ts.iter().any(|t| !t.resolved && t.path == f.path))
+                        })
+                        .map(|f| f.path.clone())
+                        .collect(),
+                );
+                let all_paths = stored(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
+                let all_open = move || expanded_map.with(|set| set.len() == count);
+                let toggle_all = (count > 1).then(|| {
+                    let says = move || if all_open() { "Collapse all" } else { "Expand all" };
+                    button(Variant::Default, Size::Sm, says).on_press(move || {
+                        if all_open() {
+                            expanded_map.set(std::collections::HashSet::new());
+                        } else {
+                            expanded_map.set(all_paths.get().into_iter().collect());
+                        }
+                    })
+                });
+                let noun = if count == 1 { "file" } else { "files" };
+                let summary_text =
+                    SharedString::from(format!("{count} {noun} changed \u{b7} +{total_add} -{total_del}"));
+                let summary_bar = view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        label(move || summary_text.clone(), Type::Meta)
+                            .tabular_nums()
+                            .font_weight(STRONG)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(toggle_all);
+                let cards: Vec<View> = files
+                    .into_iter()
+                    .map(|f| {
+                        let path_key = stored(f.path.clone());
+                        let file_threads: Vec<gannet_proto::ReviewThread> =
+                            all_threads.with(|ts| ts.iter().filter(|t| t.path == f.path).cloned().collect());
+                        let thread_count = file_threads.len();
+                        let threads_stored = stored(file_threads);
+                        let is_open = move || path_key.with(|p| expanded_map.with(|set| set.contains(p)));
+                        let on_toggle = move || {
+                            let p = path_key.get();
+                            expanded_map.update(|set| {
+                                if !set.remove(&p) {
+                                    set.insert(p);
+                                }
+                            });
+                        };
+                        let build_threads = move || {
+                            threads_stored.with(|ts| {
+                                ts.iter()
+                                    .map(|t| {
+                                        let entries: Vec<(String, String, View)> = t
+                                            .entries()
+                                            .into_iter()
+                                            .map(|c| {
+                                                let age = if c.updated_ms > 0 {
+                                                    timeline::brief(now_ms, c.updated_ms)
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (c.author, age, gh_markdown(host, c.body.trim().to_owned()))
+                                            })
+                                            .collect();
+                                        gh_review_thread_card(t.path.clone(), t.line, t.resolved, entries)
+                                    })
+                                    .collect()
+                            })
+                        };
+                        gh_file_diff_card(
+                            f.path,
+                            f.status,
+                            f.additions,
+                            f.deletions,
+                            f.patch,
+                            thread_count,
+                            is_open,
+                            on_toggle,
+                            build_threads,
+                        )
+                    })
+                    .collect();
+                view()
+                    .w_full()
+                    .max_w(px(READING))
+                    .self_center()
+                    .px_5()
+                    .py_5()
+                    .gap_3()
+                    .child(summary_bar)
+                    .children(cards)
+                    .into_element()
+            }
+        }
+    });
+
+    let page = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .style_when(move || active_tab.get() != "conversation", |s| s.hidden())
+                .child(conversation_body),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .style_when(move || active_tab.get() != "checks", |s| s.hidden())
+                .child(checks_body),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .style_when(move || active_tab.get() != "files", |s| s.hidden())
+                .child(files_body),
+        );
+    view().flex_1().min_h(px(0.0)).child(head).child(tab_bar).child(page).child(foot)
 }
 
 /// What a pull request or an issue is of, beside its title: its project and who opened it.
@@ -1117,25 +1584,28 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
 
     let linked_bar = linked_sessions_bar(host, open, &s.linked_sessions);
 
-    let body_text = stored(trimmed_body(&detail.body));
-    let prose = reading(move || SharedString::from(body_text.get()), |_| {}, |_| {});
+    let now_ms = host.now_ms();
+    let prose = gh_markdown(host, display_body(&detail.body));
 
     let comments_section = (!detail.comments.is_empty()).then(|| {
         let heading = SharedString::from(format!("Comments ({})", detail.comments.len()));
         let rows: Vec<View> = detail
             .comments
             .iter()
-            .rev()
-            .take(10)
-            .map(|c| gh_thread_row(String::new(), None, c.author.clone(), c.body.clone()))
+            .map(|c| {
+                let age = if c.updated_ms > 0 { timeline::brief(now_ms, c.updated_ms) } else { String::new() };
+                gh_comment_card(c.author.clone(), age, gh_markdown(host, c.body.trim().to_owned()))
+            })
             .collect();
         view()
-            .gap_1p5()
+            .gap_2()
             .child(
                 label(move || heading.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
             )
             .children(rows)
     });
+
+    let comment_composer = comment_box(host, project.clone(), GitHubKind::Issue, s.number);
 
     let link_work = issue_link(&s);
     let link_plan = issue_link(&s);
@@ -1175,7 +1645,8 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
             .child(view().flex_row().flex_wrap().gap_1p5().children(badges))
             .child(linked_bar)
             .child(prose)
-            .child(comments_section),
+            .child(comments_section)
+            .child(comment_composer),
     );
     view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
 }
@@ -1473,5 +1944,26 @@ mod tests {
         let projects = [project("p1", "ada/gannet"), project("p2", "studio/gannet")];
         assert_eq!(resolve_project(&projects, "Studio/Gannet"), Some(ProjectId("p2".into())));
         assert_eq!(resolve_project(&projects, "other/gannet"), None);
+    }
+
+    #[test]
+    fn display_body_preserves_long_markdown_and_checks_badge_prioritizes_failures() {
+        let long = "x".repeat(4000);
+        assert_eq!(display_body(&long).len(), 4000);
+        assert_eq!(display_body("   "), "(No description provided.)");
+
+        let pass = CheckItem { name: "build".into(), conclusion: "success".into(), ..CheckItem::default() };
+        let run = CheckItem { name: "lint".into(), status: "in_progress".into(), ..CheckItem::default() };
+        let fail = CheckItem { name: "test".into(), conclusion: "failure".into(), ..CheckItem::default() };
+
+        assert_eq!(checks_tab_badge(&[]), None);
+        assert_eq!(checks_tab_badge(std::slice::from_ref(&pass)), Some(("1".into(), GitHubTone::Success)));
+        assert_eq!(checks_tab_badge(&[pass.clone(), run.clone()]), Some(("1 running".into(), GitHubTone::Warning)));
+        assert_eq!(
+            checks_tab_badge(&[pass.clone(), run.clone(), fail.clone()]),
+            Some(("1 failed".into(), GitHubTone::Danger))
+        );
+        assert!(check_sort_rank(&fail) < check_sort_rank(&run));
+        assert!(check_sort_rank(&run) < check_sort_rank(&pass));
     }
 }

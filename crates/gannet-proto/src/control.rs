@@ -152,6 +152,23 @@ pub enum Call {
     /// Opens a pull request that reverts a merged one.
     #[serde(rename = "github.revert")]
     GitHubRevert { project: ProjectId, number: u64 },
+    /// Posts a conversation comment on a pull request or issue.
+    #[serde(rename = "github.comment")]
+    GitHubComment { project: ProjectId, kind: GitHubKind, number: u64, body: String },
+    /// Reads the trimmed failing CI log tail for a pull request check directly from a project.
+    #[serde(rename = "github.checkLog")]
+    GitHubCheckLog {
+        project: ProjectId,
+        commit: String,
+        check: String,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        tail_lines: Option<u32>,
+    },
+    /// Lists the changed files and unified diff patches for a pull request.
+    #[serde(rename = "github.pullFiles")]
+    GitHubPullFiles { project: ProjectId, number: u64 },
     #[serde(rename = "github.review")]
     GitHubReview {
         project: ProjectId,

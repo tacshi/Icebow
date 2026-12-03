@@ -83,6 +83,8 @@ pub enum Update {
     GitHubList(Box<gannet_proto::GitHubList>),
     GitHubDetail(Box<gannet_proto::GitHubDetail>),
     GitHubActed(Box<gannet_proto::GitHubDetail>),
+    GitHubCheckLog { commit: String, check: String, log: String },
+    GitHubPullFiles { repo: String, number: u64, files: Vec<gannet_proto::PullFile> },
     Found(gannet_proto::Found),
     Patched(Box<gannet_proto::Patched>),
     Computers(Vec<Computer>),

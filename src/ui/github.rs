@@ -1,12 +1,13 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
-use nsh_base::{LinkElement, input, theme};
-use nsh_core::{color::rgb, element::IntoChild, prelude::*};
+use nsh_base::{DiffLayout, LinkElement, diff_view, input, tab, tabs, theme};
+use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
-    button::{focus_ring, small_icon_button},
+    button::{Size, Variant, button, focus_ring, small_icon_button},
     icons::{Icon, icon},
     motion,
+    session::turn::printout,
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink, corner},
 };
@@ -364,27 +365,92 @@ pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) 
         .child(end)
 }
 
-/// One unresolved inline review thread card inside the PR detail view.
-pub fn gh_thread_row(path: String, line: Option<u32>, author: String, body: String) -> View {
-    let where_text = match line {
-        Some(l) if !path.is_empty() => format!("{path}:{l}"),
-        _ => path,
+/// One tab in the pull request detail tab strip.
+pub struct GhDetailTab {
+    pub key: &'static str,
+    pub glyph: Icon,
+    pub label: &'static str,
+    pub badge: Option<(SharedString, GitHubTone)>,
+}
+
+/// Horizontal tab bar sitting directly below [`gh_detail_head`] for switching between pull request
+/// sections (e.g. Conversation and Checks) without leaving the detail view.
+pub fn gh_detail_tabs(
+    items: Vec<GhDetailTab>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> View {
+    let min_h = if tokens::fingers() { 44.0 } else { 36.0 };
+    let make = move |item: GhDetailTab| {
+        let key = item.key;
+        let on = move || chosen() == key;
+        let spoken = match &item.badge {
+            Some((b, _)) if !b.is_empty() => SharedString::from(format!("{}, {b}", item.label)),
+            _ => SharedString::from(item.label),
+        };
+        let badge = item.badge.map(|(text, tone)| {
+            view()
+                .flex_shrink_0()
+                .px_1p5()
+                .py_0p5()
+                .rounded_full()
+                .bg(move || tone.bg())
+                .text_color(move || tone.fg())
+                .child(label(move || text.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
+        });
+        let indicator = view().h(px(2.0)).w_full().rounded_full().style_when(on, |s| s.bg(|| theme().foreground));
+        tab()
+            .selected(on)
+            .on_press(move || on_choose(key))
+            .min_h(px(min_h))
+            .px_2p5()
+            .justify_between()
+            .text_color(|| theme().muted_foreground)
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.text_color(|| theme().foreground))
+            .active(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .focus_visible(focus_ring)
+            .style_when(on, |s| s.text_color(|| theme().foreground))
+            .accessibility_label(move || Some(spoken.clone()))
+            .child(view().h(px(2.0)))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(icon(item.glyph, 14.0))
+                    .child(label(item.label, Type::Step).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
+                    .child(badge),
+            )
+            .child(indicator)
     };
-    let head = if where_text.is_empty() {
-        format!("@{author}")
-    } else if author.is_empty() {
-        where_text
-    } else {
-        format!("{where_text} \u{b7} @{author}")
-    };
-    let head = SharedString::from(head);
-    let snippet: SharedString =
-        body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect::<String>().into();
+    let strip = tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label("Pull request sections")
+        .w_full()
+        .max_w(px(GH_READING))
+        .self_center()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_5()
+        .child(items.into_iter().map(make).collect::<Vec<_>>());
+    view().flex_shrink_0().border_b_1().border_color(|| theme().border).child(strip)
+}
+
+/// One conversation comment card inside a pull request or issue detail view, holding a rendered
+/// Markdown body.
+pub fn gh_comment_card(author: String, age: String, body: View) -> View {
+    let who = SharedString::from(if author.is_empty() { "Comment".to_owned() } else { format!("@{author}") });
+    let when_label = (!age.is_empty()).then(|| {
+        let age = SharedString::from(age);
+        label(move || age.clone(), Type::Micro).tabular_nums().text_color(|| theme().muted_foreground).flex_shrink_0()
+    });
     view()
         .w_full()
-        .px_3()
-        .py_2()
-        .gap_1()
+        .overflow_hidden()
         .rounded(|| corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
@@ -394,18 +460,402 @@ pub fn gh_thread_row(path: String, line: Option<u32>, author: String, body: Stri
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .min_w(px(0.0))
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().muted.opacity(0.35))
                 .text_color(|| theme().muted_foreground)
                 .child(icon(Icon::Comment, 13.0))
                 .child(
-                    label(move || head.clone(), Type::Meta)
+                    label(move || who.clone(), Type::Meta)
                         .font_weight(STRONG)
+                        .text_color(|| theme().foreground)
                         .number_of_lines(1)
                         .flex_1()
                         .min_w(px(0.0)),
-                ),
+                )
+                .child(when_label),
         )
-        .child(label(move || snippet.clone(), Type::Step).text_pretty())
+        .child(view().px_3().py_2p5().child(body))
+}
+
+/// One inline review thread card inside a pull request detail view, showing its file location,
+/// optional resolved pill, and every comment in the thread rendered as Markdown.
+pub fn gh_review_thread_card(
+    path: String,
+    line: Option<u32>,
+    resolved: bool,
+    entries: Vec<(String, String, View)>,
+) -> View {
+    let where_text = match line {
+        Some(l) if !path.is_empty() => format!("{path}:{l}"),
+        _ if !path.is_empty() => path,
+        _ => "Review thread".to_owned(),
+    };
+    let where_s = SharedString::from(where_text);
+    let resolved_pill = resolved.then(|| gh_meta_pill("Resolved"));
+    let body_rows: Vec<View> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (author, age, body))| {
+            let who = SharedString::from(if author.is_empty() { "Reviewer".to_owned() } else { format!("@{author}") });
+            let when_label = (!age.is_empty()).then(|| {
+                let age = SharedString::from(age);
+                label(move || age.clone(), Type::Micro)
+                    .tabular_nums()
+                    .text_color(|| theme().muted_foreground)
+                    .flex_shrink_0()
+            });
+            let row = view()
+                .px_3()
+                .py_2p5()
+                .gap_1p5()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            label(move || who.clone(), Type::Meta)
+                                .font_weight(STRONG)
+                                .number_of_lines(1)
+                                .flex_1()
+                                .min_w(px(0.0)),
+                        )
+                        .child(when_label),
+                )
+                .child(body);
+            if idx > 0 { row.border_t_1().border_color(|| theme().border) } else { row }
+        })
+        .collect();
+    view()
+        .w_full()
+        .overflow_hidden()
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().muted.opacity(0.35))
+                .text_color(|| theme().muted_foreground)
+                .child(icon(Icon::File, 13.0))
+                .child(mono(move || where_s.clone(), Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)))
+                .child(resolved_pill),
+        )
+        .children(body_rows)
+}
+
+/// Inline state for a failing check's expandable failure log drawer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GhCheckLogState {
+    Idle,
+    Loading,
+    Loaded(SharedString),
+    Error(SharedString),
+}
+
+/// Expandable failing CI check row inside the PR Checks tab: clicking the row toggles the inline
+/// failure log drawer, while a separate external-link button opens the run on GitHub.
+pub fn gh_check_log_row(
+    name: String,
+    state: String,
+    url: String,
+    expanded: impl Fn() -> bool + Copy + 'static,
+    log_state: impl Fn() -> GhCheckLogState + Copy + 'static,
+    on_toggle: impl Fn() + Copy + 'static,
+    on_retry: impl Fn() + Copy + 'static,
+) -> View {
+    let name_s = SharedString::from(name.clone());
+    let state_s = SharedString::from(state.clone());
+    let spoken = {
+        let name = name.clone();
+        let state = state.clone();
+        move || {
+            let verb = if expanded() { "Hide failure logs" } else { "View failure logs" };
+            SharedString::from(format!("{name}: {state}. {verb}"))
+        }
+    };
+    let external = (!url.is_empty()).then(|| {
+        small_icon_button(Icon::External, || "Open check on GitHub".into())
+            .on_press(move || drop(open_url(url.clone())))
+    });
+    let min_h = if tokens::fingers() { 44.0 } else { 32.0 };
+    let trigger = nsh_base::button()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(min_h))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .rounded(|| corner(Corner::Small))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .on_press(on_toggle)
+        .child(view().flex_shrink_0().text_color(|| GitHubTone::Danger.fg()).child(icon(Icon::Conflict, 14.0)))
+        .child(label(move || name_s.clone(), Type::Step).number_of_lines(1).flex_1().min_w(px(0.0)))
+        .child(label(move || state_s.clone(), Type::Meta).text_color(|| GitHubTone::Danger.fg()).flex_shrink_0())
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(dynamic(move || {
+            icon(if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()
+        })));
+    let head = view().flex_row().items_center().gap_1().child(trigger).child(external);
+    let drawer = when(expanded, move || {
+        let copied = signal(false);
+        let body = dynamic(move || match log_state() {
+            GhCheckLogState::Idle | GhCheckLogState::Loading => view()
+                .px_3()
+                .py_3()
+                .child(label("Loading failure logs\u{2026}", Type::Meta).text_color(|| theme().muted_foreground))
+                .into_element(),
+            GhCheckLogState::Loaded(text) => {
+                let copy_text = text.clone();
+                let copy_label = move || if copied.get() { "Copied" } else { "Copy log" };
+                let bar = view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        label("Failure log", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                    )
+                    .child(button(Variant::Default, Size::Sm, copy_label).on_press(move || {
+                        drop(set_clipboard(copy_text.to_string()));
+                        copied.set(true);
+                    }));
+                view().p_2p5().gap_1p5().child(bar).child(printout(move || text.clone())).into_element()
+            }
+            GhCheckLogState::Error(why) => view()
+                .p_3()
+                .gap_2()
+                .child(label(move || why.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
+                .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(on_retry))
+                .into_element(),
+        });
+        view()
+            .mt_1()
+            .overflow_hidden()
+            .rounded(|| corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .child(body)
+    });
+    view().w_full().child(head).child(drawer)
+}
+
+/// Expandable changed-file card inside the PR Files tab: shows file status, path, diff stats,
+/// inline diff via `diff_view`, and any review threads anchored to that file.
+#[allow(clippy::too_many_arguments)]
+pub fn gh_file_diff_card(
+    path: String,
+    status: String,
+    additions: u32,
+    deletions: u32,
+    patch: String,
+    thread_count: usize,
+    expanded: impl Fn() -> bool + Copy + 'static,
+    on_toggle: impl Fn() + Copy + 'static,
+    threads: impl Fn() -> Vec<View> + Copy + 'static,
+) -> View {
+    let (letter, tone) = match status.as_str() {
+        "added" => ("A", GitHubTone::Success),
+        "removed" => ("D", GitHubTone::Danger),
+        "renamed" => ("R", GitHubTone::Accent),
+        _ => ("M", GitHubTone::Warning),
+    };
+    let path_s = SharedString::from(path.clone());
+    let spoken = {
+        let path = path.clone();
+        move || {
+            let verb = if expanded() { "Collapse diff" } else { "Expand diff" };
+            SharedString::from(format!("{path}, +{additions} -{deletions}. {verb}"))
+        }
+    };
+    let add_label = (additions > 0).then(|| {
+        let s = SharedString::from(format!("+{additions}"));
+        label(move || s.clone(), Type::Micro)
+            .tabular_nums()
+            .font_weight(STRONG)
+            .text_color(|| GitHubTone::Success.fg())
+            .flex_shrink_0()
+    });
+    let del_label = (deletions > 0).then(|| {
+        let s = SharedString::from(format!("-{deletions}"));
+        label(move || s.clone(), Type::Micro)
+            .tabular_nums()
+            .font_weight(STRONG)
+            .text_color(|| GitHubTone::Danger.fg())
+            .flex_shrink_0()
+    });
+    let comment_pill = (thread_count > 0).then(|| {
+        let noun = if thread_count == 1 { "comment" } else { "comments" };
+        gh_meta_pill(format!("{thread_count} {noun}"))
+    });
+    let min_h = if tokens::fingers() { 44.0 } else { 36.0 };
+    let head = nsh_base::button()
+        .w_full()
+        .min_h(px(min_h))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .bg(|| theme().muted.opacity(0.35))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
+        .active(|s| s.bg(|| theme().border))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .on_press(on_toggle)
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(dynamic(move || {
+            icon(if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()
+        })))
+        .child(mono(letter, Type::Meta).font_weight(STRONG).text_color(move || tone.fg()).flex_shrink_0())
+        .child(mono(move || path_s.clone(), Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)))
+        .child(comment_pill)
+        .child(add_label)
+        .child(del_label);
+
+    let patch_stored = stored(SharedString::from(patch));
+    let body = when(expanded, move || {
+        let diff_part: AnyElement = if patch_stored.with(|p| p.is_empty()) {
+            view()
+                .px_3()
+                .py_3()
+                .child(
+                    label("Diff not available (binary or large file).", Type::Meta)
+                        .text_color(|| theme().muted_foreground),
+                )
+                .into_element()
+        } else {
+            diff_view()
+                .patch(move || Some(patch_stored.get()))
+                .layout(DiffLayout::Unified)
+                .soft_wrap(true)
+                .into_element()
+        };
+        let thread_views = threads();
+        let threads_part = (!thread_views.is_empty())
+            .then(|| view().border_t_1().border_color(|| theme().border).p_3().gap_2().children(thread_views));
+        view().border_t_1().border_color(|| theme().border).child(diff_part).child(threads_part)
+    });
+
+    view()
+        .w_full()
+        .overflow_hidden()
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(head)
+        .child(body)
+}
+
+/// Quick comment composer for posting a Markdown comment on a pull request or issue.
+pub fn gh_comment_composer(
+    value: impl Fn() -> String + Copy + 'static,
+    posting: impl Fn() -> bool + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_change: impl Fn(String) + Copy + 'static,
+    on_submit: impl Fn() + Copy + 'static,
+) -> View {
+    let can_send = move || !disabled() && !value().trim().is_empty();
+    let says = move || if posting() { "Posting\u{2026}" } else { "Comment" };
+    let field = input()
+        .multiline(true)
+        .w_full()
+        .min_h(px(72.0))
+        .max_h(px(180.0))
+        .px_3()
+        .py_2p5()
+        .value(value)
+        .placeholder("Leave a comment\u{2026}")
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label("Leave a comment")
+        .on_change(move |text: &str| on_change(text.to_owned()))
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+    let bar = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted.opacity(0.25))
+        .child(label("Markdown supported", Type::Micro).text_color(|| theme().muted_foreground))
+        .child(button(Variant::Primary, Size::Sm, says).disabled(move || !can_send()).on_press(move || {
+            if can_send() {
+                on_submit();
+            }
+        }));
+    view()
+        .w_full()
+        .overflow_hidden()
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_within(|s| s.border_color(|| theme().ring))
+        .child(field)
+        .child(bar)
+}
+
+/// Subtle disclosure toggle button for collapsing secondary sections (e.g. resolved review threads).
+pub fn gh_section_toggle(
+    open: impl Fn() -> bool + Copy + 'static,
+    label_open: SharedString,
+    label_closed: SharedString,
+    on_toggle: impl Fn() + 'static,
+) -> impl IntoElement {
+    let min_h = if tokens::fingers() { 44.0 } else { 32.0 };
+    let text = {
+        let label_open = label_open.clone();
+        let label_closed = label_closed.clone();
+        move || if open() { label_open.clone() } else { label_closed.clone() }
+    };
+    let spoken = text.clone();
+    nsh_base::button()
+        .self_start()
+        .min_h(px(min_h))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .rounded(|| corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(|s| s.bg(|| theme().border))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .on_press(on_toggle)
+        .child(dynamic(move || icon(if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()))
+        .child(label(text, Type::Meta).font_weight(STRONG))
 }
 
 /// Styled search input for the GitHub browser.
@@ -487,5 +937,128 @@ mod tests {
         app.wait_for("label:Open session w39").unwrap();
         app.press("label:Open session w39").unwrap();
         app.wait_for("text:/^opened:w39$/").unwrap();
+    }
+
+    #[component]
+    fn DetailTabsBench() -> impl IntoElement {
+        let tab = signal("conversation");
+        let resolved_open = signal(false);
+        let content = move || {
+            view()
+                .child(gh_detail_tabs(
+                    vec![
+                        GhDetailTab {
+                            key: "conversation",
+                            glyph: Icon::Comment,
+                            label: "Conversation",
+                            badge: Some(("3".into(), GitHubTone::Neutral)),
+                        },
+                        GhDetailTab {
+                            key: "checks",
+                            glyph: Icon::Check,
+                            label: "Checks",
+                            badge: Some(("1 failed".into(), GitHubTone::Danger)),
+                        },
+                    ],
+                    move || tab.get(),
+                    move |k| tab.set(k),
+                ))
+                .child(label(move || SharedString::from(format!("tab:{}", tab.get())), Type::Meta))
+                .child(gh_section_toggle(
+                    move || resolved_open.get(),
+                    "Hide 2 resolved threads".into(),
+                    "Show 2 resolved threads".into(),
+                    move || resolved_open.update(|o| *o = !*o),
+                ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn detail_tabs_and_section_toggle_announce_and_switch() {
+        let mut config = EngineConfig::new(Root::of::<DetailTabsBench>());
+        config.environment.os = Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:/^tab:conversation$/").unwrap();
+        app.press("label:Checks, 1 failed").unwrap();
+        app.wait_for("text:/^tab:checks$/").unwrap();
+        app.press("label:Show 2 resolved threads").unwrap();
+        app.wait_for("label:Hide 2 resolved threads").unwrap();
+    }
+
+    #[component]
+    fn CheckLogAndCommentBench() -> impl IntoElement {
+        let expanded = signal(false);
+        let state = signal(GhCheckLogState::Idle);
+        let draft = signal("LGTM!".to_owned());
+        let posted = signal(SharedString::default());
+        let content = move || {
+            view()
+                .child(gh_check_log_row(
+                    "cargo test".into(),
+                    "Failed".into(),
+                    "https://github.com/ada/gannet/actions/runs/42/job/1".into(),
+                    move || expanded.get(),
+                    move || state.get(),
+                    move || {
+                        expanded.update(|o| *o = !*o);
+                        if expanded.get_untracked() {
+                            state.set(GhCheckLogState::Loaded("assertion failed at line 10".into()));
+                        }
+                    },
+                    || {},
+                ))
+                .child(gh_comment_composer(
+                    move || draft.get(),
+                    || false,
+                    || false,
+                    move |t| draft.set(t),
+                    move || posted.set(SharedString::from(format!("posted:{}", draft.get_untracked()))),
+                ))
+                .child(label(move || posted.get(), Type::Meta))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn failing_check_expands_inline_log_and_comment_composer_submits() {
+        let mut config = EngineConfig::new(Root::of::<CheckLogAndCommentBench>());
+        config.environment.os = Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:cargo test: Failed. View failure logs").unwrap();
+        app.press("label:cargo test: Failed. View failure logs").unwrap();
+        app.wait_for("text:/assertion failed at line 10/").unwrap();
+        app.press("text:/^Comment$/").unwrap();
+        app.wait_for("text:/^posted:LGTM!$/").unwrap();
+    }
+
+    #[component]
+    fn FileDiffCardBench() -> impl IntoElement {
+        let expanded = signal(false);
+        let content = move || {
+            gh_file_diff_card(
+                "src/lib.rs".into(),
+                "modified".into(),
+                3,
+                1,
+                String::new(),
+                1,
+                move || expanded.get(),
+                move || expanded.update(|o| *o = !*o),
+                || vec![view().child(label("inline thread note", Type::Meta))],
+            )
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn file_diff_card_toggles_open_and_reveals_body() {
+        let mut config = EngineConfig::new(Root::of::<FileDiffCardBench>());
+        config.environment.os = Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:src/lib.rs, +3 -1. Expand diff").unwrap();
+        app.press("label:src/lib.rs, +3 -1. Expand diff").unwrap();
+        app.wait_for("label:src/lib.rs, +3 -1. Collapse diff").unwrap();
+        app.wait_for("text:/Diff not available/").unwrap();
     }
 }

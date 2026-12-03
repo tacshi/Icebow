@@ -311,14 +311,27 @@ pub(crate) struct GitHubCache {
     /// What was asked of GitHub for the pull request shown, until GitHub has done it or refused;
     /// none once the GitHub view turns to another page, which then takes no answer to it.
     pub asked: Option<GitHubAct>,
+    /// Cached failing CI logs keyed by `(commit_sha, check_name)`.
+    pub check_logs: HashMap<(String, String), String>,
+    /// Inline error messages for checks whose logs could not be fetched, keyed by `(commit_sha, check_name)`.
+    pub check_log_errors: HashMap<(String, String), String>,
+    /// The check whose failure log is currently being fetched.
+    pub check_log_loading: Option<(String, String)>,
+    /// Cached changed files and diffs for a PR, keyed by `(repo_slug, pr_number)`.
+    pub pull_files: HashMap<(String, u64), Vec<gannet_proto::PullFile>>,
+    /// Inline error messages when changed files could not be fetched, keyed by `(repo_slug, pr_number)`.
+    pub pull_files_errors: HashMap<(String, u64), String>,
+    /// The PR whose changed files are currently being fetched.
+    pub pull_files_loading: Option<(String, u64)>,
 }
 
-/// What the GitHub view asks GitHub to do with the pull request it shows.
+/// What the GitHub view asks GitHub to do with the pull request or issue it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GitHubAct {
     Merge,
     DeleteBranch,
     Revert,
+    Comment,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -695,6 +708,22 @@ impl Host {
                     });
                 }
             }
+            Update::GitHubCheckLog { commit, check, log } => self.github.update(|g| {
+                let key = (commit, check);
+                g.check_log_errors.remove(&key);
+                if g.check_log_loading.as_ref() == Some(&key) {
+                    g.check_log_loading = None;
+                }
+                g.check_logs.insert(key, log);
+            }),
+            Update::GitHubPullFiles { repo, number, files } => self.github.update(|g| {
+                let key = (repo, number);
+                g.pull_files_errors.remove(&key);
+                if g.pull_files_loading.as_ref() == Some(&key) {
+                    g.pull_files_loading = None;
+                }
+                g.pull_files.insert(key, files);
+            }),
             Update::Found(found) => self.found.set(Some(found)),
             Update::Patched(patched) => self.patched.set(Some(*patched)),
             Update::Opened { session, openers, opener } => {
@@ -779,6 +808,12 @@ impl Host {
                     g.list_loading = false;
                     g.detail_loading = false;
                     g.asked = None;
+                    if let Some(key) = g.check_log_loading.take() {
+                        g.check_log_errors.insert(key, why.clone());
+                    }
+                    if let Some(key) = g.pull_files_loading.take() {
+                        g.pull_files_errors.insert(key, why.clone());
+                    }
                 });
                 self.drafts.hold_for_fork(None);
                 self.simulators.refused(&why);

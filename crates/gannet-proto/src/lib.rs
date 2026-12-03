@@ -26,7 +26,7 @@ pub use frame::{FrameError, MAX_FRAME, Reader, encode};
 pub use git::{
     Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail,
     GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull,
-    PrOffer, PrWatchState, PullDetail, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};

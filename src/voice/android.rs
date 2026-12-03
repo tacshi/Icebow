@@ -80,9 +80,8 @@ pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
             });
         }
         _ => {
-            let _ = tx.send(Event::Error(
-                "Allow Microphone access in Android Settings to dictate into the Line.".to_owned(),
-            ));
+            let _ = tx
+                .send(Event::Error("Allow Microphone access in Android Settings to dictate into the Line.".to_owned()));
         }
     }
 
@@ -119,9 +118,8 @@ fn post_to_main(task: impl FnOnce(&mut JNIEnv<'_>) + Send + 'static) {
         })?;
         let looper = env.call_static_method("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", &[])?.l()?;
         let handler = env.new_object("android/os/Handler", "(Landroid/os/Looper;)V", &[JValue::Object(&looper)])?;
-        let ok = env
-            .call_method(&handler, "post", "(Ljava/lang/Runnable;)Z", &[JValue::Object(runnable.as_obj())])?
-            .z()?;
+        let ok =
+            env.call_method(&handler, "post", "(Ljava/lang/Runnable;)Z", &[JValue::Object(runnable.as_obj())])?.z()?;
         if ok {
             if let Ok(mut slot) = holder.lock() {
                 *slot = Some(runnable);
@@ -178,7 +176,8 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
     if recognizer_obj.is_null() {
         return Err("Could not start speech recognition.".to_owned());
     }
-    let recognizer = env.new_global_ref(&recognizer_obj).map_err(|_| "Could not retain speech recognizer.".to_owned())?;
+    let recognizer =
+        env.new_global_ref(&recognizer_obj).map_err(|_| "Could not retain speech recognizer.".to_owned())?;
 
     let tx_cb = tx.clone();
     let listener = proxy::implement(env, &[RECOGNITION_LISTENER], move |env, method, args| {
@@ -316,7 +315,12 @@ fn first_result(env: &mut JNIEnv<'_>, args: &JObjectArray<'_>) -> Option<String>
     }
     let key = env.new_string(RESULTS_RECOGNITION).ok()?;
     let list = env
-        .call_method(&bundle, "getStringArrayList", "(Ljava/lang/String;)Ljava/util/ArrayList;", &[JValue::Object(&key)])
+        .call_method(
+            &bundle,
+            "getStringArrayList",
+            "(Ljava/lang/String;)Ljava/util/ArrayList;",
+            &[JValue::Object(&key)],
+        )
         .and_then(|v| v.l())
         .ok()?;
     if list.is_null() {

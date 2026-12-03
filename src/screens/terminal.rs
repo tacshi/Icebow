@@ -799,13 +799,7 @@ impl TerminalSurface {
         visit: impl Fn(&SessionId) + 'static,
         on_quote: impl Fn(Quote) + 'static,
     ) -> Self {
-        Self {
-            desk,
-            active_host,
-            on_pick: Rc::new(on_pick),
-            visit: Rc::new(visit),
-            on_quote: Rc::new(on_quote),
-        }
+        Self { desk, active_host, on_pick: Rc::new(on_pick), visit: Rc::new(visit), on_quote: Rc::new(on_quote) }
     }
 }
 
