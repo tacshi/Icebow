@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use gannet_proto::{SimulatorButton, System};
-use nsh_base::theme;
+use gannet_proto::{Simulator, SimulatorButton, SimulatorId, System};
+use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -10,9 +10,9 @@ use crate::{
     simulator::Simulators,
     stage::{Presentation, Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarButton, INSTANT, Icon, Ink, MARGIN, STRONG, Size, Type, Variant, away_glyph, button as text_button, compact,
-        corner_icon_button_of, device_picture, foot_icon_button, icon_of, ink, label, room_above, room_below,
-        tool_button,
+        BarButton, Corner, INSTANT, Icon, Ink, MARGIN, Size, Type, Variant, away_glyph, button as text_button, compact,
+        corner, corner_icon_button_of, device_picture, foot_icon_button, icon_of, ink, label, room_above, room_below,
+        system_menu, tool_button,
     },
 };
 
@@ -74,6 +74,95 @@ pub(crate) fn name(simulators: Simulators) -> SharedString {
     }
 }
 
+/// The shown simulator's name, `kind` in type; while several run, it opens a list to show another.
+fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
+    let name =
+        move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
+    let several = move || simulators.running().len() > 1;
+    let plain = move || label(name, kind).number_of_lines(1).flex_shrink(1.0).pointer_events(PointerEvents::None);
+    let listed = signal(false);
+    let menu = move || {
+        let pick = move |key: &str| simulators.choose(SimulatorId(key.to_owned()));
+        let trigger = nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .min_w(px(0.0))
+            .flex_shrink(1.0)
+            .px_1p5()
+            .py_0p5()
+            .rounded(|| corner(Corner::Small))
+            .hover(|s| s.bg(|| theme().muted))
+            .accessibility_label(move || Some(SharedString::from(format!("Simulator: {}", name()))))
+            .test_id("simulator-picker")
+            .child(label(name, kind).number_of_lines(1).flex_shrink(1.0))
+            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 11.0)));
+        if !is_desktop() {
+            let items = move || {
+                let shown = simulators.current().map(|simulator| simulator.id);
+                let entries = simulators.running().into_iter().map(move |simulator| {
+                    let chosen = Some(&simulator.id) == shown.as_ref();
+                    MenuButtonItem::new(simulator.id.0, simulator.name).checked(chosen)
+                });
+                vec![MenuButtonItem::section("Simulator", entries).single_selection(true)]
+            };
+            return system_menu(|| "Choose simulator".into(), items, pick, trigger).into_element();
+        }
+        let row = move |simulator: ReadSignal<Simulator>, _| {
+            let simulator = simulator.get_untracked();
+            let id = simulator.id.clone();
+            let shown = id.clone();
+            let chosen = move || simulators.current().is_some_and(|current| current.id == shown);
+            let name: SharedString = simulator.name.into();
+            let spoken = name.clone();
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .h(px(HEAD - 2.0))
+                .rounded(|| corner(Corner::Small))
+                .hover(|s| s.bg(|| theme().muted))
+                .accessibility_label(move || Some(spoken.clone()))
+                .on_press(move || {
+                    listed.set(false);
+                    simulators.choose(id.clone());
+                })
+                .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 13.0)))
+                .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+                .child(when(chosen, || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))))
+        };
+        let list = move || {
+            view()
+                .w(px(240.0))
+                .p_1p5()
+                .gap_0p5()
+                .rounded(|| corner(Corner::Large))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .child(label("Simulator", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                .child(each(move || simulators.running(), |simulator: &Simulator| simulator.id.0.clone(), row))
+        };
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::Start)
+            .offset(px(6.0))
+            .margin(px(8.0))
+            .trigger(trigger)
+            .child(dynamic(list))
+            .into_element()
+    };
+    dynamic(move || if several() { untracked(menu) } else { untracked(plain).into_element() })
+}
+
 /// Whether the head shows over the picture on a phone: it does as the simulator opens, and goes a
 /// while after it shows, so it covers nothing for long; the tab beside the simulator brings it
 /// back or hides it. The Line comes and goes with it, and stays while the Line is `typing`.
@@ -131,8 +220,6 @@ fn tab(head: Head) -> impl IntoElement {
 }
 
 fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElement {
-    let name =
-        move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
     let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
     let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
@@ -144,7 +231,7 @@ fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElem
         .pl_3()
         .pr_1p5()
         .pointer_events(PointerEvents::BoxNone)
-        .child(label(name, Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)).pointer_events(PointerEvents::None))
+        .child(view().flex_row().flex_1().min_w(px(0.0)).child(picker(simulators, Type::Meta)))
         .child(when(android, back))
         .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)))
         .child(tool(away_glyph(), "Hide the simulator").on_press(move || stage.close_surface(&SurfaceId::simulator())));
@@ -244,8 +331,6 @@ fn fit_device_frame_padded(
 
 /// Top toolbar shown in fullscreen studio stage mode: always visible, quiet, never overlapping the device.
 fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
-    let name =
-        move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
     let system_badge = move || -> SharedString {
         match simulators.current().map(|s| s.system) {
             Some(System::Ios) => "iOS".into(),
@@ -277,7 +362,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .gap_2()
         .min_w(px(0.0))
         .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 15.0)))
-        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0))
+        .child(picker(simulators, Type::Step))
         .child(when(
             move || !system_badge().is_empty(),
             move || {
@@ -482,6 +567,26 @@ impl Surface for SimulatorSurface {
             Presentation::Sheet => compact() && !is_desktop(),
             Presentation::Docked | Presentation::SplitTop | Presentation::SplitBottom => false,
         }
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let leading = dynamic(move || {
+            let simulators = desk.current().simulators();
+            untracked(|| {
+                view()
+                    .flex_row()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap_1()
+                    .pl_1p5()
+                    .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 13.0)))
+                    .child(picker(simulators, Type::Meta))
+                    .into_element()
+            })
+        });
+        Some(leading.into_element())
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {

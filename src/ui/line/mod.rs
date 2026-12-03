@@ -411,24 +411,20 @@ where
         let commit = when(show_commit, move || {
             let on_stop = on_stop.clone();
             let talk_commit = talk_commit.clone();
-            commit_icon_button(glyph, name)
-                .disabled(move || !ready() || (!stops() && !talks() && empty()))
-                .on_press(move || match (&on_stop, &talk_commit) {
+            commit_icon_button(glyph, name).disabled(move || !ready() || (!stops() && !talks() && empty())).on_press(
+                move || match (&on_stop, &talk_commit) {
                     (Some(stop), _) if stops() => stop(),
                     (_, Some(talk)) if talks() => talk(),
                     _ => send(),
-                })
+                },
+            )
         });
         let talk_pill = on_talk.clone();
         let listening_pill = when(listening, move || {
             let talk_pill = talk_pill.clone();
             let bars: [(f32, f32); 5] = [(4.0, 0.38), (7.0, 0.78), (5.0, 0.56), (8.0, 1.0), (4.5, 0.48)];
-            let mut waveform = view()
-                .flex_row()
-                .items_center()
-                .gap(px(2.5))
-                .h(px(18.0))
-                .accessibility_elements_hidden(true);
+            let mut waveform =
+                view().flex_row().items_center().gap(px(2.5)).h(px(18.0)).accessibility_elements_hidden(true);
             for (idle, weight) in bars {
                 waveform = waveform.child(
                     view()
@@ -480,12 +476,7 @@ where
                 pill
             } else {
                 let reach = ((tokens::touch_target() - pill_height) / 2.0).max(0.0);
-                pill.hit_slop(EdgeInsets {
-                    top: px(reach),
-                    right: px(4.0),
-                    bottom: px(reach),
-                    left: px(4.0),
-                })
+                pill.hit_slop(EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) })
             }
         });
         let talk_extra = on_talk.map(|talk| {

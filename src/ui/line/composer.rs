@@ -18,7 +18,9 @@ use nsh_base::rich_editor::{
     },
     formats::{DocFormat, MarkdownFormat, MarkdownNames},
     model::{AttrSpec, Attrs, Fragment, Mark, Node, NodeSpec, Schema, TextRender},
-    state::{EditorState, EditorStateConfig, KeyEvent, Plugin, PluginKey, PluginSpec, Selection, TextSelection, Transaction},
+    state::{
+        EditorState, EditorStateConfig, KeyEvent, Plugin, PluginKey, PluginSpec, Selection, TextSelection, Transaction,
+    },
     view::{
         EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi, RichEditorClasses,
         RichEditorPastedFiles, SessionEventKind, rich_editor,
@@ -503,12 +505,7 @@ impl PluginSpec for SubmitOnEnter {
         PluginKey::new("composer-submit")
     }
 
-    fn handle_key_down(
-        &self,
-        _state: &EditorState,
-        event: &KeyEvent,
-        _dispatch: &mut dyn FnMut(Transaction),
-    ) -> bool {
+    fn handle_key_down(&self, _state: &EditorState, event: &KeyEvent, _dispatch: &mut dyn FnMut(Transaction)) -> bool {
         let plain = !(event.mod_key || event.ctrl || event.alt || event.meta || event.shift);
         if event.key == "Enter" && plain && !event.soft {
             self.returned.update(|times| *times += 1);
@@ -523,10 +520,7 @@ fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
     let schema = kit.schema().clone();
     let enters: Vec<BoxCommand> =
         kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
-    let bindings = vec![
-        ("Mod-u".to_owned(), counts(chose_files)),
-        ("Shift-Enter".to_owned(), chain_commands(enters)),
-    ];
+    let bindings = vec![("Mod-u".to_owned(), counts(chose_files)), ("Shift-Enter".to_owned(), chain_commands(enters))];
     let mut plugins: Vec<Plugin> = vec![Arc::new(SubmitOnEnter { returned }), keymap(bindings)];
     plugins.extend(markdown(MarkdownOptions::default()));
     plugins.extend(kit.plugins());
