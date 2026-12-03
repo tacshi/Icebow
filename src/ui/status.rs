@@ -30,12 +30,47 @@ impl Tone {
     }
 }
 
-pub fn breathing_dot(ink: Ink) -> View {
-    let breath = motion();
-    if !reduce_motion() {
-        let _ = breath.play(motion::breathes());
+const TIDE_SLOT: f32 = 14.0;
+
+/// Gannet's ongoing indicator ("Tidal Drop"): two droplets budding, orbiting, and coalescing
+/// in a calm 2.4s rhythm, resting as a still droplet with a soft halo under reduced motion.
+pub fn tidal_drop(ink: Ink) -> View {
+    let halo_box = view().absolute().size(px(13.0)).rounded_full().bg(move || tokens::ink(ink));
+    let core_box = view().absolute().size(px(6.5)).rounded_full().bg(move || tokens::ink(ink));
+    if reduce_motion() {
+        return view()
+            .relative()
+            .size(px(TIDE_SLOT))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .child(halo_box.opacity(0.20))
+            .child(core_box);
     }
-    view().size(px(7.0)).flex_shrink_0().rounded_full().bg(move || tokens::ink(ink)).bind_motion(&breath)
+
+    let halo = motion();
+    let core = motion();
+    let neck = motion();
+    let satellite = motion();
+    let _ = halo.play(motion::tide_halo());
+    let _ = core.play(motion::tide_core());
+    let _ = neck.play(motion::tide_neck());
+    let _ = satellite.play(motion::tide_satellite());
+
+    view()
+        .relative()
+        .size(px(TIDE_SLOT))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(halo_box.bind_motion(&halo))
+        .child(view().absolute().size(px(3.2)).rounded_full().bg(move || tokens::ink(ink)).bind_motion(&neck))
+        .child(core_box.bind_motion(&core))
+        .child(view().absolute().size(px(4.0)).rounded_full().bg(move || tokens::ink(ink)).bind_motion(&satellite))
+}
+
+pub fn breathing_dot(ink: Ink) -> View {
+    tidal_drop(ink)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
