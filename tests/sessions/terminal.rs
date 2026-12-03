@@ -212,3 +212,63 @@ fn on_a_computer_closing_an_overlay_does_not_steal_the_keyboard_from_the_termina
     assert_eq!(app.screen().count("text:/draftx/")?, 0, "the Line must not reclaim focus");
     Ok(())
 }
+
+#[test]
+fn right_stage_docks_beside_line_auto_parks_inbox_on_medium_width_and_supports_vertical_split() -> Result<(), String> {
+    let bench = Bench::new("right-stage");
+    let _emulator = Emulator::start();
+    let _host = bench.host(5);
+
+    // Medium width (1100 < 1180): opening Stage auto-parks Inbox and restores it on close,
+    // while New session stays accessible in the top bar.
+    let mut medium = bench.mac(PANES);
+    medium.wait_for("Nothing here yet")?;
+    medium.wait_for("id:inbox")?;
+    assert!(in_the_bar(medium.screen(), NEW), "New session is in the top bar");
+
+    medium.press("id:terminal-button")?;
+    medium.wait_for("id:terminal")?;
+    medium.wait_for_gone("id:inbox", GONE)?;
+    assert!(in_the_bar(medium.screen(), NEW), "New session stays visible while Inbox is auto-parked");
+
+    let line = medium.screen().layout(LINE)?.ok_or("Line is not laid out")?.bounds;
+    let stage = medium.screen().layout("id:stage")?.ok_or("Stage is not laid out")?.bounds;
+    assert!(
+        stage.origin.x.0 >= line.origin.x.0 + line.size.width.0 - 1.0,
+        "Docked Stage sits beside the Line without covering it: stage={stage:?}, line={line:?}"
+    );
+
+    // Opening Simulator alongside Terminal reveals the Stage switcher and vertical Split below.
+    medium.wait_for_within("id:simulator-button", GONE * 5)?;
+    medium.press("id:simulator-button")?;
+    medium.wait_for("id:simulator")?;
+    medium.wait_for("label:Split below")?;
+    medium.press("label:Split below")?;
+    medium.wait_for("id:stage-split-resize")?;
+    let sim = medium.screen().layout("id:simulator")?.ok_or("Simulator not laid out")?.bounds;
+    let term = medium.screen().layout("id:terminal")?.ok_or("Terminal not laid out")?.bounds;
+    assert!(
+        term.origin.y.0 >= sim.origin.y.0 + sim.size.height.0 - 2.0,
+        "Terminal splits below Simulator inside Right Stage: sim={sim:?}, term={term:?}"
+    );
+
+    // Closing both surfaces closes the Stage and restores the auto-parked Inbox.
+    medium.press("label:Hide the terminal")?;
+    medium.press("label:Hide the simulator")?;
+    medium.wait_for_gone("id:stage", GONE)?;
+    medium.wait_for("id:inbox")?;
+
+    // Wide width (1240 >= 1180): Inbox, Chat + Line, and Right Stage all coexist.
+    let mut wide = bench.mac(1240.0);
+    wide.wait_for("Nothing here yet")?;
+    wide.wait_for("id:inbox")?;
+    wide.press("id:terminal-button")?;
+    wide.wait_for("id:terminal")?;
+    assert_eq!(wide.screen().count("id:inbox")?, 1, "Inbox stays visible at wide width");
+    let wide_inbox = wide.screen().layout("id:inbox")?.ok_or("Inbox not laid out")?.bounds;
+    let wide_line = wide.screen().layout(LINE)?.ok_or("Line not laid out")?.bounds;
+    let wide_stage = wide.screen().layout("id:stage")?.ok_or("Stage not laid out")?.bounds;
+    assert!(wide_line.origin.x.0 >= wide_inbox.origin.x.0 + wide_inbox.size.width.0 - 1.0);
+    assert!(wide_stage.origin.x.0 >= wide_line.origin.x.0 + wide_line.size.width.0 - 1.0);
+    Ok(())
+}

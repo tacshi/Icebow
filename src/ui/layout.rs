@@ -325,11 +325,14 @@ pub enum Top<B> {
     System,
 }
 
-pub fn frame<B: IntoChild<T>, T, I, P, O, F, C>(
+#[allow(clippy::too_many_arguments)]
+pub fn frame<B: IntoChild<T>, T, I, P, S, O, F, C>(
     top: Top<B>,
     inbox: impl IntoChild<I>,
     pane: impl IntoChild<P>,
-    side: impl Fn() -> bool + 'static,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage: impl IntoChild<S>,
+    stage_full: impl Fn() -> bool + Copy + 'static,
     over: impl IntoChild<O>,
     foot: impl IntoChild<F>,
     cover: impl IntoChild<C>,
@@ -391,11 +394,16 @@ pub fn frame<B: IntoChild<T>, T, I, P, O, F, C>(
             .flex_shrink_0()
             .border_r(px(1.0))
             .border_color(|| theme().border)
-            .style_when(move || !side(), |s| s.hidden())
+            .style_when(move || !side() || stage_full(), |s| s.hidden())
             .child(inbox);
-        let beside =
-            view().flex_1().min_w(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(pane)).child(below);
-        view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside)
+        let beside = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .relative()
+            .style_when(stage_full, |s| s.hidden())
+            .child(view().flex_1().min_h(px(0.0)).child(pane))
+            .child(below);
+        view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
     } else {
         view().flex_1().min_h(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(inbox)).child(below)
     };

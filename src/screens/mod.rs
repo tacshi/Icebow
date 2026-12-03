@@ -9,6 +9,7 @@ mod review;
 mod sessions;
 mod settings;
 mod simulator;
+mod stage;
 mod terminal;
 mod tray;
 

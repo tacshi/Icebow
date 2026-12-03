@@ -685,7 +685,10 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.wait_for("id:inbox")?;
-    assert!(!in_the_bar(app.screen(), SEARCHED) && !in_the_bar(app.screen(), NEW), "both top the list");
+    assert!(
+        !in_the_bar(app.screen(), SEARCHED) && in_the_bar(app.screen(), NEW),
+        "search tops the list while New session sits in the bar"
+    );
     assert_eq!(app.screen().count(SEARCH)?, 1, "the bar leaves searching to the list's field");
     assert_eq!(app.screen().count(NEW)?, 1, "and New session");
     say(&mut app, "Check the tide table")?;
@@ -709,13 +712,13 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
     app.wait_for_gone("id:inbox >> text:/^Found$/", GONE)?;
     app.press("label:Hide the list of sessions")?;
     app.wait_for_gone("id:inbox", GONE)?;
-    app.wait_for_gone(NEW, GONE)?;
-    assert_eq!(app.screen().count(SEARCH)?, 0, "both are hidden with the list, the bar does not take them");
+    assert!(in_the_bar(app.screen(), NEW), "New session stays in the bar when the list hides");
+    assert_eq!(app.screen().count(SEARCH)?, 0, "search is hidden with the list, the bar does not take it");
     app.press_key("mod+f")?;
     app.wait_for("id:inbox")?;
     type_keys(&mut app, "tide")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
-    assert!(!in_the_bar(app.screen(), NEW), "Command-F brings the list back, its field taking the keys");
+    assert!(in_the_bar(app.screen(), NEW), "Command-F brings the list back while New session stays in the bar");
     Ok(())
 }
 

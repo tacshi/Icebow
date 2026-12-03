@@ -16,6 +16,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
+    stage::SurfaceId,
     ui::{
         BarAction, BarButton, BarTitle, Dot, Icon, LineField, PageBar, QuotaTone, capsule, capsule_button,
         quota_button_spoken, worst_quota_tone,
@@ -84,6 +85,7 @@ impl Bars {
                     press: Rc::new(move || host.look_at_screen()),
                 });
             }
+            let stage = self.desk.stage();
             let sims = host.simulators();
             if sims.current().is_some() {
                 items.push(BarAction {
@@ -91,33 +93,31 @@ impl Bars {
                     icon: Icon::Phone,
                     symbol: "iphone",
                     name: simulator::name(sims),
-                    checked: sims.is_open(),
-                    press: Rc::new(move || sims.toggle()),
+                    checked: stage.is_surface_open(&SurfaceId::simulator()),
+                    press: Rc::new(move || {
+                        stage.toggle(SurfaceId::simulator());
+                    }),
                 });
             }
             let term_host = self.terminal_host.get().unwrap_or(host);
             let shells = term_host.shells();
-            let start = if term_host == host { host.shell_start() } else { crate::terminal::Start::default() };
             items.push(BarAction {
                 key: terminal::KEY,
                 icon: Icon::Terminal,
                 symbol: "terminal",
-                name: terminal::name(shells),
-                checked: shells.is_open(),
+                name: terminal::name(stage, shells),
+                checked: stage.is_surface_open(&SurfaceId::terminal()),
                 press: Rc::new(move || {
-                    shells.toggle(start.clone());
+                    stage.toggle(SurfaceId::terminal());
                 }),
             });
             items
         };
-        let term_host = self.terminal_host;
+        let stage = self.desk.stage();
         BarButton::menu("computer-tools", Icon::Screen, "display", name, actions)
             .shown_when(move || host().has_host())
             .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
-            .open_while(
-                move || host().simulators().is_open() || term_host.get().unwrap_or_else(host).shells().is_open(),
-                "display",
-            )
+            .open_while(move || stage.is_open(), "display")
     }
 
     fn settings(self) -> BarButton {
@@ -259,15 +259,12 @@ impl Bars {
 
     /// The tools that open the simulator and the terminal of the computer spoken to (tablets).
     fn tools(self) -> [BarButton; 2] {
+        let stage = self.desk.stage();
         let host = move || self.desk.current();
         let term_host = self.terminal_host;
         let active_term = move || term_host.get().unwrap_or_else(host);
-        let start = move || {
-            let h = active_term();
-            if h == host() { h.shell_start() } else { crate::terminal::Start::default() }
-        };
-        let simulator = simulator::bar_button(move || host().simulators());
-        [simulator, terminal::bar_button(move || active_term().shells(), start)]
+        let simulator = simulator::bar_button(stage, move || host().simulators());
+        [simulator, terminal::bar_button(stage, move || active_term().shells())]
     }
 
     pub(super) fn session(self, host: Host, id: SessionId) -> PageBar {

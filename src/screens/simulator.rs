@@ -4,13 +4,15 @@ use gannet_proto::{SimulatorButton, System};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::terminal::Stands;
 use crate::{
+    desk::Desk,
+    host::Host,
     simulator::Simulators,
+    stage::{Presentation, Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BAR, BarButton, Corner, INSTANT, Icon, Ink, LineField, MARGIN, STRONG, Size, Type, Variant, arriving,
-        away_glyph, button as text_button, compact, corner, corner_icon_button_of, device_picture, foot_icon_button,
-        icon_of, ink, label, room_above, room_below, tool_button,
+        BarButton, INSTANT, Icon, Ink, MARGIN, STRONG, Size, Type, Variant, away_glyph, button as text_button, compact,
+        corner_icon_button_of, device_picture, foot_icon_button, icon_of, ink, label, room_above, room_below,
+        tool_button,
     },
 };
 
@@ -18,18 +20,16 @@ const HEAD: f32 = 34.0;
 const STAGE_HEAD: f32 = 48.0;
 const STAGE_PAD_X: f32 = 28.0;
 const STAGE_PAD_Y: f32 = 20.0;
+const DOCKED_PAD_X: f32 = 16.0;
+const DOCKED_PAD_Y: f32 = 14.0;
 const DEVICE_RADIUS: f32 = 28.0;
+const DOCKED_RADIUS: f32 = 18.0;
 const SHAPE: f32 = 9.0 / 19.5;
-const LOWEST: f32 = 240.0;
-const TALLEST: f32 = 600.0;
-const NARROWEST: f32 = 248.0;
 const SHARP: f32 = 2.0;
 const MOST_PIXELS: f32 = 1080.0;
-const GRIP: f32 = 14.0;
 const SCRIM: f32 = 0.85;
 const FADE: f32 = 22.0;
 const LINGER: Duration = Duration::from_secs(3);
-const TAB: f32 = 28.0;
 
 fn kind(system: System) -> &'static str {
     match system {
@@ -38,23 +38,28 @@ fn kind(system: System) -> &'static str {
     }
 }
 
-pub(crate) fn button(simulators: Simulators) -> impl IntoElement {
-    let open = move || simulators.is_open();
+pub(crate) fn button(stage: Stage, simulators: Simulators) -> impl IntoElement {
+    let open = move || stage.is_surface_open(&SurfaceId::simulator());
     when(
         move || simulators.current().is_some(),
         move || {
             tool_button(Icon::Phone, move || name(simulators), open)
                 .mr_1()
                 .test_id(KEY)
-                .on_press(move || simulators.toggle())
+                .on_press(move || {
+                    stage.toggle(SurfaceId::simulator());
+                })
         },
     )
 }
 
 /// The simulator's tool in the system's bar (tablets), for the computer spoken to.
-pub(crate) fn bar_button(simulators: impl Fn() -> Simulators + Copy + 'static) -> BarButton {
-    BarButton::new(KEY, Icon::Phone, "iphone", move || name(simulators()), move || simulators().toggle())
-        .shown_when(move || simulators().current().is_some())
+pub(crate) fn bar_button(stage: Stage, simulators: impl Fn() -> Simulators + Copy + 'static) -> BarButton {
+    BarButton::new(KEY, Icon::Phone, "iphone", move || name(simulators()), move || {
+        stage.toggle(SurfaceId::simulator());
+    })
+    .shown_when(move || simulators().current().is_some())
+    .open_while(move || stage.is_surface_open(&SurfaceId::simulator()), "iphone")
 }
 
 pub(crate) const KEY: &str = "simulator-button";
@@ -66,10 +71,9 @@ pub(crate) fn name(simulators: Simulators) -> SharedString {
     }
 }
 
-/// Whether the head shows over the picture: it does as the simulator opens, and goes a while after
-/// it shows, so it covers nothing for long; the tab beside the simulator brings it back or hides it.
-/// On a phone the Line comes and goes with it, and it stays while the Line is `typing`, going a
-/// while after the Line is left.
+/// Whether the head shows over the picture on a phone: it does as the simulator opens, and goes a
+/// while after it shows, so it covers nothing for long; the tab beside the simulator brings it
+/// back or hides it. The Line comes and goes with it, and stays while the Line is `typing`.
 #[derive(Clone, Copy)]
 struct Head {
     shown: Signal<bool>,
@@ -78,16 +82,13 @@ struct Head {
 }
 
 impl Head {
-    fn new(simulators: Simulators, typing: impl Fn() -> bool + 'static) -> Self {
+    fn new(open: Memo<bool>, typing: impl Fn() -> bool + 'static) -> Self {
         let head = Self { shown: signal(false), round: signal(0), typing: computed(typing) };
-        // Leaving the Line lets the head go a while later.
         effect(move || {
             if !head.typing.get() && untracked(|| head.shown.get()) {
                 untracked(|| head.show(true));
             }
         });
-        // Only as it opens: filling the window or going back to one keeps it open.
-        let open = computed(move || simulators.is_open());
         effect(move || {
             if open.get() {
                 untracked(|| head.show(true));
@@ -119,25 +120,18 @@ impl Head {
     }
 }
 
-/// The tab beside the simulator, outside its picture, that shows and hides its head.
+/// The tab on a phone that shows and hides the simulator's overlay bar (and the Line with it).
 fn tab(head: Head) -> impl IntoElement {
     let glyph = move || if head.shown() { Icon::ChevronUp } else { Icon::ChevronDown };
     let name = move || -> SharedString { if head.shown() { "Hide the bar" } else { "Show the bar" }.into() };
     corner_icon_button_of(glyph, name).on_press(move || head.toggle()).test_id("simulator-tab")
 }
 
-fn head(simulators: Simulators, head: Head) -> impl IntoElement {
+fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElement {
     let name =
         move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
     let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
-    let resize = move || {
-        dynamic(move || {
-            let (glyph, name) =
-                if simulators.full() { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
-            untracked(|| tool(glyph, name).on_press(move || simulators.toggle_full()))
-        })
-    };
     let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
     let tools = view()
         .flex_row()
@@ -150,8 +144,7 @@ fn head(simulators: Simulators, head: Head) -> impl IntoElement {
         .child(label(name, Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)).pointer_events(PointerEvents::None))
         .child(when(android, back))
         .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)))
-        .child(when(move || !compact(), resize))
-        .child(tool(away_glyph(), "Hide the simulator").on_press(move || simulators.close()));
+        .child(tool(away_glyph(), "Hide the simulator").on_press(move || stage.close_surface(&SurfaceId::simulator())));
     view()
         .absolute()
         .top(px(0.0))
@@ -202,7 +195,7 @@ fn says(simulators: Simulators) -> impl IntoElement {
 
 /// The picture's room. Fitted to a narrow window's width, it is as tall as the picture at that
 /// width, and what of it the window has no room for is cut off at the bottom.
-fn body(simulators: Simulators, fitted_height: impl Fn() -> Option<f32> + Copy + 'static) -> impl IntoElement {
+fn screen_body(simulators: Simulators, fitted_height: impl Fn() -> Option<f32> + Copy + 'static) -> impl IntoElement {
     let sharpen = move |bounds: &Bounds<Points>| {
         simulators.sharpen((bounds.size.width.0 * SHARP).min(MOST_PIXELS).round() as u32);
     };
@@ -220,17 +213,23 @@ fn body(simulators: Simulators, fitted_height: impl Fn() -> Option<f32> + Copy +
         .child(says(simulators))
 }
 
-/// Whether the simulator fills the window above the Line: as the person chose, and always in a
-/// narrow window, which leaves it no room to stand beside the conversation.
-fn fills(simulators: Simulators) -> bool {
-    simulators.full() || compact()
-}
-
 /// Fits a device of aspect ratio `shape` (width / height) inside a stage of `(room_w, room_h)`
 /// with comfortable padding on all sides.
 fn fit_device_frame(room_w: f32, room_h: f32, shape: f32) -> (f32, f32) {
-    let avail_w = (room_w - 2.0 * STAGE_PAD_X).max(160.0);
-    let avail_h = (room_h - 2.0 * STAGE_PAD_Y).max(200.0);
+    fit_device_frame_padded(room_w, room_h, shape, STAGE_PAD_X, STAGE_PAD_Y, 160.0, 200.0)
+}
+
+fn fit_device_frame_padded(
+    room_w: f32,
+    room_h: f32,
+    shape: f32,
+    pad_x: f32,
+    pad_y: f32,
+    min_w: f32,
+    min_h: f32,
+) -> (f32, f32) {
+    let avail_w = (room_w - 2.0 * pad_x).max(min_w.min(room_w.max(1.0)));
+    let avail_h = (room_h - 2.0 * pad_y).max(min_h.min(room_h.max(1.0)));
     let shape = shape.clamp(0.25, 2.5);
     let by_height_w = avail_h * shape;
     if by_height_w <= avail_w {
@@ -240,8 +239,8 @@ fn fit_device_frame(room_w: f32, room_h: f32, shape: f32) -> (f32, f32) {
     }
 }
 
-/// Top toolbar shown in fullscreen stage mode: always visible, quiet, never overlapping the device.
-fn stage_bar(simulators: Simulators) -> impl IntoElement {
+/// Top toolbar shown in fullscreen studio stage mode: always visible, quiet, never overlapping the device.
+fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
     let name =
         move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
     let system_badge = move || -> SharedString {
@@ -267,8 +266,8 @@ fn stage_bar(simulators: Simulators) -> impl IntoElement {
         .shadow_sm()
         .child(when(android, back))
         .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)))
-        .child(tool(Icon::Shrink, "Back to a window").on_press(move || simulators.toggle_full()))
-        .child(tool(Icon::Close, "Hide the simulator").on_press(move || simulators.close()));
+        .child(tool(Icon::Shrink, "Back to a window").on_press(move || stage.toggle_full()))
+        .child(tool(Icon::Close, "Hide the simulator").on_press(move || stage.close_surface(&SurfaceId::simulator())));
     let title = view()
         .flex_row()
         .items_center()
@@ -301,196 +300,243 @@ fn stage_bar(simulators: Simulators) -> impl IntoElement {
         .child(controls)
 }
 
-fn window_of(
-    simulators: Simulators,
-    terminal: impl Fn() -> Stands + Copy + 'static,
-    room: Signal<nsh_core::Size<Points>>,
-    field: LineField,
-) -> impl IntoElement {
-    let below = room_below();
-    let (lift, shown) = arriving(move || simulators.is_open());
-    let filled = move || fills(simulators);
-    // Fullscreen on wide screens (desktop / iPad): takes over the whole viewport with a calm
-    // studio stage backdrop, always-visible toolbar, and framed device presentation.
-    let stage_full = move || simulators.full() && !compact();
-    // A narrow window gives the simulator its whole width, and a phone all of its height too
-    // while the head is hidden: the Line comes back with the head, and the picture is cut off
-    // above it.
-    let fitted = compact;
-    let phone_fill = move || compact() && !is_desktop();
-    let shown_head = Head::new(simulators, move || phone_fill() && field.is_focused());
-    let covers = move || stage_full() || (phone_fill() && !shown_head.shown());
-    // The Line covered while it has the keyboard lets it go, and has it back as it shows again.
-    let covering = computed(move || covers() && simulators.is_open());
-    effect(move || {
-        let covering = covering.get();
-        untracked(|| field.covered(covering));
-    });
-    let shape = move || simulators.size().map_or(SHAPE, |(width, height)| (width / height.max(1.0)) as f32);
-    let over = room_above();
-    let above = move || BAR.max(over());
-    let tallest = move || window().height.0 - above() - below() - 2.0 * MARGIN;
-    let tall = move || {
-        let first = (window().height.0 * 0.55).clamp(LOWEST, TALLEST);
-        simulators.float_height().unwrap_or(first).clamp(LOWEST, tallest().max(LOWEST))
-    };
-    let wide = move || (tall() * shape()).max(NARROWEST);
-    let right = move || {
-        let alone = 2.0 * MARGIN;
-        match terminal() {
-            Stands::Floating(width) if 2.0 * alone + width + MARGIN + wide() <= window().width.0 => {
-                alone + width + MARGIN
-            }
-            _ => alone,
-        }
-    };
-    // A terminal filling the window covers the simulator, but for one the person had fill a wide
-    // window too. In a narrow window the terminal comes over it, and the simulator is back once
-    // the terminal is put away.
-    let hidden = move || !shown() || (terminal() == Stands::Filling && (compact() || !simulators.full()));
-    // The grip is at the bottom-left corner, away from the bar it hangs from.
-    let grip = move || {
-        let began = signal(0.0_f32);
-        view()
-            .absolute()
-            .left(px(0.0))
-            .bottom(px(0.0))
-            .size(px(GRIP))
-            .hover(|s| s.bg(|| theme().ring))
-            .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
-            .keep_touches(true)
-            .on_responder_grant(move |_: &ResponderEvent| began.set(untracked(tall)))
-            .on_responder_move(move |event: &ResponderEvent| {
-                let moved = event.gesture.delta;
-                let grown = moved.y.0.max(-moved.x.0 / untracked(shape));
-                simulators.size_float(began.get_untracked() + grown);
-            })
-            .test_id("simulator-resize")
-    };
-    let top_at = move || {
-        if stage_full() {
-            0.0
-        } else if filled() {
-            over()
-        } else {
-            over() + MARGIN
-        }
-    };
-    let top = move || Length::from(px(top_at()));
-    let bottom_at = move || if covers() { 0.0 } else { below() };
-    let bottom = move || {
-        if fitted() || !filled() { auto() } else { Length::from(px(bottom_at())) }
-    };
-    let picture_height = move || room.with(|room| room.width.0) / shape();
-    let fitted_height = move || fitted().then(picture_height);
-    let height = move || {
-        if fitted() {
-            let room = room.with(|room| room.height.0) - top_at() - bottom_at();
-            Length::from(px(picture_height().min(room.max(0.0))))
-        } else if filled() {
-            auto()
-        } else {
-            px(tall()).into()
-        }
-    };
-    // The tab stands under the floating simulator, or in its bottom corner on phones; not needed
-    // in fullscreen stage mode where the top bar is always visible.
-    let tab = when(
-        move || !stage_full(),
-        move || {
-            view()
-                .absolute()
-                .right(px(MARGIN))
-                .bottom(move || {
-                    if filled() {
-                        let inset = if covers() { safe_area().bottom.0 } else { 0.0 };
-                        px(MARGIN + inset)
-                    } else {
-                        px(-TAB)
-                    }
-                })
-                .child(tab(shown_head))
-        },
-    );
+/// Studio fullscreen presentation (`Presentation::Full`).
+fn full_stage_view(stage: Stage, simulators: Simulators) -> impl IntoElement {
+    let shape = move || simulators.size().map_or(SHAPE, |(w, h)| (w / h.max(1.0)) as f32);
     let stage_room = signal(nsh_core::Size::<Points>::default());
     let stage_frame = move || {
         let size = stage_room.get();
         fit_device_frame(size.width.0, size.height.0, shape())
     };
-    let content = dynamic(move || {
-        if stage_full() {
-            let device = view()
-                .w(move || px(stage_frame().0))
-                .h(move || px(stage_frame().1))
-                .rounded(px(DEVICE_RADIUS))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .shadow_2xl()
-                .overflow_hidden()
-                .child(body(simulators, || None));
-            let stage = view()
-                .flex_1()
-                .min_h(px(0.0))
-                .items_center()
-                .justify_center()
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    if stage_room.get_untracked() != bounds.size {
-                        stage_room.set(bounds.size);
-                    }
-                })
-                .child(device);
-            return view()
-                .flex_1()
-                .min_h(px(0.0))
-                .bg(|| ink(Ink::Stage))
-                .overflow_hidden()
-                .child(stage_bar(simulators))
-                .child(stage)
-                .into_element();
-        }
-        view()
-            .flex_1()
-            .min_h(px(0.0))
-            .bg(|| theme().background)
-            .border_1()
-            .border_color(|| theme().border)
-            .overflow_hidden()
-            .style_when(move || !filled(), |s| s.rounded(corner(Corner::Large)).shadow_xl())
-            .child(body(simulators, fitted_height))
-            .child(head(simulators, shown_head))
-            .into_element()
-    });
+    let device = view()
+        .w(move || px(stage_frame().0))
+        .h(move || px(stage_frame().1))
+        .rounded(px(DEVICE_RADIUS))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_2xl()
+        .overflow_hidden()
+        .child(screen_body(simulators, || None));
+    let stage_area = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .items_center()
+        .justify_center()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if stage_room.get_untracked() != bounds.size {
+                stage_room.set(bounds.size);
+            }
+        })
+        .child(device);
     view()
-        .absolute()
-        .style_when(hidden, |s| s.hidden())
-        .bind_motion(&lift)
-        .origin_top_right()
-        .style_when(filled, |s| s.origin_top())
-        .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
-        .top(top)
-        .right(move || px(if filled() { 0.0 } else { right() }))
-        .bottom(bottom)
-        .w(move || if filled() { auto() } else { Length::from(px(wide())) })
-        .h(height)
-        .test_id("simulator")
-        .child(content)
-        .child(when(move || !filled(), grip))
-        .child(tab)
+        .flex_1()
+        .min_h(px(0.0))
+        .bg(|| ink(Ink::Stage))
+        .overflow_hidden()
+        .child(stage_bar(stage, simulators))
+        .child(stage_area)
 }
 
-pub(crate) fn panel(
-    simulators: Simulators,
-    terminal: impl Fn() -> Stands + Copy + 'static,
-    field: LineField,
-) -> impl IntoElement {
+/// Docked / split / narrow desktop presentation: calm framed device centered inside the Stage pane.
+fn docked_view(simulators: Simulators) -> impl IntoElement {
+    let shape = move || simulators.size().map_or(SHAPE, |(w, h)| (w / h.max(1.0)) as f32);
     let room = signal(nsh_core::Size::<Points>::default());
+    let frame_size = move || {
+        let size = room.get();
+        if size.width.0 <= 1.0 || size.height.0 <= 1.0 {
+            return (0.0, 0.0);
+        }
+        fit_device_frame_padded(size.width.0, size.height.0, shape(), DOCKED_PAD_X, DOCKED_PAD_Y, 120.0, 140.0)
+    };
+    let device = view()
+        .w(move || {
+            let (w, _) = frame_size();
+            if w > 0.0 { Length::from(px(w)) } else { auto() }
+        })
+        .h(move || {
+            let (_, h) = frame_size();
+            if h > 0.0 { Length::from(px(h)) } else { auto() }
+        })
+        .rounded(px(DOCKED_RADIUS))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_lg()
+        .overflow_hidden()
+        .child(screen_body(simulators, || None));
     view()
+        .flex_1()
+        .min_h(px(0.0))
+        .items_center()
+        .justify_center()
+        .bg(|| ink(Ink::Stage))
+        .overflow_hidden()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if room.get_untracked() != bounds.size {
+                room.set(bounds.size);
+            }
+        })
+        .child(device)
+}
+
+/// Phone full-width presentation: fills across the phone with an auto-hiding bar + tab that
+/// reveals and hides the Line underneath.
+fn phone_sheet_view(ctx: SurfaceContext, simulators: Simulators) -> impl IntoElement {
+    let room = signal(nsh_core::Size::<Points>::default());
+    let below = room_below();
+    let over = room_above();
+    let shape = move || simulators.size().map_or(SHAPE, |(w, h)| (w / h.max(1.0)) as f32);
+    let shown_head = Head::new(ctx.active, move || ctx.field.is_focused());
+    let covers = move || !shown_head.shown();
+    let covering = computed(move || covers() && ctx.active.get());
+    effect(move || {
+        let covering = covering.get();
+        untracked(|| ctx.field.covered(covering));
+    });
+    let top_at = move || over();
+    let bottom_at = move || if covers() { 0.0 } else { below() };
+    let picture_height = move || room.with(|r| r.width.0) / shape();
+    let fitted_height = move || Some(picture_height());
+    let height = move || {
+        let avail = room.with(|r| r.height.0) - top_at() - bottom_at();
+        Length::from(px(picture_height().min(avail.max(0.0))))
+    };
+    let toggle_tab = view()
         .absolute()
-        .inset(px(0.0))
+        .right(px(MARGIN))
+        .bottom(move || {
+            let inset = if covers() { safe_area().bottom.0 } else { 0.0 };
+            px(MARGIN + inset)
+        })
+        .child(tab(shown_head));
+    let sheet_card = view()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(move || px(top_at()))
+        .h(height)
+        .bg(|| theme().background)
+        .border_1()
+        .border_color(|| theme().border)
+        .overflow_hidden()
+        .test_id("simulator")
+        .child(screen_body(simulators, fitted_height))
+        .child(phone_head(ctx.stage, simulators, shown_head))
+        .child(toggle_tab);
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
         .pointer_events(PointerEvents::BoxNone)
-        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
-        .child(window_of(simulators, terminal, room, field))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if room.get_untracked() != bounds.size {
+                room.set(bounds.size);
+            }
+        })
+        .child(sheet_card)
+}
+
+/// Simulator registered as a built-in [`Surface`] inside the Right Stage.
+pub(crate) struct SimulatorSurface {
+    desk: Desk,
+}
+
+impl SimulatorSurface {
+    pub(crate) fn new(desk: Desk) -> Self {
+        Self { desk }
+    }
+}
+
+impl Surface for SimulatorSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let desk = self.desk;
+        let title = computed(move || -> SharedString {
+            desk.current()
+                .simulators()
+                .current()
+                .map(|sim| SharedString::from(sim.name))
+                .unwrap_or_else(|| "Simulator".into())
+        });
+        SurfaceSpec {
+            id: SurfaceId::simulator(),
+            scope: SurfaceScope::Host,
+            title,
+            close_label: computed(|| SharedString::from("Hide the simulator")),
+            icon: Icon::Phone,
+            symbol: "iphone",
+            min_width: 320.0,
+            can_split_bottom: false,
+            keep_alive: true,
+            available: computed(move || desk.current().simulators().current().is_some()),
+            badge: computed(|| None),
+        }
+    }
+
+    fn owns_chrome(&self, presentation: Presentation) -> bool {
+        match presentation {
+            Presentation::Full => true,
+            Presentation::Sheet => compact() && !is_desktop(),
+            Presentation::Docked | Presentation::SplitTop | Presentation::SplitBottom => false,
+        }
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let simulators = move || desk.current().simulators();
+        let android = move || simulators().current().is_some_and(|s| s.system == System::Android);
+        let tool = |glyph: Icon, label_text: &'static str| foot_icon_button(glyph, move || label_text.into());
+        let back = move || tool(Icon::Back, "Back").on_press(move || simulators().press(SimulatorButton::Back));
+        Some(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(when(android, back))
+                .child(tool(Icon::Home, "Home").on_press(move || simulators().press(SimulatorButton::Home)))
+                .into_element(),
+        )
+    }
+
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
+        let prev_host = stored(None::<Host>);
+
+        // Pause JPEG polling when hidden/inactive and resume immediately when visible.
+        effect(move || {
+            let host = desk.current();
+            let active = ctx.active.get();
+            untracked(|| {
+                if let Some(prev) = prev_host.get()
+                    && prev != host
+                {
+                    prev.simulators().set_active(false);
+                }
+                prev_host.replace(Some(host));
+                host.simulators().set_active(active);
+            });
+        });
+
+        let mode_key = computed(move || {
+            let pres = ctx.presentation.get();
+            let host = desk.current();
+            let phone = pres == Presentation::Sheet && compact() && !is_desktop();
+            (host, pres == Presentation::Full, phone)
+        });
+
+        dynamic(move || {
+            let (host, full, phone) = mode_key.get();
+            let simulators = host.simulators();
+            if full {
+                untracked(|| full_stage_view(ctx.stage, simulators).into_element())
+            } else if phone {
+                untracked(|| phone_sheet_view(ctx, simulators).into_element())
+            } else {
+                untracked(|| docked_view(simulators).into_element())
+            }
+        })
+        .into_element()
+    }
 }
 
 #[cfg(test)]

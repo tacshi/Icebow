@@ -17,6 +17,7 @@ use crate::{
     drafts::Drafts,
     host::{Host, Place, Pointed, Shared, device_name, off_thread},
     prefs::Prefs,
+    stage::{Stage, should_park_side},
     timeline::naming,
 };
 
@@ -370,6 +371,7 @@ pub(crate) struct Desk {
     met: Stored<HashMap<HostId, Instant>>,
     starting: Signal<Starting>,
     prefs: Prefs,
+    stage: Stage,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
     owner: Owner,
@@ -383,6 +385,8 @@ impl Desk {
         let own = !phone && std::env::var_os("GANNET_REMOTE").is_none();
         let first = if own { Place::Here(home.clone()) } else { Place::Elsewhere { home: home.clone(), code: None } };
         let shared = Shared::new();
+        let prefs = Prefs::start(home.clone());
+        let stage = Stage::new(prefs);
         let desk = Self {
             hosts: signal(vec![Host::start(first, shared)]),
             shown: signal(home.clone()),
@@ -397,7 +401,8 @@ impl Desk {
             pairing: signal(false),
             met: stored(HashMap::new()),
             starting: signal(Starting::Idle),
-            prefs: Prefs::start(home.clone()),
+            prefs,
+            stage,
             asked: signal(None),
             offered: signal(0),
             owner: Owner::current(),
@@ -466,6 +471,10 @@ impl Desk {
 
     pub(crate) fn prefs(&self) -> Prefs {
         self.prefs
+    }
+
+    pub(crate) fn stage(&self) -> Stage {
+        self.stage
     }
 
     pub(crate) fn first(&self) -> Host {
@@ -836,8 +845,39 @@ impl Desk {
         self.side.get()
     }
 
+    pub(crate) fn park_side(&self) {
+        batch(|| {
+            if self.side.get_untracked() {
+                self.side.set(false);
+                self.stage.set_parked_side(true);
+            }
+        });
+    }
+
+    pub(crate) fn unpark_side(&self) {
+        batch(|| {
+            if self.stage.parked_side() {
+                self.stage.set_parked_side(false);
+                self.side.set(true);
+            }
+        });
+    }
+
     pub(crate) fn toggle_side(&self) {
-        self.side.update(|side| *side = !*side);
+        let opening = !self.side.get_untracked();
+        batch(|| {
+            self.stage.set_parked_side(false);
+            if opening
+                && should_park_side(
+                    crate::ui::across_width(),
+                    crate::ui::panes(),
+                    untracked(|| self.stage.is_docked()),
+                )
+            {
+                self.stage.close();
+            }
+            self.side.set(opening);
+        });
     }
 
     /// Whether the pane shows the sessions at work as tiles (Glance).
@@ -862,6 +902,14 @@ impl Desk {
 
     pub(crate) fn search(&self) {
         batch(|| {
+            self.stage.set_parked_side(false);
+            if should_park_side(
+                crate::ui::across_width(),
+                crate::ui::panes(),
+                untracked(|| self.stage.is_docked()),
+            ) {
+                self.stage.close();
+            }
             self.side.set(true);
             if self.searched.with_untracked(Option::is_none) {
                 self.searched.set(Some(String::new()));

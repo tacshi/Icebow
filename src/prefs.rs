@@ -7,6 +7,8 @@ use crate::app_icon::{self, AppIcon};
 const LOOK: &str = "appearance";
 const ICON: &str = "icon";
 const PIN: &str = "pin";
+const STAGE_WIDTH: &str = "stage_width";
+const STAGE_SPLIT: &str = "stage_split";
 
 fn named(look: Appearance) -> &'static str {
     match look {
@@ -16,11 +18,13 @@ fn named(look: Appearance) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 struct Chosen {
     look: Appearance,
     icon: AppIcon,
     pinned: Vec<(String, String)>,
+    stage_width: Option<f32>,
+    stage_split: Option<f32>,
 }
 
 impl Chosen {
@@ -43,6 +47,22 @@ impl Chosen {
                         }
                     }
                 }
+                (STAGE_WIDTH, raw) => {
+                    if let Ok(width) = raw.parse::<f32>()
+                        && width.is_finite()
+                        && (280.0..=1600.0).contains(&width)
+                    {
+                        chosen.stage_width = Some(width.round());
+                    }
+                }
+                (STAGE_SPLIT, raw) => {
+                    if let Ok(ratio) = raw.parse::<f32>()
+                        && ratio.is_finite()
+                        && (0.2..=0.8).contains(&ratio)
+                    {
+                        chosen.stage_split = Some((ratio * 100.0).round() / 100.0);
+                    }
+                }
                 _ => {}
             }
         }
@@ -54,6 +74,12 @@ impl Chosen {
         let mut out = format!("{LOOK}={}\n{ICON}={}\n", named(self.look), self.icon.key());
         for (agent, model) in &self.pinned {
             out.push_str(&format!("{PIN}={agent}\t{model}\n"));
+        }
+        if let Some(width) = self.stage_width {
+            out.push_str(&format!("{STAGE_WIDTH}={}\n", width.round() as u32));
+        }
+        if let Some(ratio) = self.stage_split {
+            out.push_str(&format!("{STAGE_SPLIT}={ratio:.2}\n"));
         }
         let _ = std::fs::write(folder.join("prefs"), out);
     }
@@ -111,6 +137,24 @@ impl Prefs {
         });
     }
 
+    pub(crate) fn stage_width(&self) -> Option<f32> {
+        self.chosen.with(|chosen| chosen.stage_width)
+    }
+
+    pub(crate) fn set_stage_width(&self, width: Option<f32>) {
+        let cleaned = width.filter(|w| w.is_finite()).map(|w| w.clamp(280.0, 1600.0).round());
+        self.keep(|chosen| chosen.stage_width = cleaned);
+    }
+
+    pub(crate) fn stage_split(&self) -> Option<f32> {
+        self.chosen.with(|chosen| chosen.stage_split)
+    }
+
+    pub(crate) fn set_stage_split(&self, ratio: Option<f32>) {
+        let cleaned = ratio.filter(|r| r.is_finite()).map(|r| (r.clamp(0.2, 0.8) * 100.0).round() / 100.0);
+        self.keep(|chosen| chosen.stage_split = cleaned);
+    }
+
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
         self.chosen.update(change);
         let chosen = self.chosen.get_untracked();
@@ -130,14 +174,17 @@ mod tests {
         for look in [Appearance::Dark, Appearance::Light, Appearance::System] {
             for icon in AppIcon::ALL {
                 let pinned = vec![("claude-agent-acp".to_owned(), "opus".to_owned())];
-                let entry = Chosen { look, icon, pinned };
+                let entry = Chosen { look, icon, pinned, stage_width: Some(460.0), stage_split: Some(0.62) };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
             }
         }
         std::fs::write(folder.join("prefs"), "appearance=dark\n").unwrap();
-        assert_eq!(Chosen::read(&folder), Chosen { look: Appearance::Dark, icon: AppIcon::Ink, pinned: Vec::new() });
-        std::fs::write(folder.join("prefs"), "appearance = sepia\nicon=tartan\nlater=1\n").unwrap();
+        assert_eq!(
+            Chosen::read(&folder),
+            Chosen { look: Appearance::Dark, icon: AppIcon::Ink, pinned: Vec::new(), stage_width: None, stage_split: None }
+        );
+        std::fs::write(folder.join("prefs"), "appearance = sepia\nicon=tartan\nstage_width=9999\nstage_split=0.05\nlater=1\n").unwrap();
         assert_eq!(Chosen::read(&folder), Chosen::default());
         let _ = std::fs::remove_dir_all(&folder);
     }

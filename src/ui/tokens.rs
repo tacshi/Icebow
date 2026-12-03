@@ -171,6 +171,14 @@ pub fn panes() -> bool {
     across() >= 820.0
 }
 
+pub fn wide_stage() -> bool {
+    across() >= crate::stage::WIDE_STAGE_BREAKPOINT
+}
+
+pub fn across_width() -> f32 {
+    across()
+}
+
 pub fn touch_target() -> f32 {
     if os() == Os::Android { 48.0 } else { 44.0 }
 }

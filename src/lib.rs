@@ -7,6 +7,7 @@ mod prefs;
 mod scanner;
 mod screens;
 mod simulator;
+mod stage;
 mod terminal;
 mod timeline;
 mod ui;
