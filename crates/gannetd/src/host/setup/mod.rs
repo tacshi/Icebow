@@ -37,6 +37,8 @@ const COMMAND: &str = "command";
 const GUARDIAN: &str = "guardian";
 /// The person's words in place of a piece of what Gannet tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
+/// A piece of what Gannet tells agents that the person turned off, by its id.
+const INSTRUCTION_OFF: &str = "instruction-off:";
 /// The person's own words, told agents after Gannet's.
 const OWN_WORDS: &str = "own-words";
 
@@ -322,24 +324,40 @@ impl Setup {
 
     /// What Gannet tells the agent of a session that `has` what it has, in the person's words.
     pub(super) fn told(&self, has: &Has) -> String {
-        told::told(&self.theirs(), has)
+        self.theirs().told(has)
     }
 
     /// The person's words for what Gannet tells the agents it starts here.
     fn theirs(&self) -> told::Theirs {
         let store = self.store();
-        let changed = store.settings_under(INSTRUCTION).unwrap_or_default().into_iter();
-        let changed = changed.filter_map(|(key, kept)| Some((key.strip_prefix(INSTRUCTION)?.to_owned(), kept)));
-        told::Theirs::from_kept(changed, store.setting(OWN_WORDS).ok().flatten().unwrap_or_default())
+        let under = |prefix: &str| {
+            let kept = store.settings_under(prefix).unwrap_or_default().into_iter();
+            kept.filter_map(|(key, kept)| Some((key.strip_prefix(prefix)?.to_owned(), kept))).collect::<Vec<_>>()
+        };
+        let off = under(INSTRUCTION_OFF).into_iter().map(|(id, _)| id);
+        let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
+        told::Theirs::from_kept(under(INSTRUCTION), off, own, told::own_file(self.shared.home()))
     }
 
-    /// Keeps the person's words in place of a piece of what Gannet tells agents (`instruction:<id>`)
-    /// or their own words: from any of their devices, as what they say to a session is.
+    /// Keeps the person's words in place of a piece of what Gannet tells agents (`instruction:<id>`),
+    /// whether they turned one off (`instruction-off:<id>`, `true` or empty), or their own words:
+    /// from any of their devices, as what they say to a session is.
     fn set_words(&self, key: &str, words: &str) -> Result<()> {
+        if let Some(id) = key.strip_prefix(INSTRUCTION_OFF) {
+            told::switchable(id)?;
+            return match words {
+                "true" | "1" | "on" => self.store().set(key, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(key),
+                other => bail!("A piece is turned off with true and back on with false, not {other}."),
+            };
+        }
         if let Some(id) = key.strip_prefix(INSTRUCTION) {
+            let off = format!("{INSTRUCTION_OFF}{id}");
+            let mut store = self.store();
             return match told::kept(id, words)? {
-                Some(kept) => self.store().set(key, &kept),
-                None => self.store().unset(key),
+                told::Kept::Theirs(kept) => store.set(key, &kept).and_then(|()| store.unset(&off)),
+                told::Kept::Gannets => store.unset(key).and_then(|()| store.unset(&off)),
+                told::Kept::Off => store.unset(key).and_then(|()| store.set(&off, "true")),
             };
         }
         match told::own(words)? {
@@ -402,7 +420,7 @@ impl Setup {
             system: system.to_owned(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
-            instructions: told::listed(&theirs, self.shared.home()),
+            instructions: theirs.listed(self.shared.home()),
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
         }
@@ -596,7 +614,7 @@ impl Setup {
         if let Some(option) = key.strip_prefix(OPTION) {
             return self.choose_option(option, value);
         }
-        if key.starts_with(INSTRUCTION) || key == OWN_WORDS {
+        if key.starts_with(INSTRUCTION) || key.starts_with(INSTRUCTION_OFF) || key == OWN_WORDS {
             return self.set_words(key, value);
         }
         if key == GUARDIAN {

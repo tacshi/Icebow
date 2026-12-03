@@ -271,12 +271,16 @@ pub struct Instruction {
     /// Gannet's own words.
     #[serde(default)]
     pub gannets: String,
-    /// What the person put in their place, empty to say nothing; `None` while they keep Gannet's.
+    /// What the person put in their place; `None` while they keep Gannet's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yours: Option<String>,
-    /// Whether the person may put their own words in its place: not in what Gannet's features need.
+    /// Whether the person may turn it off or put their own words in its place: not in what says
+    /// how Gannet works.
     #[serde(default)]
     pub changeable: bool,
+    /// The person turned it off, so agents are told nothing of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
     /// Gannet's words for it changed since the person put theirs in its place.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
