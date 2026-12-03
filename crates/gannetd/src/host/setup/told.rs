@@ -132,7 +132,7 @@ const PIECES: [Piece; 13] = [
         "drawing",
         "Drawing",
         "When a picture explains something better than words, draw it with gannet's draw tool: Gannet shows it in \
-         the conversation.",
+         the conversation. Prefer draw over raw Mermaid blocks for anything beyond a simple flowchart.",
         Goes::Tools,
     ),
     piece(

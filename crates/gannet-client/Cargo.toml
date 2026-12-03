@@ -8,5 +8,6 @@ description = "A device's view of its hosts: what it has heard, kept in order. D
 [dependencies]
 gannet-link = { path = "../gannet-link" }
 gannet-proto = { path = "../gannet-proto" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"

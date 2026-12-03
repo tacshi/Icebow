@@ -10,12 +10,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{HandedFile, Opener, SessionId, ShownFile};
-use serde_json::{Value, json};
 
 use super::shared::{Change, Screen, Shared};
 use crate::{
     attached,
-    files::{self, How, Line},
+    files::{self, How},
     machine::editors::Editor,
     router::{self, Told},
     store::Store,
@@ -209,20 +208,16 @@ fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<(String, bool)> {
 
 const MOST_OPENED: usize = 12;
 const OPEN_IN: &str = "open_in";
-const BROWSER: &str = "browser";
-
-const CHANGES: &str = include_str!("../../../../apps-builtin/changes/index.html");
 
 pub(super) struct Results {
     shared: Arc<Shared>,
     editors: Vec<Editor>,
-    doors: Mutex<HashMap<(SessionId, Screen), router::Door>>,
     handed: Mutex<HashMap<SessionId, router::Door>>,
 }
 
 impl Results {
     pub(super) fn new(shared: Arc<Shared>, editors: Vec<Editor>) -> Arc<Self> {
-        Arc::new(Self { shared, editors, doors: Mutex::new(HashMap::new()), handed: Mutex::new(HashMap::new()) })
+        Arc::new(Self { shared, editors, handed: Mutex::new(HashMap::new()) })
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -234,9 +229,8 @@ impl Results {
     }
 
     pub(super) fn serves(&self, port: u16) -> bool {
-        let doors = self.doors.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let handed = self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        doors.values().chain(handed.values()).any(|door| door.port() == port)
+        handed.values().any(|door| door.port() == port)
     }
 
     pub(super) fn outbox(&self, session: &SessionId) -> Result<PathBuf> {
@@ -273,7 +267,6 @@ impl Results {
     }
 
     pub(super) fn close_doors(&self, session: &SessionId) {
-        self.doors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|(of, _), _| of != session);
         self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
     }
 
@@ -351,32 +344,18 @@ impl Results {
         self.files_door(session)
     }
 
-    pub(super) fn open_changes(self: &Arc<Self>, session: &SessionId, screen: Screen) -> Result<String> {
+    pub(super) fn ensure_changes(&self, session: &SessionId) -> Result<()> {
         if self.store().kept(session, None)?.is_empty() {
             bail!("That session has changed no files.")
         }
-        let mut doors = self.doors.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let shown = (session.clone(), screen);
-        if let Some(door) = doors.get(&shown) {
-            return Ok(door.address());
-        }
-        let (host, of) = (Arc::downgrade(self), session.clone());
-        let told = move |path: &str, asked: &HashMap<String, String>| {
-            host.upgrade()?.told(&of, screen, path, asked).map(Told::Json)
-        };
-        let door = router::open(CHANGES, Arc::new(told))?;
-        let address = door.address();
-        doors.insert(shown, door);
-        Ok(address)
+        Ok(())
     }
 
     pub(super) fn openers(&self, screen: Screen) -> Vec<Opener> {
         if screen == Screen::Elsewhere {
             return Vec::new();
         }
-        let browser = Opener { id: BROWSER.to_owned(), name: "Browser".to_owned() };
-        let editors = self.editors.iter().map(|editor| Opener { id: editor.id.clone(), name: editor.name.clone() });
-        std::iter::once(browser).chain(editors).collect()
+        self.editors.iter().map(|editor| Opener { id: editor.id.clone(), name: editor.name.clone() }).collect()
     }
 
     pub(super) fn opener(&self, screen: Screen) -> Option<String> {
@@ -473,78 +452,6 @@ impl Results {
             if markdown { attached::keep_pictures_in(self.shared.home(), session, file.parent(), &text) } else { text };
         let language = if markdown { String::new() } else { language_for(&file).to_owned() };
         Ok(ShownFile { name, path: display_path, text, markdown, language, cut, lines, can_open })
-    }
-
-    fn told(&self, session: &SessionId, screen: Screen, path: &str, asked: &HashMap<String, String>) -> Option<String> {
-        match path {
-            "/api/turns" => {
-                let kept = self.store().kept(session, None).ok()?;
-                let mut turns: Vec<(u64, Vec<Value>)> = Vec::new();
-                for (turn, repository) in kept {
-                    let Some(after) = repository.after.as_deref() else { continue };
-                    let Ok(changed) = files::changed(&repository.path, &repository.before, after) else { continue };
-                    let files: Vec<Value> = changed
-                        .into_iter()
-                        .map(|file| {
-                            let how = match file.how {
-                                How::Added => "added",
-                                How::Changed => "changed",
-                                How::Removed => "removed",
-                            };
-                            let (added, removed) = file.lines.unzip();
-                            json!({ "path": file.path, "how": how, "added": added, "removed": removed })
-                        })
-                        .collect();
-                    let project = json!({ "at": repository.position, "name": repository.name, "files": files });
-                    match turns.last_mut().filter(|(last, _)| *last == turn) {
-                        Some((_, projects)) => projects.push(project),
-                        None => turns.push((turn, vec![project])),
-                    }
-                }
-                let turns: Vec<Value> = turns
-                    .into_iter()
-                    .map(|(turn, projects)| {
-                        let said = self.store().said(session, turn).unwrap_or_default();
-                        json!({ "turn": turn, "said": said, "projects": projects })
-                    })
-                    .collect();
-                let editor = self.editor(screen).map(|editor| json!({ "id": editor.id, "name": editor.name }));
-                let title = self.store().said(session, 1).ok()?;
-                Some(json!({ "title": title, "turns": turns, "editor": editor }).to_string())
-            }
-            "/api/do/open" => {
-                let (turn, at) = (asked.get("turn")?.parse().ok()?, asked.get("at")?.parse::<u32>().ok()?);
-                let kept = self.store().kept(session, Some(turn)).ok()?;
-                let (_, repository) = kept.into_iter().find(|(_, kept)| kept.position == at)?;
-                let after = repository.after.as_deref()?;
-                let changed = files::changed(&repository.path, &repository.before, after).ok()?;
-                let file =
-                    changed.iter().find(|file| file.how != How::Removed && Some(&file.path) == asked.get("path"))?;
-                let editor = self.editor(screen)?;
-                editor.open(&repository.path, &[Self::landing(&repository, after, &file.path)]).ok()?;
-                Some(json!({ "opened": editor.name }).to_string())
-            }
-            "/api/diff" => {
-                let (turn, at) = (asked.get("turn")?.parse().ok()?, asked.get("at")?.parse::<u32>().ok()?);
-                let kept = self.store().kept(session, Some(turn)).ok()?;
-                let (_, repository) = kept.into_iter().find(|(_, kept)| kept.position == at)?;
-                let (shown, cut) =
-                    files::diff(&repository.path, &repository.before, repository.after.as_deref()?, asked.get("path")?)
-                        .ok()?;
-                let lines = files::lines(&shown).map(|lines| {
-                    let shaped = |line: &Line<'_>| match *line {
-                        Line::Place(text) => json!(["place", text]),
-                        Line::Added(text) => json!(["added", text]),
-                        Line::Removed(text) => json!(["removed", text]),
-                        Line::Around(text) => json!(["", text]),
-                        Line::Note(text) => json!(["note", text]),
-                    };
-                    lines.iter().map(shaped).collect::<Vec<_>>()
-                });
-                Some(json!({ "lines": lines, "cut": cut }).to_string())
-            }
-            _ => None,
-        }
     }
 }
 

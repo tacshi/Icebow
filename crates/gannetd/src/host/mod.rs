@@ -275,9 +275,9 @@ impl Host {
                 Ok(json!({ "handed": results.handed_files(&session), "from": base, "by": session }))
             }
             Call::Open { session } => {
-                let url = results.open_changes(&session, screen)?;
+                results.ensure_changes(&session)?;
                 let (openers, opener) = (results.openers(screen), results.opener(screen));
-                Ok(json!({ "url": url, "of": session, "openers": openers, "opener": opener }))
+                Ok(json!({ "of": session, "openers": openers, "opener": opener }))
             }
             Call::OpenIn { session, opener } => {
                 let results = results.clone();

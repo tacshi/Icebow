@@ -12,6 +12,7 @@ const SERVING: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Told {
+    #[cfg_attr(not(test), allow(dead_code))]
     Json(String),
     File(PathBuf),
 }
@@ -38,6 +39,7 @@ impl Door {
         self.port
     }
 
+    #[cfg(test)]
     pub(crate) fn address(&self) -> String {
         format!("http://127.0.0.1:{}/open/{}", self.port, self.key)
     }

@@ -5,7 +5,7 @@ use gannet_proto::Base;
 
 use super::{
     branch::{Branch, checked_out, in_a_worktree, in_its_trunk, succeeds, trunk, trunk_base},
-    git, out, word,
+    git, hooks, out, word,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +76,7 @@ impl Worktree {
             out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote_ref]))
                 .with_context(could_not)?;
         }
+        self.initialize()?;
         Ok(())
     }
 
@@ -101,12 +102,14 @@ impl Worktree {
         let could_not = || format!("could not make a worktree of {}", self.origin.display());
         if has_branch {
             out(git(&self.origin).args(["worktree", "add", "--quiet", &at, &self.branch])).with_context(could_not)?;
+            self.initialize()?;
             return Ok(None);
         }
         if !self.made {
             let remote = format!("origin/{}", self.branch);
             out(git(&self.origin).args(["worktree", "add", "--quiet", "--track", "-b", &self.branch, &at, &remote]))
                 .with_context(could_not)?;
+            self.initialize()?;
             return Ok(None);
         }
         let (base, named) = match from {
@@ -116,7 +119,20 @@ impl Worktree {
         let base = base.as_deref().unwrap_or("HEAD");
         out(git(&self.origin).args(["worktree", "add", "--quiet", "--no-track", "-b", &self.branch, &at, base]))
             .with_context(could_not)?;
+        self.initialize()?;
         Ok(named)
+    }
+
+    fn initialize(&self) -> Result<()> {
+        let initialized = hooks::copy_included(&self.origin, &self.at)
+            .and_then(|()| hooks::run_setup(&self.origin, &self.at, &self.branch));
+        if initialized.is_err() {
+            let _ = out(git(&self.origin).args(["worktree", "remove", "--force", &self.at.to_string_lossy()]));
+            if let Some(parent) = self.at.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+        initialized
     }
 
     pub(crate) fn remove(&self) -> bool {
@@ -126,6 +142,10 @@ impl Worktree {
                 let _ = std::fs::remove_dir(parent);
             }
             return true;
+        }
+        if let Err(why) = hooks::run_teardown(&self.origin, &self.at, &self.branch) {
+            eprintln!("gannetd: worktree teardown hook failed for {}: {why:#}", self.at.display());
+            return false;
         }
         let removed = out(git(&self.origin).args(["worktree", "remove", &self.at.to_string_lossy()])).is_ok();
         if removed && let Some(parent) = self.at.parent() {
@@ -392,6 +412,109 @@ mod tests {
         assert_eq!(word(git(&repo).args(["branch", "--list", "fast-debug"])).unwrap(), "");
         assert_eq!(word(git(&repo).args(["branch", "--list", "gannet/w65"])).unwrap(), "", "orphaned gannet/w65 goes");
         assert_eq!(word(git(&repo).args(["branch", "--list", "main"])).unwrap(), "* main", "trunk is never deleted");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn worktreeinclude_copies_ignored_files_and_hooks_run_on_setup_and_teardown() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(repo.join("config")).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join(".gitignore"), ".env\nconfig/*.local\n.setup-ran\n").unwrap();
+        std::fs::write(repo.join(".worktreeinclude"), ".env\nconfig/*.local\n").unwrap();
+        let log = home.join("hooks.log");
+        let log_str = log.to_string_lossy().replace('\\', "\\\\");
+        #[cfg(unix)]
+        let config = format!(
+            r#"{{
+              "worktree": {{
+                "setup": [
+                  "printf 'setup:%s:%s\n' \"$GANNET_BRANCH_NAME\" \"$PASEO_BRANCH_NAME\" >> \"{log_str}\"",
+                  "test \"$GANNET_SOURCE_CHECKOUT_PATH\" = \"$PASEO_SOURCE_CHECKOUT_PATH\"",
+                  "printf 'ok' > .setup-ran"
+                ],
+                "teardown": [
+                  "test ! -f .block-teardown",
+                  "printf 'teardown:%s\n' \"$GANNET_BRANCH_NAME\" >> \"{log_str}\""
+                ]
+              }}
+            }}"#
+        );
+        #[cfg(windows)]
+        let config = format!(
+            r#"{{
+              "worktree": {{
+                "setup": [
+                  "echo setup:%GANNET_BRANCH_NAME%:%PASEO_BRANCH_NAME%>> \"{log_str}\"",
+                  "echo ok> .setup-ran"
+                ],
+                "teardown": [
+                  "if exist .block-teardown exit /b 1",
+                  "echo teardown:%GANNET_BRANCH_NAME%>> \"{log_str}\""
+                ]
+              }}
+            }}"#
+        );
+        std::fs::write(repo.join("gannet.json"), config).unwrap();
+        run(&repo, &["add", "--all"]);
+        run(&repo, &["commit", "--quiet", "-m", "first"]);
+        std::fs::write(repo.join(".env"), "API_KEY=secret\n").unwrap();
+        std::fs::write(repo.join("config/db.local"), "postgres://local\n").unwrap();
+
+        let wt = Worktree::of(&home, "w91", "repo", repo.clone());
+        wt.make_from(Base::Trunk).unwrap();
+        assert_eq!(std::fs::read_to_string(wt.at.join(".env")).unwrap(), "API_KEY=secret\n");
+        assert_eq!(std::fs::read_to_string(wt.at.join("config/db.local")).unwrap(), "postgres://local\n");
+        assert!(wt.at.join(".setup-ran").is_file());
+
+        // A failing teardown hook blocks worktree removal rather than silently deleting it.
+        std::fs::write(wt.at.join(".block-teardown"), "wait").unwrap();
+        assert!(!wt.remove(), "failing teardown hook must block worktree removal");
+        assert!(wt.at.is_dir(), "worktree stays on disk when teardown fails");
+
+        std::fs::remove_file(wt.at.join(".block-teardown")).unwrap();
+        assert!(wt.remove(), "once teardown succeeds, worktree is removed");
+        assert!(!wt.at.exists());
+
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded.contains("setup:gannet/w91:gannet/w91"), "{recorded}");
+        assert!(recorded.contains("teardown:gannet/w91"), "{recorded}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn failed_paseo_json_setup_hook_cleans_up_fresh_worktree() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-setup-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join("paseo.json"), r#"{"worktree":{"setup":["exit 42"]}}"#).unwrap();
+        run(&repo, &["add", "--all"]);
+        run(&repo, &["commit", "--quiet", "-m", "first"]);
+
+        let wt = Worktree::of(&home, "w92", "repo", repo.clone());
+        let err = wt.make_from(Base::Trunk).unwrap_err();
+        assert!(format!("{err:#}").contains("exit 42"), "{err:#}");
+        assert!(!wt.at.exists(), "failed setup hook should remove the half-created worktree");
         let _ = std::fs::remove_dir_all(home);
     }
 }

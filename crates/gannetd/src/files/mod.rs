@@ -10,6 +10,7 @@ mod branch;
 pub(crate) mod ci;
 mod find;
 pub(crate) mod github;
+mod hooks;
 mod remote;
 mod worktree;
 
@@ -27,37 +28,6 @@ const MOST: usize = 400_000;
 pub(crate) fn is_repository(folder: &Path) -> bool {
     let git = folder.join(".git");
     git.is_file() || git.join("HEAD").is_file()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Line<'a> {
-    Place(&'a str),
-    Added(&'a str),
-    Removed(&'a str),
-    Around(&'a str),
-    Note(&'a str),
-}
-
-pub(crate) fn lines(diff: &str) -> Option<Vec<Line<'_>>> {
-    let mut lines = Vec::new();
-    for line in diff.lines() {
-        if line.starts_with("@@") {
-            lines.push(Line::Place(line));
-        } else if lines.is_empty() {
-            if line.starts_with("Binary files ") {
-                return None;
-            }
-        } else {
-            lines.push(match line.split_at_checked(1) {
-                Some(("+", added)) => Line::Added(added),
-                Some(("-", removed)) => Line::Removed(removed),
-                Some(("\\", note)) => Line::Note(note.trim()),
-                Some((_, around)) => Line::Around(around),
-                None => Line::Around(""),
-            });
-        }
-    }
-    Some(lines)
 }
 
 fn git(folder: &Path) -> Command {
@@ -183,11 +153,18 @@ fn shown(folder: &Path, before: &str, after: &str, only: Option<&str>) -> Result
 }
 
 pub(crate) fn first_change(diff: &str) -> Option<u32> {
-    let lines = lines(diff)?;
-    let mut lines = lines.iter();
-    let Line::Place(place) = lines.next()? else { return None };
+    let mut lines = diff.lines();
+    let place = loop {
+        let line = lines.next()?;
+        if line.starts_with("@@") {
+            break line;
+        }
+        if line.starts_with("Binary files ") {
+            return None;
+        }
+    };
     let start: u32 = place.split('+').nth(1)?.split([',', ' ']).next()?.parse().ok()?;
-    let same = lines.take_while(|line| matches!(line, Line::Around(_))).count() as u32;
+    let same = lines.take_while(|line| line.is_empty() || line.starts_with(' ')).count() as u32;
     Some((start + same).max(1))
 }
 
@@ -288,24 +265,11 @@ mod tests {
     }
 
     #[test]
-    fn a_diff_is_read_as_its_lines() {
+    fn first_change_finds_the_first_changed_line_in_a_diff() {
         let diff = "diff --git a/tides.csv b/tides.csv\nindex 1a2b..3c4d 100644\n--- a/tides.csv\n+++ b/tides.csv\n\
                     @@ -1,3 +1,3 @@\n day,high\n-tue,05:03\n+tue,05:10\n\n\\ No newline at end of file\n";
-        assert_eq!(
-            lines(diff).unwrap(),
-            [
-                Line::Place("@@ -1,3 +1,3 @@"),
-                Line::Around("day,high"),
-                Line::Removed("tue,05:03"),
-                Line::Added("tue,05:10"),
-                Line::Around(""),
-                Line::Note("No newline at end of file"),
-            ]
-        );
         let picture =
             "diff --git a/chart.png b/chart.png\nnew file mode 100644\nBinary files /dev/null and b/chart.png differ\n";
-        assert_eq!(lines(picture), None);
-        assert_eq!(lines("").unwrap(), []);
         assert_eq!(first_change(diff), Some(2));
         assert_eq!(first_change("--- a/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+one\n+two\n"), Some(1));
         assert_eq!(first_change(picture), None);

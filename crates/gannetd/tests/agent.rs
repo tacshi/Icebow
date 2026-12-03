@@ -5,9 +5,7 @@ use std::{
     sync::mpsc::Receiver,
 };
 
-use common::{
-    Person, connected, device, home, host, host_with, host_with_agent, json, scripted_agent, send, sessions_when, until,
-};
+use common::{Person, connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until};
 use gannet_client::{By, Client, Step, Update};
 use gannet_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
 
@@ -1274,10 +1272,6 @@ fn git(folder: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&done.stdout).trim().to_owned()
 }
 
-fn get(address: &str, path: &str, headers: &[(&str, &str)]) -> String {
-    send("GET", address, path, headers)
-}
-
 #[test]
 fn a_session_in_a_worktree_leaves_the_folder_alone_and_its_worktree_goes_once_settled() {
     let home = home("worktree");
@@ -1517,61 +1511,20 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     assert!(!place.text.contains("mine.txt"), "what was there before the turn is not its change");
 
     device.open_changes(&session);
-    let (address, openers, opener) = until(&updates, |update| match update {
-        Update::Opened { session: of, url, openers, opener } if *of == session => {
-            Some((url.clone(), openers.clone(), opener.clone()))
-        }
+    let (openers, opener) = until(&updates, |update| match update {
+        Update::Opened { session: of, openers, opener } if *of == session => Some((openers.clone(), opener.clone())),
         _ => None,
     });
     let offered: Vec<_> = openers.iter().map(|opener| (opener.id.as_str(), opener.name.as_str())).collect();
-    assert_eq!((offered, opener), (vec![("browser", "Browser"), ("quill", "Quill")], None));
-    let opened =
-        get(&address, address.split_once("/open/").map(|(_, key)| format!("/open/{key}")).unwrap().as_str(), &[]);
-    assert!(opened.starts_with("HTTP/1.1 303"), "{opened}");
-    let cookie = opened.lines().find_map(|line| line.strip_prefix("Set-Cookie: ")).unwrap().split(';').next().unwrap();
-    let page = get(&address, "/", &[("Cookie", cookie)]);
-    assert!(page.starts_with("HTTP/1.1 200") && page.contains("<title>Changes</title>"), "{page}");
-    let token = page.split("data-token=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
-    let asking = [("Cookie", cookie), ("X-Gannet-Token", token.as_str())];
-    let turns = json(&get(&address, "/api/turns", &asking));
-    assert_eq!(turns["title"], "What is in here?");
-    assert_eq!(turns["turns"].as_array().unwrap().len(), 1);
-    let turn = &turns["turns"][0];
-    assert_eq!((turn["turn"].as_u64(), turn["said"].as_str()), (Some(2), Some("Please note it")));
-    assert_eq!(turn["projects"][0]["name"], "tide-tables");
-    let files = serde_json::json!([
-        { "path": "notes.txt", "how": "added", "added": 1, "removed": 0 },
-        { "path": "tides.csv", "how": "changed", "added": 2, "removed": 1 },
-    ]);
-    assert_eq!(turn["projects"][0]["files"], files);
-    let diff = json(&get(&address, "/api/diff?turn=2&at=0&path=tides.csv", &asking));
-    let lines = serde_json::json!([
-        ["place", "@@ -1,3 +1,4 @@"],
-        ["", "day,high"],
-        ["", "mon,04:12"],
-        ["removed", "tue,05:03"],
-        ["added", "tue,05:10"],
-        ["added", "wed,05:51"],
-    ]);
-    assert_eq!(diff, serde_json::json!({ "lines": lines, "cut": false }));
-    assert!(get(&address, "/api/turns", &[("Cookie", cookie)]).starts_with("HTTP/1.1 403"));
+    assert_eq!((offered, opener), (vec![("quill", "Quill")], None));
 
-    assert_eq!(turns["editor"], serde_json::json!({ "id": "quill", "name": "Quill" }));
     let opened = || std::fs::read_to_string(home.join("opened.txt")).unwrap_or_default();
-    let open = "/api/do/open?turn=2&at=0&path=tides.csv";
-    assert!(get(&address, open, &asking).starts_with("HTTP/1.1 405"));
-    assert_eq!(json(&send("POST", &address, open, &asking)), serde_json::json!({ "opened": "Quill" }));
-    let asked = common::eventually(|| Some(opened()).filter(|asked| asked.lines().count() >= 3));
+    assert!(device.does(gannet_proto::Call::OpenIn { session: session.clone(), opener: "quill".into() }));
+    let asked = common::eventually(|| Some(opened()).filter(|asked| asked.lines().count() >= 4));
     let lines: Vec<&str> = asked.lines().collect();
     assert_eq!(lines[..2], [repo.to_str().unwrap(), "--goto"]);
-    assert_eq!(lines[2], format!("{}:3", repo.join("tides.csv").display()));
-    assert!(send("POST", &address, "/api/do/open?turn=2&at=0&path=mine.txt", &asking).starts_with("HTTP/1.1 404"));
-    assert!(device.does(gannet_proto::Call::OpenIn { session: session.clone(), opener: "quill".into() }));
-    let asked = common::eventually(|| Some(opened()).filter(|asked| asked.lines().count() >= 7));
-    let lines: Vec<&str> = asked.lines().collect();
-    assert_eq!(lines[3..5], [repo.to_str().unwrap(), "--goto"]);
-    assert_eq!(lines[5], format!("{}:1", repo.join("notes.txt").display()));
-    assert_eq!(lines[6], format!("{}:3", repo.join("tides.csv").display()));
+    assert_eq!(lines[2], format!("{}:1", repo.join("notes.txt").display()));
+    assert_eq!(lines[3], format!("{}:3", repo.join("tides.csv").display()));
     device.open_changes(&session);
     let chosen = until(&updates, |update| match update {
         Update::Opened { opener, .. } => Some(opener.clone()),
@@ -1589,8 +1542,12 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     });
     assert_eq!(later.into_iter().find(|known| known.id == session).unwrap().changes.unwrap().files, 2);
     ended(&updates, &session, SessionState::Done);
-    let turns = json(&get(&address, "/api/turns", &asking));
-    let said: Vec<_> = turns["turns"].as_array().unwrap().iter().map(|turn| turn["said"].as_str().unwrap()).collect();
+    assert!(device.does(Call::Patch { session: session.clone(), turn: None }));
+    let latest = until(&updates, |update| match update {
+        Update::Patched(patched) if patched.session == session && patched.turn == 3 => Some(patched.clone()),
+        _ => None,
+    });
+    let said: Vec<_> = latest.turns.iter().map(|turn| turn.said.as_str()).collect();
     assert_eq!(said, ["And note it again", "Please note it"]);
 }
 

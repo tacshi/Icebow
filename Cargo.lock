@@ -1642,6 +1642,7 @@ version = "0.1.0"
 dependencies = [
  "gannet-link",
  "gannet-proto",
+ "serde",
  "serde_json",
  "tempfile",
 ]

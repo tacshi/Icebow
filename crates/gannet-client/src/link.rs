@@ -67,7 +67,7 @@ pub enum Update {
     Sent { session: SessionId, turn: Option<u64>, held: Option<String>, tracks_delivery: bool },
     Taken(Said),
     Unsent { said: Said, why: String },
-    Opened { session: SessionId, url: String, openers: Vec<Opener>, opener: Option<String> },
+    Opened { session: SessionId, openers: Vec<Opener>, opener: Option<String> },
     Refused(String),
     Devices(Vec<Device>),
     Invited(gannet_link::Invitation),

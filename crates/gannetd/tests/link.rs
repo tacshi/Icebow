@@ -324,17 +324,11 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     let (phone, phone_updates) = elsewhere(&phone_home, "Ada's phone", Some(invited(&own_updates)));
     link_when(&phone_updates, Link::Connected);
     phone.open_changes(&session);
-    let (address, openers, opener) = until(&phone_updates, |update| match update {
-        Update::Opened { url, openers, opener, .. } => Some((url.clone(), openers.clone(), opener.clone())),
+    let (openers, opener) = until(&phone_updates, |update| match update {
+        Update::Opened { openers, opener, .. } => Some((openers.clone(), opener.clone())),
         _ => None,
     });
     assert!(openers.is_empty() && opener.is_none(), "{openers:?} {opener:?}");
-    let entered = common::enter(&address);
-    let turns = common::json(&common::send("GET", &address, "/api/turns", &entered.asking()));
-    assert_eq!(turns["turns"][0]["projects"][0]["files"][0]["path"], "notes.txt");
-    assert_eq!(turns["editor"], serde_json::Value::Null);
-    let open = "/api/do/open?turn=1&at=0&path=tides.csv";
-    assert!(common::send("POST", &address, open, &entered.asking()).starts_with("HTTP/1.1 404"));
     assert!(phone.does(Call::OpenIn { session: session.clone(), opener: "quill".into() }));
     let refused = until(&phone_updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
@@ -343,23 +337,29 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     assert_eq!(refused, "This host cannot open things there.");
     assert!(!host_home.join("opened.txt").exists());
     own.open_changes(&session);
-    let (own_address, offered) = until(&own_updates, |update| match update {
-        Update::Opened { url, openers, .. } => Some((url.clone(), openers.clone())),
+    let offered = until(&own_updates, |update| match update {
+        Update::Opened { openers, .. } => Some(openers.clone()),
         _ => None,
     });
-    assert_eq!(offered.iter().map(|opener| opener.id.as_str()).collect::<Vec<_>>(), ["browser", "quill"]);
-    let own_entered = common::enter(&own_address);
-    let own_turns = common::json(&common::send("GET", &own_address, "/api/turns", &own_entered.asking()));
-    assert_eq!(own_turns["editor"]["name"], "Quill");
+    assert_eq!(offered.iter().map(|opener| opener.id.as_str()).collect::<Vec<_>>(), ["quill"]);
+
+    let handed = host_home.join("handed").join(&session.0);
+    std::fs::create_dir_all(&handed).unwrap();
+    std::fs::write(handed.join("report.txt"), "spring tide report\n").unwrap();
+    assert!(phone.does(Call::Files { session: session.clone() }));
+    let address = until(&phone_updates, |update| match update {
+        Update::Files { from, .. } => Some(from.clone()),
+        _ => None,
+    });
     let remote = gannet_client::Host::Linked { home: phone_home.clone(), name: "Phone".into(), code: None };
-    let original = gannet_client::ask(&remote, Call::Open { session: session.clone() }).unwrap();
-    let original = original["url"].as_str().unwrap();
+    let original = gannet_client::ask(&remote, Call::Files { session: session.clone() }).unwrap();
+    let original = original["from"].as_str().unwrap();
     assert_ne!(address, original, "the host already owns its port on this test machine");
-    phone.open_changes(&session);
-    until(&phone_updates, |u| matches!(u, Update::Opened { url, .. } if url == &address).then_some(()));
+    assert!(phone.does(Call::Files { session: session.clone() }));
+    until(&phone_updates, |u| matches!(u, Update::Files { from, .. } if from == &address).then_some(()));
     let host = original.strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
     let door: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
-    let key = format!("/open/{}", original.split_once("/open/").unwrap().1);
+    let key = format!("/get/{}report.txt", original.split_once("/get/").unwrap().1);
 
     let doors = gannet_link::Doors::default();
     let dial = || {
@@ -370,8 +370,7 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     let line = dial();
     let here = doors.to(door).unwrap();
     let opened = get(here, &format!("127.0.0.1:{here}"), &key);
-    assert!(opened.starts_with("HTTP/1.1 303"), "{opened}");
-    assert!(opened.contains("Set-Cookie: gannet-"), "{opened}");
+    assert!(opened.starts_with("HTTP/1.1 200") && opened.ends_with("spring tide report\n"), "{opened}");
     let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let occupied = other.local_addr().unwrap().port();
     let mapped = doors.to(occupied).unwrap();
@@ -388,11 +387,11 @@ fn a_device_reaches_a_result_through_the_link_and_nothing_else_on_the_host() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     let line = dial();
     let waited = asked.join().unwrap();
-    assert!(waited.starts_with("HTTP/1.1 303"), "{waited}");
+    assert!(waited.starts_with("HTTP/1.1 200") && waited.ends_with("spring tide report\n"), "{waited}");
     assert_eq!(doors.to(door).unwrap(), here);
     doors.reopen();
     let reopened = get(here, &format!("127.0.0.1:{here}"), &key);
-    assert!(reopened.starts_with("HTTP/1.1 303"), "{reopened}");
+    assert!(reopened.starts_with("HTTP/1.1 200") && reopened.ends_with("spring tide report\n"), "{reopened}");
     (line.hang_up)();
     drop(phone);
 }

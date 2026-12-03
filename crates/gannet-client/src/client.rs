@@ -599,12 +599,12 @@ impl Keeper {
                         });
                     }
                 }
-                if let (Some(of), Some(url)) = (value["of"].as_str(), value["url"].as_str())
-                    && let Some(url) = self.result_address(url)
+                if let Some(of) = value["of"].as_str()
+                    && value.get("openers").is_some()
                 {
                     let openers = serde_json::from_value(value["openers"].clone()).unwrap_or_default();
                     let opener = value["opener"].as_str().map(str::to_owned);
-                    (self.hear)(Update::Opened { session: SessionId(of.to_owned()), url, openers, opener });
+                    (self.hear)(Update::Opened { session: SessionId(of.to_owned()), openers, opener });
                 }
                 if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
                     self.shared.follow(&shell.id, true);

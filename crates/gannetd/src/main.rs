@@ -1,4 +1,7 @@
-use gannet_proto::{Call, Hello, PROTOCOL};
+use std::time::Duration;
+
+use gannet_client::{Host, RunOptions, RunResult};
+use gannet_proto::{Base, Branching, Call, Hello, PROTOCOL, SessionId, SessionState};
 use gannetd::Config;
 
 #[cfg(target_os = "macos")]
@@ -7,11 +10,16 @@ use gannetd::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: gannetd [serve | start | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: gannetd [serve | start | ls | run | send | wait | logs | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Gannet app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
               login. What Gannet's app does when it finds no host
+  ls          list sessions on this host: [--all|-a] [--json]
+  run         start a new session: [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--wait] [--timeout <secs>] [--json] <prompt>
+  send        send a follow-up prompt: [--wait] [--timeout <secs>] [--json] <session> <prompt>
+  wait        wait for a session's turn to finish: [--timeout <secs>] [--json] <session>
+  logs        print a session's conversation log: [--json] <session>
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device: 8 digits for one on this network, and a long
               code for a computer on another. Either works once, for five minutes
@@ -114,6 +122,257 @@ fn invite() -> Result<String, String> {
     })
 }
 
+fn state_label(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Running => "running",
+        SessionState::Waiting => "waiting",
+        SessionState::Done => "done",
+        SessionState::Stopped => "stopped",
+    }
+}
+
+fn parse_timeout(value: &str) -> Result<Duration, String> {
+    let secs: u64 = value.parse().map_err(|_| format!("invalid --timeout seconds: {value}"))?;
+    Ok(Duration::from_secs(secs))
+}
+
+fn parse_ls(args: &[String]) -> Result<(bool, bool), String> {
+    let (mut all, mut json) = (false, false);
+    for arg in args {
+        match arg.as_str() {
+            "--all" | "-a" => all = true,
+            "--json" => json = true,
+            other => return Err(format!("unknown ls flag: {other}\nusage: gannetd ls [--all|-a] [--json]")),
+        }
+    }
+    Ok((all, json))
+}
+
+fn parse_run(args: &[String]) -> Result<(RunOptions, bool), String> {
+    let mut opts = RunOptions::default();
+    let mut json = false;
+    let mut worktree = false;
+    let mut branch: Option<String> = None;
+    let mut prompt_parts = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" | "-C" => {
+                let folder = args.get(i + 1).ok_or("missing path after --cwd")?;
+                let abs = std::path::absolute(folder).map_err(|why| format!("{folder}: {why}"))?;
+                opts.folders.push(abs.to_string_lossy().into_owned());
+                i += 2;
+            }
+            "--agent" => {
+                opts.agent = Some(args.get(i + 1).ok_or("missing agent id after --agent")?.clone());
+                i += 2;
+            }
+            "--worktree" | "-w" => {
+                worktree = true;
+                i += 1;
+            }
+            "--branch" | "-b" => {
+                branch = Some(args.get(i + 1).ok_or("missing branch name after --branch")?.clone());
+                i += 2;
+            }
+            "--wait" => {
+                opts.wait = true;
+                i += 1;
+            }
+            "--timeout" => {
+                let raw = args.get(i + 1).ok_or("missing seconds after --timeout")?;
+                opts.timeout = Some(parse_timeout(raw)?);
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--" => {
+                prompt_parts.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            flag if flag.starts_with('-') && prompt_parts.is_empty() => {
+                return Err(format!(
+                    "unknown run flag: {flag}\nusage: gannetd run [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--wait] [--timeout <secs>] [--json] <prompt>"
+                ));
+            }
+            part => {
+                prompt_parts.push(part.to_owned());
+                i += 1;
+            }
+        }
+    }
+    opts.prompt = prompt_parts.join(" ");
+    if opts.prompt.trim().is_empty() {
+        return Err("usage: gannetd run [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--wait] [--timeout <secs>] [--json] <prompt>".into());
+    }
+    opts.branching = match (branch, worktree) {
+        (Some(name), _) => Some(Branching::Existing { branch: name }),
+        (None, true) => Some(Branching::New { from: Base::Current }),
+        (None, false) => None,
+    };
+    Ok((opts, json))
+}
+
+fn parse_send(args: &[String]) -> Result<(SessionId, String, bool, Option<Duration>, bool), String> {
+    let (mut wait, mut timeout, mut json) = (false, None, false);
+    let mut positional = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--wait" if positional.is_empty() => {
+                wait = true;
+                i += 1;
+            }
+            "--timeout" if positional.is_empty() => {
+                let raw = args.get(i + 1).ok_or("missing seconds after --timeout")?;
+                timeout = Some(parse_timeout(raw)?);
+                i += 2;
+            }
+            "--json" if positional.is_empty() => {
+                json = true;
+                i += 1;
+            }
+            "--" => {
+                positional.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            flag if flag.starts_with('-') && positional.is_empty() => {
+                return Err(format!(
+                    "unknown send flag: {flag}\nusage: gannetd send [--wait] [--timeout <secs>] [--json] <session> <prompt>"
+                ));
+            }
+            part => {
+                positional.push(part.to_owned());
+                i += 1;
+            }
+        }
+    }
+    if positional.len() < 2 {
+        return Err("usage: gannetd send [--wait] [--timeout <secs>] [--json] <session> <prompt>".into());
+    }
+    let session = SessionId(positional.remove(0));
+    let prompt = positional.join(" ");
+    Ok((session, prompt, wait, timeout, json))
+}
+
+fn parse_wait(args: &[String]) -> Result<(SessionId, Option<Duration>, bool), String> {
+    let (mut timeout, mut json) = (None, false);
+    let mut session: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--timeout" => {
+                let raw = args.get(i + 1).ok_or("missing seconds after --timeout")?;
+                timeout = Some(parse_timeout(raw)?);
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!(
+                    "unknown wait flag: {flag}\nusage: gannetd wait [--timeout <secs>] [--json] <session>"
+                ));
+            }
+            id if session.is_none() => {
+                session = Some(id.to_owned());
+                i += 1;
+            }
+            other => return Err(format!("unexpected argument: {other}")),
+        }
+    }
+    let session = session.ok_or("usage: gannetd wait [--timeout <secs>] [--json] <session>")?;
+    Ok((SessionId(session), timeout, json))
+}
+
+fn parse_logs(args: &[String]) -> Result<(SessionId, bool), String> {
+    let mut json = false;
+    let mut session: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown logs flag: {flag}\nusage: gannetd logs [--json] <session>"));
+            }
+            id if session.is_none() => session = Some(id.to_owned()),
+            other => return Err(format!("unexpected argument: {other}")),
+        }
+    }
+    let session = session.ok_or("usage: gannetd logs [--json] <session>")?;
+    Ok((SessionId(session), json))
+}
+
+fn format_run_result(result: &RunResult, json: bool) -> Result<String, String> {
+    if json {
+        return serde_json::to_string_pretty(result).map_err(|why| why.to_string());
+    }
+    match &result.reply {
+        Some(reply) if !reply.trim().is_empty() => {
+            Ok(format!("{} [{}]\n\n{}", result.session.0, state_label(result.state), reply))
+        }
+        _ => Ok(format!("{} [{}]", result.session.0, state_label(result.state))),
+    }
+}
+
+fn ls_cmd(args: &[String]) -> Result<String, String> {
+    let (all, json) = parse_ls(args)?;
+    let host = Host::Here(gannet_link::home());
+    let sessions = gannet_client::list_sessions(&host, all)?;
+    if json {
+        return serde_json::to_string_pretty(&sessions).map_err(|why| why.to_string());
+    }
+    if sessions.is_empty() {
+        return Ok("No sessions.".to_owned());
+    }
+    let lines: Vec<String> = sessions
+        .into_iter()
+        .map(|session| {
+            let projects = if session.projects.is_empty() { "-".to_owned() } else { session.projects.join(",") };
+            let branch = session.worktree_branch.as_deref().map(|b| format!(" ({b})")).unwrap_or_default();
+            format!("{:<6} {:<10} {}{}  {}", session.id.0, state_label(session.state), projects, branch, session.title)
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+fn run_cmd(args: &[String]) -> Result<String, String> {
+    let (opts, json) = parse_run(args)?;
+    let host = Host::Here(gannet_link::home());
+    let result = gannet_client::start_session(&host, opts)?;
+    format_run_result(&result, json)
+}
+
+fn send_cmd(args: &[String]) -> Result<String, String> {
+    let (session, prompt, wait, timeout, json) = parse_send(args)?;
+    let host = Host::Here(gannet_link::home());
+    let result = gannet_client::send_to_session(&host, &session, &prompt, wait, timeout)?;
+    format_run_result(&result, json)
+}
+
+fn wait_cmd(args: &[String]) -> Result<String, String> {
+    let (session, timeout, json) = parse_wait(args)?;
+    let host = Host::Here(gannet_link::home());
+    let result = gannet_client::wait_for_session(&host, &session, timeout)?;
+    format_run_result(&result, json)
+}
+
+fn logs_cmd(args: &[String]) -> Result<String, String> {
+    let (session, json) = parse_logs(args)?;
+    let host = Host::Here(gannet_link::home());
+    let entries = gannet_client::session_logs(&host, &session)?;
+    if json {
+        return serde_json::to_string_pretty(&entries).map_err(|why| why.to_string());
+    }
+    if entries.is_empty() {
+        return Ok("No entries.".to_owned());
+    }
+    let lines: Vec<String> = entries.into_iter().map(|entry| format!("[{}] {}", entry.role, entry.text)).collect();
+    Ok(lines.join("\n"))
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     gannetd::keep_own_bundle();
@@ -125,6 +384,11 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let told = match arguments.as_slice() {
+        [command, rest @ ..] if command == "ls" => Some(ls_cmd(rest)),
+        [command, rest @ ..] if command == "run" => Some(run_cmd(rest)),
+        [command, rest @ ..] if command == "send" => Some(send_cmd(rest)),
+        [command, rest @ ..] if command == "wait" => Some(wait_cmd(rest)),
+        [command, rest @ ..] if command == "logs" => Some(logs_cmd(rest)),
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {
@@ -195,5 +459,33 @@ mod tests {
         assert!(run(&[]).unwrap_err().contains("usage"));
         assert!(run(&["serve", "now"]).unwrap_err().starts_with("usage"));
         assert!(run(&["add"]).unwrap_err().contains("add <folder>"));
+    }
+
+    #[test]
+    fn session_cli_parsers_handle_flags_and_positionals() {
+        let s = |items: &[&str]| items.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
+        assert_eq!(parse_ls(&s(&["-a", "--json"])).unwrap(), (true, true));
+        assert!(parse_ls(&s(&["--bogus"])).is_err());
+
+        let (opts, json) =
+            parse_run(&s(&["--worktree", "--agent", "codex", "--wait", "--timeout", "30", "--json", "fix", "bug"]))
+                .unwrap();
+        assert_eq!(opts.prompt, "fix bug");
+        assert_eq!(opts.agent.as_deref(), Some("codex"));
+        assert_eq!(opts.branching, Some(Branching::New { from: Base::Current }));
+        assert!(opts.wait && json && opts.timeout == Some(Duration::from_secs(30)));
+
+        let (session, prompt, wait, timeout, json) =
+            parse_send(&s(&["--wait", "--timeout", "15", "--json", "w7", "please", "retry"])).unwrap();
+        assert_eq!(
+            (session, prompt, wait, timeout, json),
+            (SessionId("w7".into()), "please retry".into(), true, Some(Duration::from_secs(15)), true)
+        );
+
+        assert_eq!(
+            parse_wait(&s(&["--timeout", "60", "w7"])).unwrap(),
+            (SessionId("w7".into()), Some(Duration::from_secs(60)), false)
+        );
+        assert_eq!(parse_logs(&s(&["--json", "w7"])).unwrap(), (SessionId("w7".into()), true));
     }
 }

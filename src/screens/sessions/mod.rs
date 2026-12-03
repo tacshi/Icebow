@@ -5,10 +5,11 @@ use gannet_proto::{
     AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, Quote, SessionId,
     SessionState, SessionSummary,
 };
-use nsh_base::{DiffLayout, diff_view};
+use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, diff_view, input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
+mod diff_comment;
 mod glance;
 mod inbox;
 
@@ -725,10 +726,99 @@ fn changed(host: Host) -> impl IntoElement {
         || note("Only the start of these changes shows here: the rest is too long to show at once."),
     );
     let layout = move || if beside() { DiffLayout::Split } else { DiffLayout::Unified };
+    let commenting: Signal<Option<DiffLineRange>> = signal(None);
+    let comment_text: Signal<String> = signal(String::new());
+    let index = computed(move || place().map(|place| diff_comment::PatchIndex::parse(&place.text)).unwrap_or_default());
+    let annotations = move || {
+        commenting
+            .get()
+            .map(|range| {
+                let mut ann = DiffAnnotation::default();
+                ann.id = "diff-comment".into();
+                ann.side = range.side;
+                ann.line = range.end;
+                vec![ann]
+            })
+            .unwrap_or_default()
+    };
+    let add_button = move |range: &DiffLineRange| {
+        let range = *range;
+        view()
+            .w(px(18.0))
+            .h(px(18.0))
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .bg(|| theme().primary)
+            .text_color(|| theme().primary_foreground)
+            .on_press(move || {
+                comment_text.set(String::new());
+                commenting.set(Some(range));
+            })
+            .child(text("+").text_size(px(12.0)))
+    };
+    let comment_box = move |_ann: &DiffAnnotation| {
+        let range = commenting.get_untracked();
+        let heading = move || {
+            range
+                .and_then(|r| index.with(|idx| idx.describe(r)).map(|sel| sel.label))
+                .unwrap_or_else(|| "Selected lines".to_owned())
+        };
+        let submit = move || {
+            let Some(range) = commenting.get_untracked() else { return };
+            let Some(shown) = host.shown() else { return };
+            let reply = comment_text.get_untracked();
+            let quote = index.with(|idx| idx.quote(range, &reply));
+            host.ask_about(&shown.session, quote);
+            commenting.set(None);
+            comment_text.set(String::new());
+            host.say("Added comment to reply.");
+        };
+        let field = input()
+            .multiline(true)
+            .value(move || comment_text.get())
+            .on_change(move |text: &str| comment_text.set(text.to_owned()))
+            .placeholder("Comment on these lines")
+            .placeholder_color(|| color(theme().muted_foreground))
+            .caret_color(|| color(theme().ring))
+            .label("Comment on selected diff lines")
+            .max_h(px(120.0))
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().background)
+            .text_size(px(13.0));
+        let actions = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(button(Variant::Primary, Size::Sm, "Add to reply").on_press(submit))
+            .child(button(Variant::Default, Size::Sm, "Cancel").on_press(move || {
+                commenting.set(None);
+                comment_text.set(String::new());
+            }));
+        view()
+            .mx_3()
+            .my_2()
+            .p_3()
+            .gap_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .child(text(heading).text_size(px(12.0)).text_color(|| theme().muted_foreground))
+            .child(field)
+            .child(actions)
+    };
     let shown = diff_view()
         .patch(move || place().map(|place| SharedString::from(place.text)))
         .layout(layout)
         .soft_wrap(true)
+        .annotations(annotations)
+        .render_annotation(comment_box)
+        .render_add_annotation(add_button)
         .flex_1()
         .min_h(px(0.0));
     view().flex_1().min_h(px(0.0)).gap_3().pt_3().px_4().child(controls).child(cut).child(shown)

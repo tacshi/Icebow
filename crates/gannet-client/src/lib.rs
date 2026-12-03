@@ -1,4 +1,5 @@
 mod client;
+mod control;
 mod fetch;
 mod join;
 mod link;
@@ -7,6 +8,9 @@ mod pair;
 mod sessions;
 
 pub use client::{Client, Host};
+pub use control::{
+    LogEntry, RunOptions, RunResult, list_sessions, send_to_session, session_logs, start_session, wait_for_session,
+};
 pub use fetch::{address, asked_by, fetch_bytes, save};
 pub use join::{Joined, introduce, join};
 pub use link::{By, Link, Printed, Said, Step, Update};

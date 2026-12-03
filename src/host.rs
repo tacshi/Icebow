@@ -108,7 +108,7 @@ const LOOK_AFTER: Duration = Duration::from_millis(150);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub session: SessionId,
-    pub address: Option<String>,
+    pub loaded: bool,
     pub openers: Vec<Opener>,
     pub opener: Option<String>,
 }
@@ -677,8 +677,8 @@ impl Host {
             }
             Update::Found(found) => self.found.set(Some(found)),
             Update::Patched(patched) => self.patched.set(Some(*patched)),
-            Update::Opened { session, url, openers, opener } => {
-                let heard = Shown { session, address: Some(url), openers, opener };
+            Update::Opened { session, openers, opener } => {
+                let heard = Shown { session, loaded: true, openers, opener };
                 let news = |shown: &Option<Shown>| {
                     shown.as_ref().is_some_and(|shown| shown.session == heard.session && *shown != heard)
                 };
@@ -761,7 +761,7 @@ impl Host {
                     let why = SharedString::from(why.clone());
                     self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(why.clone())));
                 }
-                if self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| shown.address.is_none())) {
+                if self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| !shown.loaded)) {
                     self.shown.set(None);
                 }
                 if self.files.with_untracked(|files| files.as_ref().is_some_and(|files| files.from.is_none())) {
@@ -1205,7 +1205,7 @@ impl Host {
     }
 
     pub(crate) fn open_changes(&self, session: &SessionId) {
-        self.shown.set(Some(Shown { session: session.clone(), address: None, openers: Vec::new(), opener: None }));
+        self.shown.set(Some(Shown { session: session.clone(), loaded: false, openers: Vec::new(), opener: None }));
         self.patched.set(None);
         let asked = self.ask(Call::Patch { session: session.clone(), turn: None });
         if !asked || !self.ask(Call::Open { session: session.clone() }) {
@@ -1240,11 +1240,6 @@ impl Host {
 
     pub(crate) fn open_in(&self, opener: &str) {
         let Some(shown) = self.shown.get_untracked() else { return };
-        if opener == "browser"
-            && let Some(address) = shown.address
-        {
-            drop(open_url(address));
-        }
         self.shown.update(|shown| {
             if let Some(shown) = shown {
                 shown.opener = Some(opener.to_owned());

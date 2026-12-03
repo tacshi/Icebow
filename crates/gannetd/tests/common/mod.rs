@@ -257,31 +257,6 @@ pub fn send(method: &str, address: &str, path: &str, headers: &[(&str, &str)]) -
     reply
 }
 
-pub fn json(reply: &str) -> serde_json::Value {
-    serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap_or_else(|_| panic!("not JSON: {reply}"))
-}
-
-pub struct Entered {
-    cookie: String,
-    token: String,
-}
-
-impl Entered {
-    pub fn asking(&self) -> [(&str, &str); 2] {
-        [("Cookie", &self.cookie), ("X-Gannet-Token", &self.token)]
-    }
-}
-
-pub fn enter(address: &str) -> Entered {
-    let key = format!("/open/{}", address.split_once("/open/").unwrap().1);
-    let opened = send("GET", address, &key, &[]);
-    let cookie = opened.lines().find_map(|line| line.strip_prefix("Set-Cookie: ")).unwrap();
-    let cookie = cookie.split(';').next().unwrap().to_owned();
-    let page = send("GET", address, "/", &[("Cookie", &cookie)]);
-    let token = page.split("data-token=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
-    Entered { cookie, token }
-}
-
 pub fn a_far_phone_pairs_and_works(name: &str, relays: gannet_link::Relays) -> String {
     use std::time::Instant;
 
