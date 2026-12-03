@@ -246,27 +246,36 @@ impl BarTitle {
     }
 }
 
-fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'static) -> Text {
+/// How wide a bar title's project tile is, beside words of the step `step`.
+fn bar_tile(step: Type) -> f32 {
+    if step == Type::Title { 22.0 } else { 18.0 }
+}
+
+fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'static) -> View {
     let paint = status::project_ink();
-    let prefix = text(move || {
-        title.with(|title| match &title.project {
-            Some(project) => SharedString::from(format!("{project}/")),
-            None => SharedString::default(),
-        })
-    })
-    .style_with(move |s| match title.with(|title| title.project.clone()) {
+    let project = computed(move || title.with(|title| title.project.clone()));
+    let prefix = text(move || project.get().unwrap_or_default()).style_with(move |s| match project.get() {
         Some(project) => s.text_color(paint(&project)),
         None => s,
     });
+    let slash = text(move || if project.with(Option::is_some) { " / " } else { "" })
+        .text_color(|| theme().muted_foreground);
     let rest = text(move || title.with(|title| title.text.clone()));
-    label("", step)
+    let words = label("", step)
         .font_weight(STRONG)
         .number_of_lines(1)
+        .flex_shrink(1.0)
+        .min_w_0()
         .style_with(move |s| {
             if quiet() { s.text_color(|| theme().muted_foreground) } else { s.text_color(|| theme().foreground) }
         })
         .child(prefix)
-        .child(rest)
+        .child(slash)
+        .child(rest);
+    let mark = dynamic(move || {
+        project.get().map(|project| untracked(|| status::project_mark(&project, bar_tile(step)).into_element()))
+    });
+    view().flex_row().items_center().gap_2().min_w_0().child(mark).child(words)
 }
 
 pub fn bar<L, T>(

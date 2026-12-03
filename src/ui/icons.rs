@@ -43,6 +43,10 @@ pub enum Icon {
     Claude,
     OpenAi,
     Antigravity,
+    OpenCode,
+    Gemini,
+    Copilot,
+    Pi,
     About,
     Shield,
     Attach,
@@ -91,6 +95,14 @@ impl Icon {
             || called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == "agy")
         {
             Icon::Antigravity
+        } else if called.contains("opencode") {
+            Icon::OpenCode
+        } else if called.contains("gemini") {
+            Icon::Gemini
+        } else if called.contains("copilot") {
+            Icon::Copilot
+        } else if called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == "pi") {
+            Icon::Pi
         } else {
             Icon::Agent
         }
@@ -176,6 +188,16 @@ impl Icon {
             Icon::Antigravity => {
                 r#"<path stroke="none" fill="currentColor" d="M20.57 21.01C21.74 21.89 23.5 21.3 21.89 19.69C17.05 15 18.08 2.11 12.07 2.11C6.07 2.11 7.09 15 2.26 19.69C0.5 21.45 2.4 21.89 3.58 21.01C8.12 17.93 7.82 12.51 12.07 12.51C16.32 12.51 16.03 17.93 20.57 21.01Z"/>"#
             }
+            Icon::OpenCode => {
+                r#"<path stroke="none" fill="currentColor" fill-opacity="0.45" d="M8 12h8v6H8z"/><path stroke="none" fill="currentColor" fill-rule="evenodd" d="M4 2h16v20H4zM8 6v12h8V6z"/>"#
+            }
+            Icon::Gemini => {
+                r##"<path stroke="none" fill="#4796E3" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/>"##
+            }
+            Icon::Copilot => {
+                r#"<path stroke="none" fill="currentColor" d="M23.922 16.997C23.061 18.492 18.063 22.02 12 22.02 5.937 22.02.939 18.492.078 16.997A.641.641 0 0 1 0 16.741v-2.869a.883.883 0 0 1 .053-.22c.372-.935 1.347-2.292 2.605-2.656.167-.429.414-1.055.644-1.517a10.098 10.098 0 0 1-.052-1.086c0-1.331.282-2.499 1.132-3.368.397-.406.89-.717 1.474-.952C7.255 2.937 9.248 1.98 11.978 1.98c2.731 0 4.767.957 6.166 2.093.584.235 1.077.546 1.474.952.85.869 1.132 2.037 1.132 3.368 0 .368-.014.733-.052 1.086.23.462.477 1.088.644 1.517 1.258.364 2.233 1.721 2.605 2.656a.841.841 0 0 1 .053.22v2.869a.641.641 0 0 1-.078.256Zm-11.75-5.992h-.344a4.359 4.359 0 0 1-.355.508c-.77.947-1.918 1.492-3.508 1.492-1.725 0-2.989-.359-3.782-1.259a2.137 2.137 0 0 1-.085-.104L4 11.746v6.585c1.435.779 4.514 2.179 8 2.179 3.486 0 6.565-1.4 8-2.179v-6.585l-.098-.104s-.033.045-.085.104c-.793.9-2.057 1.259-3.782 1.259-1.59 0-2.738-.545-3.508-1.492a4.359 4.359 0 0 1-.355-.508Zm2.328 3.25c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm-5 0c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm3.313-6.185c.136 1.057.403 1.913.878 2.497.442.544 1.134.938 2.344.938 1.573 0 2.292-.337 2.657-.751.384-.435.558-1.15.558-2.361 0-1.14-.243-1.847-.705-2.319-.477-.488-1.319-.862-2.824-1.025-1.487-.161-2.192.138-2.533.529-.269.307-.437.808-.438 1.578v.021c0 .265.021.562.063.893Zm-1.626 0c.042-.331.063-.628.063-.894v-.02c-.001-.77-.169-1.271-.438-1.578-.341-.391-1.046-.69-2.533-.529-1.505.163-2.347.537-2.824 1.025-.462.472-.705 1.179-.705 2.319 0 1.211.175 1.926.558 2.361.365.414 1.084.751 2.657.751 1.21 0 1.902-.394 2.344-.938.475-.584.742-1.44.878-2.497Z"/>"#
+            }
+            Icon::Pi => r#"<path stroke-width="2.25" d="M4 7h16"/><path stroke-width="2.25" d="M9 7v11"/><path stroke-width="2.25" d="M15 7v8a3 3 0 0 0 3 3"/>"#,
             Icon::About => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#,
             Icon::Shield => {
                 r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>"#
@@ -304,6 +326,14 @@ mod tests {
         assert_eq!(Icon::of_agent("Antigravity"), Icon::Antigravity);
         assert_eq!(Icon::of_agent("agy acp"), Icon::Antigravity);
         assert_eq!(Icon::of_agent("agy_acp_server.par"), Icon::Antigravity);
+        assert_eq!(Icon::of_agent("OpenCode"), Icon::OpenCode);
+        assert_eq!(Icon::of_agent("opencode acp"), Icon::OpenCode);
+        assert_eq!(Icon::of_agent("Gemini CLI"), Icon::Gemini);
+        assert_eq!(Icon::of_agent("GitHub Copilot"), Icon::Copilot);
+        assert_eq!(Icon::of_agent("copilot --acp"), Icon::Copilot);
+        assert_eq!(Icon::of_agent("Pi"), Icon::Pi);
+        assert_eq!(Icon::of_agent("pi --acp"), Icon::Pi);
+        assert_eq!(Icon::of_agent("/usr/bin/pip-acp"), Icon::Agent);
         assert_eq!(Icon::of_agent("node /path/to/agent.js"), Icon::Agent);
         assert_eq!(Icon::of_agent("/Users/agyeman/bin/quill-acp"), Icon::Agent);
     }

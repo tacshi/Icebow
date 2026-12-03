@@ -699,7 +699,10 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
         .top(move || px(place().1))
         .w(move || px(place().2))
         .h(move || px(place().3))
-        .hover(|s| s.bg(|| theme().ring));
+        .style_with(move |s| match divider.get().across {
+            Across::Right => s.cursor(Cursor::ColResize),
+            Across::Down => s.cursor(Cursor::RowResize),
+        });
     dragged(
         line,
         move || began.set(Some(divider.get_untracked())),
