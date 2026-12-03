@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, Quote, SessionId, SessionState,
-    SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, Quote, SessionId,
+    SessionState, SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
 use nsh_core::{keymap::When, prelude::*};
@@ -33,11 +33,11 @@ use crate::{
         Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
         add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, following,
         foot_icon_button, for_form, frame, history, home, leave_room_underneath, list_head, listed as named_row,
-        listing, note, notice, offer_card, offer_list, open_in, pairing, panels_hang, panes, path_line, pick, picture,
-        pictures, place_mark, project_mark, quota_strip, quota_subtitle, quoted, result_frame, row, row_button,
-        search_field, segmented, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion,
-        tile_row, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button,
-        where_chip, worktree_check,
+        listing, note, notice, offer_card, offer_list, open_in, pairing, panes, path_line, pick, picture, pictures,
+        place_mark, project_mark, quota_strip, quota_subtitle, quoted, result_frame, row, row_button, search_field,
+        segmented, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, tile_row, toast,
+        todos_card, unfolded, update_button, waiting, waiting_icon_button, waiting_list, way_button, where_chip,
+        worktree_check,
     },
 };
 
@@ -279,14 +279,13 @@ fn top(desk: Desk, field: LineField, open: Open, ways: Ways, finder: ElementRef)
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || away_mark(away));
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
-    let tools = panels_hang().then(|| tools(desk, field));
+    let tools = tools(desk, field);
     let results = tray::button(host, ways.gh);
     let trail = view().flex_row().items_center().gap_0p5().child(results).child(screen).child(tools).child(gear);
     bar(lead, title, move || host().open_session().is_none() && !desk.glancing(), trail)
 }
 
-/// The tools that open the terminal and the simulator of the computer spoken to
-/// (see [`panels_hang`] for where they sit).
+/// The tools that open the terminal and the simulator of the computer spoken to.
 fn tools(desk: Desk, field: LineField) -> impl IntoElement {
     let speaks_to = computed(move || desk.current());
     let terminal = dynamic(move || {
@@ -1707,7 +1706,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
             Some(agent(desk)),
             Some(scope(desk, ways.gh)),
-            (!panels_hang()).then(|| tools(desk, field)),
         )
     });
     let line = view()

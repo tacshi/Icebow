@@ -235,14 +235,12 @@ where
     Ready: Fn() -> bool + Copy + 'static,
     Send: Fn(String) + Copy + 'static,
 {
-    /// The Line, its controls led by `adds` and then `agent`, `tools` standing before its commit
-    /// button, and `scope` under it.
-    pub fn build<A: IntoElement, G: IntoElement, S: IntoElement, T: IntoElement>(
+    /// The Line, its controls led by `adds` and then `agent`, and `scope` under it.
+    pub fn build<A: IntoElement, G: IntoElement, S: IntoElement>(
         self,
         adds: Option<A>,
         agent: Option<G>,
         scope: Option<S>,
-        tools: Option<T>,
     ) -> View {
         let Self {
             draft,
@@ -425,8 +423,7 @@ where
             true => between,
             false => between.on_press(move || handle.focus()),
         };
-        let controls =
-            view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(tools).child(commit);
+        let controls = view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(commit);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {
@@ -483,5 +480,92 @@ mod tests {
         let (words, given) = pasted(&paste("tides.pdf", vec![document], Vec::new()));
         assert_eq!(words, None);
         assert_eq!(given.made.len(), 1);
+    }
+
+    #[test]
+    fn a_long_model_name_on_a_phone_shrinks_inside_the_line_without_pushing_send_out() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::Pick;
+
+        #[component]
+        fn PhoneLine() -> impl IntoElement {
+            let options = move || {
+                vec![
+                    Choosable {
+                        key: "model".into(),
+                        name: "Model".into(),
+                        category: "model".into(),
+                        says: "Gemini 4 Neon Ultra Long Preview Name".into(),
+                        own: false,
+                        default_value: "neon".into(),
+                        choices: vec![Pick {
+                            key: "neon".into(),
+                            name: "Gemini 4 Neon Ultra Long Preview Name".into(),
+                            about: "".into(),
+                        }],
+                        chosen: "neon".into(),
+                    },
+                    Choosable {
+                        key: "reasoning".into(),
+                        name: "Thinking".into(),
+                        category: "thought_level".into(),
+                        says: "High".into(),
+                        own: false,
+                        default_value: "high".into(),
+                        choices: vec![Pick { key: "high".into(), name: "High".into(), about: "".into() }],
+                        chosen: "high".into(),
+                    },
+                ]
+            };
+            let agent = AgentMenu {
+                takers: Vec::new,
+                on_take: |_: &SharedString| {},
+                title: || "Agent".into(),
+                options,
+                on_open: || {},
+                on_choose: |_: &SharedString, _: &SharedString| {},
+                on_pick_model: |_: &SharedString, _: &SharedString, _: &SharedString| {},
+                pinned: Vec::new,
+                on_pin: |_: &SharedString, _: &SharedString| {},
+            }
+            .build(|| "Antigravity".into());
+            let line = Line {
+                draft: signal(String::new()),
+                quotes: signal(Vec::new()),
+                predicts: || None,
+                asks: || "Say what you want\u{2026}",
+                field: LineField::default(),
+                ready: || true,
+                on_send: |_| {},
+                on_talk: None,
+                stop: None,
+                over: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+            }
+            .build(Some(add_menu(|| vec![Adding::Photos, Adding::Files], |_| {})), Some(agent), None::<View>)
+            .test_id("the-line");
+            view().w_full().p_4().child(line)
+        }
+
+        for width in [390.0_f32, 320.0_f32] {
+            let mut config = EngineConfig::new(Root::of::<PhoneLine>());
+            config.environment.os = Os::Ios;
+            config.viewport = Size::new(Points(width), Points(800.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:the-line").unwrap();
+            let line = app.screen().layout("id:the-line").unwrap().unwrap().bounds;
+            let send = app.screen().layout("label:Send").unwrap().unwrap().bounds;
+            assert!(
+                send.origin.x.0 + send.size.width.0 <= line.origin.x.0 + line.size.width.0 + 0.5,
+                "width={width}: send ({send:?}) overflowed line ({line:?})"
+            );
+        }
     }
 }

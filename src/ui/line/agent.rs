@@ -436,7 +436,10 @@ where
                 Some(Picked::Choice(option, value)) => on_choose(&option, &value),
                 None => {}
             };
-            return system_menu(agent_spoken(agent, model, effort), items, select, chip).into_element();
+            return system_menu(agent_spoken(agent, model, effort), items, select, chip)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .into_element();
         }
 
         let content = move || {

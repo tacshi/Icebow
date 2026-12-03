@@ -23,7 +23,7 @@ fn on_a_computer_the_line_takes_the_keyboard_when_exit_or_hide_puts_the_terminal
 }
 
 #[test]
-fn on_a_tablet_the_terminal_is_in_the_bar_and_hangs_below_it_and_a_phone_keeps_it_in_the_line() -> Result<(), String> {
+fn on_a_tablet_and_a_phone_the_terminal_sits_in_the_bar_and_hangs_below_it() -> Result<(), String> {
     let bench = Bench::new("tablet-terminal");
     let _host = bench.host(5);
     let mut tablet = bench.app(PANES);
@@ -39,7 +39,15 @@ fn on_a_tablet_the_terminal_is_in_the_bar_and_hangs_below_it_and_a_phone_keeps_i
     let mut phone = bench.app(PHONE);
     phone.wait_for("Nothing here yet")?;
     compose(&mut phone)?;
-    assert!(top_of(&phone, "id:terminal-button")? > top_of(&phone, LINE)?, "a phone's is in the Line, under the thumb");
+    assert_eq!(phone.screen().count("id:terminal-button")?, 0, "a phone keeps the Line clear of tool buttons");
+    assert!(top_of(&phone, "id:computer-tools")? < top_of(&phone, LINE)?, "computer tools sit in the bar");
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    let menu = phone.screen().layout("id:computer-tools")?.ok_or("the menu button is not laid out")?;
+    let phone_bar_ends = menu.bounds.origin.y.0 + menu.bounds.size.height.0;
+    assert!(top_of(&phone, "id:terminal")? >= phone_bar_ends, "the phone's terminal hangs below the bar");
     Ok(())
 }
 
@@ -51,6 +59,8 @@ fn on_a_phone_the_terminal_always_fills_the_screen_over_the_line_and_a_wider_scr
     let mut phone = bench.app(PHONE);
     phone.wait_for("Nothing here yet")?;
     compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
     phone.press("id:terminal-button")?;
     phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
     assert!(bottom_of(&phone, "id:terminal")? >= bottom_of(&phone, LINE)?, "the terminal covers the Line");
@@ -60,6 +70,8 @@ fn on_a_phone_the_terminal_always_fills_the_screen_over_the_line_and_a_wider_scr
     let mut wider = bench.app(COLUMN);
     wider.wait_for("Nothing here yet")?;
     compose(&mut wider)?;
+    wider.press("id:computer-tools")?;
+    wider.wait_for("id:terminal-button")?;
     wider.press("id:terminal-button")?;
     wider.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
     assert!(bottom_of(&wider, "id:terminal")? < top_of(&wider, LINE)?, "the terminal stands above the Line");

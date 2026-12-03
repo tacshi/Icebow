@@ -10,7 +10,7 @@ use crate::{
     terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
     ui::{
         BarButton, Corner, Icon, LineField, MARGIN, Type, arriving, away_glyph, compact, corner, foot_icon_button,
-        icon_of, label, panels_hang, room_above, room_below, system_menu, tool_button,
+        icon_of, label, room_above, room_below, system_menu, tool_button,
     },
 };
 
@@ -123,9 +123,9 @@ pub(crate) fn bar_button(
         .open_while(move || shells().is_open(), "terminal.fill")
 }
 
-const KEY: &str = "terminal-button";
+pub(crate) const KEY: &str = "terminal-button";
 
-fn name(shells: Shells) -> SharedString {
+pub(crate) fn name(shells: Shells) -> SharedString {
     match (shells.is_open(), shells.count()) {
         (true, _) | (false, 0) => "Terminal".into(),
         (false, 1) => "Terminal: 1 shell running".into(),
@@ -570,16 +570,14 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
     let below = room_below();
     let filled = move || fills(shells);
     let (lift, shown) = arriving(move || shells.is_open());
-    let hangs = panels_hang();
     let size = move || float_size(shells, below());
     let wide = move || size().0;
     let tall = move || size().1;
-    // Its edges that move are those away from the corner it stands in: the left, and the bottom
-    // when it hangs from the bar, else the top.
+    // Its edges that move are those away from the bar it hangs from: the left and the bottom.
     let edge = move |across: bool, down: bool| {
         let began = signal((0.0_f32, 0.0_f32));
         let handle = view().absolute().left(px(0.0));
-        let handle = if down && hangs { handle.bottom(px(0.0)) } else { handle.top(px(0.0)) };
+        let handle = if down { handle.bottom(px(0.0)) } else { handle.top(px(0.0)) };
         let handle = handle
             .w(move || {
                 if across && !down {
@@ -606,11 +604,7 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
             move |moved| {
                 let (width, height) = began.get_untracked();
                 let width = if across { width - moved.x.0 } else { width };
-                let height = match (down, hangs) {
-                    (false, _) => height,
-                    (true, true) => height + moved.y.0,
-                    (true, false) => height - moved.y.0,
-                };
+                let height = if down { height + moved.y.0 } else { height };
                 shells.size_float(width, height);
             },
         )
@@ -625,18 +619,9 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
             .child(edge(true, true).test_id("terminal-resize"))
     };
     let above = room_above();
-    let top = move || match (filled(), hangs) {
-        (true, true) => Length::from(px(above())),
-        (true, false) => px(0.0).into(),
-        (false, true) => px(above() + MARGIN).into(),
-        (false, false) => auto(),
-    };
-    let bottom = move || match (filled(), hangs) {
-        (true, _) => Length::from(px(0.0)),
-        (false, true) => auto(),
-        (false, false) => px(below() + MARGIN).into(),
-    };
-    let window = view()
+    let top = move || Length::from(px(if filled() { above() } else { above() + MARGIN }));
+    let bottom = move || if filled() { Length::from(px(0.0)) } else { auto() };
+    view()
         .element_ref(&whole)
         .absolute()
         .bg(|| theme().background)
@@ -644,12 +629,9 @@ fn window_of(host: Host, visit: impl Fn(&SessionId) + Copy + 'static, field: Lin
         .border_color(|| theme().border)
         .overflow_hidden()
         .style_when(move || !shown(), |s| s.hidden())
-        .bind_motion(&lift);
-    let window = match hangs {
-        true => window.origin_top_right().style_when(filled, |s| s.origin_top()),
-        false => window.origin_bottom_right().style_when(filled, |s| s.origin_bottom()),
-    };
-    window
+        .bind_motion(&lift)
+        .origin_top_right()
+        .style_when(filled, |s| s.origin_top())
         .left(move || if filled() { Length::from(px(0.0)) } else { auto() })
         .top(top)
         .right(move || px(if filled() { 0.0 } else { 2.0 * MARGIN }))
