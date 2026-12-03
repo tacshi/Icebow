@@ -532,6 +532,7 @@ fn on_a_phone_the_composer_sits_at_the_bottom_right_as_a_button() -> Result<(), 
     phone.wait_for("text:/^Done$/")?;
     phone.wait_for_gone(LINE, GONE)?;
     phone.wait_for("id:new-session")?;
+    assert_eq!(phone.screen().count("id:quota-strip")?, 0, "the quota strip does not sit above the phone list");
     Ok(())
 }
 

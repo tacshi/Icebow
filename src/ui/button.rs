@@ -513,6 +513,13 @@ pub fn away_glyph() -> Icon {
 
 pub const LINE_BUTTON: f32 = 28.0;
 
+/// Status dot shown on a capsule [`BarButton`] when something needs attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dot {
+    Attention,
+    Danger,
+}
+
 /// A button of the bar the system draws over a page on a phone. iOS draws
 /// it as its own, with an SF Symbol; where it does not (Android, headless
 /// runs), it is Gannet's, pressing the same.
@@ -525,6 +532,7 @@ pub struct BarButton {
     press: Rc<dyn Fn()>,
     shown: Option<Holds>,
     waits: Option<(Holds, &'static str)>,
+    dot: Option<Rc<dyn Fn() -> Option<Dot>>>,
     open: Option<(Holds, &'static str)>,
 }
 
@@ -538,7 +546,17 @@ impl BarButton {
         name: impl Fn() -> SharedString + 'static,
         press: impl Fn() + 'static,
     ) -> Self {
-        Self { key, icon, symbol, name: Rc::new(name), press: Rc::new(press), shown: None, waits: None, open: None }
+        Self {
+            key,
+            icon,
+            symbol,
+            name: Rc::new(name),
+            press: Rc::new(press),
+            shown: None,
+            waits: None,
+            dot: None,
+            open: None,
+        }
     }
 
     pub fn shown_when(self, shown: impl Fn() -> bool + 'static) -> Self {
@@ -548,6 +566,11 @@ impl BarButton {
     /// While `waits`, Gannet's button wears a dot and iOS's shows `symbol`.
     pub fn waiting(self, waits: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
         Self { waits: Some((Rc::new(waits), symbol)), ..self }
+    }
+
+    /// When `dot` returns a tone, Gannet's capsule button wears a status dot in that tone.
+    pub fn dot_when(self, dot: impl Fn() -> Option<Dot> + 'static) -> Self {
+        Self { dot: Some(Rc::new(dot)), ..self }
     }
 
     /// A tool's button: while `open`, the panel it opens is, Gannet's button is filled as
@@ -595,8 +618,9 @@ impl BarButton {
             let scale = motion::press_scale(true);
             let (name, press) = (copied(self.name.clone()), self.press.clone());
             let waits = self.waits.as_ref().map(|(waits, _)| copied(waits.clone()));
+            let custom_dot = self.dot.as_ref().map(|dot| copied(dot.clone()));
             let open = self.open.as_ref().map(|(open, _)| copied(open.clone()));
-            let dot = || {
+            let dot_view = |tone: Box<dyn Fn() -> Dot>| {
                 view()
                     .absolute()
                     .top(px(6.0))
@@ -605,7 +629,10 @@ impl BarButton {
                     .rounded_full()
                     .border_2()
                     .border_color(|| theme().background)
-                    .bg(|| tokens::ink(Ink::Attention))
+                    .bg(move || match tone() {
+                        Dot::Attention => tokens::ink(Ink::Attention),
+                        Dot::Danger => theme().destructive,
+                    })
             };
             let mut button = nsh_base::button()
                 .h(px(tokens::control()))
@@ -630,7 +657,12 @@ impl BarButton {
                 button = button.style_when(open, |s| s.bg(|| theme().muted)).selected(open);
             }
             if let Some(waits) = waits {
-                button = button.child(when(waits, dot));
+                button = button.child(when(waits, move || dot_view(Box::new(|| Dot::Attention))));
+            } else if let Some(dot) = custom_dot {
+                button = button.child(when(
+                    move || dot().is_some(),
+                    move || dot_view(Box::new(move || dot().unwrap_or(Dot::Attention))),
+                ));
             }
             button
         })
