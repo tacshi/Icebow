@@ -1,4 +1,4 @@
-use gannet_proto::{SessionId, SessionState};
+use gannet_proto::{GitHubKind, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -39,6 +39,10 @@ enum CommandId {
     OpenGitHub,
     OpenSettings,
     OpenDiagnostics,
+    OpenChanges,
+    OpenPullRequest,
+    OpenFiles,
+    OpenBackground,
     ToggleUnread,
     ToggleMute,
     ThemeSystem,
@@ -83,7 +87,40 @@ fn session_rank(state: SessionState, unread: bool, archived: bool) -> u8 {
     }
 }
 
-fn build_commands(has_open: bool, is_unread: bool, is_muted: bool) -> Vec<Entry> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SessionResults {
+    changes: Option<String>,
+    pull_request: Option<String>,
+    files: Option<String>,
+    background: Option<String>,
+}
+
+impl SessionResults {
+    fn from_session(session: &SessionSummary) -> Self {
+        let changes = session
+            .changes
+            .as_ref()
+            .map(|c| if c.files == 1 { "1 changed file".to_owned() } else { format!("{} changed files", c.files) });
+        let pull_request = session.links.iter().rev().find(|link| link.kind == GitHubKind::PullRequest).map(|link| {
+            if link.title.is_empty() {
+                format!("PR #{}", link.number)
+            } else {
+                format!("#{} {}", link.number, link.title)
+            }
+        });
+        let files = session
+            .handed
+            .as_ref()
+            .map(|h| if h.files == 1 { "1 file to save".to_owned() } else { format!("{} files to save", h.files) });
+        let background = (!session.tasks.is_empty()).then(|| {
+            let count = session.tasks.len();
+            if count == 1 { "1 background task".to_owned() } else { format!("{count} background tasks") }
+        });
+        Self { changes, pull_request, files, background }
+    }
+}
+
+fn build_commands(has_open: bool, is_unread: bool, is_muted: bool, results: &SessionResults) -> Vec<Entry> {
     let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
         key: format!("cmd:{key}"),
         title: title.to_owned(),
@@ -145,6 +182,18 @@ fn build_commands(has_open: bool, is_unread: bool, is_muted: bool) -> Vec<Entry>
         ),
     ];
     if has_open {
+        if let Some(subtitle) = &results.changes {
+            items.push(cmd("changes", "Open Changes", subtitle, "", Icon::Changes, CommandId::OpenChanges));
+        }
+        if let Some(subtitle) = &results.pull_request {
+            items.push(cmd("pr", "Open Pull Request", subtitle, "", Icon::PullRequest, CommandId::OpenPullRequest));
+        }
+        if let Some(subtitle) = &results.files {
+            items.push(cmd("files", "Open Handed Files", subtitle, "", Icon::File, CommandId::OpenFiles));
+        }
+        if let Some(subtitle) = &results.background {
+            items.push(cmd("bg", "Open Background Tasks", subtitle, "", Icon::Terminal, CommandId::OpenBackground));
+        }
         items.push(if is_unread {
             cmd(
                 "unread",
@@ -218,6 +267,7 @@ fn build_entries(
     has_open: bool,
     open_unread: bool,
     open_muted: bool,
+    results: &SessionResults,
 ) -> Vec<Entry> {
     let trimmed = query.trim();
     let mut entries = Vec::new();
@@ -279,7 +329,7 @@ fn build_entries(
 
     // 2. Commands (in Mode::All)
     if mode == Mode::All {
-        for command in build_commands(has_open, open_unread, open_muted) {
+        for command in build_commands(has_open, open_unread, open_muted, results) {
             if matches_query(trimmed, &[&command.title, &command.subtitle]) {
                 entries.push(command);
             }
@@ -348,6 +398,32 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             CommandId::OpenGitHub => github::open_default(desk.current(), gh),
             CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
             CommandId::OpenDiagnostics => settings_open.set(Some(settings::ABOUT)),
+            CommandId::OpenChanges => {
+                let host = desk.current();
+                if let Some(session) = host.open_session() {
+                    host.open_changes(&session.id);
+                }
+            }
+            CommandId::OpenPullRequest => {
+                let host = desk.current();
+                if let Some(session) = host.open_session()
+                    && let Some(link) = session.links.iter().rev().find(|l| l.kind == GitHubKind::PullRequest)
+                {
+                    github::open_link(host, gh, link);
+                }
+            }
+            CommandId::OpenFiles => {
+                let host = desk.current();
+                if let Some(session) = host.open_session() {
+                    host.open_files(&session.id, false);
+                }
+            }
+            CommandId::OpenBackground => {
+                let host = desk.current();
+                if let Some(session) = host.open_session() {
+                    host.open_background(&session.id);
+                }
+            }
             CommandId::ToggleUnread => {
                 let host = desk.current();
                 if let Some(session) = host.open_session() {
@@ -404,9 +480,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let has_open = open_session.is_some();
                 let open_unread = open_session.as_ref().is_some_and(|s| actions.desk.is_unread(&current, &s.id));
                 let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
+                let results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
                 let refs: Vec<(usize, &Listed, bool, bool)> =
                     rows.iter().map(|(idx, item, u, m)| (*idx, item, *u, *m)).collect();
-                let entries = build_entries(mode(), &query.get(), &refs, has_open, open_unread, open_muted);
+                let entries = build_entries(mode(), &query.get(), &refs, has_open, open_unread, open_muted, &results);
                 (entries, hosts)
             });
 
@@ -644,23 +721,36 @@ mod tests {
 
     #[test]
     fn palette_filters_commands_and_offers_session_creation_for_freeform_queries() {
-        let entries = build_entries(Mode::All, "diagnostics", &[], false, false, false);
+        let none = SessionResults::default();
+        let entries = build_entries(Mode::All, "diagnostics", &[], false, false, false, &none);
         assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(entries.iter().any(|e| matches!(&e.kind, EntryKind::CreateSession(q) if q == "diagnostics")));
 
-        let session_only = build_entries(Mode::Sessions, "fix build", &[], false, false, false);
+        let session_only = build_entries(Mode::Sessions, "fix build", &[], false, false, false, &none);
         assert_eq!(session_only.len(), 1);
         assert!(matches!(&session_only[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
     }
 
     #[test]
-    fn open_session_commands_reflect_unread_and_mute_state() {
-        let cmds = build_commands(true, false, false);
+    fn open_session_commands_reflect_unread_mute_and_results() {
+        let none = SessionResults::default();
+        let cmds = build_commands(true, false, false, &none);
         assert!(cmds.iter().any(|e| e.title == "Mark session as unread"));
         assert!(cmds.iter().any(|e| e.title == "Mute session"));
+        assert!(!cmds.iter().any(|e| e.title == "Open Changes"));
 
-        let toggled = build_commands(true, true, true);
+        let with_results = SessionResults {
+            changes: Some("41 changed files".into()),
+            pull_request: Some("#112 Rex UX".into()),
+            files: Some("2 files to save".into()),
+            background: Some("1 background task".into()),
+        };
+        let toggled = build_commands(true, true, true, &with_results);
         assert!(toggled.iter().any(|e| e.title == "Mark session as read"));
         assert!(toggled.iter().any(|e| e.title == "Unmute session"));
+        assert!(toggled.iter().any(|e| e.title == "Open Changes"));
+        assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
+        assert!(toggled.iter().any(|e| e.title == "Open Handed Files"));
+        assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
     }
 }
