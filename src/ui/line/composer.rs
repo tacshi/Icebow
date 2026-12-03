@@ -82,6 +82,11 @@ impl LineField {
         }
     }
 
+    /// Whether the Line has the keyboard.
+    pub fn is_focused(&self) -> bool {
+        self.focused.get()
+    }
+
     /// The `@` query immediately before the caret, if any.
     pub fn asked(&self) -> Option<String> {
         self.asked.get()
@@ -119,6 +124,12 @@ impl LineField {
                 untracked(&bind);
             }
         });
+    }
+
+    /// The keyboard went to another view (the terminal) while something covered the Line: it
+    /// stays there when the cover goes, rather than coming back to the Line.
+    pub fn let_go(&self) {
+        self.returns.set(false);
     }
 
     pub fn covered(&self, covered: bool) {

@@ -298,8 +298,9 @@ define_class!(
             // Read now: a deferred call must report this edit's text.
             let text = field.text().map(|t| t.to_string()).unwrap_or_default();
             let marked = input::marked_text(field);
+            let selection = input::selection(field);
             let id = field.tag() as NodeId;
-            self.with_mounter(move |m| m.input_edited(id, text, marked));
+            self.with_mounter(move |m| m.input_edited(id, text, marked, selection));
         }
     }
 
@@ -334,9 +335,9 @@ define_class!(
 
         #[unsafe(method(textFieldDidChangeSelection:))]
         fn text_field_did_change_selection(&self, field: &UITextField) {
-            self.selection_changed(field);
             // Unmarking keeps the text and only moves the selection.
             let text = field.text().map(|t| t.to_string()).unwrap_or_default();
+            self.selection_changed(field, text.clone());
             self.composition(field, text);
         }
 
@@ -370,14 +371,16 @@ define_class!(
         fn text_view_did_change(&self, view: &UITextView) {
             let text = view.text().to_string();
             let marked = input::marked_text(view);
+            let selection = input::selection(view);
             let id = view.tag() as NodeId;
-            self.with_mounter(move |m| m.input_edited(id, text, marked));
+            self.with_mounter(move |m| m.input_edited(id, text, marked, selection));
         }
 
         #[unsafe(method(textViewDidChangeSelection:))]
         fn text_view_did_change_selection(&self, view: &UITextView) {
-            self.selection_changed(view);
-            self.composition(view, view.text().to_string());
+            let text = view.text().to_string();
+            self.selection_changed(view, text.clone());
+            self.composition(view, text);
         }
 
         #[unsafe(method(textViewDidBeginEditing:))]
@@ -1006,21 +1009,12 @@ impl EventTarget {
     }
 
     /// `onSelectionChange` of the input `view` belongs to.
-    fn selection_changed(&self, view: &UIView) {
+    fn selection_changed(&self, view: &UIView, text: String) {
         let id = view.tag() as NodeId;
         let Some((start, end)) = input::selection(view) else {
             return;
         };
-        self.with_mounter(move |m| {
-            m.input_event(
-                id,
-                EventKind::SelectionChange,
-                EventPayload::Map(vec![
-                    ("start", nsh_core::PayloadValue::Number(start as f64)),
-                    ("end", nsh_core::PayloadValue::Number(end as f64)),
-                ]),
-            )
-        });
+        self.with_mounter(move |m| m.input_selection(id, text, start, end));
         self.caret_moved(view);
     }
 

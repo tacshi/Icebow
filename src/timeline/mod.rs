@@ -117,6 +117,18 @@ fn sent<'a>(
     (pictures, others.into_iter().cloned().collect())
 }
 
+/// Where the picture this device loads from `address`, served from `from`, is kept beside its
+/// session, as words point at it: the way back from [`gannet_client::address`].
+pub(crate) fn kept_at(from: &str, address: &str) -> Option<String> {
+    HandedFile::from_words(&format!("gannet:{}", address.strip_prefix(from)?)).map(|file| file.in_words())
+}
+
+/// Where this device loads the picture kept beside a session, served from `from`, that `address`,
+/// from words, points at.
+pub(crate) fn loads_at(from: &str, address: &str) -> Option<String> {
+    HandedFile::from_words(address).map(|file| gannet_client::address(from, &file))
+}
+
 impl Attached {
     fn pictures<'a>(&self, files: impl IntoIterator<Item = &'a HandedFile>) -> Vec<Picture> {
         files
@@ -132,9 +144,13 @@ impl Attached {
     /// The agent's words with each picture they show from beside the session pointed at where
     /// this device loads it.
     fn shown_in(&self, text: &str) -> String {
-        gannet_proto::change_pictures(text, |address| {
-            HandedFile::from_words(address).map(|file| gannet_client::address(&self.from, &file))
-        })
+        gannet_proto::change_pictures(text, |address| self.loads(address))
+    }
+
+    /// Where this device loads the picture kept beside the session that `address`, from words,
+    /// points at.
+    fn loads(&self, address: &str) -> Option<String> {
+        loads_at(&self.from, address)
     }
 
     /// The files sent with the first message: those attached that no later message sent.
@@ -527,7 +543,8 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
         match step.by {
             By::Person => {
                 built.close(step.at, Stands::Done);
-                let about = step.about.clone();
+                let loads = |address: &str| attached.and_then(|attached| attached.loads(address));
+                let about = step.about.iter().map(|quote| quote.picture_at(loads)).collect();
                 let from = step.from.clone().map(Into::into);
                 let (pictures, files) = sent(attached, &step.files);
                 let back = step.point.as_ref().map(|point| Back {
@@ -941,6 +958,22 @@ mod tests {
         let picture = Picture { name: "gallery.png".into(), address: "http://h/shown%2Fgallery.png".into() };
         assert_eq!(work.shown(false), [(1, Entry::Picture(picture))]);
         assert_eq!(work.steps(), 1);
+    }
+
+    #[test]
+    fn a_quoted_picture_is_loaded_from_where_the_host_keeps_it() {
+        let from = "http://h/";
+        let address = "http://h/shown%2Fthe%20chip.png";
+        assert_eq!(kept_at(from, address).as_deref(), Some("gannet:shown/the%20chip.png"));
+        assert_eq!(kept_at(from, "https://example.com/chip.png"), None);
+        let quote = Quote { reply: "Why red?".into(), ..Quote::picture("The chip", "gannet:shown/the%20chip.png") };
+        let said = Step { about: vec![quote, Quote::from("at 02:14")], ..step(By::Person, "", 1_000) };
+        let attached = Attached { from: from.into(), files: Vec::new() };
+        let blocks = build(&[said], Now { attached: Some(attached), ..Now::default() }, None);
+        let Block::Said(said) = &blocks[0] else { panic!("said") };
+        assert_eq!(said.about[0].quoted_picture(), Some(("The chip", address)));
+        assert_eq!(said.about[0].reply, "Why red?");
+        assert_eq!(said.about[1], Quote::from("at 02:14"));
     }
 
     #[test]

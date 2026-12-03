@@ -359,8 +359,15 @@ mod tests {
 
         let summary = shared.store().summary(&id).unwrap().unwrap();
         assert_eq!(summary.agent, "Ink");
+        assert_eq!(summary.agents, vec!["Quill", "Ink"]);
         assert!(summary.chosen.is_empty());
         assert!(shared.store().preferred(&id).unwrap().is_empty());
+
+        // Switching back before Ink runs a turn leaves no ghost entry for Ink.
+        sessions.switch_agent(&id, "Quill").unwrap();
+        let summary = shared.store().summary(&id).unwrap().unwrap();
+        assert_eq!(summary.agent, "Quill");
+        assert_eq!(summary.agents, vec!["Quill"]);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

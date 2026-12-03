@@ -213,6 +213,14 @@ impl Sink {
         let before = &self.text[..self.caret.unwrap_or(self.text.len())];
         before.ends_with(context) && (before.is_empty() || !context.is_empty())
     }
+
+    /// Whether a selection move from `from` to `to` (bytes in `text`) should
+    /// wait [`SINK_TEXT_WAIT`] for a matching text change before moving the
+    /// editor's caret: AppKit reports an insertion's caret before its text,
+    /// and UIKit reports the caret an announced deletion leaves before its text.
+    fn selection_waits(&self, from: usize, to: usize) -> bool {
+        to > from || self.deletion.is_some()
+    }
 }
 
 /// Whether the sink holds the text before the caret ([`Rv::sink_context`])
@@ -1076,7 +1084,7 @@ impl Rv {
     /// what the sink is known to hold (its text is reported after it) or
     /// across text the document does not show the same way is left alone.
     pub(crate) fn sink_selection(&self, selection: &nsh_core::element::Selection) {
-        let forward = {
+        let waits = {
             let mut sink = self.sink.borrow_mut();
             sink.reported = None;
             if sink.composing || selection.start != selection.end {
@@ -1092,14 +1100,15 @@ impl Rv {
                 return;
             }
             sink.reported = Some(selection.end);
-            to > from
+            sink.selection_waits(from, to)
         };
         // AppKit reports the caret an insertion leaves before the insertion's
         // text, which may come a turn later: a change of the text drops the
         // report (it puts the caret there itself), and a move forward, as an
-        // insertion's report reads, waits for one. A move back (an input
-        // method stepping into the pair it typed) is read next turn.
-        let delay = if forward {
+        // insertion's report reads, or the caret of an announced deletion
+        // waits for one. A move back (an input method stepping into the pair
+        // it typed) is read next turn.
+        let delay = if waits {
             SINK_TEXT_WAIT
         } else {
             Duration::ZERO
@@ -3880,6 +3889,22 @@ mod tests {
     #[test]
     fn words_skip_punctuation() {
         assert_eq!(word_bounds("hi, you"), [(0, 2), (4, 7)]);
+    }
+
+    #[test]
+    fn sink_selection_waits_for_announced_deletion() {
+        let mut sink = Sink {
+            text: "t".to_owned(),
+            ..Default::default()
+        };
+        // A plain backward move (e.g. an IME stepping inside "（）") does not wait.
+        assert!(!sink.selection_waits(1, 0));
+        // A forward move waits for the insertion's text.
+        assert!(sink.selection_waits(0, 1));
+        // A backward move after an announced deletion waits for the shortened text
+        // so `follow_sink_caret` does not move the caret ahead of the deleted letter.
+        sink.deletion = Some((0, 1));
+        assert!(sink.selection_waits(1, 0));
     }
 
     #[test]

@@ -45,8 +45,8 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .font_weight(STRONG)
         .line_height(px(19.0))
         .number_of_lines(2_u32);
-    let (computer, agent) =
-        (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agent.clone()));
+    let (computer, agents) =
+        (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agents.clone()));
     let holds = move || face.with(|face| face.holds.clone());
     let tile = view()
         .role(AccessibilityRole::Button)
@@ -78,7 +78,7 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .child(now(seen, state))
         .child(view().flex_1().min_h(px(0.0)).child(said(seen)))
         .child(along(seen))
-        .child(place(computer, holds, agent, Type::Meta));
+        .child(place(computer, holds, agents, Type::Meta));
     view().group().child(tile)
 }
 

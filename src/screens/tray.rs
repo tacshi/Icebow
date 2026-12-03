@@ -13,8 +13,8 @@ use crate::{
     host::Host,
     timeline,
     ui::{
-        BarButton, Corner, Icon, Running, Type, corner, dialog_frame, icon_of, label, listed, running_chip,
-        small_icon_button,
+        BarButton, Corner, Icon, Running, Type, corner, dialog_frame, icon_of, label, listed, pull_request_chip,
+        running_chip, small_icon_button,
     },
 };
 
@@ -345,7 +345,26 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
 
 /// What runs now, beside where the session runs: the tasks its agent left running in the
 /// background, which open in Background Tasks, and the checks of a push, which open where they run.
-pub(super) fn running(host: Host, id: SessionId) -> impl IntoElement {
+/// The pull request the session works on: the last one linked to it, or else the one whose checks
+/// it pushed.
+fn pull_request(session: &SessionSummary) -> Option<GitHubLink> {
+    let linked = session.links.iter().rev().find(|link| link.kind == GitHubKind::PullRequest).cloned();
+    linked.or_else(|| {
+        let pr = session.ci.as_ref()?.pr.as_ref()?;
+        Some(GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: pr.number,
+            title: String::new(),
+            url: pr.url.clone(),
+            state: String::new(),
+            repo: String::new(),
+            head_sha: None,
+            draft: false,
+        })
+    })
+}
+
+pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
     let id = stored(id);
     let of = move || host.session(&id.get());
     let tasks = computed(move || of().map(|session| session.tasks).unwrap_or_default());
@@ -367,15 +386,43 @@ pub(super) fn running(host: Host, id: SessionId) -> impl IntoElement {
         },
     );
     let ci = computed(move || of().and_then(|session| session.ci).filter(|ci| ci.state == CiState::Running));
+    let pr = computed(move || of().as_ref().and_then(pull_request));
+    let open_pr = move || {
+        if let Some(link) = pr.get_untracked() {
+            github::open_link(host, gh, &link);
+        }
+    };
     let checks = when(
         move || ci.with(Option::is_some),
         move || {
             let says = move || SharedString::from(ci.with(|ci| ci.as_ref().map(checks_running)).unwrap_or_default());
-            running_chip(Running::Checks, "Checks", says, || None)
-                .on_press(move || ci.with_untracked(|ci| open_checks(ci.as_ref())))
+            running_chip(Running::Checks, "Checks", says, || None).on_press(move || {
+                if pr.with_untracked(Option::is_some) {
+                    open_pr();
+                } else {
+                    ci.with_untracked(|ci| open_checks(ci.as_ref()));
+                }
+            })
         },
     );
-    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_x_2().child(background).child(checks)
+    let quiet_pr = when(
+        move || ci.with(Option::is_none) && pr.with(Option::is_some),
+        move || {
+            let says = move || {
+                SharedString::from(pr.with(|pr| pr.as_ref().map(|pr| format!("PR #{}", pr.number))).unwrap_or_default())
+            };
+            pull_request_chip(says).test_id("open-pull-request").on_press(open_pr)
+        },
+    );
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_x_2()
+        .child(background)
+        .child(checks)
+        .child(quiet_pr)
 }
 
 #[cfg(test)]
@@ -402,6 +449,7 @@ mod tests {
             chosen: Vec::new(),
             held: Vec::new(),
             agent: String::new(),
+            agents: Vec::new(),
             since_ms: 0,
             turns: 0,
             archived: false,
@@ -464,6 +512,30 @@ mod tests {
         assert_eq!((rows(&session)[0].says.as_str(), rows(&session)[0].merged), ("PR #12 \u{b7} Merged", true));
         assert_eq!(checks_running(&ci(CiState::Running, None)), "Checks running");
         assert_eq!(checks_running(&ci(CiState::Running, Some(7))), "PR #7 \u{b7} Running");
+    }
+
+    #[test]
+    fn the_pull_request_under_the_line_is_the_last_linked_or_else_the_one_checked() {
+        let mut session = session();
+        assert_eq!(pull_request(&session), None);
+        session.ci = Some(ci(CiState::Passed, Some(7)));
+        assert_eq!(
+            pull_request(&session).map(|pr| (pr.number, pr.url)),
+            Some((7, "https://example.com/pull/7".into()))
+        );
+        let link = |kind, number| GitHubLink {
+            kind,
+            number,
+            title: String::new(),
+            url: String::new(),
+            state: "open".into(),
+            repo: "o/r".into(),
+            head_sha: None,
+            draft: false,
+        };
+        session.links =
+            vec![link(GitHubKind::PullRequest, 67), link(GitHubKind::PullRequest, 68), link(GitHubKind::Issue, 9)];
+        assert_eq!(pull_request(&session).map(|pr| pr.number), Some(68));
     }
 
     #[test]

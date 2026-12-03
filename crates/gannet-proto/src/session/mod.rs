@@ -150,6 +150,9 @@ pub struct SessionSummary {
     pub held: Vec<Held>,
     #[serde(default)]
     pub agent: String,
+    /// Agents that have worked on this session, oldest first and ending with the current agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
     #[serde(default)]
     pub since_ms: u64,
     #[serde(default)]

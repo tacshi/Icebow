@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, SessionId, SessionState,
+    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, PatchedTurn, ProjectId, Quote, SessionId, SessionState,
     SessionSummary,
 };
 use nsh_base::{DiffLayout, diff_view};
@@ -528,7 +528,7 @@ fn handed(host: Host) -> impl IntoElement {
                                 .collect();
                             let first =
                                 pictures.iter().position(|(known, _)| known.as_ref() == name.get()).unwrap_or(0);
-                            host.show_pictures(pictures, first);
+                            host.show_pictures(pictures, first, None);
                         };
                         let shown = picture(address, move || SharedString::from(name.get()));
                         let pressed = nsh_base::button()
@@ -566,11 +566,20 @@ fn handed(host: Host) -> impl IntoElement {
     )
 }
 
-fn looked_at(host: Host) -> impl IntoElement {
+/// Quotes the picture `shot`, from the conversation of `session`, in what is said next there,
+/// pointed at where the host keeps it when it is one the host keeps, and puts the pictures away.
+fn quote_picture(host: Host, session: SessionId, shot: Shot, field: LineField) {
+    let kept = host.attached_from(&session).and_then(|from| timeline::kept_at(&from, &shot.src));
+    host.ask_about(&session, Quote::picture(&shot.name, &kept.unwrap_or_else(|| shot.src.to_string())));
+    host.close_pictures();
+    field.focus();
+}
+
+fn looked_at(host: Host, field: LineField) -> impl IntoElement {
     when(
         move || host.pictures().is_some(),
         move || {
-            let first = host.pictures().map_or(0, |shown| shown.first);
+            let (first, said_in) = host.pictures().map_or((0, None), |shown| (shown.first, shown.said_in));
             let all = move || {
                 let shown = host.pictures().map(|shown| shown.all).unwrap_or_default();
                 shown.into_iter().map(|(name, src)| Shot { name, src }).collect::<Vec<_>>()
@@ -579,6 +588,7 @@ fn looked_at(host: Host) -> impl IntoElement {
                 all,
                 first,
                 move |shot, on_copied| host.copy_picture(shot.src, on_copied),
+                said_in.map(|session| move |shot| quote_picture(host, session.clone(), shot, field)),
                 move || host.close_pictures(),
             )
         },
@@ -808,7 +818,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
                 host.ask_about(&id(), quote);
                 field.focus();
             },
-            move |all, first| host.show_pictures(all, first),
+            move |all, first| host.show_pictures(all, first, Some(id())),
             move |going: Going| {
                 let edits = matches!(going, Going::Edit(..));
                 host.go_back(going);
@@ -1267,7 +1277,7 @@ fn branch_menu(desk: Desk) -> AnyElement {
     BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
 }
 
-fn scope(desk: Desk) -> impl IntoElement {
+fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
         let continuing = continuing.get();
@@ -1275,7 +1285,7 @@ fn scope(desk: Desk) -> impl IntoElement {
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
-        Some((host, id)) => untracked(|| tray::running(host, id)).into_element(),
+        Some((host, id)) => untracked(|| tray::running(host, gh, id)).into_element(),
         None => view().into_element(),
     });
     let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
@@ -1373,7 +1383,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             .collect();
         let first = pictures.iter().position(|(known, ..)| known == key).unwrap_or(0);
         let all = pictures.into_iter().map(|(_, name, src)| (name, src)).collect();
-        desk.current().show_pictures(all, first);
+        desk.current().show_pictures(all, first, None);
     };
     let known = |offered: &Offered| match offered {
         Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
@@ -1682,11 +1692,21 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             on_choose_files: Some(Box::new(move || desk.choose_files())),
             takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
             naming: Some(Rc::new(Known { desk, said_in: None })),
+            picture_at: Some(Rc::new(move |address: &str| {
+                if HandedFile::from_words(address).is_some() {
+                    let host = host();
+                    let open = host.open_session()?;
+                    let from = host.attached_from(&open.id)?;
+                    timeline::loads_at(&from, address).map(SharedString::from)
+                } else {
+                    Some(SharedString::from(address.to_owned()))
+                }
+            })),
         }
         .build(
             Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
             Some(agent(desk)),
-            Some(scope(desk)),
+            Some(scope(desk, ways.gh)),
             (!panels_hang()).then(|| tools(desk, field)),
         )
     });
@@ -1726,13 +1746,19 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(over(|host| file::screen(host).into_element()))
         .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
-        .child(over(|host| looked_at(host).into_element()))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| looked_at(host, field).into_element())
+        }))
         .child(dynamic(move || {
             let host = speaks_to.get();
             let visit = move |session: &SessionId| desk.open(host.place().home(), session);
             untracked(|| terminal::panel(host, visit, field).into_element())
         }))
-        .child(over(|host| simulator::panel(host.simulators(), terminal::stands(host.shells())).into_element()))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            untracked(|| simulator::panel(host.simulators(), terminal::stands(host.shells()), field).into_element())
+        }))
         .child(over(|host| looking::screen(host).into_element()))
         .child(settings::settings(desk, open));
     terminal::toggle_keys(move || host().shells(), move || host().shell_start(), field);
@@ -1743,6 +1769,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         on_key_with("mod+f", first, move |_| {
             if desk.has_sessions() || beside(desk) {
                 open_search(desk, finder);
+            }
+        });
+        on_key_with("mod+n", first, move |_| {
+            if untracked(|| desk.current().has_host() && !ways.over()) {
+                new_session(desk, field, composing);
             }
         });
         if panes() {

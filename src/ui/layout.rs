@@ -778,11 +778,13 @@ fn on_picture(at: Point<Points>, shown: (f32, f32), room: (f32, f32)) -> bool {
 
 /// Pictures to look at one after another, from the `first`. On a computer they show over the
 /// window, dimmed around them, and a press beside a picture puts them away, as Escape does; the
-/// buttons that turn them do not. On a phone or a tablet they show in the system's sheet.
+/// buttons that turn them do not. On a phone or a tablet they show in the system's sheet. The one
+/// shown can be copied, or quoted to say something about it.
 pub fn pictures(
     all: impl Fn() -> Vec<Shot> + Copy + 'static,
     first: usize,
     on_copy: impl Fn(Shot, std::rc::Rc<dyn Fn()>) + Copy + 'static,
+    on_quote: Option<impl Fn(Shot) + Clone + 'static>,
     on_back: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let over = is_desktop();
@@ -902,14 +904,25 @@ pub fn pictures(
     if over {
         on_key_with("mod+c", options(), move |_| copy_current());
     }
+    let quote_current = on_quote.map(|on_quote| {
+        move || {
+            if let Some(shot) = untracked(all).get(at.get_untracked()).cloned() {
+                on_quote(shot);
+            }
+        }
+    });
+    let quote_label = || SharedString::from("Quote picture");
     let copy_glyph = move || if copied.get() { Icon::Check } else { Icon::Copy };
     let copy_label = move || -> SharedString { if copied.get() { "Copied".into() } else { "Copy picture".into() } };
     let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
     let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
     if !over {
         let body = view().flex_1().relative().child(strip).child(chevrons);
-        let tools = (!cfg!(target_os = "android"))
+        let copy = (!cfg!(target_os = "android"))
             .then(|| small_icon_button_of(copy_glyph, copy_label).test_id("copy-picture").on_press(copy_current));
+        let quote = quote_current
+            .map(|quote| small_icon_button(Icon::Quote, quote_label).test_id("quote-picture").on_press(quote));
+        let tools = view().flex_row().items_center().gap_1().child(quote).child(copy);
         return result_frame(Icon::File, name, of, on_back, tools, body);
     }
     let caption = view()
@@ -944,8 +957,12 @@ pub fn pictures(
         .shadow_lg()
         .test_id("copy-picture")
         .on_press(copy_current);
+    let quote = quote_current.map(|quote| {
+        icon_button(Icon::Quote, "Quote picture").bg(|| theme().card).shadow_lg().test_id("quote-picture").on_press(quote)
+    });
     let close = icon_button(Icon::Close, "Close").bg(|| theme().card).shadow_lg().on_press(on_back);
-    let corner = view().absolute().top_2().right_2().flex_row().items_center().gap_2().child(copy).child(close);
+    let corner =
+        view().absolute().top_2().right_2().flex_row().items_center().gap_2().child(quote).child(copy).child(close);
     let backdrop = overlay()
         .inset_0()
         .focusable(false)

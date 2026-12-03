@@ -223,6 +223,9 @@ struct SinkText {
     /// was sent before it is never erased (an input method rewriting more
     /// than its composition, a suggestion for the whole input).
     composed_from: usize,
+    /// [`Term::clear_input`] asked the input to empty itself: the empty text
+    /// it reports back is that clear, not the user deleting what was sent.
+    clearing: bool,
 }
 
 /// What erases a character before the cursor (the Backspace key's byte).
@@ -281,11 +284,23 @@ impl SinkText {
 
     /// The input's committed text is `text`: what the program does not
     /// have yet. The input is never emptied (setting its text would end a
-    /// composition), so its text grows as the user types (the keys that
-    /// delete are bound and send their bytes); a text that does not start
-    /// with what was sent (a character deleted natively, the platform's
-    /// own reset) sends what follows the part they share.
+    /// composition), so its text grows as the user types. A hardware key
+    /// that deletes is bound and sends its bytes, and the input never sees
+    /// it; a software keyboard's Delete (iOS, Android) only edits the
+    /// input's text, so a text that is what was sent with its end cut off
+    /// sends a Backspace for each character cut. Any other text that does
+    /// not start with what was sent (the platform's own reset) sends what
+    /// follows the part they share.
     fn commit(&mut self, text: &str) -> String {
+        if std::mem::take(&mut self.clearing) && text.is_empty() {
+            self.sent.clear();
+            return String::new();
+        }
+        if text.len() < self.sent.len() && self.sent.starts_with(text) {
+            let cut = self.sent[text.len()..].chars().count();
+            text.clone_into(&mut self.sent);
+            return std::iter::repeat_n(BACKSPACE, cut).collect();
+        }
         let shared: usize = self
             .sent
             .chars()
@@ -295,6 +310,28 @@ impl SinkText {
             .sum();
         let typed = text[shared..].to_owned();
         text.clone_into(&mut self.sent);
+        typed
+    }
+
+    /// A key the input reported (`on_key_press`): a software keyboard's
+    /// Delete in an empty input changes no text, so no `on_change` fires.
+    fn key(&self, key: &str) -> &'static str {
+        if key == "Backspace" && self.sent.is_empty() && !self.composing {
+            "\u{7f}"
+        } else {
+            ""
+        }
+    }
+
+    /// Marks the input as being cleared by [`Term::clear_input`], returning
+    /// its length in UTF-16 units. `sent` stays intact until the empty text
+    /// arrives, so typing before the clear lands does not re-send what was
+    /// already sent.
+    fn clear(&mut self) -> u32 {
+        let typed = self.sent.encode_utf16().count() as u32;
+        if typed > 0 {
+            self.clearing = true;
+        }
         typed
     }
 }
@@ -404,13 +441,20 @@ impl Term {
         self.send(&typed);
     }
 
+    /// A key the hidden input reported: a software keyboard's Delete when
+    /// the input is empty changes no text (`on_change` does not fire).
+    fn sink_key(&self, key: &str) {
+        let data = self.sink_text.borrow().key(key);
+        self.send(data);
+    }
+
     /// Empties the hidden input after a line was sent: a phone's keyboard
     /// composes only what is typed next, not every line typed into the
     /// input before (run together, they read as one long word it offers to
     /// correct). An edit like the user's, reported as a change that only
     /// deletes, so nothing goes to the program.
     fn clear_input(&self) {
-        let typed = self.sink_text.borrow().sent.encode_utf16().count() as u32;
+        let typed = self.sink_text.borrow_mut().clear();
         if typed > 0 {
             self.sink.set_selection(0, typed);
             self.sink.insert_text("");
@@ -1028,7 +1072,8 @@ fn sink(
     cell_width: Memo<Points>,
     lh: impl Fn() -> Points + 'static,
 ) -> impl IntoElement {
-    let (change, compose, paste, focus, blur, submit) = (
+    let (change, compose, key, paste, focus, blur, submit) = (
+        term.clone(),
         term.clone(),
         term.clone(),
         term.clone(),
@@ -1092,6 +1137,7 @@ fn sink(
         .on_composition_change(move |c: &Composition| {
             compose.sink_composed(c, props.send_composing.get_untracked())
         })
+        .on_key_press(move |k: &str| key.sink_key(k))
         .on_paste(move |p: &PasteEvent| paste.paste(&p.text))
         .on_submit(move |_: &str| {
             submit.send("\r");
@@ -1239,11 +1285,47 @@ mod tests {
         );
         // The input emptied, then typed into again.
         assert_eq!(sent(&[Change("ab"), Change("c")]), ["ab", "c"]);
-        // A change that only deletes sends nothing (the key sent its bytes).
+        // A software keyboard's Delete only edits the text: a Backspace
+        // for each character it cut from the end.
         assert_eq!(
             sent(&[Change("ab"), Change("a"), Change("ac")]),
-            ["ab", "c"]
+            ["ab", "\u{7f}", "c"]
         );
+        assert_eq!(sent(&[Change("gsw ma"), Change("gsw")]), ["gsw ma", "\u{7f}\u{7f}\u{7f}"]);
+        assert_eq!(sent(&[Change("é"), Change("")]), ["é", "\u{7f}"]);
+    }
+
+    #[test]
+    fn clear_ignores_the_emptying_change_without_duplicating_early_typing() {
+        let mut sink = SinkText::default();
+        assert_eq!(sink.changed("zsh -f"), "zsh -f");
+        assert_eq!(sink.clear(), 6);
+        assert_eq!(sink.changed(""), "");
+        assert_eq!(sink.changed("ls"), "ls");
+
+        // Typing before the clear reaches the input sends only the new text.
+        let mut raced = SinkText::default();
+        assert_eq!(raced.changed("zsh -f"), "zsh -f");
+        assert_eq!(raced.clear(), 6);
+        assert_eq!(raced.changed("zsh -fs"), "s");
+    }
+
+    #[test]
+    fn backspace_key_press_sends_only_when_empty_and_not_composing() {
+        let mut sink = SinkText::default();
+        assert_eq!(sink.key("Backspace"), "\u{7f}");
+        assert_eq!(sink.key("Enter"), "");
+        assert_eq!(sink.changed("a"), "a");
+        // Non-empty: on_change reports the deletion instead.
+        assert_eq!(sink.key("Backspace"), "");
+        assert_eq!(sink.changed(""), "\u{7f}");
+        // Empty again: key press handles further Backspaces.
+        assert_eq!(sink.key("Backspace"), "\u{7f}");
+        // While composing: Backspace edits the composition, not the program.
+        assert_eq!(sink.composed(true), "");
+        assert_eq!(sink.key("Backspace"), "");
+        assert_eq!(sink.composed(false), "");
+        assert_eq!(sink.key("Backspace"), "\u{7f}");
     }
 
     #[test]

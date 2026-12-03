@@ -53,16 +53,16 @@ for (const size of sizes) {
       await app.screenshot(`out/sessions-${name}-running.png`);
       await app.press(stop);
       await app.waitFor("Stopped by you.");
-      const leave = async (title: string) =>
-        size.name === "computer" ? app.press(`text:${title} >> nth=1`) : app.keyboard.press("mod+[");
-      await leave(`Rename postcode to postalCode in the API and both apps (${name})`);
+      const leave = async () =>
+        size.name === "computer" ? app.press("label:New session") : app.keyboard.press("mod+[");
+      await leave();
       await app.waitFor("text:/^​?Say what you want/");
       if (size.name === "phone") await app.screenshot(`out/sessions-${name}-list.png`);
       await app.type(line, `Draft the release notes for 3.8 (${name})`);
       await app.press("label:Send");
       await app.waitFor(`text:/^Nothing was done.*Draft the release notes for 3.8 \\(${name}\\)/`);
       await app.screenshot(`out/sessions-${name}-done.png`);
-      await leave(`Draft the release notes for 3.8 (${name})`);
+      await leave();
       if (size.name === "computer") {
         await app.waitFor("text:/^​?Say what you want/");
         await app.screenshot(`out/sessions-${name}-home.png`);

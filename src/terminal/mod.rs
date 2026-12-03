@@ -72,6 +72,7 @@ pub(crate) struct Shells {
     mode: Signal<Mode>,
     opens_as: Signal<Mode>,
     float: Signal<Option<(f32, f32)>>,
+    focus_tick: Signal<u64>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
     pending: Stored<HashMap<PaneId, Waiting>>,
 }
@@ -104,6 +105,7 @@ impl Shells {
             mode: signal(Mode::Closed),
             opens_as: signal(Mode::Float),
             float: signal(None),
+            focus_tick: signal(0),
             feeds: stored(HashMap::new()),
             pending: stored(HashMap::new()),
         }
@@ -178,6 +180,15 @@ impl Shells {
 
     pub(crate) fn show_agent(&self) {
         self.tabs.update(Tabs::show_agent);
+        self.refocus();
+    }
+
+    pub(crate) fn focus_tick(&self) -> u64 {
+        self.focus_tick.get()
+    }
+
+    pub(crate) fn refocus(&self) {
+        self.focus_tick.update(|tick| *tick += 1);
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -253,6 +264,7 @@ impl Shells {
 
     fn show(&self) {
         self.mode.set(self.opens_as.get_untracked());
+        self.refocus();
     }
 
     pub(crate) fn close(&self) {
@@ -263,6 +275,7 @@ impl Shells {
         let next = if self.mode.get_untracked() == Mode::Full { Mode::Float } else { Mode::Full };
         self.opens_as.set(next);
         self.mode.set(next);
+        self.refocus();
     }
 
     pub(crate) fn new_tab(&self, start: Start) {
@@ -345,10 +358,12 @@ impl Shells {
 
     pub(crate) fn show_tab(&self, at: usize) {
         self.tabs.update(|tabs| tabs.show(at));
+        self.refocus();
     }
 
     pub(crate) fn step_tab(&self, by: isize) {
         self.tabs.update(|tabs| tabs.step_tab(by));
+        self.refocus();
     }
 
     pub(crate) fn focus(&self, pane: PaneId) {
@@ -359,6 +374,7 @@ impl Shells {
 
     pub(crate) fn go(&self, way: Way) {
         self.tabs.update(|tabs| tabs.go(way));
+        self.refocus();
     }
 
     pub(crate) fn resize_split(&self, path: &[bool], at: f32) {

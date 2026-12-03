@@ -86,8 +86,8 @@ for (const size of sizes) {
     test(`going along, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
       await app.waitFor("label:New session");
-      const leave = async (title: string) => {
-        if (size.name === "computer") await app.press(`id:inbox >> text:/^${title}/ >> nth=0`);
+      const leave = async () => {
+        if (size.name === "computer") await app.press("label:New session");
         else await app.back();
       };
       await app.type(line, `delegate to The studio PC: Build the Windows version and hand it over (${name})`);
@@ -99,7 +99,7 @@ for (const size of sizes) {
       await app.waitFor("text:/^The studio PC finished: /");
       await app.wait(800);
       await app.screenshot(`out/settings-${name}-asked.png`);
-      await leave(`delegate to The studio PC: .*\\(${name}\\)`);
+      await leave();
       await app.waitFor("label:New session");
       await app.type(line, "Do the same as @deliver");
       await app.waitFor("label:/^Point at /");

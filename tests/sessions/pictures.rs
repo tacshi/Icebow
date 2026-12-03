@@ -66,6 +66,7 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     app.wait_for("id:pictures")?;
     app.wait_for("text:/^2 of 2$/")?;
     app.wait_for("id:copy-picture")?;
+    assert_eq!(app.screen().count("id:quote-picture")?, 0, "a picture still waiting in the Line is not quoted");
     app.press("id:copy-picture")?;
     app.wait_for("label:Copied")?;
     app.wait_for_gone("label:Next picture", GONE)?;
@@ -97,6 +98,7 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     phone.press("label:Look at Pasted image.png")?;
     phone.wait_for("text:/^1 of 1$/")?;
     phone.wait_for("id:copy-picture")?;
+    assert_eq!(phone.screen().count("id:quote-picture")?, 0, "a picture still waiting in the Line is not quoted");
     phone.press("id:copy-picture")?;
     phone.wait_for("label:Copied")?;
     assert_eq!(phone.screen().count("label:Next picture")?, 0, "a phone turns its pictures by a swipe");
@@ -163,5 +165,49 @@ fn a_picture_in_the_agents_words_sits_under_them_large_enough_to_make_out_and_op
     app.fail_images("*shot.png*")?;
     app.wait_for("text:/^The shot$/")?;
     assert!(!app.screen().enabled(THE_SHOT)?);
+    Ok(())
+}
+
+#[test]
+fn a_picture_in_the_conversation_can_be_quoted_and_reopened_from_what_was_said() -> Result<(), String> {
+    let bench = Bench::new("quote-picture");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "show me the picture")?;
+    app.wait_for(THE_SHOT)?;
+    app.press(THE_SHOT)?;
+    app.wait_for("id:pictures")?;
+    app.wait_for("id:quote-picture")?;
+    app.press("id:quote-picture")?;
+    app.wait_for_gone("id:pictures", GONE)?;
+    app.wait_for("label:Quoted: the picture The shot")?;
+    app.press("label:Ask without this")?;
+    app.wait_for_gone("label:Quoted: the picture The shot", GONE)?;
+    app.press(THE_SHOT)?;
+    app.wait_for("id:quote-picture")?;
+    app.press("id:quote-picture")?;
+    app.wait_for("label:Quoted: the picture The shot")?;
+    app.type_text(LINE, "Why is it red?")?;
+    app.press("label:Send")?;
+    app.wait_for_gone("label:Quoted: the picture The shot", GONE)?;
+    app.wait_for("label:Look at the quoted picture The shot")?;
+    app.wait_for("text:/Shown a picture: image\\/png/")?;
+    app.press("label:Look at the quoted picture The shot")?;
+    app.wait_for("id:pictures")?;
+    app.wait_for("label:Picture: The shot")?;
+    app.wait_for("id:quote-picture")?;
+    app.press("label:Close")?;
+    app.wait_for_gone("id:pictures", GONE)?;
+    // On a phone, the sheet toolbar offers Quote too.
+    let mut phone = bench.app(390.0);
+    phone.wait_for("text:/^show me the picture/")?;
+    phone.press("text:/^show me the picture/")?;
+    phone.wait_for("label:Look at The shot >> nth=0")?;
+    phone.press("label:Look at The shot >> nth=0")?;
+    phone.wait_for("id:quote-picture")?;
+    phone.press("id:quote-picture")?;
+    phone.wait_for_gone("id:pictures", GONE)?;
+    phone.wait_for("label:Quoted: the picture The shot")?;
     Ok(())
 }

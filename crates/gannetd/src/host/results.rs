@@ -284,6 +284,20 @@ impl Results {
         }
     }
 
+    /// The file kept beside `session` at `at` by `name`: a picture it shows, or one another
+    /// session let it show, or a file sent with one of its messages.
+    pub(super) fn kept_for(&self, session: &SessionId, at: &str, name: &str) -> Option<PathBuf> {
+        if let Some(shown) = attached::shown_file(self.shared.home(), session, at, name) {
+            return Some(shown);
+        }
+        if let Some(owner) = self.store().picture_owner(session, at, name).ok()? {
+            return attached::shown_file(self.shared.home(), &owner, "shown", name);
+        }
+        let attached = self.attached_files(session);
+        attached.iter().any(|file| file.at == at && file.name == name).then_some(())?;
+        attached::kept_file(self.shared.home(), at, name)
+    }
+
     fn files_door(self: &Arc<Self>, session: &SessionId) -> Result<String> {
         anyhow::ensure!(attached::valid_session(session), "That session is no longer on this host.");
         let mut doors = self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -301,17 +315,7 @@ impl Results {
                     std::fs::symlink_metadata(&file).ok().filter(std::fs::Metadata::is_file)?;
                     Some(Told::File(file))
                 }
-                Some((at, name)) => {
-                    if let Some(shown) = attached::shown_file(host.shared.home(), &of, at, name) {
-                        return Some(Told::File(shown));
-                    }
-                    if let Some(owner) = host.store().picture_owner(&of, at, name).ok()? {
-                        return attached::shown_file(host.shared.home(), &owner, "shown", name).map(Told::File);
-                    }
-                    let attached = host.attached_files(&of);
-                    attached.iter().any(|file| file.at == at && file.name == name).then_some(())?;
-                    attached::kept_file(host.shared.home(), at, name).map(Told::File)
-                }
+                Some((at, name)) => host.kept_for(&of, at, name).map(Told::File),
             }
         };
         let door = router::open("", Arc::new(told))?;
