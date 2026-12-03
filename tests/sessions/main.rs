@@ -936,25 +936,32 @@ fn on_a_phone_or_a_tablet_back_closes_the_session_and_what_covers_the_screen() -
 }
 
 #[test]
-fn with_no_session_open_a_wide_window_offers_its_projects_as_added_and_leaves_its_sessions_to_the_inbox()
+fn with_no_session_open_a_wide_window_offers_its_recent_projects_and_leaves_its_sessions_to_the_inbox()
 -> Result<(), String> {
     let bench = Bench::new("home");
     let _host = bench.host(5);
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.project("storefront");
-    bench.project("harbour");
     app.wait_for("label:Work in storefront")?;
+    app.wait_for("label:Where: storefront")?;
+    bench.project("harbour");
     app.wait_for("label:Work in harbour")?;
-    let first_leads = |app: &Headless| {
-        Ok::<_, String>(top_of(app, "label:Work in storefront")? < top_of(app, "label:Work in harbour")?)
+    app.wait_for("text:Recent projects")?;
+    let leads = |app: &Headless, first: &str, then: &str| {
+        Ok::<_, String>(
+            top_of(app, &format!("label:Work in {first}"))? < top_of(app, &format!("label:Work in {then}"))?,
+        )
     };
-    assert!(first_leads(&app)?, "the project added first leads");
+    assert!(leads(&app, "harbour", "storefront")?, "none worked in yet, the project added last leads");
+    assert!(top_of(&app, LINE)? < top_of(&app, "label:Work in harbour")?, "the Line stands above the projects");
+    assert_eq!(app.screen().count("label:Where: storefront")?, 1, "the one first offered stays picked");
+    app.press("label:Work in harbour")?;
+    app.wait_for("label:Where: harbour")?;
     app.press("label:Work in storefront")?;
     app.wait_for("label:Where: storefront")?;
     app.wait_for("text:/^Say what you want$/")?;
-    app.press("label:Work in harbour")?;
-    app.wait_for("label:Where: harbour")?;
+    assert!(leads(&app, "harbour", "storefront")?, "picking a project moves none while the page shows");
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for_gone("text:/^Say what you want$/", GONE)?;
@@ -962,7 +969,8 @@ fn with_no_session_open_a_wide_window_offers_its_projects_as_added_and_leaves_it
     app.press("label:New session")?;
     app.wait_for("label:Work in storefront")?;
     app.wait_for("text:/^Done$/")?;
-    assert!(first_leads(&app)?, "a session in harbour moves no project");
+    assert!(leads(&app, "storefront", "harbour")?, "the project last worked in leads");
+    app.wait_for("label:Where: storefront")?;
     assert_eq!(app.screen().count("Look around")?, 1, "the inbox alone lists the session");
     app.press("id:inbox >> Look around")?;
     app.wait_for("text:/^\u{200b}?Say more/")?;

@@ -171,6 +171,24 @@ pub fn tile_row<M>(
         .child(end)
 }
 
+/// A `tile_row` that may be the one picked: shaded as the open session's row is, ticked, and
+/// said to be selected.
+pub fn picked_tile_row<M>(
+    lead: impl IntoElement,
+    name: impl IntoReactive<SharedString>,
+    under: impl IntoChild<M>,
+    end: impl IntoElement,
+    picked: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let tick = view()
+        .size(px(16.0))
+        .text_color(|| tokens::ink(Ink::Live))
+        .style_when(move || !picked(), |s| s.opacity(0.0))
+        .child(icon(Icon::Check, 16.0));
+    let end = view().flex_row().flex_shrink_0().items_center().gap_2().child(end).child(tick);
+    tile_row(lead, name, under, end).style_when(picked, |s| s.bg(|| theme().muted)).selected(picked)
+}
+
 fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
     hint_on(name, Placement::Bottom)
 }

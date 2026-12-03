@@ -36,6 +36,8 @@ struct Underneath {
     room: Signal<f32>,
     scrolls: Signal<Vec<ElementRef>>,
     kept: Stored<Vec<ElementRef>>,
+    /// How far above the bottom a home page holds the Line, in its middle: 0 at the bottom.
+    lift: Signal<f32>,
 }
 
 /// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
@@ -46,7 +48,12 @@ struct Overhead(Signal<f32>);
 /// Keeps what stays at the bottom over the pages (the Line) and what the system's bar takes at
 /// their top, for what floats over them.
 pub fn leave_room_underneath() {
-    provide_context(Underneath { room: signal(0.0), scrolls: signal(Vec::new()), kept: stored(Vec::new()) });
+    provide_context(Underneath {
+        room: signal(0.0),
+        scrolls: signal(Vec::new()),
+        kept: stored(Vec::new()),
+        lift: signal(0.0),
+    });
     provide_context(Overhead(signal(0.0)));
 }
 
@@ -358,12 +365,23 @@ pub fn frame<B: IntoChild<T>, T, I, P, O, F, C>(
             .gradient_via_position(Percentage(0.25))
             .gradient_to(|| theme().background)
     });
+    let lifted = element_ref();
+    if let Some(room) = room {
+        let was = std::cell::Cell::new(false);
+        effect(move || {
+            let up = room.lift.get() > 0.0;
+            if was.replace(up) != up {
+                motion::line_moves(lifted);
+            }
+        });
+    }
     let below = view()
         .absolute()
         .left_0()
         .right_0()
-        .bottom_0()
+        .style_with(move |s| s.bottom(px(room.map_or(0.0, |room| room.lift.get()))))
         .pointer_events(PointerEvents::BoxNone)
+        .element_ref(&lifted)
         .child(fade)
         .child(over)
         .child(foot);
@@ -1278,12 +1296,81 @@ fn middle(content: View) -> View {
 }
 
 pub fn home<M>(title: impl IntoReactive<SharedString>, recent: impl IntoChild<M>) -> View {
-    middle(view().w_full().max_w(px(440.0)).gap_6().child(heading(title).text_center()).child(recent))
+    middle(view().w_full().max_w(px(HOME)).gap_6().child(heading(title).text_center()).child(recent))
 }
 
-pub fn listing<M>(name: &'static str, rows: impl IntoChild<M>) -> View {
-    let name = label(name, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
-    view().gap_1().child(view().px_2p5().child(name)).child(view().gap_0p5().child(rows))
+const HOME: f32 = 440.0;
+
+/// A home page holding the Line in its middle, as a computer's pane does: `title` above it and
+/// `under` below it. The Line rises there from the bottom while the page shows, and goes back
+/// down after.
+pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl IntoChild<M>) -> View {
+    let room = use_context::<Underneath>();
+    let held = room_below();
+    if let Some(room) = room {
+        cleanup(move || {
+            let _ = room.lift.try_set(0.0);
+        });
+    }
+    let arrives = motion().entering(motion::line_arrives());
+    let above = view()
+        .flex_1()
+        .flex_grow(2.0)
+        .min_h(px(0.0))
+        .justify_end()
+        .items_center()
+        .px(px(tokens::inset()))
+        .pb_6()
+        .child(heading(title).text_center());
+    let line = view().flex_shrink_0().style_with(move |s| s.h(px(held())));
+    let below = view()
+        .flex_1()
+        .flex_grow(3.0)
+        .flex_shrink_0()
+        .items_center()
+        .px(px(tokens::inset()))
+        .pb_8()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let height = bounds.size.height.0;
+            if let Some(room) = room.filter(|room| room.lift.get_untracked() != height) {
+                room.lift.set(height);
+            }
+        })
+        .child(view().w_full().max_w(px(HOME)).child(under));
+    view().flex_1().bind_motion(&arrives).child(above).child(line).child(below)
+}
+
+/// A list under its `name`, showing only some of what there is: its head offers the rest, `more`
+/// naming them, while `cut` holds.
+pub fn listing_some<M>(
+    name: &'static str,
+    more: impl Fn() -> SharedString + Copy + 'static,
+    cut: impl Fn() -> bool + 'static,
+    on_more: impl Fn() + Copy + 'static,
+    rows: impl IntoChild<M>,
+) -> View {
+    let title = label(name, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
+    let rest = when(cut, move || {
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .px_1p5()
+            .py_0p5()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .focus_visible(focus_ring)
+            .accessibility_label(move || Some(more()))
+            .on_press(on_more)
+            .child(label(more, Type::Meta))
+            .child(icon(Icon::ChevronRight, 12.0))
+    });
+    let head = view().flex_row().items_center().justify_between().pl_2p5().min_h(px(24.0)).child(title).child(rest);
+    view().gap_1().child(head).child(view().gap_0p5().child(rows))
 }
 
 pub fn waiting(words: impl IntoReactive<SharedString>) -> View {

@@ -39,6 +39,8 @@ pub struct WherePicker<Computers, Choose, Toggle, Add, Said, Open, Take> {
     pub on_toggle: Toggle,
     pub on_add: Add,
     pub browser: FolderBrowser<Said, Open, Take>,
+    /// Whether the list is open: its chip opens it, and so may what else offers it.
+    pub listed: Signal<bool>,
 }
 
 fn tick(ticked: impl Fn() -> bool + 'static) -> View {
@@ -103,8 +105,7 @@ where
     Take: Fn(SharedString) + Copy + 'static,
 {
     pub fn build(self, button: ButtonElement) -> AnyElement {
-        let Self { computers, on_choose, on_toggle, on_add, browser } = self;
-        let listed = signal(false);
+        let Self { computers, on_choose, on_toggle, on_add, browser, listed } = self;
         let browsing = signal(false);
         let several = move || computers().len() > 1;
         let chosen = move || computers().into_iter().find(|computer| computer.chosen);
