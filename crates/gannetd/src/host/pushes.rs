@@ -23,6 +23,7 @@ use super::shared::{Change, Shared};
 /// Gannet's push service, which `GANNET_PUSH` replaces, or turns off with `off`.
 const SERVICE: &str = "https://gannet-push.capyvibe.app/v1/push";
 const SENDING: Duration = Duration::from_secs(20);
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 /// What Apple shows of a notice, and what a phone shows of one it cannot open.
 const SEALED: [&str; 2] = ["Gannet", "A session has news."];
 
@@ -42,7 +43,7 @@ impl Pushes {
         let service = service.and_then(|url| match client() {
             Ok(client) => Some((url, client)),
             Err(why) => {
-                eprintln!("gannetd: notices will not be pushed to phones: {why:#}");
+                crate::host_log!("notices will not be pushed to phones: {why:#}");
                 None
             }
         });
@@ -123,7 +124,7 @@ impl Pushes {
         let phones = match self.phones() {
             Ok(phones) => phones,
             Err(why) => {
-                eprintln!("gannetd: the phones to push a notice to were not found: {why:#}");
+                crate::host_log!("the phones to push a notice to were not found: {why:#}");
                 return;
             }
         };
@@ -140,10 +141,10 @@ impl Pushes {
                 match post(&client, &url, &notice).await {
                     Ok(answer) if answer["gone"] == true => pushes.forget(&token),
                     Ok(answer) if answer["status"] != 200 => {
-                        eprintln!("gannetd: Apple did not take a notice: {} {}", answer["status"], answer["reason"]);
+                        crate::host_log!("Apple did not take a notice: {} {}", answer["status"], answer["reason"]);
                     }
                     Ok(_) => {}
-                    Err(why) => eprintln!("gannetd: a notice was not pushed: {why:#}"),
+                    Err(why) => crate::host_log!("a notice was not pushed: {why:#}"),
                 }
             }
         });
@@ -168,7 +169,7 @@ impl Pushes {
             Ok(())
         });
         if let Err(why) = forgotten {
-            eprintln!("gannetd: a phone's push token that no longer works was not forgotten: {why:#}");
+            crate::host_log!("a phone's push token that no longer works was not forgotten: {why:#}");
         }
     }
 }
@@ -260,17 +261,47 @@ fn of(opens: &Opens) -> (&HostId, &str) {
     }
 }
 
-fn client() -> Result<reqwest::Client> {
+fn client_with_timeout(timeout: Duration) -> Result<reqwest::Client> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    Ok(reqwest::Client::builder().tls_backend_preconfigured(tls).timeout(SENDING).build()?)
+    Ok(reqwest::Client::builder().tls_backend_preconfigured(tls).timeout(timeout).build()?)
+}
+
+fn client() -> Result<reqwest::Client> {
+    client_with_timeout(SENDING)
+}
+
+fn is_transient(err: &reqwest::Error) -> bool {
+    err.is_timeout()
+        || err.is_connect()
+        || err.is_request()
+        || err.is_body()
+        || err.status().is_some_and(|status| status.is_server_error() || status.as_u16() == 429)
+}
+
+async fn post_once(client: &reqwest::Client, url: &str, notice: &Value) -> std::result::Result<Value, reqwest::Error> {
+    client.post(url).json(notice).send().await?.error_for_status()?.json().await
+}
+
+async fn post_with_retry(client: &reqwest::Client, url: &str, notice: &Value, delays: &[Duration]) -> Result<Value> {
+    let mut attempt = 0;
+    loop {
+        match post_once(client, url, notice).await {
+            Ok(answer) => return Ok(answer),
+            Err(err) if is_transient(&err) && attempt < delays.len() => {
+                tokio::time::sleep(delays[attempt]).await;
+                attempt += 1;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 async fn post(client: &reqwest::Client, url: &str, notice: &Value) -> Result<Value> {
-    Ok(client.post(url).json(notice).send().await?.error_for_status()?.json().await?)
+    post_with_retry(client, url, notice, &RETRY_DELAYS).await
 }
 
 #[cfg(test)]
@@ -446,5 +477,72 @@ mod tests {
         }
         assert_eq!(pushes.phones().unwrap(), Vec::new(), "Apple said the token is gone");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_push_timeout_and_server_error_are_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/v1/push", listener.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    match n {
+                        // First attempt: stall longer than client timeout to trigger timeout retry.
+                        0 => tokio::time::sleep(Duration::from_millis(250)).await,
+                        // Second attempt: 503 Service Unavailable.
+                        1 => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                        // Third attempt: 200 OK.
+                        _ => {
+                            let body = r#"{"status":200}"#;
+                            let reply = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(reply.as_bytes()).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let fast_client = client_with_timeout(Duration::from_millis(80)).unwrap();
+        let delays = [Duration::from_millis(10), Duration::from_millis(10)];
+        let answer = post_with_retry(&fast_client, &url, &json!({"ok": true}), &delays).await.unwrap();
+        assert_eq!(answer["status"], 200);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn non_transient_push_client_error_is_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/v1/push", listener.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
+            }
+        });
+
+        let fast_client = client_with_timeout(Duration::from_millis(200)).unwrap();
+        let delays = [Duration::from_millis(10), Duration::from_millis(10)];
+        assert!(post_with_retry(&fast_client, &url, &json!({"ok": true}), &delays).await.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 }

@@ -175,7 +175,7 @@ impl Worktree {
             return true;
         }
         if let Err(why) = hooks::run_teardown(&self.origin, &self.at, &self.branch) {
-            eprintln!("gannetd: worktree teardown hook failed for {}: {why:#}", self.at.display());
+            crate::host_log!("worktree teardown hook failed for {}: {why:#}", self.at.display());
             return false;
         }
         let removed = out(git(&self.origin).args(["worktree", "remove", &self.at.to_string_lossy()])).is_ok();

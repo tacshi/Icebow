@@ -34,7 +34,7 @@ fn look(shared: &Shared) {
     match shared.store().branches_seen(seen) {
         Ok(Some(event)) => shared.tell(Change::Shell(event)),
         Ok(None) => {}
-        Err(why) => eprintln!("gannetd: a branch was switched, and the projects were not told again: {why:#}"),
+        Err(why) => crate::host_log!("a branch was switched, and the projects were not told again: {why:#}"),
     }
 }
 
@@ -52,6 +52,6 @@ fn follow_worktrees(shared: &Shared) {
     }
     match shared.store().worktree_branches_switched(&switched) {
         Ok(told) => told.into_iter().for_each(|event| shared.tell(Change::Shell(event))),
-        Err(why) => eprintln!("gannetd: a worktree's branch was switched, and its sessions were not told: {why:#}"),
+        Err(why) => crate::host_log!("a worktree's branch was switched, and its sessions were not told: {why:#}"),
     }
 }

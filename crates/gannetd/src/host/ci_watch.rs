@@ -505,7 +505,7 @@ impl CiWatch {
         match self.store().keep_ci(session, ci, folder) {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
             Ok(None) => {}
-            Err(why) => eprintln!("gannetd: what followed the push to {} was not kept: {why:#}", folder.display()),
+            Err(why) => crate::host_log!("what followed the push to {} was not kept: {why:#}", folder.display()),
         }
     }
 
@@ -564,7 +564,7 @@ impl CiWatch {
         match pending {
             Ok(Some((offered, _))) if offered.state != CiState::PrOpening => self.heard(session, &offered.commit, None),
             Ok(_) => {}
-            Err(why) => eprintln!("gannetd: the offer that followed a push was not taken back: {why:#}"),
+            Err(why) => crate::host_log!("the offer that followed a push was not taken back: {why:#}"),
         }
         let _ = self.dismiss_pr_offer(session);
     }
@@ -733,7 +733,7 @@ impl CiWatch {
         match landed {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
             Ok(None) => {}
-            Err(why) => eprintln!("gannetd: the merged pull request's checks were not let go: {why:#}"),
+            Err(why) => crate::host_log!("the merged pull request's checks were not let go: {why:#}"),
         }
         if let Ok(Some(event)) = github_db::save_pr_watch(&self.shared, session, None, None) {
             self.tell(Change::Shell(event));
@@ -760,7 +760,7 @@ impl CiWatch {
         match self.store().ci_heard(session, commit, heard, failed) {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
             Ok(None) => {}
-            Err(why) => eprintln!("gannetd: what CI said was not kept: {why:#}"),
+            Err(why) => crate::host_log!("what CI said was not kept: {why:#}"),
         }
     }
 }

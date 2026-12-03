@@ -11,6 +11,29 @@ const SHELL_ANSWERS: std::time::Duration = std::time::Duration::from_secs(5);
 
 const LOG: &str = "host.log";
 const PID: &str = "gannetd.pid";
+/// macOS launchd defaults to a 256-FD soft limit; raise it so concurrent sessions and git
+/// subprocesses do not hit `EMFILE`.
+const OPEN_FILES: u64 = 4096;
+
+/// Raises the process soft open-file limit to at least `OPEN_FILES` (capped at the hard limit).
+pub(crate) fn raise_open_file_limit() {
+    #[cfg(unix)]
+    {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: `limit` is a valid mutable `rlimit` pointer.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            return;
+        }
+        let target = (OPEN_FILES as libc::rlim_t).min(limit.rlim_max);
+        if limit.rlim_cur < target {
+            limit.rlim_cur = target;
+            // SAFETY: `limit` holds a valid `rlim_cur <= rlim_max`.
+            unsafe {
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
+}
 
 pub fn write_pid(home: &Path) {
     let _ = std::fs::create_dir_all(home);
@@ -241,12 +264,18 @@ mod launchd {
 	</dict>
 	<key>StandardErrorPath</key>
 	<string>{log}</string>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>{open_files}</integer>
+	</dict>
 </dict>
 </plist>
 "#,
             program = text(program.as_os_str()),
             path = text(path),
             log = text(home.join(super::LOG).as_os_str()),
+            open_files = super::OPEN_FILES,
         )
     }
 
@@ -308,5 +337,18 @@ mod tests {
         assert!(said.contains("<key>PATH</key>\n\t\t<string>/opt/homebrew/bin:/usr/bin</string>"));
         assert!(said.contains("<key>SuccessfulExit</key>\n\t\t<false/>"));
         assert!(said.contains("<string>/Users/ada/.gannet/host.log</string>"));
+        assert!(said.contains("<key>SoftResourceLimits</key>"));
+        assert!(said.contains("<key>NumberOfFiles</key>\n\t\t<integer>4096</integer>"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raising_open_file_limit_reaches_target_or_hard_limit() {
+        raise_open_file_limit();
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: `limit` is a valid mutable `rlimit` pointer.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
+        let expected = (OPEN_FILES as libc::rlim_t).min(limit.rlim_max);
+        assert!(limit.rlim_cur >= expected);
     }
 }

@@ -537,11 +537,11 @@ async fn main() -> std::process::ExitCode {
     }
     if arguments == ["serve"] {
         let config = Config::of_this_user();
-        eprintln!("gannetd: serving from {}", config.home.display());
+        gannetd::host_log!("serving from {}", config.home.display());
         return match gannetd::serve(config).await {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(why) => {
-                eprintln!("gannetd: {why:#}");
+                gannetd::host_log!("{why:#}");
                 std::process::ExitCode::FAILURE
             }
         };
