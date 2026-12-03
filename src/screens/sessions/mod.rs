@@ -1742,11 +1742,18 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let host = active_terminal.get_untracked();
         desk.open(host.place().home(), session);
     };
+    let quote_from_terminal = move |quote: Quote| {
+        desk.quote(quote);
+        if is_desktop() {
+            field.focus();
+        }
+    };
     right_stage.register(terminal::TerminalSurface::new(
         desk,
         active_terminal,
         pick_terminal_host,
         visit_terminal_session,
+        quote_from_terminal,
     ));
     right_stage.register(simulator::SimulatorSurface::new(desk));
     stage::controller(desk);

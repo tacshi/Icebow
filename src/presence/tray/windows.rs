@@ -20,10 +20,10 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-                DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, HICON, HWND_MESSAGE, ICONINFO, MF_CHECKED,
-                MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, RegisterClassW,
-                SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-                TranslateMessage, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+                DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, HICON, HMENU, HWND_MESSAGE, ICONINFO,
+                MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+                PostMessageW, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+                TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
             },
         },
     },
@@ -204,15 +204,15 @@ fn show_menu(hwnd: HWND) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let mut actions: Vec<TrayAction> = Vec::new();
-        let mut add_info = |label: &str| {
+        let add_info = |label: &str| {
             let text = wide(label);
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(text.as_ptr()));
         };
-        let mut add_action = |label: &str, action: TrayAction| {
+        let mut add_item = |target: HMENU, flags: MENU_ITEM_FLAGS, label: &str, action: TrayAction| {
             actions.push(action);
             let id = actions.len();
             let text = wide(label);
-            let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr()));
+            let _ = AppendMenuW(target, MF_STRING | flags, id, PCWSTR(text.as_ptr()));
         };
 
         add_info(&state.header);
@@ -222,7 +222,9 @@ fn show_menu(hwnd: HWND) {
             for session in &state.sessions {
                 let prefix = if session.attention { "\u{25cf} " } else { "\u{25cb} " };
                 let label = format!("{prefix}{} \u{00b7} {}", session.title, session.detail);
-                add_action(
+                add_item(
+                    menu,
+                    MENU_ITEM_FLAGS(0),
                     &label,
                     TrayAction::OpenSession { host_home: session.host_home.clone(), id: session.id.clone() },
                 );
@@ -234,7 +236,7 @@ fn show_menu(hwnd: HWND) {
             add_info("Quota");
             for quota in &state.quotas {
                 let label = format!("{} \u{00b7} {}", quota.name, quota.summary);
-                add_action(&label, TrayAction::OpenSettings { section: Some("agent") });
+                add_item(menu, MENU_ITEM_FLAGS(0), &label, TrayAction::OpenSettings { section: Some("agent") });
             }
         }
 
@@ -242,11 +244,8 @@ fn show_menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             if let Ok(sub) = CreatePopupMenu() {
                 for mode in [KeepAwake::Off, KeepAwake::WhileBusy, KeepAwake::Always] {
-                    actions.push(TrayAction::SetKeepAwake(mode));
-                    let id = actions.len();
-                    let text = wide(keep_awake_label(mode));
                     let check = if state.keep_awake == mode { MF_CHECKED } else { MF_UNCHECKED };
-                    let _ = AppendMenuW(sub, MF_STRING | check, id, PCWSTR(text.as_ptr()));
+                    add_item(sub, check, keep_awake_label(mode), TrayAction::SetKeepAwake(mode));
                 }
                 let parent = wide(&format!("Keep awake: {}", keep_awake_label(state.keep_awake)));
                 let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(parent.as_ptr()));
@@ -254,11 +253,11 @@ fn show_menu(hwnd: HWND) {
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_action("Open Gannet", TrayAction::OpenApp);
-        add_action("New session\u{2026}", TrayAction::NewSession);
-        add_action("Settings\u{2026}", TrayAction::OpenSettings { section: None });
+        add_item(menu, MENU_ITEM_FLAGS(0), "Open Gannet", TrayAction::OpenApp);
+        add_item(menu, MENU_ITEM_FLAGS(0), "New session\u{2026}", TrayAction::NewSession);
+        add_item(menu, MENU_ITEM_FLAGS(0), "Settings\u{2026}", TrayAction::OpenSettings { section: None });
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_action("Quit Gannet", TrayAction::Quit);
+        add_item(menu, MENU_ITEM_FLAGS(0), "Quit Gannet", TrayAction::Quit);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

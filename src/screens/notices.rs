@@ -48,6 +48,7 @@ struct Answers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Of {
     Home(PathBuf),
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     Host(HostId),
 }
 
