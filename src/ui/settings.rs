@@ -131,11 +131,21 @@ pub fn rule() -> View {
 /// Settings on a computer: over the window, which is dimmed around it, with the parts listed
 /// beside the part shown under the search that finds them, or across its top in a narrow window,
 /// and the part named after Settings in its bar. A press beside it closes it, as its cross does.
+/// Live host status pinned at the top of the desktop Settings sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostStatus {
+    pub name: SharedString,
+    pub detail: SharedString,
+    pub online: bool,
+}
+
 pub fn settings_frame<B>(
     parts: Vec<Part>,
     shown: impl Fn() -> &'static str + Copy + 'static,
     on_show: impl Fn(&'static str) + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
+    status: impl Fn() -> HostStatus + Copy + 'static,
+    on_status: impl Fn() + Copy + 'static,
     body: impl IntoChild<B>,
 ) -> View {
     let wide = tokens::panes();
@@ -176,8 +186,11 @@ pub fn settings_frame<B>(
         .test_id("settings-body")
         .label(section)
         .child(view().px(px(sides)).pt_7().pb_8().child(view().w_full().max_w(px(MEASURE)).child(body)));
-    let (side, across) =
-        if wide { (Some(beside(parts, shown, on_show)), None) } else { (None, Some(across(parts, shown, on_show))) };
+    let (side, across) = if wide {
+        (Some(beside(parts, shown, on_show, status, on_status)), None)
+    } else {
+        (None, Some(across(parts, shown, on_show)))
+    };
     let page = view().flex_1().min_w(px(0.0)).child(head).child(across).child(held);
     let opens = motion().entering(motion::result_opens());
     let card = view()
@@ -255,7 +268,51 @@ fn beside(
     parts: Vec<Part>,
     shown: impl Fn() -> &'static str + Copy + 'static,
     on_show: impl Fn(&'static str) + Copy + 'static,
+    status: impl Fn() -> HostStatus + Copy + 'static,
+    on_status: impl Fn() + Copy + 'static,
 ) -> View {
+    let host_card = nsh_base::button()
+        .flex_row()
+        .items_center()
+            .gap_2p5()
+            .px_2p5()
+            .py_2()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border.opacity(0.6))
+            .bg(|| theme().card.opacity(0.8))
+            .hover(|s| s.bg(|| theme().card).border_color(|| theme().border))
+            .focus_visible(focus_ring)
+            .test_id("settings-host-status")
+            .accessibility_label(move || {
+                let current = status();
+                Some(SharedString::from(format!("{}: {}", current.name, current.detail)))
+            })
+            .on_press(on_status)
+            .child(
+                view()
+                    .size(px(28.0))
+                    .rounded(|| tokens::corner(Corner::Small))
+                    .bg(|| theme().muted)
+                    .items_center()
+                    .justify_center()
+                    .relative()
+                    .child(view().text_color(|| theme().foreground).child(icon(Icon::Computer, 14.0)))
+                    .child(view().absolute().bottom(px(3.0)).right(px(3.0)).size(px(7.0)).rounded_full().bg(
+                        move || if status().online { tokens::ink(Ink::Live) } else { tokens::ink(Ink::Attention) },
+                    )),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(label(move || status().name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+                    .child(
+                        label(move || status().detail, Type::Micro)
+                            .number_of_lines(1)
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            );
     let typed = signal(String::new());
     let at = element_ref();
     on_key_with("/", KeyOptions { when: When::NotEditing, ..KeyOptions::default() }, move |_| at.focus());
@@ -293,7 +350,8 @@ fn beside(
         .bg(|| theme().muted.opacity(0.45))
         .border_r(px(1.0))
         .border_color(|| theme().border)
-        .child(view().px_2().pt_2p5().pb_1p5().child(search))
+        .child(view().px_2().pt_2p5().pb_1().child(host_card))
+        .child(view().px_2().pt_1().pb_1p5().child(search))
         .child(scroll().flex_1().child(view().px_2().pb_3().child(listed)))
 }
 

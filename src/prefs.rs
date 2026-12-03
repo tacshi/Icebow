@@ -15,6 +15,8 @@ const LOCAL_HOST: &str = "local_host";
 const REMOTE_EDITOR: &str = "remote_editor";
 const SSH_HOST: &str = "ssh_host";
 const PREVIEW_TUNNELS: &str = "preview_tunnels";
+const UNREAD: &str = "unread";
+const MUTED: &str = "muted";
 
 /// Which local editor opens files and folders from paired remote computers on desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -138,6 +140,8 @@ struct Chosen {
     remote_editor: RemoteEditor,
     ssh_hosts: HashMap<String, String>,
     preview_tunnels: bool,
+    unread: Vec<String>,
+    muted: Vec<String>,
 }
 
 impl Default for Chosen {
@@ -153,6 +157,8 @@ impl Default for Chosen {
             remote_editor: RemoteEditor::default(),
             ssh_hosts: HashMap::new(),
             preview_tunnels: true,
+            unread: Vec::new(),
+            muted: Vec::new(),
         }
     }
 }
@@ -208,6 +214,16 @@ impl Chosen {
                 }
                 (PREVIEW_TUNNELS, "off" | "false" | "0") => chosen.preview_tunnels = false,
                 (PREVIEW_TUNNELS, "on" | "true" | "1") => chosen.preview_tunnels = true,
+                (UNREAD, key) if !key.is_empty() => {
+                    if !chosen.unread.iter().any(|existing| existing == key) {
+                        chosen.unread.push(key.to_owned());
+                    }
+                }
+                (MUTED, key) if !key.is_empty() => {
+                    if !chosen.muted.iter().any(|existing| existing == key) {
+                        chosen.muted.push(key.to_owned());
+                    }
+                }
                 _ => {}
             }
         }
@@ -242,6 +258,12 @@ impl Chosen {
         }
         if !self.preview_tunnels {
             out.push_str(&format!("{PREVIEW_TUNNELS}=off\n"));
+        }
+        for key in &self.unread {
+            out.push_str(&format!("{UNREAD}={key}\n"));
+        }
+        for key in &self.muted {
+            out.push_str(&format!("{MUTED}={key}\n"));
         }
         let _ = std::fs::write(folder.join("prefs"), out);
     }
@@ -403,6 +425,48 @@ impl Prefs {
         self.keep(|chosen| chosen.preview_tunnels = on);
     }
 
+    pub(crate) fn is_unread(&self, key: &str) -> bool {
+        self.chosen.with(|chosen| chosen.unread.iter().any(|entry| entry == key))
+    }
+
+    pub(crate) fn set_unread(&self, key: &str, unread: bool) {
+        if key.is_empty() {
+            return;
+        }
+        let has = self.chosen.with_untracked(|chosen| chosen.unread.iter().any(|entry| entry == key));
+        if has == unread {
+            return;
+        }
+        let key = key.to_owned();
+        self.keep(|chosen| {
+            if unread {
+                if !chosen.unread.iter().any(|entry| entry == &key) {
+                    chosen.unread.push(key);
+                }
+            } else {
+                chosen.unread.retain(|entry| entry != &key);
+            }
+        });
+    }
+
+    pub(crate) fn is_muted(&self, key: &str) -> bool {
+        self.chosen.with(|chosen| chosen.muted.iter().any(|entry| entry == key))
+    }
+
+    pub(crate) fn toggle_mute(&self, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        let key = key.to_owned();
+        self.keep(|chosen| {
+            if let Some(at) = chosen.muted.iter().position(|entry| entry == &key) {
+                chosen.muted.remove(at);
+            } else {
+                chosen.muted.push(key);
+            }
+        });
+    }
+
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
         self.chosen.update(change);
         let chosen = self.chosen.get_untracked();
@@ -468,6 +532,8 @@ mod tests {
                     remote_editor: RemoteEditor::Zed,
                     ssh_hosts,
                     preview_tunnels: false,
+                    unread: vec!["local\tw4".to_owned()],
+                    muted: vec!["local\tw9".to_owned()],
                 };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
@@ -487,6 +553,8 @@ mod tests {
                 remote_editor: RemoteEditor::Cursor,
                 ssh_hosts: HashMap::new(),
                 preview_tunnels: true,
+                unread: Vec::new(),
+                muted: Vec::new(),
             }
         );
         std::fs::write(

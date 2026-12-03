@@ -7,7 +7,7 @@ use gannet_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 
-pub(crate) use self::layout::{Across, Divider, PaneId, Rect, Slot, TabHead, Way};
+pub(crate) use self::layout::{Across, Divider, PaneId, Slot, TabHead, Way};
 use self::layout::{Tabs, in_scope};
 
 /// What a shell printed, on its way to the view that shows it: kept until the view has its size,
@@ -374,6 +374,17 @@ impl Shells {
 
     pub(crate) fn resize_split(&self, path: &[bool], at: f32) {
         self.tabs.update(|tabs| tabs.resize(path, at));
+    }
+
+    pub(crate) fn toggle_zoom(&self, pane: PaneId) {
+        self.tabs.update(|tabs| tabs.toggle_zoom(pane));
+        self.refocus();
+    }
+
+    pub(crate) fn toggle_zoom_focused(&self) {
+        if let Some(pane) = self.tabs.with_untracked(Tabs::focused) {
+            self.toggle_zoom(pane);
+        }
     }
 
     pub(crate) fn shell(&self, id: &TerminalId) -> Option<Shell> {

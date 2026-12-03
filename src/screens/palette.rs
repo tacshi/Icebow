@@ -1,0 +1,666 @@
+use gannet_proto::{SessionId, SessionState};
+use nsh_base::{input, theme};
+use nsh_core::prelude::*;
+
+use crate::{
+    desk::{Desk, Listed},
+    host::Host,
+    screens::{github, settings},
+    stage::SurfaceId,
+    terminal::{Across, Start},
+    ui::{Corner, Icon, Ink, LineField, STRONG, Type, corner, icon, ink, label, mono, small_icon_button},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    All,
+    Sessions,
+}
+
+pub(crate) type Open = Signal<Option<Mode>>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Actions {
+    pub desk: Desk,
+    pub field: LineField,
+    pub settings: settings::Open,
+    pub gh: github::Open,
+    pub composing: Signal<bool>,
+    pub terminal_host: Signal<Option<Host>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CommandId {
+    NewSession,
+    ToggleTerminal,
+    SplitTerminalRight,
+    ZoomTerminalPane,
+    ToggleGlance,
+    OpenGitHub,
+    OpenSettings,
+    OpenDiagnostics,
+    ToggleUnread,
+    ToggleMute,
+    ThemeSystem,
+    ThemeLight,
+    ThemeDark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EntryKind {
+    Session { host_idx: usize, id: SessionId, state: SessionState, unread: bool, muted: bool },
+    CreateSession(String),
+    Command(CommandId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    key: String,
+    title: String,
+    subtitle: String,
+    shortcut: &'static str,
+    glyph: Icon,
+    kind: EntryKind,
+}
+
+fn matches_query(query: &str, haystack: &[&str]) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    q.split_whitespace().all(|token| haystack.iter().any(|field| field.to_lowercase().contains(token)))
+}
+
+fn session_rank(state: SessionState, unread: bool, archived: bool) -> u8 {
+    if archived {
+        return 4;
+    }
+    match state {
+        SessionState::Waiting => 0,
+        SessionState::Running => 1,
+        _ if unread => 2,
+        _ => 3,
+    }
+}
+
+fn build_commands(has_open: bool, is_unread: bool, is_muted: bool) -> Vec<Entry> {
+    let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
+        key: format!("cmd:{key}"),
+        title: title.to_owned(),
+        subtitle: subtitle.to_owned(),
+        shortcut,
+        glyph,
+        kind: EntryKind::Command(id),
+    };
+    let mut items = vec![
+        cmd("new", "New session", "Start a fresh session in the Line", "⌘N", Icon::Compose, CommandId::NewSession),
+        cmd(
+            "term",
+            "Toggle Terminal",
+            "Show or hide the terminal surface",
+            "⌘J",
+            Icon::Terminal,
+            CommandId::ToggleTerminal,
+        ),
+        cmd(
+            "split",
+            "Split Terminal Right",
+            "Split the focused terminal pane side by side",
+            "⌘D",
+            Icon::SideBySide,
+            CommandId::SplitTerminalRight,
+        ),
+        cmd(
+            "zoom",
+            "Zoom / Restore Terminal Pane",
+            "Toggle full-tab zoom on the focused split pane",
+            "⌘⇧↩",
+            Icon::Expand,
+            CommandId::ZoomTerminalPane,
+        ),
+        cmd(
+            "glance",
+            "Toggle Glance",
+            "Overview of active and waiting sessions",
+            "⌘⇧\\",
+            Icon::Glance,
+            CommandId::ToggleGlance,
+        ),
+        cmd("github", "Open GitHub", "Browse pull requests and issues", "", Icon::PullRequest, CommandId::OpenGitHub),
+        cmd(
+            "settings",
+            "Open Settings",
+            "Configure hosts, agents, and appearance",
+            "⌘,",
+            Icon::Settings,
+            CommandId::OpenSettings,
+        ),
+        cmd(
+            "diag",
+            "Open Diagnostics & Live Logs",
+            "Inspect host.log and copy debug info",
+            "",
+            Icon::About,
+            CommandId::OpenDiagnostics,
+        ),
+    ];
+    if has_open {
+        items.push(if is_unread {
+            cmd(
+                "unread",
+                "Mark session as read",
+                "Clear the unread dot on this session",
+                "",
+                Icon::Check,
+                CommandId::ToggleUnread,
+            )
+        } else {
+            cmd(
+                "unread",
+                "Mark session as unread",
+                "Highlight this session in the list and badge",
+                "",
+                Icon::Eye,
+                CommandId::ToggleUnread,
+            )
+        });
+        items.push(if is_muted {
+            cmd(
+                "mute",
+                "Unmute session",
+                "Resume notifications for this session",
+                "",
+                Icon::BellOff,
+                CommandId::ToggleMute,
+            )
+        } else {
+            cmd(
+                "mute",
+                "Mute session",
+                "Silence notifications and badge for this session",
+                "",
+                Icon::BellOff,
+                CommandId::ToggleMute,
+            )
+        });
+    }
+    items.push(cmd(
+        "theme-sys",
+        "Appearance: System",
+        "Match macOS light or dark appearance",
+        "",
+        Icon::Contrast,
+        CommandId::ThemeSystem,
+    ));
+    items.push(cmd(
+        "theme-light",
+        "Appearance: Light",
+        "Switch to light appearance",
+        "",
+        Icon::Sun,
+        CommandId::ThemeLight,
+    ));
+    items.push(cmd(
+        "theme-dark",
+        "Appearance: Dark",
+        "Switch to dark appearance",
+        "",
+        Icon::Moon,
+        CommandId::ThemeDark,
+    ));
+    items
+}
+
+fn build_entries(
+    mode: Mode,
+    query: &str,
+    sessions: &[(usize, &Listed, bool, bool)],
+    has_open: bool,
+    open_unread: bool,
+    open_muted: bool,
+) -> Vec<Entry> {
+    let trimmed = query.trim();
+    let mut entries = Vec::new();
+
+    // 1. Sessions (ranked: Needs you -> Working -> Unread -> Recent -> Archived)
+    let mut ranked: Vec<(u8, usize, &Listed, bool, bool)> = sessions
+        .iter()
+        .filter(|(_, listed, _, _)| {
+            let folder = listed.session.projects.first().map(String::as_str).unwrap_or("");
+            let computer = listed.host.computer_name();
+            matches_query(trimmed, &[&listed.session.title, &listed.session.id.0, folder, computer.as_str()])
+        })
+        .map(|&(idx, listed, unread, muted)| {
+            (session_rank(listed.session.state, unread, listed.session.archived), idx, listed, unread, muted)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _, listed, _, _)| (*rank, std::cmp::Reverse(listed.session.updated_ms)));
+
+    let session_limit = if mode == Mode::Sessions || !trimmed.is_empty() { 14 } else { 6 };
+    for (pos, (_, host_idx, listed, unread, muted)) in ranked.into_iter().take(session_limit).enumerate() {
+        let folder = listed.session.projects.first().map(String::as_str).unwrap_or("No folder");
+        let computer = listed.host.computer_name();
+        let subtitle = format!("{folder} · {} · {computer}", listed.session.id.0);
+        let shortcut = if mode == Mode::Sessions && trimmed.is_empty() {
+            match pos {
+                0 => "⌘1",
+                1 => "⌘2",
+                2 => "⌘3",
+                3 => "⌘4",
+                4 => "⌘5",
+                5 => "⌘6",
+                6 => "⌘7",
+                7 => "⌘8",
+                8 => "⌘9",
+                _ => "",
+            }
+        } else {
+            ""
+        };
+        entries.push(Entry {
+            key: format!("session:{}:{}", host_idx, listed.session.id.0),
+            title: if listed.session.title.is_empty() {
+                listed.session.id.0.clone()
+            } else {
+                listed.session.title.clone()
+            },
+            subtitle,
+            shortcut,
+            glyph: Icon::Chat,
+            kind: EntryKind::Session {
+                host_idx,
+                id: listed.session.id.clone(),
+                state: listed.session.state,
+                unread,
+                muted,
+            },
+        });
+    }
+
+    // 2. Commands (in Mode::All)
+    if mode == Mode::All {
+        for command in build_commands(has_open, open_unread, open_muted) {
+            if matches_query(trimmed, &[&command.title, &command.subtitle]) {
+                entries.push(command);
+            }
+        }
+    }
+
+    // 3. Create session on the fly when user typed a query
+    if !trimmed.is_empty() {
+        entries.push(Entry {
+            key: format!("create:{trimmed}"),
+            title: format!("Start session: \u{201c}{trimmed}\u{201d}"),
+            subtitle: "Send to the Line on the current computer".to_owned(),
+            shortcut: "↩",
+            glyph: Icon::Compose,
+            kind: EntryKind::CreateSession(trimmed.to_owned()),
+        });
+    }
+
+    entries
+}
+
+fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
+    let Actions { desk, field, settings: settings_open, gh, composing, terminal_host } = actions;
+    match &entry.kind {
+        EntryKind::Session { host_idx, id, .. } => {
+            if let Some(host) = hosts.get(*host_idx) {
+                desk.open_on(host, id);
+            }
+        }
+        EntryKind::CreateSession(prompt) => {
+            batch(|| {
+                desk.end_glance();
+                desk.current().close_session();
+            });
+            desk.send(prompt.clone());
+        }
+        EntryKind::Command(cmd) => match cmd {
+            CommandId::NewSession => {
+                batch(|| {
+                    desk.end_glance();
+                    if !crate::ui::panes() && !is_desktop() {
+                        composing.set(true);
+                    }
+                    desk.current().close_session();
+                });
+                field.focus();
+            }
+            CommandId::ToggleTerminal => {
+                if !desk.stage().toggle(SurfaceId::terminal()) && is_desktop() {
+                    field.focus();
+                }
+            }
+            CommandId::SplitTerminalRight => {
+                let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
+                if !desk.stage().is_surface_open(&SurfaceId::terminal()) {
+                    desk.stage().toggle(SurfaceId::terminal());
+                }
+                let start = if host == desk.current() { host.shell_start() } else { Start::default() };
+                host.shells().split(Across::Right, start);
+            }
+            CommandId::ZoomTerminalPane => {
+                let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
+                host.shells().toggle_zoom_focused();
+            }
+            CommandId::ToggleGlance => desk.glance(),
+            CommandId::OpenGitHub => github::open_default(desk.current(), gh),
+            CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
+            CommandId::OpenDiagnostics => settings_open.set(Some(settings::ABOUT)),
+            CommandId::ToggleUnread => {
+                let host = desk.current();
+                if let Some(session) = host.open_session() {
+                    let unread = untracked(|| desk.is_unread(&host, &session.id));
+                    desk.set_unread(&host, &session.id, !unread);
+                }
+            }
+            CommandId::ToggleMute => {
+                let host = desk.current();
+                if let Some(session) = host.open_session() {
+                    desk.toggle_mute(&host, &session.id);
+                }
+            }
+            CommandId::ThemeSystem => desk.prefs().set_look(Appearance::System),
+            CommandId::ThemeLight => desk.prefs().set_look(Appearance::Light),
+            CommandId::ThemeDark => desk.prefs().set_look(Appearance::Dark),
+        },
+    }
+}
+
+/// Top-bar button that opens the Command Palette (`⇧⌘P`).
+pub(crate) fn button(open: Open) -> impl IntoElement {
+    small_icon_button(Icon::Command, || "Command palette (⇧⌘P)".into())
+        .test_id("open-palette")
+        .on_press(move || open.set(Some(Mode::All)))
+}
+
+/// Floating Command Palette & Quick Session Switcher overlay.
+pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
+    when(
+        move || open.with(Option::is_some),
+        move || {
+            let query = signal(String::new());
+            let selected = signal(0_usize);
+            let close = move || open.set(None);
+
+            let mode = move || open.get().unwrap_or(Mode::All);
+
+            let snapshot = computed(move || {
+                let listed = actions.desk.sessions();
+                let mut hosts: Vec<Host> = Vec::new();
+                let mut rows: Vec<(usize, Listed, bool, bool)> = Vec::with_capacity(listed.len());
+                for item in listed {
+                    let host_idx = hosts.iter().position(|h| *h == item.host).unwrap_or_else(|| {
+                        hosts.push(item.host);
+                        hosts.len() - 1
+                    });
+                    let unread = actions.desk.is_unread(&item.host, &item.session.id);
+                    let muted = actions.desk.is_muted(&item.host, &item.session.id);
+                    rows.push((host_idx, item, unread, muted));
+                }
+                let current = actions.desk.current();
+                let open_session = current.open_session();
+                let has_open = open_session.is_some();
+                let open_unread = open_session.as_ref().is_some_and(|s| actions.desk.is_unread(&current, &s.id));
+                let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
+                let refs: Vec<(usize, &Listed, bool, bool)> =
+                    rows.iter().map(|(idx, item, u, m)| (*idx, item, *u, *m)).collect();
+                let entries = build_entries(mode(), &query.get(), &refs, has_open, open_unread, open_muted);
+                (entries, hosts)
+            });
+
+            let execute = move |index: usize| {
+                let (entries, hosts) = snapshot.get_untracked();
+                if let Some(entry) = entries.get(index) {
+                    close();
+                    run_entry(entry, actions, &hosts);
+                }
+            };
+
+            let placeholder = move || -> String {
+                match mode() {
+                    Mode::All => "Search commands and sessions\u{2026}".to_owned(),
+                    Mode::Sessions => "Filter or create session\u{2026}".to_owned(),
+                }
+            };
+
+            let search_bar = view()
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .px_3p5()
+                .h(px(48.0))
+                .border_b(px(1.0))
+                .border_color(|| theme().border)
+                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
+                .child(
+                    input()
+                        .flex_1()
+                        .h(px(30.0))
+                        .value(move || query.get())
+                        .placeholder(placeholder)
+                        .auto_focus(true)
+                        .test_id("palette-input")
+                        .on_change(move |next: &str| {
+                            query.set(next.to_owned());
+                            selected.set(0);
+                        })
+                        .on_submit(move |_: &str| execute(selected.get_untracked()))
+                        .on_key_press(move |key: &str| match key {
+                            "Escape" => close(),
+                            "ArrowDown" => {
+                                let len = snapshot.with_untracked(|(e, _)| e.len());
+                                if len > 0 {
+                                    selected.update(|i| *i = (*i + 1) % len);
+                                }
+                            }
+                            "ArrowUp" => {
+                                let len = snapshot.with_untracked(|(e, _)| e.len());
+                                if len > 0 {
+                                    selected.update(|i| *i = if *i == 0 { len - 1 } else { *i - 1 });
+                                }
+                            }
+                            _ => {}
+                        }),
+                )
+                .child(
+                    nsh_base::button()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .h(px(24.0))
+                        .px_2p5()
+                        .rounded(|| corner(Corner::Small))
+                        .bg(|| theme().muted)
+                        .text_color(|| theme().muted_foreground)
+                        .hover(|s| s.text_color(|| theme().foreground))
+                        .on_press(move || {
+                            let next = match untracked(mode) {
+                                Mode::All => Mode::Sessions,
+                                Mode::Sessions => Mode::All,
+                            };
+                            open.set(Some(next));
+                            selected.set(0);
+                        })
+                        .child(label(
+                            move || -> SharedString {
+                                match mode() {
+                                    Mode::All => "All".into(),
+                                    Mode::Sessions => "Sessions".into(),
+                                }
+                            },
+                            Type::Micro,
+                        )),
+                );
+
+            let list = scroll().max_h(px(360.0)).child(dynamic(move || {
+                let (entries, _) = snapshot.get();
+                if entries.is_empty() {
+                    return view()
+                        .py_8()
+                        .px_4()
+                        .items_center()
+                        .child(
+                            label("No matching commands or sessions.", Type::Meta)
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .into_element();
+                }
+                let mut rows = Vec::with_capacity(entries.len());
+                for (index, entry) in entries.into_iter().enumerate() {
+                    let active = move || selected.get() == index;
+                    let dot = match entry.kind {
+                        EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
+                        EntryKind::Session { state: SessionState::Running, .. } => Some(ink(Ink::Live)),
+                        EntryKind::Session { unread: true, .. } => Some(ink(Ink::Attention)),
+                        _ => None,
+                    };
+                    let leading = match dot {
+                        Some(color) => view()
+                            .w(px(16.0))
+                            .items_center()
+                            .justify_center()
+                            .child(view().size(px(7.0)).rounded_full().bg(color))
+                            .into_element(),
+                        None => view()
+                            .w(px(16.0))
+                            .items_center()
+                            .justify_center()
+                            .text_color(|| theme().muted_foreground)
+                            .child(icon(entry.glyph, 14.0))
+                            .into_element(),
+                    };
+                    let muted_flag = matches!(entry.kind, EntryKind::Session { muted: true, .. });
+                    let shortcut = entry.shortcut;
+                    let title = entry.title.clone();
+                    let subtitle = entry.subtitle.clone();
+                    let row =
+                        nsh_base::button()
+                            .flex_row()
+                            .items_center()
+                            .gap_2p5()
+                            .px_2p5()
+                            .py_2()
+                            .rounded(|| corner(Corner::Medium))
+                            .style_when(active, |s| s.bg(|| theme().muted))
+                            .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+                            .on_press(move || execute(index))
+                            .child(leading)
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap_0p5()
+                                    .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
+                                    .child(
+                                        label(subtitle, Type::Micro)
+                                            .number_of_lines(1)
+                                            .text_color(|| theme().muted_foreground),
+                                    ),
+                            )
+                            .child(muted_flag.then(|| {
+                                view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))
+                            }))
+                            .child((!shortcut.is_empty()).then(|| {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_center()
+                                    .min_w(px(22.0))
+                                    .h(px(22.0))
+                                    .px_1p5()
+                                    .rounded(|| corner(Corner::Small))
+                                    .border_1()
+                                    .border_color(|| theme().border)
+                                    .bg(|| theme().background)
+                                    .child(mono(shortcut, Type::Micro).text_color(|| theme().muted_foreground))
+                            }));
+                    rows.push(row.into_element());
+                }
+                view().p_2().gap_0p5().child(rows).into_element()
+            }));
+
+            let footer = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_3p5()
+                .py_2()
+                .border_t(px(1.0))
+                .border_color(|| theme().border)
+                .bg(|| theme().muted.opacity(0.35))
+                .child(
+                    label("\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Run \u{00b7} Esc Close", Type::Micro)
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    label("\u{21e7}\u{2318}P Commands \u{00b7} \u{2318}K Sessions", Type::Micro)
+                        .text_color(|| theme().muted_foreground),
+                );
+
+            let card = view()
+                .w_full()
+                .max_w(px(540.0))
+                .overflow_hidden()
+                .rounded(|| corner(Corner::Largest))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_2xl()
+                .test_id("command-palette")
+                .child(search_bar)
+                .child(list)
+                .child(footer);
+
+            let backdrop =
+                view().absolute().inset_0().focusable(false).bg(|| ink(Ink::Scrim).opacity(0.24)).on_press(close);
+
+            let room = view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_start()
+                .pt(px(72.0))
+                .px_4()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(card);
+
+            view().absolute().inset_0().child(backdrop).child(room)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_query_requires_every_whitespace_token() {
+        assert!(matches_query("", &["Open Settings"]));
+        assert!(matches_query("diag log", &["Open Diagnostics & Live Logs", "Inspect host.log"]));
+        assert!(!matches_query("diag video", &["Open Diagnostics & Live Logs", "Inspect host.log"]));
+    }
+
+    #[test]
+    fn palette_filters_commands_and_offers_session_creation_for_freeform_queries() {
+        let entries = build_entries(Mode::All, "diagnostics", &[], false, false, false);
+        assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
+        assert!(entries.iter().any(|e| matches!(&e.kind, EntryKind::CreateSession(q) if q == "diagnostics")));
+
+        let session_only = build_entries(Mode::Sessions, "fix build", &[], false, false, false);
+        assert_eq!(session_only.len(), 1);
+        assert!(matches!(&session_only[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
+    }
+
+    #[test]
+    fn open_session_commands_reflect_unread_and_mute_state() {
+        let cmds = build_commands(true, false, false);
+        assert!(cmds.iter().any(|e| e.title == "Mark session as unread"));
+        assert!(cmds.iter().any(|e| e.title == "Mute session"));
+
+        let toggled = build_commands(true, true, true);
+        assert!(toggled.iter().any(|e| e.title == "Mark session as read"));
+        assert!(toggled.iter().any(|e| e.title == "Unmute session"));
+    }
+}

@@ -17,9 +17,9 @@ use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
 
 use super::{
-    background, file, github,
+    activity, background, file, github,
     history::{Go, History},
-    looking, requests, review,
+    looking, palette, requests, review,
     settings::{self, Open},
     simulator, stage, terminal, tray,
 };
@@ -121,6 +121,7 @@ struct Ways {
     history: History,
     composing: Signal<bool>,
     quota: Signal<bool>,
+    palette: palette::Open,
 }
 
 impl Ways {
@@ -129,7 +130,7 @@ impl Ways {
         self.over() || self.desk.glancing()
     }
 
-    /// Whether something lies over the pane and the list: Settings, Quota, a result, GitHub, pictures.
+    /// Whether something lies over the pane and the list: Settings, Quota, Palette, a result, GitHub, pictures.
     fn over(&self) -> bool {
         let host = self.desk.current();
         let over = host.shown().is_some()
@@ -140,7 +141,8 @@ impl Ways {
             || host.reviewed().is_some()
             || host.tray().is_some()
             || self.gh.with(Option::is_some)
-            || self.quota.get();
+            || self.quota.get()
+            || self.palette.with(Option::is_some);
         self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
     }
 
@@ -158,6 +160,9 @@ impl Ways {
         }
         if go == Go::Forward {
             return;
+        }
+        if self.palette.with_untracked(Option::is_some) {
+            return self.palette.set(None);
         }
         if self.open.with_untracked(Option::is_some) {
             return settings::back(self.open);
@@ -311,7 +316,18 @@ fn top(
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
     let tools = tools(desk, terminal_host, field);
     let results = tray::button(host, ways.gh);
-    let trail = view().flex_row().items_center().gap_0p5().child(results).child(screen).child(tools).child(gear);
+    let live = activity::button(desk, move || !beside(desk) || desk.stage().is_full());
+    let cmd = palette::button(ways.palette);
+    let trail = view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .child(live)
+        .child(cmd)
+        .child(results)
+        .child(screen)
+        .child(tools)
+        .child(gear);
     bar(lead, title, move || host().open_session().is_none() && !desk.glancing(), trail)
 }
 
@@ -2039,7 +2055,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(over(|host| looking::screen(host).into_element()))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
-        .child(settings::settings(desk, open));
+        .child(settings::settings(desk, open))
+        .child(palette::screen(
+            ways.palette,
+            palette::Actions { desk, field, settings: open, gh: ways.gh, composing, terminal_host },
+        ));
     terminal::toggle_keys(
         right_stage,
         move || active_terminal.get().shells(),
@@ -2062,6 +2082,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             if untracked(|| desk.current().has_host() && !ways.over()) {
                 new_session(desk, field, composing);
             }
+        });
+        on_key_with("mod+shift+p", first, move |_| {
+            ways.palette.set(Some(palette::Mode::All));
+        });
+        on_key_with("mod+k", first, move |_| {
+            ways.palette.set(Some(palette::Mode::Sessions));
         });
         if panes() {
             on_key_with("mod+shift+\\", first, move |_| desk.glance());
@@ -2166,7 +2192,15 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }
         !browser && github::open_url_in_app(host, gh, url)
     })));
-    let ways = Ways { desk, open, gh, history: History::start(desk), composing: signal(false), quota: signal(false) };
+    let ways = Ways {
+        desk,
+        open,
+        gh,
+        history: History::start(desk),
+        composing: signal(false),
+        quota: signal(false),
+        palette: signal(None),
+    };
     effect(move || {
         if let Some(section) = desk.take_settings_request() {
             open.set(Some(section.unwrap_or_else(|| settings::first(desk))));

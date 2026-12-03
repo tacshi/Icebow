@@ -292,6 +292,10 @@ pub(crate) fn begun(session: &SessionSummary) -> u64 {
     if session.created_ms > 0 { session.created_ms } else { session.since_ms }
 }
 
+fn session_pref_key(host: &Host, session: &SessionId) -> String {
+    format!("{}\t{}", host.place().home().display(), session.0)
+}
+
 fn keeps(phone: bool) -> PathBuf {
     match data_dir() {
         Some(own) if phone && std::env::var_os("GANNET_HOME").is_none() => own,
@@ -904,10 +908,27 @@ impl Desk {
         }
     }
 
+    pub(crate) fn is_unread(&self, host: &Host, session: &SessionId) -> bool {
+        self.prefs.is_unread(&session_pref_key(host, session))
+    }
+
+    pub(crate) fn set_unread(&self, host: &Host, session: &SessionId, unread: bool) {
+        self.prefs.set_unread(&session_pref_key(host, session), unread);
+    }
+
+    pub(crate) fn is_muted(&self, host: &Host, session: &SessionId) -> bool {
+        self.prefs.is_muted(&session_pref_key(host, session))
+    }
+
+    pub(crate) fn toggle_mute(&self, host: &Host, session: &SessionId) {
+        self.prefs.toggle_mute(&session_pref_key(host, session));
+    }
+
     /// Opens `session` on `host`, ending Glance if it is showing, and keeping `session` open if it
     /// is already shown.
     pub(crate) fn open_on(&self, host: &Host, session: &SessionId) {
         batch(|| {
+            self.set_unread(host, session, false);
             if self.glancing.get_untracked() {
                 self.glancing.set(false);
             }

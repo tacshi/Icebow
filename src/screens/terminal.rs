@@ -11,7 +11,7 @@ use crate::{
     desk::Desk,
     host::Host,
     stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    terminal::{Across, Divider, Rect, Shells, Slot, Start, TabHead, Way},
+    terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
         BarButton, Corner, Icon, LineField, Type, corner, foot_icon_button, icon_of, label, system_menu, tool_button,
     },
@@ -24,6 +24,7 @@ pub(crate) fn emulators() {
 
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
+const GUTTER: f32 = 6.0;
 
 fn folder_name(folder: &str) -> String {
     let trimmed = folder.trim_end_matches(['/', '\\']);
@@ -151,6 +152,11 @@ pub(crate) fn toggle_keys(
     on_key_with(split, first, move |_| {
         if visible() {
             shells().split(Across::Right, start());
+        }
+    });
+    on_key_with("mod+shift+enter", first, move |_| {
+        if visible() {
+            shells().toggle_zoom_focused();
         }
     });
 }
@@ -684,24 +690,32 @@ fn pane(
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let rect = move || slot.get().rect;
-    let several = computed(move || {
+    let is_split = move || slot.get().split;
+    let is_zoomed = move || slot.get().zoomed;
+    let framed = move || is_split() && !is_zoomed();
+    let focused = move || slot.get().focused;
+    let can_act = computed(move || {
         let slot = slot.get();
         let agent = slot.shell.as_ref().and_then(|id| shells.shell(id)).is_some_and(|shell| shell.agent);
-        !agent && (slot.rect != Rect::WHOLE || slot.shell.is_none())
+        !agent && (slot.split || slot.shell.is_none())
     });
-    let several = move || several.get();
+    let can_act = move || can_act.get();
     let shell = computed(move || slot.get().shell);
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
+    let inset = move || if framed() { GUTTER / 2.0 } else { 0.0 };
     view()
+        .group()
         .absolute()
-        .left(move || px(rect().x * width()))
-        .top(move || px(rect().y * height()))
-        .w(move || px(rect().w * width()))
-        .h(move || px(rect().h * height()))
+        .left(move || px(rect().x * width() + inset()))
+        .top(move || px(rect().y * height() + inset()))
+        .w(move || px((rect().w * width() - inset() * 2.0).max(0.0)))
+        .h(move || px((rect().h * height() - inset() * 2.0).max(0.0)))
         .overflow_hidden()
+        .bg(|| theme().background)
         .style_when(move || !slot.get().shown, |s| s.hidden())
-        .style_when(move || rect().x > 0.0, |s| s.border_l(px(1.0)).border_color(|| theme().border))
-        .style_when(move || rect().y > 0.0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
+        .style_when(framed, |s| s.rounded(|| corner(Corner::Medium)).border_1())
+        .style_when(move || framed() && focused(), |s| s.border_color(|| theme().foreground.opacity(0.22)))
+        .style_when(move || framed() && !focused(), |s| s.border_color(|| theme().border.opacity(0.7)))
         .on_mouse_up(move |_: &MouseEvent| shells.focus(slot.get_untracked().pane))
         .child(dynamic(move || match shell.get() {
             Some(id) => {
@@ -710,12 +724,37 @@ fn pane(
             }
             None => untracked(|| waiting_view(shells, slot).into_element()),
         }))
-        .child(when(several, move || {
-            view().absolute().top(px(4.0)).right(px(4.0)).child(
-                foot_icon_button(Icon::Close, || "Close this pane".into())
-                    .size(px(20.0))
-                    .on_press(move || shells.close_pane(slot.get_untracked().pane)),
-            )
+        .child(when(can_act, move || {
+            let zoom_button = move || {
+                dynamic(move || {
+                    let zoomed = is_zoomed();
+                    let glyph = if zoomed { Icon::Shrink } else { Icon::Expand };
+                    let tip = if zoomed { "Restore split" } else { "Zoom this pane" };
+                    foot_icon_button(glyph, move || tip.into())
+                        .size(px(20.0))
+                        .on_press(move || shells.toggle_zoom(slot.get_untracked().pane))
+                        .into_element()
+                })
+            };
+            view()
+                .absolute()
+                .top(px(6.0))
+                .right(px(6.0))
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .p_0p5()
+                .rounded(|| corner(Corner::Small))
+                .bg(|| theme().card.opacity(0.9))
+                .border_1()
+                .border_color(|| theme().border)
+                .style_when(move || !focused(), |s| s.opacity(0.0).group_hover(|s| s.opacity(1.0)))
+                .child(when(is_split, zoom_button))
+                .child(
+                    foot_icon_button(Icon::Close, || "Close this pane".into())
+                        .size(px(20.0))
+                        .on_press(move || shells.close_pane(slot.get_untracked().pane)),
+                )
         }))
 }
 
@@ -769,10 +808,12 @@ fn body(stage: Stage, shells: Shells, on_quote: Rc<dyn Fn(Quote)>) -> impl IntoE
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
+    let has_splits = move || !dividers().is_empty();
     view()
         .flex_1()
         .min_h(px(0.0))
         .relative()
+        .style_when(has_splits, |s| s.bg(|| theme().muted.opacity(0.45)))
         .on_layout(move |bounds: &Bounds<Points>| {
             if room.get_untracked() != bounds.size {
                 room.set(bounds.size);
@@ -799,13 +840,7 @@ impl TerminalSurface {
         visit: impl Fn(&SessionId) + 'static,
         on_quote: impl Fn(Quote) + 'static,
     ) -> Self {
-        Self {
-            desk,
-            active_host,
-            on_pick: Rc::new(on_pick),
-            visit: Rc::new(visit),
-            on_quote: Rc::new(on_quote),
-        }
+        Self { desk, active_host, on_pick: Rc::new(on_pick), visit: Rc::new(visit), on_quote: Rc::new(on_quote) }
     }
 }
 

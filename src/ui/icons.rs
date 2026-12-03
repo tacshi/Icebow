@@ -82,6 +82,8 @@ pub enum Icon {
     StarFilled,
     Gauge,
     WrapText,
+    BellOff,
+    Command,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -284,6 +286,10 @@ impl Icon {
             Icon::WrapText => {
                 r#"<line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/>"#
             }
+            Icon::BellOff => {
+                r#"<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>"#
+            }
+            Icon::Command => r#"<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>"#,
         }
     }
 

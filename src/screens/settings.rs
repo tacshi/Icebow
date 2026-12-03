@@ -15,11 +15,12 @@ use crate::{
     scanner::scans,
     timeline,
     ui::{
-        AgentRow, Allowance, BarButton, Brand, Devices, FolderBrowser, Icon, Kept, Listing, PageBar, Paired, Part,
-        Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, danger_row_button, file_size, glyph_tile,
-        group_of, grouped_here, grouped_page, habits, kept_field, kept_words, label, listed, note, pairing, panes,
-        pick, quota_details, row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame,
-        settings_list, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways, workings,
+        AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
+        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, corner,
+        danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words,
+        label, listed, mono, note, pairing, panes, pick, quota_details, row_button, rule, scope_pick, segmented,
+        segmented_words, setting, settings_frame, settings_list, spaced, stack, stacked, status_note, swatches,
+        tile_row, toggle, ways, workings,
     },
 };
 
@@ -32,7 +33,7 @@ const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const PROJECTS: &str = "projects";
 pub(crate) const PAIRED: &str = "paired";
-const ABOUT: &str = "about";
+pub(crate) const ABOUT: &str = "about";
 
 /// The sheet's first page, the parts of Settings listed.
 const LIST: &str = "list";
@@ -89,7 +90,13 @@ fn parts(desk: Desk) -> Vec<Part> {
     parts.push(part(PROJECTS, "Projects", Icon::Folder, workspace, "folders add remove repositories"));
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
     parts.push(part(PAIRED, paired, glyph, workspace, "phones computers pair pairing code relay tailnet away remove"));
-    parts.push(part(ABOUT, "About", Icon::About, Some("Gannet"), "version host build folder"));
+    parts.push(part(
+        ABOUT,
+        "About",
+        Icon::About,
+        Some("Gannet"),
+        "version host build folder diagnostics logs debug copy",
+    ));
     parts
 }
 
@@ -1108,9 +1115,63 @@ fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
     view().child(group_of("Paired with this device", spaced(computers(desk, open))))
 }
 
+const LOG_TAIL_LINES: usize = 120;
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
+const LOG_POLL: Duration = Duration::from_secs(2);
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > LOG_TAIL_BYTES {
+        let _ = file.seek(SeekFrom::Start(len - LOG_TAIL_BYTES));
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let tail = lines[start..].join("\n");
+    (!tail.trim().is_empty()).then_some(tail)
+}
+
+fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
+    let mut lines = vec![format!("Gannet: {app} ({:?})", os())];
+    match host.settings() {
+        Some(settings) => {
+            lines.push(format!("Host: {} ({} on {})", settings.name, settings.build, settings.system));
+            lines.push(format!("Home: {}", settings.home));
+            let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.name.as_str()).collect();
+            if !found.is_empty() {
+                lines.push(format!("Agents: {}", found.join(", ")));
+            }
+        }
+        None => lines.push(format!("Host: {}", if host.has_host() { "disconnected" } else { "none" })),
+    }
+    lines.push(format!("Hosts tracked: {}", hosts.len()));
+    for peer in hosts {
+        let label = peer.host_name().unwrap_or_else(|| peer.computer_name());
+        let state = if peer.settings().is_some() { "online" } else { "offline" };
+        lines.push(format!("  - {label} ({state})"));
+    }
+    lines.join("\n")
+}
+
 fn about(desk: Desk) -> impl IntoElement {
     let host = desk.own().unwrap_or_else(|| desk.current());
     let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    let app_for_copy = app.clone();
+    let copied_info = signal(false);
+    let copy_info = row_button(move || -> SharedString {
+        if copied_info.get() { "Copied".into() } else { "Copy debug info".into() }
+    })
+    .on_press(move || {
+        let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
+        drop(set_clipboard(info));
+        copied_info.set(true);
+        set_timeout(COPIED_FOR, move || copied_info.set(false));
+    });
     let host_says = move || {
         SharedString::from(match host.settings() {
             Some(settings) => {
@@ -1132,9 +1193,91 @@ fn about(desk: Desk) -> impl IntoElement {
             ))
         },
     );
+    let diagnostics = when(
+        move || !host.elsewhere() && !folder().is_empty(),
+        move || {
+            let log_path = move || std::path::PathBuf::from(folder()).join("host.log");
+            let paused = signal(false);
+            let copied_log = signal(false);
+            let log_text = signal(read_log_tail(&untracked(log_path), LOG_TAIL_LINES));
+            let refresh = move || {
+                if !paused.get_untracked() {
+                    let path = untracked(log_path);
+                    log_text.set(read_log_tail(&path, LOG_TAIL_LINES));
+                }
+            };
+            set_interval(LOG_POLL, refresh);
+            let controls = view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    row_button(move || -> SharedString {
+                        if paused.get() { "Resume".into() } else { "Pause".into() }
+                    })
+                    .on_press(move || {
+                        let next = !paused.get_untracked();
+                        paused.set(next);
+                        if !next {
+                            refresh();
+                        }
+                    }),
+                )
+                .child(
+                    row_button(move || -> SharedString {
+                        if copied_log.get() { "Copied".into() } else { "Copy logs".into() }
+                    })
+                    .on_press(move || {
+                        if let Some(text) = log_text.get_untracked() {
+                            drop(set_clipboard(text));
+                            copied_log.set(true);
+                            set_timeout(COPIED_FOR, move || copied_log.set(false));
+                        }
+                    }),
+                )
+                .child(row_button("Open file").on_press(move || {
+                    let path = untracked(log_path);
+                    drop(open_path(path.to_string_lossy().into_owned()));
+                }));
+            let log_view = scroll()
+                .max_h(px(260.0))
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().background)
+                .p_2p5()
+                .child(
+                    mono(
+                        move || {
+                            SharedString::from(log_text.get().unwrap_or_else(|| "No host log output yet.".to_owned()))
+                        },
+                        Type::Micro,
+                    )
+                    .selectable(true)
+                    .text_color(|| theme().foreground),
+                );
+            group_of(
+                "Diagnostics",
+                view()
+                    .child(setting(
+                        "Live host log",
+                        move || {
+                            if paused.get() {
+                                SharedString::from("Paused (host.log)")
+                            } else {
+                                SharedString::from("Auto-refreshing every 2s (host.log)")
+                            }
+                        },
+                        controls,
+                    ))
+                    .child(spaced(log_view)),
+            )
+        },
+    );
     view()
-        .child(group_of("This device", setting("Gannet", SharedString::from(format!("Version {app}.")), None::<View>)))
+        .child(group_of("This device", setting("Gannet", SharedString::from(format!("Version {app}.")), copy_info)))
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
+        .child(diagnostics)
 }
 
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
@@ -1164,7 +1307,29 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
                 let _own = desk.own();
                 untracked(|| body(desk, open, part))
             });
-            settings_frame(parts(desk), shown, move |part| open.set(Some(part)), move || open.set(None), body)
+            let host_status = move || {
+                let host = desk.own().unwrap_or_else(|| desk.current());
+                match host.settings() {
+                    Some(settings) => HostStatus {
+                        name: SharedString::from(settings.name),
+                        detail: SharedString::from(format!("Running \u{00b7} {}", settings.build)),
+                        online: true,
+                    },
+                    None if host.has_host() => {
+                        HostStatus { name: host.computer_name(), detail: "Reconnecting\u{2026}".into(), online: false }
+                    }
+                    None => HostStatus { name: "Host".into(), detail: "Not running".into(), online: false },
+                }
+            };
+            settings_frame(
+                parts(desk),
+                shown,
+                move |part| open.set(Some(part)),
+                move || open.set(None),
+                host_status,
+                move || open.set(Some(ABOUT)),
+                body,
+            )
         },
     )
     .into_element()
@@ -1367,5 +1532,17 @@ mod tests {
         assert_eq!(row(own.clone(), true), ("Your own install".into(), "Install".into()));
         let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
         assert_eq!(row(theirs, true), ("Your own install".into(), String::new()));
+    }
+
+    #[test]
+    fn read_log_tail_returns_last_lines_and_handles_missing_files() {
+        let dir = std::env::temp_dir().join(format!("gannet-log-tail-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("host.log");
+        assert_eq!(read_log_tail(&path, 5), None);
+        let content = (1..=10).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        std::fs::write(&path, content).unwrap();
+        assert_eq!(read_log_tail(&path, 3), Some("line 8\nline 9\nline 10".to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
