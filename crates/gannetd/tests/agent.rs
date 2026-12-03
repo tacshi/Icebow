@@ -1578,6 +1578,32 @@ fn a_branch_switched_in_a_project_is_told_to_every_device() {
 }
 
 #[test]
+fn what_a_turn_changed_shows_while_it_still_works() {
+    let home = home("changes-while-working");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("Please note it slowly", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    let changed =
+        sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.changes.is_some()));
+    let known = changed.into_iter().find(|known| known.id == session).unwrap();
+    assert_eq!(known.state, SessionState::Running, "the changes show before the turn ends");
+    let changes = known.changes.unwrap();
+    assert_eq!((changes.turn, changes.files), (1, 1));
+    device.stop(&session);
+    ended(&updates, &session, SessionState::Stopped);
+}
+
+#[test]
 fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     let home = home("changes");
     let _host = host_with_agent(&home);
