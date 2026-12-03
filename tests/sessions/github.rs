@@ -280,3 +280,61 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     Ok(())
 }
+
+#[test]
+fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result<(), String> {
+    let gh = built("examples/fake_gh");
+
+    let foot_height = |app: &Headless| -> Result<f32, String> {
+        let sel = format!("{VIEW} >> id:gh-detail-foot");
+        Ok(app.screen().layout(&sel)?.ok_or_else(|| format!("{sel} is laid out nowhere"))?.bounds.size.height.0)
+    };
+
+    for (name, check_popover, make_app) in [
+        ("desktop", true, (|b: &Bench| b.mac(PANES)) as fn(&Bench) -> Headless),
+        ("phone", false, (|b: &Bench| b.touch(COLUMN)) as fn(&Bench) -> Headless),
+    ] {
+        let bench = Bench::new(&format!("github-merge-footer-{name}"));
+        let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+        let _host = bench.host(5);
+        let mut app = make_app(&bench);
+        app.wait_for("Nothing here yet")?;
+        on_github(&bench, "tide-tables", true);
+        app.press("id:open-github")?;
+        app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))
+            .map_err(|e| format!("{name}: {e}"))?;
+        app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+        app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
+
+        let resting = foot_height(&app)?;
+        app.press(&format!("{VIEW} >> text:Merge PR"))?;
+        app.wait_for(&format!("{VIEW} >> text:Confirm merge"))?;
+        app.wait_for(&format!("{VIEW} >> text:Squash into main"))?;
+        let confirming = foot_height(&app)?;
+        assert_eq!(
+            resting, confirming,
+            "{name}: footer height jumped when entering merge confirmation ({resting} -> {confirming})"
+        );
+
+        if check_popover {
+            app.press(&format!("{VIEW} >> label:Merge method: Squash"))?;
+            app.wait_for("label:Merge method: Merge")?;
+            app.press("label:Merge method: Merge")?;
+            app.wait_for(&format!("{VIEW} >> text:Merge into main"))?;
+            let after_method = foot_height(&app)?;
+            assert_eq!(
+                resting, after_method,
+                "{name}: footer height changed after switching merge method ({resting} -> {after_method})"
+            );
+        }
+
+        app.press(&format!("{VIEW} >> text:Cancel"))?;
+        app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
+        let cancelled = foot_height(&app)?;
+        assert_eq!(
+            resting, cancelled,
+            "{name}: footer height changed after cancelling merge ({resting} -> {cancelled})"
+        );
+    }
+    Ok(())
+}

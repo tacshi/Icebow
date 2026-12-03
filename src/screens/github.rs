@@ -8,16 +8,16 @@ use gannet_proto::{
     Saying, SessionId, SessionSummary,
 };
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     host::{GitHubAct, GitHubCache, Host},
     timeline,
     ui::{
-        BarButton, Corner, GH_READING, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant, button, corner, for_form,
-        gh_badge, gh_check_row, gh_detail_head, gh_item_row, gh_merge_button, gh_meta_pill, gh_search_input,
-        gh_session_link, gh_state, gh_status, gh_thread_row, label, note, offer_card, panes, pick as pick_one, reading,
-        result_frame_with, segmented, segmented_words, small_icon_button,
+        BarButton, GH_READING, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant, button, for_form, gh_badge,
+        gh_check_row, gh_detail_foot, gh_detail_head, gh_item_row, gh_merge_summary, gh_meta_pill, gh_search_input,
+        gh_session_link, gh_state, gh_status, gh_thread_row, label, note, offer_card, panes, pick as pick_one, pick_sm,
+        reading, result_frame_with, segmented, segmented_words, small_icon_button, words_rise,
     },
 };
 
@@ -831,11 +831,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
     } else {
         pull_offers(host, open, project, &detail)
     };
-    let foot = view()
-        .border_t_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
-        .child(view().w_full().max_w(px(READING)).self_center().px_5().py_3().child(offers));
+    let foot = gh_detail_foot(offers);
 
     let page = scroll().flex_1().min_h(px(0.0)).child(
         view()
@@ -865,10 +861,12 @@ fn item_of(host: Host, project: &ProjectId, author: &str) -> SharedString {
 }
 
 /// What the foot of a pull request not merged offers: whether it merges without conflicts while
-/// it is open, the sessions to start on it, and merging it, confirmed with the way to merge.
+/// it is open, the sessions to start on it, and merging it in place without shifting the footer's
+/// height or nesting another card.
 fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) -> View {
     let s = &detail.summary;
     let merging = signal(false);
+    let toggled = signal(false);
     let asked = asked(host);
     let default_method = detail.allowed_merge_methods.first().copied().unwrap_or(MergeMethod::Squash);
     let chosen_method = signal(default_method);
@@ -879,118 +877,158 @@ fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) 
     let merge_num = s.number;
     let merge_base = stored(s.base_branch.clone());
     let merge_session = stored(s.linked_sessions.first().cloned());
+
     let merge_confirm = when(
         move || merging.get(),
         move || {
-            let short = merge_sha.with(|sha| sha.get(..7).unwrap_or(sha).to_owned());
-            let info = SharedString::from(format!(
-                "Merging PR #{merge_num} into {} at commit {short}. Refuses if a newer commit lands first.",
-                merge_base.get()
-            ));
-            let ways: Vec<(&'static str, Icon, &'static str)> = allowed_methods
-                .get()
-                .into_iter()
-                .map(|m| match m {
-                    MergeMethod::Squash => ("squash", Icon::Merged, "Squash"),
-                    MergeMethod::Merge => ("merge", Icon::Branch, "Merge"),
-                    MergeMethod::Rebase => ("rebase", Icon::Refresh, "Rebase"),
-                })
-                .collect();
-            let methods = segmented(
-                "Merge method",
-                ways,
-                move || match chosen_method.get() {
-                    MergeMethod::Squash => "squash",
-                    MergeMethod::Merge => "merge",
-                    MergeMethod::Rebase => "rebase",
-                },
-                move |picked| {
-                    chosen_method.set(match picked {
-                        "merge" => MergeMethod::Merge,
-                        "rebase" => MergeMethod::Rebase,
-                        _ => MergeMethod::Squash,
-                    });
-                },
-            );
-            let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
-            let confirm = gh_merge_button(says).disabled(move || asked().is_some()).on_press(move || {
-                let call = Call::GitHubMerge {
-                    project: merge_proj.get(),
-                    number: merge_num,
-                    expected_head_sha: merge_sha.get(),
-                    method: chosen_method.get(),
-                    session: merge_session.get(),
-                };
-                act(host, GitHubAct::Merge, call);
+            on_key_with("escape", KeyOptions { when: When::NotEditing, ..KeyOptions::default() }, move |_| {
+                if asked().is_none() {
+                    merging.set(false);
+                }
             });
+            let short = SharedString::from(merge_sha.with(|sha| sha.get(..7).unwrap_or(sha).to_owned()));
+            let summary_says = move || {
+                let verb = match chosen_method.get() {
+                    MergeMethod::Squash => "Squash into",
+                    MergeMethod::Merge => "Merge into",
+                    MergeMethod::Rebase => "Rebase onto",
+                };
+                SharedString::from(format!("{verb} {}", merge_base.get()))
+            };
+            let method_picks = move || {
+                allowed_methods
+                    .get()
+                    .into_iter()
+                    .map(|m| match m {
+                        MergeMethod::Squash => Pick {
+                            key: "squash".into(),
+                            name: "Squash".into(),
+                            about: "Combine commits into one".into(),
+                        },
+                        MergeMethod::Merge => {
+                            Pick { key: "merge".into(), name: "Merge".into(), about: "Create a merge commit".into() }
+                        }
+                        MergeMethod::Rebase => Pick {
+                            key: "rebase".into(),
+                            name: "Rebase".into(),
+                            about: "Replay commits onto base".into(),
+                        },
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let chosen_key = move || -> SharedString {
+                match chosen_method.get() {
+                    MergeMethod::Squash => "squash".into(),
+                    MergeMethod::Merge => "merge".into(),
+                    MergeMethod::Rebase => "rebase".into(),
+                }
+            };
+            let pick_method = move |picked: &SharedString| {
+                chosen_method.set(match picked.as_str() {
+                    "merge" => MergeMethod::Merge,
+                    "rebase" => MergeMethod::Rebase,
+                    _ => MergeMethod::Squash,
+                });
+            };
+            let method_control = allowed_methods.with(|m| m.len() > 1).then(|| {
+                pick_sm(|| "Merge method".into(), method_picks, chosen_key, move || asked().is_some(), pick_method)
+            });
+            let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
+            let confirm =
+                button(Variant::Primary, Size::Sm, says).disabled(move || asked().is_some()).on_press(move || {
+                    let call = Call::GitHubMerge {
+                        project: merge_proj.get(),
+                        number: merge_num,
+                        expected_head_sha: merge_sha.get(),
+                        method: chosen_method.get(),
+                        session: merge_session.get(),
+                    };
+                    act(host, GitHubAct::Merge, call);
+                });
             let cancel = button(Variant::Default, Size::Sm, "Cancel")
                 .disabled(move || asked().is_some())
                 .on_press(move || merging.set(false));
-            view()
-                .p_3()
-                .gap_2p5()
-                .rounded(|| corner(Corner::Large))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .child(label(move || info.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
-                .child(methods)
-                .child(view().flex_row().gap_2().child(confirm).child(cancel))
+            let block = view().gap_2p5().child(gh_merge_summary(summary_says, short)).child(
+                view().flex_row().flex_wrap().items_center().gap_2().child(confirm).child(method_control).child(cancel),
+            );
+            if reduce_motion() {
+                block
+            } else {
+                let enters = motion().entering(words_rise());
+                block.bind_motion(&enters)
+            }
         },
     );
 
     let is_open = s.state.eq_ignore_ascii_case("open");
-    let link_for_review = pr_link(s);
-    let link_for_carry = pr_link(s);
-    let link_for_conflict = pr_link(s);
+    let summary_for_rest = stored(s.clone());
+    let link_for_review = stored(pr_link(s));
+    let link_for_carry = stored(pr_link(s));
+    let link_for_conflict = stored(pr_link(s));
     let branching_pr = Branching::PullRequest { number: s.number, branch: s.head_branch.clone(), fork: s.fork };
-    let review_prompt = pr_review_prompt(detail);
-    let carry_prompt = pr_carry_on_prompt(detail);
-    let conflict_prompt = pr_conflict_prompt(detail);
+    let review_prompt = stored(pr_review_prompt(detail));
+    let carry_prompt = stored(pr_carry_on_prompt(detail));
+    let conflict_prompt = stored(pr_conflict_prompt(detail));
 
-    let proj_rev = project.clone();
-    let proj_carry = project.clone();
-    let proj_conf = project;
-    let b_rev = branching_pr.clone();
-    let b_carry = branching_pr.clone();
-    let b_conf = branching_pr;
+    let proj_rev = stored(project.clone());
+    let proj_carry = stored(project.clone());
+    let proj_conf = stored(project);
+    let b_rev = stored(branching_pr.clone());
+    let b_carry = stored(branching_pr.clone());
+    let b_conf = stored(branching_pr);
 
     let can_merge = is_open && s.mergeable != Mergeability::Conflicting && !s.head_sha.is_empty();
     let has_conflicts = is_open && s.mergeable == Mergeability::Conflicting;
     let review_variant = if can_merge || has_conflicts { Variant::Default } else { Variant::Primary };
 
-    let review_btn = button(review_variant, Size::Sm, "Review PR").on_press(move || {
-        start_session(host, open, proj_rev.clone(), link_for_review.clone(), b_rev.clone(), review_prompt.clone());
-    });
-    let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix").on_press(move || {
-        start_session(host, open, proj_carry.clone(), link_for_carry.clone(), b_carry.clone(), carry_prompt.clone());
-    });
-    let conflict_btn = has_conflicts.then(|| {
-        button(Variant::Primary, Size::Sm, "Resolve conflicts").on_press(move || {
-            start_session(
-                host,
-                open,
-                proj_conf.clone(),
-                link_for_conflict.clone(),
-                b_conf.clone(),
-                conflict_prompt.clone(),
-            );
-        })
-    });
-    let merge_btn = can_merge.then(|| {
-        button(Variant::Primary, Size::Sm, "Merge PR").on_press(move || merging.update(|open| *open = !*open))
-    });
+    let resting = when(
+        move || !merging.get(),
+        move || {
+            let review_btn = button(review_variant, Size::Sm, "Review PR").on_press(move || {
+                start_session(host, open, proj_rev.get(), link_for_review.get(), b_rev.get(), review_prompt.get());
+            });
+            let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix").on_press(move || {
+                start_session(host, open, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
+            });
+            let conflict_btn = has_conflicts.then(|| {
+                button(Variant::Primary, Size::Sm, "Resolve conflicts").on_press(move || {
+                    start_session(
+                        host,
+                        open,
+                        proj_conf.get(),
+                        link_for_conflict.get(),
+                        b_conf.get(),
+                        conflict_prompt.get(),
+                    );
+                })
+            });
+            let merge_btn = can_merge.then(|| {
+                button(Variant::Primary, Size::Sm, "Merge PR").on_press(move || {
+                    toggled.set(true);
+                    merging.set(true);
+                })
+            });
+            let status = is_open.then(|| summary_for_rest.with(|s| conflicts(s)));
+            let actions = view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(merge_btn)
+                .child(conflict_btn)
+                .child(carry_btn)
+                .child(review_btn);
+            let block = view().gap_2p5().child(status).child(actions);
+            if toggled.get_untracked() && !reduce_motion() {
+                let enters = motion().entering(words_rise());
+                block.bind_motion(&enters)
+            } else {
+                block
+            }
+        },
+    );
 
-    let actions = view()
-        .flex_row()
-        .flex_wrap()
-        .gap_2()
-        .style_when(move || merging.get(), |s| s.hidden())
-        .child(merge_btn)
-        .child(conflict_btn)
-        .child(carry_btn)
-        .child(review_btn);
-    view().gap_2p5().child(is_open.then(|| conflicts(s))).child(merge_confirm).child(actions)
+    view().child(resting).child(merge_confirm)
 }
 
 /// Whether an open pull request merges into its base without conflicts, as GitHub's merge box
@@ -1122,19 +1160,7 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
         start_session(host, open, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
     });
 
-    let foot = view().border_t_1().border_color(|| theme().border).bg(|| theme().background).child(
-        view()
-            .w_full()
-            .max_w(px(READING))
-            .self_center()
-            .px_5()
-            .py_3()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .child(work_btn)
-            .child(plan_btn),
-    );
+    let foot = gh_detail_foot(view().flex_row().flex_wrap().items_center().gap_2().child(work_btn).child(plan_btn));
 
     let title = format!("#{} {}", s.number, s.title).into();
     let head =
