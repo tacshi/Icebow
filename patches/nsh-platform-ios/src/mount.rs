@@ -2558,8 +2558,14 @@ impl Mounter {
         }
     }
 
-    /// The user edited an input. Always reported: the engine keeps the text
-    /// for layout and stale-value checks even without a JS listener.
+    /// The user edited an input. Always reported when the text actually
+    /// changed: the engine keeps the text for layout and stale-value checks
+    /// even without a JS listener. A `textViewDidChange:` whose text is
+    /// already `input.known` (such as UIKit committing a dead key or IME
+    /// composition whose text did not change, after
+    /// `textViewDidChangeSelection:` already ended the composition) is skipped
+    /// so the commit is not replayed a second time and `input.count` is not
+    /// bumped past the engine's refill.
     pub(crate) fn input_changed(&mut self, id: NodeId, text: String) {
         let Some(Slot {
             native: Native::Input(input),
@@ -2568,6 +2574,9 @@ impl Mounter {
         else {
             return;
         };
+        if text == input.known {
+            return;
+        }
         input.count += 1;
         input.known.clone_from(&text);
         input.update_placeholder();
