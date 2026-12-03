@@ -2580,11 +2580,18 @@ impl Mounter {
     }
 
     /// The user edited input `id` to `text`, with the marked text `marked`
-    /// (`None`: no composition). A composition that starts or changes is
-    /// reported before the `onChangeText` of the text holding it, and one
-    /// that ends after the `onChangeText` of the text it committed, as
-    /// browsers order them.
-    pub(crate) fn input_edited(&mut self, id: NodeId, text: String, marked: Option<String>) {
+    /// (`None`: no composition) and `selection` after the edit. A composition
+    /// that starts or changes is reported before the `onChangeText` of the
+    /// text holding it, and one that ends after the `onChangeText` of the
+    /// text it committed, as browsers order them. Any selection change UIKit
+    /// reported before this edit's text is reported afterwards.
+    pub(crate) fn input_edited(
+        &mut self,
+        id: NodeId,
+        text: String,
+        marked: Option<String>,
+        selection: Option<(u32, u32)>,
+    ) {
         if marked.is_some() {
             if let Some(Slot {
                 native: Native::Input(input),
@@ -2599,6 +2606,48 @@ impl Mounter {
             self.input_changed(id, text.clone());
             self.input_composition(id, text, marked);
         }
+        if let Some((start, end)) = selection
+            && let Some(Slot {
+                native: Native::Input(input),
+                ..
+            }) = self.slot_mut(id)
+            && std::mem::take(&mut input.deferred_selection)
+        {
+            self.selection_event(id, start, end);
+        }
+    }
+
+    /// A UIKit selection callback of input `id` saw `text` with `start..end`.
+    /// Deferred while `text` is an edit not reported yet: UIKit reports the
+    /// selection an edit leaves before `textViewDidChange:` / `EditingChanged`
+    /// reports its text, so `input_edited` reports it after the text and
+    /// composition instead.
+    pub(crate) fn input_selection(&mut self, id: NodeId, text: String, start: u32, end: u32) {
+        let Some(Slot {
+            native: Native::Input(input),
+            ..
+        }) = self.slot_mut(id)
+        else {
+            return;
+        };
+        if text != input.known {
+            input.deferred_selection = true;
+            return;
+        }
+        input.deferred_selection = false;
+        self.selection_event(id, start, end);
+    }
+
+    /// `onSelectionChange` of input `id`, if it listens.
+    fn selection_event(&self, id: NodeId, start: u32, end: u32) {
+        self.input_event(
+            id,
+            EventKind::SelectionChange,
+            EventPayload::Map(vec![
+                ("start", nsh_core::PayloadValue::Number(start as f64)),
+                ("end", nsh_core::PayloadValue::Number(end as f64)),
+            ]),
+        );
     }
 
     /// A UIKit callback of input `id` saw `text` with the marked text

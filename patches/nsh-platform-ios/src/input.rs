@@ -1225,6 +1225,10 @@ pub(crate) struct Input {
     /// (`onChangeText`) or set from JS. A UIKit callback that sees another
     /// text comes before the one reporting it.
     pub(crate) known: String,
+    /// A selection change UIKit reported before the edit that changed the
+    /// text: emitted once [`crate::mount::Mounter::input_edited`] reports the
+    /// text.
+    pub(crate) deferred_selection: bool,
     /// The text an input method is composing, while a composition is in
     /// progress.
     composition: Option<String>,
@@ -1249,6 +1253,7 @@ impl Input {
             id,
             count: 0,
             known: String::new(),
+            deferred_selection: false,
             composition: None,
             pending: None,
             config: None,
@@ -1560,6 +1565,7 @@ impl Input {
 
     fn set_text(&mut self, text: &str) {
         self.known = text.to_owned();
+        self.deferred_selection = false;
         let text = NSString::from_str(text);
         match &self.editor {
             Editor::Line(field) => field.setText(Some(&text)),
