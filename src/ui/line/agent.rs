@@ -443,7 +443,10 @@ where
 
         let content = move || {
             let query = signal(String::new());
-            let starred = signal(false);
+            let initial_takers = takers();
+            let has_saves = initial_takers.len() > 1
+                && !visible_models(&initial_takers, &all(), &pinned(), "", true, &agent()).is_empty();
+            let starred = signal(has_saves);
             let highlighted = signal(0_usize);
             let expanded_footer = signal(None::<SharedString>);
             let search_ref = element_ref();
@@ -1788,6 +1791,16 @@ mod tests {
         app.wait_for("label:Claude Sonnet 4.6, Claude Code").unwrap();
         app.press("label:Claude Sonnet 4.6, Claude Code").unwrap();
         app.wait_for("label:/^Agent: Claude Code \u{00b7} Claude Sonnet 4.6/").unwrap();
+
+        // Switch away from Pinned, close and reopen: with saves present it defaults back to Pinned.
+        app.press("label:Codex").unwrap();
+        app.wait_for("label:GPT-5.4, chosen").unwrap();
+        app.press("label:/^Agent: Codex/").unwrap();
+        app.wait_for_gone("id:agent-picker", std::time::Duration::from_secs(2)).unwrap();
+        app.press("label:/^Agent: Codex/").unwrap();
+        app.wait_for("id:agent-picker").unwrap();
+        app.wait_for("text:/^Pinned$/").unwrap();
+        app.wait_for("label:Claude Sonnet 4.6, Claude Code").unwrap();
     }
 
     #[test]
