@@ -47,7 +47,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     pr_watch TEXT,
     allowed TEXT,
     paused TEXT,
-    agents TEXT
+    agents TEXT,
+    -- The turns it had when it last settled: it settles again only once a later turn leaves work.
+    settled_turns INTEGER
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -580,6 +582,7 @@ impl Store {
                 ("allowed", "TEXT"),
                 ("paused", "TEXT"),
                 ("agents", "TEXT"),
+                ("settled_turns", "INTEGER"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
@@ -1182,9 +1185,15 @@ impl Store {
         Ok(landed.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The done sessions not settled yet, but for one taken up again once it settled whose later
+    /// turns left no work: what it had left landed already, so it stays done for the person.
     pub(crate) fn unsettled(&self) -> Result<Vec<SessionId>> {
         let mut of = self.db.prepare(
-            "SELECT id FROM sessions WHERE state IN ('done', 'stopped') AND settled = 0 AND archived = 0 ORDER BY id",
+            "SELECT id FROM sessions AS s
+             WHERE state IN ('done', 'stopped') AND settled = 0 AND archived = 0
+               AND (settled_turns IS NULL
+                    OR EXISTS (SELECT 1 FROM turns WHERE session_id = s.id AND turn > s.settled_turns AND files > 0))
+             ORDER BY id",
         )?;
         let ids = of.query_map([], |row| Ok(SessionId(format!("w{}", row.get::<_, i64>(0)?))))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
@@ -1788,7 +1797,7 @@ impl Store {
         let id = row(session)?;
         let tx = self.db.transaction()?;
         let now = tx.execute(
-            "UPDATE sessions SET settled = 1 WHERE id = ?1 AND settled = 0 AND state IN ('done', 'stopped')",
+            "UPDATE sessions SET settled = 1, settled_turns = turns WHERE id = ?1 AND settled = 0 AND state IN ('done', 'stopped')",
             [id],
         )?;
         if now == 0 {
@@ -2119,6 +2128,51 @@ mod tests {
         assert_eq!(store.landings(&session).unwrap()[0].head, "c2");
         store.settled(&session).unwrap();
         assert!(store.unsettled().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_settled_session_taken_up_again_stays_done_until_a_later_turn_leaves_work() {
+        let (folder, mut store) = fresh("settled-again");
+        let session = begun(&mut store, "Fix the tides").id;
+        let kept = Kept {
+            position: 0,
+            name: "web".into(),
+            path: "/code/web".into(),
+            before: "b".into(),
+            after: None,
+            files: 0,
+        };
+        let left = |files: u32, head: &str| Left {
+            after: "a".into(),
+            files,
+            branch: Some("tide-fix".into()),
+            head: Some(head.into()),
+        };
+        store.keep_before(&session, 1, &kept).unwrap();
+        store.keep_after(&session, 1, 0, &left(2, "c1")).unwrap();
+        store.settle(&session, SessionState::Done, "Done.").unwrap();
+        store.settled(&session).unwrap();
+        let asked = |text: &str| Item::Said {
+            delivery: None,
+            text: text.into(),
+            about: Vec::new(),
+            from: None,
+            files: Vec::new(),
+        };
+        let taken = || Taken { agent: "", choice: "", hops: 0 };
+        store.again(&session, asked("What did you change?"), "Starting", taken(), None).unwrap();
+        let turn = store.turn(&session).unwrap();
+        store.keep_before(&session, turn, &kept).unwrap();
+        store.keep_after(&session, turn, 0, &left(0, "c1")).unwrap();
+        store.settle(&session, SessionState::Done, "Done.").unwrap();
+        assert!(store.unsettled().unwrap().is_empty(), "what it left had landed: it stays done");
+        store.again(&session, asked("Fix Monday too"), "Starting", taken(), None).unwrap();
+        let turn = store.turn(&session).unwrap();
+        store.keep_before(&session, turn, &kept).unwrap();
+        store.keep_after(&session, turn, 0, &left(1, "c2")).unwrap();
+        store.settle(&session, SessionState::Done, "Done.").unwrap();
+        assert_eq!(store.unsettled().unwrap(), [session], "new work waits to land, and settles once it does");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

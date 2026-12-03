@@ -999,6 +999,26 @@ fn a_session_goes_on_after_the_host_restarts_by_picking_its_agent_session_up() {
 }
 
 #[test]
+fn a_session_picked_up_again_keeps_the_mode_chosen_for_it_though_its_agent_does_not_say_its_options() {
+    let (home, first, device, updates, storefront) = bench("resume-mode");
+    device.send("Before the restart", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "auto".into() }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && !known.chosen.is_empty()));
+    drop(first);
+    let _second = host_with_agent(&home);
+    connected(&updates);
+    device.send("After the restart", &[], Some(&session), None);
+    let again = answer_of(&updates, &session, "After the restart");
+    assert!(again.ends_with("Set to: model default, mode auto."), "{again}");
+    ended(&updates, &session, SessionState::Done);
+    device.send("And once more", &[], Some(&session), None);
+    let more = answer_of(&updates, &session, "And once more");
+    assert!(more.ends_with("Set to: model default, mode auto."), "{more}");
+}
+
+#[test]
 fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
     let (home, host, device, updates, storefront) = bench("fail");
     device.send("crash", std::slice::from_ref(&storefront.id), None, None);

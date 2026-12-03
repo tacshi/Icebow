@@ -194,15 +194,15 @@ fn antigravity_purpose(update: &Value) -> Option<Option<&'static str>> {
 }
 
 /// The verb for a file operation whose ACP title says only `File …`, as Antigravity's does.
-fn file_verb(call: &Call) -> Option<&'static str> {
-    match call.name.as_str() {
+fn file_verb(name: &str, kind: &str, append: bool) -> Option<&'static str> {
+    match name {
         "read_file" | "view_file" | "view_file_outline" | "view_code_item" => Some("Read"),
         "edit_file" | "replace_file_content" | "multi_replace_file_content" => Some("Edit"),
-        "write_file" | "write_to_file" => Some(if call.append { "Append" } else { "Write" }),
+        "write_file" | "write_to_file" => Some(if append { "Append" } else { "Write" }),
         "delete_file" | "remove_file" => Some("Delete"),
         "move_file" | "rename_file" => Some("Move"),
         "list_dir" | "find_by_name" | "grep_search" => Some("Search"),
-        _ => match call.kind.as_str() {
+        _ => match kind {
             "read" => Some("Read"),
             "edit" => Some("Edit"),
             "delete" => Some("Delete"),
@@ -210,6 +210,29 @@ fn file_verb(call: &Call) -> Option<&'static str> {
             "search" => Some("Search"),
             _ => None,
         },
+    }
+}
+
+/// What a file operation titled only `File …` does, in words: its verb, and its file as the title
+/// names it, unless that climbs out of the folder the agent works in, as `../../.gannet/…` does;
+/// then its whole path, home as `~`.
+fn file_said(title: &str, name: &str, kind: &str, append: bool, path: Option<&str>) -> Option<String> {
+    let named = title.trim().strip_prefix("File ").map(str::trim).filter(|rest| !rest.is_empty())?;
+    let verb = file_verb(name, kind, append).unwrap_or("File");
+    let climbs = named.starts_with("../") || named.starts_with("..\\");
+    let file = match path.filter(|_| climbs) {
+        Some(path) => homely(path, crate::projects::home_dir().as_deref()),
+        None => named.to_owned(),
+    };
+    Some(format!("{verb} {file}"))
+}
+
+/// `path`, with the home folder it is in as `~`.
+fn homely(path: &str, home: Option<&std::path::Path>) -> String {
+    let inside = home.and_then(|home| std::path::Path::new(path).strip_prefix(home).ok());
+    match inside {
+        Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+        _ => path.to_owned(),
     }
 }
 
@@ -315,13 +338,8 @@ fn step(call: &Call) -> Option<String> {
     let words = match (&call.purpose, call.kind.as_str()) {
         (Some(purpose), _) => purpose.clone(),
         (None, "execute") => format!("Run {title}"),
-        (None, _) => match title.strip_prefix("File ").map(str::trim).filter(|rest| !rest.is_empty()) {
-            Some(rest) => match file_verb(call) {
-                Some(verb) => format!("{verb} {rest}"),
-                None => title.to_owned(),
-            },
-            None => title.to_owned(),
-        },
+        (None, _) => file_said(title, &call.name, &call.kind, call.append, call.read.as_deref())
+            .unwrap_or_else(|| title.to_owned()),
     };
     let suffix = changes_suffix(call.changes);
     if suffix.is_empty() || words.ends_with(&suffix) {
@@ -657,7 +675,12 @@ pub(super) fn request(params: &Value, nth: u32) -> Request {
     {
         choices[..=auto].rotate_right(1);
     }
-    let named = call["title"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned);
+    let named = call["title"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(|title| {
+        let text = |key: &str| call[key].as_str().unwrap_or_default();
+        let path = ["file_path", "Path", "path"].into_iter().find_map(|key| call["rawInput"][key].as_str());
+        let append = call["rawInput"]["Append"] == true;
+        file_said(title, text("name"), text("kind"), append, path).unwrap_or_else(|| title.to_owned())
+    });
     // What the call is for, as Claude and Codex describe it, and Antigravity sums it up.
     let purpose = ["description", "toolSummary"]
         .iter()
@@ -1403,6 +1426,19 @@ mod tests {
         });
         let agy = super::request(&antigravity, 2);
         assert_eq!((agy.title.as_str(), agy.what.as_deref()), ("List workspace directory contents", Some("ls -la")));
+        let edit = json!({
+            "toolCall": { "toolCallId": "call_7", "name": "edit_file", "kind": "edit",
+                "title": "File ../../../../.gannet/worktrees/w98/Gannet/src/screens/tray.rs",
+                "rawInput": { "Path": "/srv/.gannet/worktrees/w98/Gannet/src/screens/tray.rs" } },
+            "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+        });
+        let edits = super::request(&edit, 3);
+        assert_eq!(edits.what.as_deref(), Some("Edit /srv/.gannet/worktrees/w98/Gannet/src/screens/tray.rs"));
+        let read = json!({ "toolCall": { "name": "view_file", "kind": "read", "title": "File src/main.rs" } });
+        assert_eq!(super::request(&read, 5).what.as_deref(), Some("Read src/main.rs"));
+        let home = std::path::Path::new("/srv");
+        assert_eq!(homely("/srv/.gannet/w98/a.rs", Some(home)), "~/.gannet/w98/a.rs");
+        assert_eq!(homely("/elsewhere/a.rs", Some(home)), "/elsewhere/a.rs");
         let bare = super::request(&json!({ "options": [] }), 4);
         assert_eq!((bare.id.as_str(), bare.title.as_str(), bare.what), ("r4", "It asks to be allowed this.", None));
     }
