@@ -410,6 +410,17 @@ impl PressRecognizer {
             .ok();
     }
 
+    /// Whether this recognizer takes taps (not only long presses or pressed
+    /// styles) at `touch` on `view`.
+    pub(crate) fn handles_tap(&self, touch: &UITouch, view: &UIView) -> bool {
+        let ivars = self.ivars();
+        (ivars.handles_press.get() && ivars.taps.get())
+            || view.downcast_ref::<TextView>().is_some_and(|t| {
+                t.link_at(touch.locationInView(Some(view)))
+                    .is_some_and(|link| nsh_core::input::has_tap(link.events))
+            })
+    }
+
     /// A deeper pressable view or a control under the finger handles the
     /// touch (only the innermost pressable reacts, as in React Native).
     fn handled_deeper(&self, touch: &UITouch, view: &UIView) -> bool {
@@ -431,12 +442,8 @@ impl PressRecognizer {
             if let Some(recognizers) = v.gestureRecognizers()
                 && recognizers.iter().any(|r| {
                     r.isEnabled()
-                        && r.downcast_ref::<PressRecognizer>().is_some_and(|r| {
-                            (r.ivars().handles_press.get() && r.ivars().taps.get())
-                                || v.downcast_ref::<TextView>().is_some_and(|t| {
-                                    t.link_at(touch.locationInView(Some(&v))).is_some()
-                                })
-                        })
+                        && r.downcast_ref::<PressRecognizer>()
+                            .is_some_and(|r| r.handles_tap(touch, &v))
                 })
             {
                 return true;

@@ -45,3 +45,14 @@ test("an input keeps the focus across two typed characters", async () => {
   const value = app.shows("text:value:hi") || app.shows("text:value:Hi");
   expect(value).toBe(true);
 });
+
+test("tapping a long-press-only view inside a handled scroll dismisses the keyboard", async () => {
+  const app = await open("./Composer.tsx");
+  await app.type("id:message", "hi");
+  await app.waitFor("text:focus:message");
+  if (!app.shows("text:keyboard:up")) return;
+  await app.drag("id:long-press-only", { x: 0, y: 0 });
+  await app.waitFor("text:focus:none");
+  await app.waitFor("text:keyboard:down");
+  expect(app.shows("text:held:0")).toBe(true);
+});
