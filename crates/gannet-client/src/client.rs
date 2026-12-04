@@ -211,7 +211,7 @@ impl Client {
                 self.shared.watch(&session);
                 true
             }
-            Call::Settle { .. } | Call::InFront {} => self.shared.ask(call),
+            Call::Settle { .. } | Call::SettleHelper { .. } | Call::InFront {} => self.shared.ask(call),
             Call::AttachTerminal { ref terminal } => {
                 self.shared.follow(terminal, true);
                 self.shared.act(call)
@@ -683,6 +683,11 @@ impl Keeper {
                     && let Ok(listing) = serde_json::from_value(listing.clone())
                 {
                     (self.hear)(Update::Folders(listing));
+                }
+                if let Some(kept) = value.get("kept")
+                    && let Ok(kept) = serde_json::from_value(kept.clone())
+                {
+                    (self.hear)(Update::Kept(kept));
                 }
                 if let Some(branches) = value.get("branches")
                     && let Ok(branches) = serde_json::from_value(branches.clone())

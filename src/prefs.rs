@@ -18,6 +18,10 @@ const PREVIEW_TUNNELS: &str = "preview_tunnels";
 const MUTED: &str = "muted";
 const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
+const WELCOMED: &str = "welcomed";
+/// The steps of setting Gannet up that someone who used it before they came had done already:
+/// all but bringing in sessions from the agents' own apps.
+const WELCOMED_BEFORE: [&str; 4] = ["role", "agents", "permissions", "phone"];
 
 /// Which local editor opens files and folders from paired remote computers on desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -144,6 +148,8 @@ struct Chosen {
     muted: Vec<String>,
     notifications: bool,
     quota_strip: bool,
+    /// The steps of setting Gannet up done or passed by.
+    welcomed: Vec<String>,
 }
 
 impl Default for Chosen {
@@ -162,6 +168,7 @@ impl Default for Chosen {
             muted: Vec::new(),
             notifications: true,
             quota_strip: true,
+            welcomed: Vec::new(),
         }
     }
 }
@@ -170,6 +177,11 @@ impl Chosen {
     fn read(folder: &Path) -> Self {
         let file = std::fs::read_to_string(folder.join("prefs")).unwrap_or_default();
         let mut chosen = Self::default();
+        let said_welcomed =
+            file.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == WELCOMED));
+        if !file.trim().is_empty() && !said_welcomed {
+            chosen.welcomed = WELCOMED_BEFORE.iter().map(|step| (*step).to_owned()).collect();
+        }
         for (key, value) in file.lines().filter_map(|line| line.split_once('=')) {
             match (key.trim(), value.trim()) {
                 (LOOK, "light") => chosen.look = Appearance::Light,
@@ -221,6 +233,10 @@ impl Chosen {
                 (NOTIFICATIONS, "on" | "true" | "1") => chosen.notifications = true,
                 (QUOTA_STRIP, "off" | "false" | "0") => chosen.quota_strip = false,
                 (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
+                (WELCOMED, steps) => {
+                    chosen.welcomed =
+                        steps.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                }
                 (MUTED, key) if !key.is_empty() && !chosen.muted.iter().any(|existing| existing == key) => {
                     chosen.muted.push(key.to_owned());
                 }
@@ -265,6 +281,7 @@ impl Chosen {
         if !self.quota_strip {
             out.push_str(&format!("{QUOTA_STRIP}=off\n"));
         }
+        out.push_str(&format!("{WELCOMED}={}\n", self.welcomed.join(",")));
         for key in &self.muted {
             out.push_str(&format!("{MUTED}={key}\n"));
         }
@@ -440,6 +457,23 @@ impl Prefs {
         self.keep(|chosen| chosen.notifications = on);
     }
 
+    /// Whether this step of setting Gannet up is done or was passed by.
+    pub(crate) fn welcomed(&self, step: &str) -> bool {
+        self.chosen.with(|chosen| chosen.welcomed.iter().any(|done| done == step))
+    }
+
+    pub(crate) fn set_welcomed(&self, step: &str, done: bool) {
+        if self.welcomed(step) == done {
+            return;
+        }
+        self.keep(|chosen| {
+            chosen.welcomed.retain(|known| known != step);
+            if done {
+                chosen.welcomed.push(step.to_owned());
+            }
+        });
+    }
+
     /// Whether the agents' quota strip shows in the sessions list: always on a phone, where it
     /// cannot be hidden.
     pub(crate) fn quota_strip(&self) -> bool {
@@ -509,6 +543,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_device_has_every_step_of_setting_up_ahead_and_one_written_since_keeps_its_own() {
+        let folder = std::env::temp_dir().join(format!("gannet-prefs-welcomed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(Chosen::read(&folder).welcomed.is_empty());
+        Chosen::default().write(&folder);
+        assert!(Chosen::read(&folder).welcomed.is_empty(), "none done is not done before");
+    }
+
+    #[test]
     fn each_icon_reads_back_by_its_key_and_nothing_else_is_one() {
         for icon in AppIcon::ALL {
             assert_eq!(AppIcon::from_key(icon.key()), Some(icon));
@@ -541,6 +584,7 @@ mod tests {
                     muted: vec!["local\tw9".to_owned()],
                     notifications: false,
                     quota_strip: false,
+                    welcomed: vec!["agents".to_owned()],
                 };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
@@ -563,6 +607,8 @@ mod tests {
                 muted: Vec::new(),
                 notifications: true,
                 quota_strip: true,
+                // Someone who used Gannet before setting up had steps did all but the new one.
+                welcomed: WELCOMED_BEFORE.iter().map(|step| (*step).to_owned()).collect(),
             }
         );
         std::fs::write(
@@ -570,7 +616,8 @@ mod tests {
             "appearance = sepia\nicon=tartan\nstage_width=9999\nstage_split=0.05\nlater=1\n",
         )
         .unwrap();
-        assert_eq!(Chosen::read(&folder), Chosen::default());
+        let before = WELCOMED_BEFORE.iter().map(|step| (*step).to_owned()).collect();
+        assert_eq!(Chosen::read(&folder), Chosen { welcomed: before, ..Chosen::default() });
         let _ = std::fs::remove_dir_all(&folder);
     }
 

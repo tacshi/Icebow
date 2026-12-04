@@ -42,6 +42,7 @@ const KEEP_AWAKE: &str = "keep_awake";
 const ALLOW_TUNNELS: &str = "allow_tunnels";
 const AUTO_FAILOVER: &str = "auto_failover";
 const FAILOVER_ORDER: &str = "failover_order";
+const BRING_IN_NEW: &str = "bring_in_new";
 /// The person's words in place of a piece of what Gannet tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
 /// A piece of what Gannet tells agents that the person turned off, by its id.
@@ -77,6 +78,8 @@ pub(super) struct Setup {
     /// the agents again.
     signed: Notify,
     wake: WakeLock,
+    /// How far bringing sessions in from the agents' own apps has come, while it does.
+    bringing: Mutex<Option<gannet_proto::Bringing>>,
 }
 
 impl Setup {
@@ -97,6 +100,7 @@ impl Setup {
             probes,
             signed: Notify::new(),
             wake: WakeLock::new(),
+            bringing: Mutex::new(None),
         })
     }
 
@@ -445,7 +449,35 @@ impl Setup {
             allow_tunnels: self.allow_tunnels(),
             auto_failover: self.auto_failover(),
             failover_order: self.failover_order(),
+            bring_in_new: self.bring_in_new(),
+            bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
         }
+    }
+
+    pub(super) fn bring_in_new(&self) -> bool {
+        self.store().setting(BRING_IN_NEW).ok().flatten().is_some_and(|v| v == "true")
+    }
+
+    /// Marks bringing sessions in as begun, unless it is going on already.
+    pub(super) fn start_bringing(&self) -> bool {
+        let mut bringing = self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if bringing.is_some() {
+            return false;
+        }
+        *bringing = Some(gannet_proto::Bringing::default());
+        drop(bringing);
+        self.tell(Change::Settings);
+        true
+    }
+
+    pub(super) fn is_bringing(&self) -> bool {
+        self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
+    }
+
+    /// Says how far bringing sessions in has come, or that it is over, to every device.
+    pub(super) fn bringing(&self, now: Option<gannet_proto::Bringing>) {
+        *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = now;
+        self.tell(Change::Settings);
     }
 
     pub(super) fn allow_tunnels(&self) -> bool {
@@ -791,6 +823,11 @@ impl Setup {
                 other => bail!("Allow tunnels must be on or off, not {other}."),
             },
             RELAYS => self.set_relays(value),
+            BRING_IN_NEW => match value {
+                "true" | "1" | "on" => self.store().set(BRING_IN_NEW, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(BRING_IN_NEW),
+                other => bail!("Bringing in new sessions must be on or off, not {other}."),
+            },
             _ => bail!("This host has no setting called {key}. It may need updating."),
         }
     }

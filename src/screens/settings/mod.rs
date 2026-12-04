@@ -1,3 +1,5 @@
+mod welcome;
+
 use std::time::Duration;
 
 use gannet_proto::{
@@ -23,6 +25,8 @@ use crate::{
         small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways, workings,
     },
 };
+
+pub(crate) use welcome::{role, step as welcome_step, welcome};
 
 pub(crate) type Open = Signal<Option<&'static str>>;
 
@@ -444,7 +448,9 @@ fn per_computer(desk: Desk, open: Open, part: fn(Host, Open) -> AnyElement) -> i
 }
 
 fn agent(desk: Desk, open: Open) -> impl IntoElement {
-    per_computer(desk, open, |host, open| agent_on(host, open).into_element())
+    view()
+        .child(per_computer(desk, open, |host, open| agent_on(host, open).into_element()))
+        .child(view().mt_8().child(welcome::from_apps(desk, open)))
 }
 
 fn instructions(desk: Desk, open: Open) -> impl IntoElement {

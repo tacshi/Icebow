@@ -1,6 +1,7 @@
 //! The sessions on this host: a person's or an agent's request starts or goes on with one, its
 //! agent is started and heard, and each turn is kept, settled, forked or rewound.
 
+mod brought;
 mod handover;
 mod waiting;
 
@@ -16,9 +17,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, Event, FolderListing, Found, HandedFile,
-    Item, Point, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq, SessionId, SessionState,
-    SessionSummary, Shell, Task,
+    AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, CiState, Event, FolderListing, Found,
+    HandedFile, HostId, Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq,
+    SessionId, SessionState, SessionSummary, Shell, THIS_COMPUTER, Task, TaskState,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -46,6 +47,7 @@ use crate::{
 
 const FOUND: usize = 6;
 const REWINDING: Duration = Duration::from_secs(120);
+const REMOTE_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const MOST_DRAWN: usize = 256 * 1024;
 /// How often, at most, a working agent's projects are compared again to show what it changed: each
 /// look records the whole working tree, too slow in a large one to take at every step.
@@ -83,6 +85,28 @@ impl Sent {
 fn first_repository(mut folders: Vec<PathBuf>, is_repository: impl Fn(&Path) -> bool) -> PathBuf {
     let at = folders.iter().position(|folder| is_repository(folder)).unwrap_or(0);
     folders.swap_remove(at)
+}
+
+fn is_pure_resting_helper(summary: &SessionSummary, has_human_said: bool) -> bool {
+    if !matches!(summary.state, SessionState::Done | SessionState::Stopped) {
+        return false;
+    }
+    if summary.paused.is_some() || !summary.held.is_empty() {
+        return false;
+    }
+    if summary.tasks.iter().any(|task| matches!(task.state, TaskState::Running | TaskState::Paused)) {
+        return false;
+    }
+    let ci_offered = summary.ci.as_ref().is_some_and(|ci| matches!(ci.state, CiState::Offered | CiState::PrOffered));
+    let pr_offered = summary
+        .pr_watch
+        .as_ref()
+        .and_then(|watch| watch.pending_offer.as_ref())
+        .is_some_and(|offer| !matches!(offer, PrOffer::Unknown));
+    if ci_offered || pr_offered {
+        return false;
+    }
+    summary.from.is_some() && !has_human_said
 }
 
 /// Where a new session's work goes: as it is said, or, from an app that only ticks a worktree, on a
@@ -657,8 +681,104 @@ impl Sessions {
         }
         if should_clear {
             self.clear_worktrees(session);
+            self.cascade_settle_children(session);
         }
         Ok(())
+    }
+
+    /// Settles `session` only if it is a resting pure-helper session (no running background tasks,
+    /// no pending CI/PR offers, and no human-authored turns), then cascades to its own children.
+    pub(super) fn settle_helper(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        let (settled, should_clear) = {
+            let mut store = self.store();
+            let Some(summary) = store.summary(session)? else {
+                return Ok(());
+            };
+            let has_human = store.has_human_said(session)?;
+            if !is_pure_resting_helper(&summary, has_human) {
+                return Ok(());
+            }
+            let event = store.settled(session)?;
+            let clear = event.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
+            (event, clear)
+        };
+        if let Some(event) = &settled {
+            self.terminals.forget(session);
+            self.tell(Change::Shell(event.clone()));
+        }
+        if should_clear {
+            self.clear_worktrees(session);
+        }
+        if settled.is_some() {
+            self.cascade_settle_children(session);
+        }
+        Ok(())
+    }
+
+    fn cascade_settle_children(self: &Arc<Self>, root: &SessionId) {
+        let mut visited = HashSet::new();
+        visited.insert(root.clone());
+        let mut queue = vec![root.clone()];
+        let mut remote: Vec<(HostId, SessionId)> = Vec::new();
+
+        while let Some(parent) = queue.pop() {
+            let children = self.store().children(&parent).unwrap_or_default();
+            for (host, child) in children {
+                if host.0 != THIS_COMPUTER {
+                    let pair = (host, child);
+                    if !remote.contains(&pair) {
+                        remote.push(pair);
+                    }
+                    continue;
+                }
+                if !visited.insert(child.clone()) {
+                    continue;
+                }
+                let (eligible, settled, should_clear) = {
+                    let mut store = self.store();
+                    let Some(summary) = store.summary(&child).ok().flatten() else {
+                        continue;
+                    };
+                    let has_human = store.has_human_said(&child).unwrap_or(true);
+                    if !is_pure_resting_helper(&summary, has_human) {
+                        (false, None, false)
+                    } else {
+                        let event = store.settled(&child).ok().flatten();
+                        let clear = event.is_some() || store.is_settled_or_archived(&child).unwrap_or(false);
+                        (true, event, clear)
+                    }
+                };
+                if !eligible {
+                    continue;
+                }
+                if let Some(event) = settled {
+                    self.terminals.forget(&child);
+                    self.tell(Change::Shell(event));
+                }
+                if should_clear {
+                    self.clear_worktrees(&child);
+                }
+                queue.push(child);
+            }
+        }
+
+        if !remote.is_empty() {
+            let home = self.shared.home().to_path_buf();
+            let name = self.shared.name().unwrap_or_else(|| "Another computer".to_owned());
+            tokio::spawn(async move {
+                for (host, child) in remote {
+                    if !gannet_link::paired(&gannet_link::other(&home, &host)) {
+                        continue;
+                    }
+                    let call = Call::SettleHelper { session: child };
+                    let _ = tokio::time::timeout(
+                        REMOTE_SETTLE_TIMEOUT,
+                        crate::vouch::ask(&home, &host, name.clone(), call),
+                    )
+                    .await;
+                }
+            });
+        }
     }
 
     /// Settles `sessions` and awaits their worktree and branch tidying so callers (such as merging
@@ -680,6 +800,9 @@ impl Sessions {
                 self.retire_settled(session);
                 ready.push(session.clone());
             }
+        }
+        for session in &ready {
+            self.cascade_settle_children(session);
         }
         for session in ready {
             for _ in 0..80 {
@@ -1988,5 +2111,132 @@ mod exit_tests {
         assert!(matches!(received.try_recv(), Ok(Ask::Stop)));
         drop(host);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    fn helper_summary() -> SessionSummary {
+        SessionSummary {
+            id: SessionId("w2".into()),
+            title: "Helper".into(),
+            asked: None,
+            projects: Vec::new(),
+            state: SessionState::Done,
+            says: "Done.".into(),
+            updated_ms: 0,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: String::new(),
+            agents: Vec::new(),
+            since_ms: 0,
+            turns: 1,
+            archived: false,
+            created_ms: 0,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: Some(gannet_proto::Asker {
+                session: SessionId("w1".into()),
+                title: "Parent".into(),
+                on: "Mac".into(),
+                hops: 1,
+            }),
+        }
+    }
+
+    #[test]
+    fn pure_resting_helper_enforces_all_safety_rules() {
+        let base = helper_summary();
+        assert!(is_pure_resting_helper(&base, false));
+        assert!(is_pure_resting_helper(&SessionSummary { state: SessionState::Stopped, ..base.clone() }, false));
+
+        // Rule 1: Running, Waiting, paused, held, or running/paused background tasks.
+        assert!(!is_pure_resting_helper(&SessionSummary { state: SessionState::Running, ..base.clone() }, false));
+        assert!(!is_pure_resting_helper(&SessionSummary { state: SessionState::Waiting, ..base.clone() }, false));
+        assert!(!is_pure_resting_helper(
+            &SessionSummary { paused: Some(gannet_proto::Paused::default()), ..base.clone() },
+            false
+        ));
+        assert!(!is_pure_resting_helper(
+            &SessionSummary {
+                held: vec![gannet_proto::Held { id: "q1".into(), text: "Next".into(), error: None }],
+                ..base.clone()
+            },
+            false
+        ));
+        let task = |state| Task {
+            id: "t1".into(),
+            name: "Build".into(),
+            kind: String::new(),
+            state,
+            says: String::new(),
+            since_ms: 0,
+            ended_ms: 0,
+            can_stop: false,
+        };
+        assert!(!is_pure_resting_helper(
+            &SessionSummary { tasks: vec![task(TaskState::Running)], ..base.clone() },
+            false
+        ));
+        assert!(!is_pure_resting_helper(
+            &SessionSummary { tasks: vec![task(TaskState::Paused)], ..base.clone() },
+            false
+        ));
+        assert!(is_pure_resting_helper(
+            &SessionSummary { tasks: vec![task(TaskState::Completed)], ..base.clone() },
+            false
+        ));
+
+        // Rule 2: Pending CI or PR offers.
+        let ci = |state| gannet_proto::Ci {
+            state,
+            branch: "main".into(),
+            commit: "abc".into(),
+            failed: Vec::new(),
+            url: String::new(),
+            since_ms: 0,
+            pr: None,
+        };
+        assert!(!is_pure_resting_helper(&SessionSummary { ci: Some(ci(CiState::Offered)), ..base.clone() }, false));
+        assert!(!is_pure_resting_helper(&SessionSummary { ci: Some(ci(CiState::PrOffered)), ..base.clone() }, false));
+        assert!(is_pure_resting_helper(&SessionSummary { ci: Some(ci(CiState::Passed)), ..base.clone() }, false));
+
+        let pr_watch = |offer| gannet_proto::PrWatchState {
+            number: 10,
+            url: String::new(),
+            auto_wake: false,
+            head_sha: "abc".into(),
+            wake_count: 0,
+            wake_limit: 5,
+            conflicts: false,
+            unaddressed_comments: 0,
+            awaiting_approval: Vec::new(),
+            ready_to_merge: false,
+            pending_offer: offer,
+        };
+        assert!(!is_pure_resting_helper(
+            &SessionSummary {
+                pr_watch: Some(pr_watch(Some(PrOffer::ReadyToMerge { pr: 10, head_sha: "abc".into() }))),
+                ..base.clone()
+            },
+            false
+        ));
+        assert!(is_pure_resting_helper(
+            &SessionSummary { pr_watch: Some(pr_watch(Some(PrOffer::Unknown))), ..base.clone() },
+            false
+        ));
+
+        // Rule 3: Must be created by an agent and have no human-authored turns.
+        assert!(!is_pure_resting_helper(&SessionSummary { from: None, ..base.clone() }, false));
+        assert!(!is_pure_resting_helper(&base, true));
     }
 }

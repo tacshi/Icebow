@@ -16,19 +16,19 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.wait_for("text:/^Light or dark$/")?;
     app.press("text:/^Dark$/")?;
     let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
-    assert_eq!(kept(), "appearance=dark\nicon=ink\n");
+    assert_eq!(kept(), "appearance=dark\nicon=ink\nwelcomed=role,agents,history,permissions,phone\n");
     let icon = if cfg!(any(target_os = "macos", target_os = "ios")) {
         app.wait_for("label:Ink, chosen")?;
         app.press("label:Sea")?;
         app.wait_for("label:Sea, chosen")?;
-        assert_eq!(kept(), "appearance=dark\nicon=sea\n");
+        assert_eq!(kept(), "appearance=dark\nicon=sea\nwelcomed=role,agents,history,permissions,phone\n");
         "sea"
     } else {
         assert_eq!(app.screen().count("label:Ink, chosen")?, 0);
         "ink"
     };
     app.press("text:/^System$/")?;
-    assert_eq!(kept(), format!("appearance=system\nicon={icon}\n"));
+    assert_eq!(kept(), format!("appearance=system\nicon={icon}\nwelcomed=role,agents,history,permissions,phone\n"));
     app.press("text:/^About$/")?;
     app.wait_for("text:/^The studio Mac: Gannet\u{2019}s host /")?;
     app.press("label:Close Settings")?;

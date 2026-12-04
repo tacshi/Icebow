@@ -135,6 +135,7 @@ impl Host {
         self.watch_prompts();
         self.sessions.watch_landings();
         self.sessions.watch_waiting();
+        self.sessions.watch_kept();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
         self.ci.watch(
@@ -222,6 +223,7 @@ impl Host {
                 tokio::task::spawn_blocking(move || sessions.attach(id.as_deref(), &name, at, &data.0)).await?
             }
             Call::Settle { session } => sessions.settle_seen(&session).map(done),
+            Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
             Call::Choose { session, request, choice } => sessions.choose(&session, &request, &choice).map(done),
             Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
@@ -239,6 +241,8 @@ impl Host {
                 sessions.tool_busy(&session, text, call);
                 Ok(Value::Null)
             }
+            Call::Kept { since_ms } => Ok(json!({ "kept": sessions.kept(since_ms).await? })),
+            Call::BringIn { since_ms, folders, passed } => sessions.bring_in(since_ms, folders, passed).map(done),
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
@@ -555,6 +559,10 @@ impl Host {
 
     pub(crate) fn step(&self, session: &SessionId, text: &str) {
         self.sessions.step(session, text);
+    }
+
+    pub(crate) fn record_child(&self, parent: &SessionId, host: &HostId, child: &SessionId) {
+        let _ = self.shared.store().add_child(parent, host, child);
     }
 
     pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
