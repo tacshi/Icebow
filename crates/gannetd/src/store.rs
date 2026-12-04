@@ -134,6 +134,12 @@ CREATE TABLE IF NOT EXISTS session_github_links (
     draft INTEGER NOT NULL DEFAULT 0, linked_ms INTEGER NOT NULL, PRIMARY KEY (session_id, kind, repo, number)
 );
 CREATE INDEX IF NOT EXISTS session_github_links_by_item ON session_github_links (repo, kind, number);
+-- A session brought in from an agent's own app: how much said there was brought, how many turns
+-- it had then and when its app last wrote to it, to bring what its app adds later while Gannet has
+-- not taken it up.
+CREATE TABLE IF NOT EXISTS brought (
+    session_id INTEGER PRIMARY KEY, said INTEGER NOT NULL, turns INTEGER NOT NULL, touched_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pr_reviews (
     repo TEXT NOT NULL, number INTEGER NOT NULL, head_sha TEXT NOT NULL, session_id INTEGER NOT NULL,
     reviewed_ms INTEGER NOT NULL, PRIMARY KEY (repo, number)
@@ -258,6 +264,47 @@ pub(crate) struct Kept {
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
+}
+
+/// A session an agent's own app kept, to bring into Gannet as it stands there.
+pub(crate) struct Brought<'a> {
+    pub title: &'a str,
+    /// The agent's name, and the id of the one that takes it up again.
+    pub agent: &'a str,
+    pub choice: &'a str,
+    pub agent_session: &'a str,
+    /// The project it worked in: its name and path.
+    pub project: (&'a str, &'a str),
+    pub said: &'a [(u64, Item)],
+    /// How many turns it had, and what to show under its title.
+    pub turns: i64,
+    pub says: &'a str,
+    pub begun_ms: u64,
+    pub touched_ms: u64,
+    /// Whether it is past work, which rests settled, or news, which rests done.
+    pub settled: bool,
+}
+
+/// A session brought in that its own app may have gone on with, while Gannet has not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Grown {
+    pub session: SessionId,
+    pub said: usize,
+    pub touched_ms: u64,
+}
+
+/// Puts what was said at the places after `from`, each at the time it was said.
+fn put_said(tx: &Transaction<'_>, id: i64, from: u64, said: &[(u64, Item)]) -> Result<Vec<Timed>> {
+    let mut put = Vec::with_capacity(said.len());
+    for (n, (at, item)) in said.iter().enumerate() {
+        let place = Seq(from + n as u64 + 1);
+        tx.execute(
+            "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![id, place.0 as i64, serde_json::to_string(item)?, *at as i64],
+        )?;
+        put.push(Timed { seq: place, at: *at, item: item.clone() });
+    }
+    Ok(put)
 }
 
 fn seq(row: &rusqlite::Row<'_>) -> rusqlite::Result<Seq> {
@@ -1341,6 +1388,100 @@ impl Store {
             .flatten())
     }
 
+    /// Each agent's own session that a session here goes on with, by its id there: with what it
+    /// was brought in with, while its own app may still go on with it and Gannet has not.
+    pub(crate) fn agent_sessions(&self) -> Result<HashMap<String, Option<Grown>>> {
+        let mut of = self.db.prepare(
+            "SELECT s.agent_session, s.id, b.said, b.touched_ms,
+                    b.session_id IS NOT NULL AND s.turns = b.turns AND s.state IN ('done', 'stopped')
+             FROM sessions AS s LEFT JOIN brought AS b ON b.session_id = s.id WHERE s.agent_session IS NOT NULL",
+        )?;
+        let known = of.query_map([], |row| {
+            let theirs: bool = row.get(4)?;
+            let grown = theirs.then(|| -> rusqlite::Result<Grown> {
+                Ok(Grown {
+                    session: SessionId(format!("w{}", row.get::<_, i64>(1)?)),
+                    said: row.get::<_, i64>(2)? as usize,
+                    touched_ms: row.get::<_, i64>(3)? as u64,
+                })
+            });
+            Ok((row.get::<_, String>(0)?, grown.transpose()?))
+        })?;
+        Ok(known.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn bring_in(&mut self, brought: &Brought<'_>) -> Result<Event> {
+        let tx = self.db.transaction()?;
+        let turns = brought.turns;
+        let agents = serde_json::to_string(&push_agent(Vec::new(), brought.agent))?;
+        tx.execute(
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, items, agent_session, settled, settled_turns,
+                                   turns, agent, agents, since_ms, agent_choice, created_ms)
+             VALUES (?1, ?1, 'done', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?3, ?10, ?11)",
+            params![
+                brought.title,
+                brought.says,
+                brought.touched_ms as i64,
+                brought.said.len() as i64,
+                brought.agent_session,
+                brought.settled,
+                turns,
+                brought.agent,
+                agents,
+                brought.choice,
+                brought.begun_ms as i64,
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        let (name, path) = brought.project;
+        tx.execute(
+            "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, 0, ?2, ?3, 0)",
+            params![id, name, path],
+        )?;
+        put_said(&tx, id, 0, brought.said)?;
+        tx.execute(
+            "INSERT INTO brought (session_id, said, turns, touched_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![id, brought.said.len() as i64, turns, brought.touched_ms as i64],
+        )?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Brings what a session's own app said in it since it was brought in (`turns` more turns,
+    /// ending with what `says`), when Gannet has not taken it up since: it rests done, for the
+    /// person to see.
+    pub(crate) fn bring_more(
+        &mut self,
+        session: &SessionId,
+        more: &[(u64, Item)],
+        (turns, says): (i64, &str),
+        touched_ms: u64,
+    ) -> Result<Option<(Vec<Timed>, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let grew = tx
+            .query_row(
+                "UPDATE sessions SET items = items + ?2, turns = turns + ?3, settled = 0, settled_turns = turns + ?3,
+                        archived = 0, updated_ms = ?4, since_ms = ?4, says = coalesce(nullif(?5, ''), says)
+                 WHERE id = ?1 AND state IN ('done', 'stopped')
+                   AND turns = (SELECT turns FROM brought WHERE session_id = ?1)
+                 RETURNING items - ?2",
+                params![id, more.len() as i64, turns, touched_ms as i64, says],
+                seq,
+            )
+            .optional()?;
+        let Some(from) = grew else { return Ok(None) };
+        let put = put_said(&tx, id, from.0, more)?;
+        tx.execute(
+            "UPDATE brought SET said = said + ?2, turns = turns + ?3, touched_ms = ?4 WHERE session_id = ?1",
+            params![id, more.len() as i64, turns, touched_ms as i64],
+        )?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some((put, event)))
+    }
+
     pub(crate) fn keep_agent_session(&mut self, session: &SessionId, id: &str) -> Result<()> {
         self.db.execute("UPDATE sessions SET agent_session = ?2 WHERE id = ?1", params![row(session)?, id])?;
         Ok(())
@@ -1985,6 +2126,61 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(text: &str) -> (u64, Item) {
+        (1, Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() })
+    }
+
+    fn reply(text: &str) -> (u64, Item) {
+        (2, Item::Message { text: text.into(), turn: 1 })
+    }
+
+    #[test]
+    fn a_session_brought_in_gets_what_its_app_says_later_until_gannet_takes_it_up() {
+        let folder = std::env::temp_dir().join(format!("gannet-store-brought-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
+        let first = [said("Why does it flake?"), reply("A race.")];
+        store
+            .bring_in(&Brought {
+                title: "Flaky test",
+                agent: "Claude Code",
+                choice: "claude-agent-acp",
+                agent_session: "abc",
+                project: ("api", "/code/api"),
+                said: &first,
+                turns: 1,
+                says: "A race.",
+                begun_ms: 10,
+                touched_ms: 20,
+                settled: true,
+            })
+            .unwrap();
+        let session = SessionId("w1".into());
+        let summary = store.summary(&session).unwrap().unwrap();
+        assert!(summary.settled && summary.state == SessionState::Done);
+        assert_eq!(summary.says, "A race.");
+        let grown = store.agent_sessions().unwrap()["abc"].clone().expect("its app may go on with it");
+        assert_eq!((grown.said, grown.touched_ms), (2, 20));
+        let more = [said("Fix it"), reply("Fixed.")];
+        let (put, _) =
+            store.bring_more(&session, &more, (1, "Fixed."), 30).unwrap().expect("Gannet has not taken it up");
+        assert_eq!(put.iter().map(|timed| timed.seq.0).collect::<Vec<_>>(), [3, 4]);
+        let summary = store.summary(&session).unwrap().unwrap();
+        assert!(!summary.settled && summary.state == SessionState::Done, "news rests done");
+        assert_eq!(store.items_after(&session, None).unwrap().len(), 4);
+        assert!(store.unsettled().unwrap().is_empty(), "it waits for the person, not for work to land");
+        let taken = store.again(
+            &session,
+            said("Go on").1,
+            "",
+            Taken { agent: "Claude Code", choice: "claude-agent-acp", hops: 0 },
+            None,
+        );
+        assert!(taken.unwrap().is_some());
+        assert_eq!(store.agent_sessions().unwrap()["abc"], None, "once Gannet takes it up, it is Gannet's");
+    }
 
     #[test]
     fn a_store_from_before_sessions_starts_its_list_afresh_and_keeps_its_devices_and_settings() {

@@ -1123,3 +1123,67 @@ fn auto_failover_hands_over_automatically_and_respects_order() {
     });
     assert!(paused.iter().any(|known| known.title == "Check billing logs"));
 }
+
+/// Writes a session file an agent's own app keeps, last written ten minutes ago.
+fn kept_file(file: &std::path::Path, lines: &[serde_json::Value]) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text: Vec<String> = lines.iter().map(serde_json::Value::to_string).collect();
+    std::fs::write(file, text.join("\n") + "\n").unwrap();
+    let then = std::time::SystemTime::now() - Duration::from_secs(600);
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(then).unwrap();
+}
+
+#[test]
+fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settled_with_what_was_said() {
+    use serde_json::json;
+    let home = home("settings-history");
+    // Outside the host's own folder, whose sessions are Gannet's and never brought in.
+    let apps = home.with_extension("apps");
+    let web = apps.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let at = web.to_string_lossy().into_owned();
+    // The variable is read only when sessions are brought in, which no other test here does.
+    unsafe { std::env::set_var("GANNET_AGENT_HISTORY", &apps) };
+    kept_file(
+        &apps.join(".claude/projects/-web/c-1.jsonl"),
+        &[
+            json!({ "type": "ai-title", "aiTitle": "Fix the flaky test" }),
+            json!({ "type": "user", "cwd": at, "entrypoint": "cli", "timestamp": "2026-12-01T10:00:00.000Z",
+                "message": { "role": "user", "content": "Why does the auth test flake?" } }),
+            json!({ "type": "assistant", "timestamp": "2026-12-01T10:00:09.000Z",
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": "A race in setup." }] } }),
+        ],
+    );
+    kept_file(
+        &apps.join(".claude/projects/-web/sdk.jsonl"),
+        &[json!({ "type": "user", "cwd": at, "entrypoint": "sdk-ts", "message": { "content": "Not the person's" } })],
+    );
+    kept_file(
+        &apps.join(".codex/sessions/2026/12/02/rollout-x.jsonl"),
+        &[
+            json!({ "type": "session_meta", "payload": { "id": "x-1", "cwd": at, "originator": "codex-tui",
+                "source": "cli", "timestamp": "2026-12-02T09:00:00.000Z" } }),
+            json!({ "type": "event_msg", "payload": { "type": "item_completed",
+                "item": { "type": "UserMessage", "content": [{ "type": "text", "text": "Add dark mode" }] } } }),
+        ],
+    );
+    let _host = host_that_knows_two(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let kept = gannet_client::ask_once(&home, Call::Kept { since_ms: 0 }).unwrap();
+    let kept: Vec<gannet_proto::KeptFolder> = serde_json::from_value(kept["kept"].clone()).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!((kept[0].folder.as_str(), kept[0].sessions()), (at.as_str(), 2));
+    let names: Vec<&str> = kept[0].agents.iter().map(|by| by.name.as_str()).collect();
+    assert!(names.contains(&"Claude Code") && names.contains(&"Codex"), "{names:?}");
+    assert!(own.does(Call::BringIn { since_ms: 0, folders: vec![at.clone()], passed: Vec::new() }));
+    let brought = sessions_when(&updates, |sessions| sessions.len() == 2);
+    assert!(brought.iter().all(|session| session.settled && session.state == SessionState::Done), "{brought:?}");
+    let fixed = brought.iter().find(|session| session.title == "Fix the flaky test").expect("titled as Claude did");
+    let told = gannet_client::ask_once(&home, Call::Describe { session: fixed.id.clone() }).unwrap();
+    let told = told["told"].as_str().unwrap_or_default().to_owned();
+    assert!(told.contains("Why does the auth test flake?") && told.contains("A race in setup."), "{told}");
+    let again = gannet_client::ask_once(&home, Call::Kept { since_ms: 0 }).unwrap();
+    assert_eq!(again["kept"], json!([]), "none is offered twice");
+    settings_where(&updates, |settings| settings.bringing.is_none());
+}

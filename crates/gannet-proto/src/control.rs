@@ -306,6 +306,18 @@ pub enum Call {
     /// offer.
     #[serde(rename = "agents.check")]
     CheckAgents {},
+    /// The folders where the agents' own apps kept sessions since `since_ms` that are not here yet.
+    #[serde(rename = "history.kept")]
+    Kept { since_ms: u64 },
+    /// Brings in the sessions the agents' own apps kept since `since_ms` in `folders`, as past work,
+    /// newest first; `passed` are folders the person chose not to bring sessions from, now or later.
+    #[serde(rename = "history.bringIn")]
+    BringIn {
+        since_ms: u64,
+        folders: Vec<String>,
+        #[serde(default)]
+        passed: Vec<String>,
+    },
     #[serde(rename = "agents.install")]
     InstallAgent { agent: String },
     #[serde(rename = "agents.uninstall")]

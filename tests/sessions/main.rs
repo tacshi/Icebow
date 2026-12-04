@@ -22,6 +22,7 @@ mod settings;
 mod settling;
 mod simulator;
 mod terminal;
+mod welcome;
 
 const GONE: Duration = Duration::from_secs(3);
 const HERE: &str = if cfg!(target_os = "macos") {
@@ -51,7 +52,7 @@ impl Bench {
         let home = std::env::temp_dir().join(format!("mf-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("prefs"), "").unwrap();
+        std::fs::write(home.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
         unsafe { std::env::set_var("GANNET_HOME", &home) };
         unsafe { std::env::set_var("GANNET_DAEMON", home.join("no-such-program")) };
         Self { home, _turn: turn }
@@ -1136,7 +1137,8 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
 fn changes_supports_non_wrap_and_fullscreen_on_touch() -> Result<(), String> {
     let bench = Bench::new("changes-wrap-full");
     std::fs::create_dir_all(&bench.home).unwrap();
-    std::fs::write(bench.home.join("prefs"), "local_host=on\n").unwrap();
+    std::fs::write(bench.home.join("prefs"), "local_host=on\nwelcomed=role,agents,history,permissions,phone\n")
+        .unwrap();
     let _host = bench.host_with_agent();
     let mut app = bench.touch(PANES);
     app.wait_for("Nothing here yet")?;

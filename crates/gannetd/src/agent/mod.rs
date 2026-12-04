@@ -29,6 +29,7 @@ pub(crate) use known::Agents;
 pub use known::KnownAgent;
 pub(crate) use known::command_line;
 pub(crate) use out::Out;
+pub(crate) use quota::parse_rfc3339_ms;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
