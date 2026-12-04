@@ -34,6 +34,7 @@ impl Relay {
     }
 
     async fn spawn(&self) -> Result<(Server, String)> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let token = token::kept(&self.home)?;
         let mut config = ServerConfig::default();
         let mut relay = match &self.listens {

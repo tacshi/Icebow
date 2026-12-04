@@ -76,7 +76,10 @@ pub fn plan_tile(plan: impl Fn() -> SharedString + Copy + 'static, on_read: impl
         .test_id("plan-tile")
         .on_press(on_read)
         .child(named)
-        .child(label(opening, Type::Step).number_of_lines(3).text_pretty().text_color(|| theme().muted_foreground))
+        .child(when(
+            move || !opening().is_empty(),
+            move || label(opening, Type::Step).number_of_lines(3).text_pretty().text_color(|| theme().muted_foreground),
+        ))
         .child(read)
 }
 

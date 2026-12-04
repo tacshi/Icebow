@@ -1696,6 +1696,7 @@ dependencies = [
  "mdns-sd",
  "ndk-context",
  "nsh-platform-android",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

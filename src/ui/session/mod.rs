@@ -148,14 +148,19 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .tabular_nums()
         .text_color(|| theme().muted_foreground.opacity(0.7));
     let moved = move || face.with(|face| face.when.clone());
-    let time = label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
-        let s = match state() {
-            SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
-            SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
-            SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
-        };
-        if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
-    });
+    let time = when(
+        move || !moved().is_empty(),
+        move || {
+            label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
+                let s = match state() {
+                    SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+                    SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
+                    SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
+                };
+                if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
+            })
+        },
+    );
     let named = view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id);
     let unread = move || face.with(|face| face.unread);
     let muted = move || face.with(|face| face.muted);
@@ -399,7 +404,10 @@ pub fn request_card<M>(
     choices: impl IntoChild<M>,
     means: Vec<SharedString>,
 ) -> View {
-    asking_card(title, code_tile(command).bg(|| theme().card), place, choices, means)
+    let command = command.into_reactive();
+    let has_command = command.clone();
+    let what = when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(|| theme().card));
+    asking_card(title, what, place, choices, means)
 }
 
 /// What the agent asks, about `what` it shows: its plan, or its questions.
@@ -443,6 +451,8 @@ fn card<W, M>(
             means.into_iter().map(|line| label(line, Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
         view().gap_1().children(lines)
     });
+    let place = place.into_reactive();
+    let has_place = place.clone();
     view()
         .bind_motion(&arrives)
         .p_3p5()
@@ -451,7 +461,10 @@ fn card<W, M>(
         .bg(|| tokens::ink(Ink::AttentionWash))
         .child(title)
         .child(what)
-        .child(label(place, Type::Meta).text_color(|| theme().muted_foreground))
+        .child(when(
+            move || !has_place.get().is_empty(),
+            move || label(place.clone(), Type::Meta).text_color(|| theme().muted_foreground),
+        ))
         .child(view().gap_2().child(choices).child(means))
 }
 

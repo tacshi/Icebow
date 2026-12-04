@@ -317,9 +317,9 @@ pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: Sh
                 .min_w(px(0.0))
                 .gap_0p5()
                 .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(2).text_pretty())
-                .child(
-                    label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
-                ),
+                .child((!of.is_empty()).then(|| {
+                    label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+                })),
         )
         .child(shows);
     view().flex_shrink_0().border_b_1().border_color(|| theme().border).child(row)

@@ -821,7 +821,7 @@ fn heads(host: Host, open: Open) -> View {
         .items_center()
         .gap_2()
         .min_w(px(0.0))
-        .child(view().min_w(px(0.0)).flex_shrink(1.0).child(project_pick(host, open)))
+        .child(project_pick(host, open))
         .child(view().flex_shrink_0().child(tabs))
 }
 
@@ -845,7 +845,9 @@ fn project_pick(host: Host, open: Open) -> impl IntoElement {
         });
     };
     let many = computed(move || projects.with(|all| all.len() > 2));
-    when(move || many.get(), move || pick_one(|| "Project".into(), move || projects.get(), chosen, choose))
+    when(move || many.get(), move || {
+        view().min_w(px(0.0)).flex_shrink(1.0).child(pick_one(|| "Project".into(), move || projects.get(), chosen, choose))
+    })
 }
 
 /// A word where a list or a pull request would be: on its way, missing, or none.
