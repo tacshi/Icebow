@@ -1466,10 +1466,10 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Where: No folder")?;
     assert_eq!(gannet_link::others(&pc_home).len(), 1);
     app.press("label:Where: No folder")?;
+    app.press("id:where-device")?;
     app.wait_for(&format!("label:{HERE}, chosen"))?;
     app.wait_for("label:The studio PC")?;
     app.press("label:The studio PC")?;
-    app.wait_for("label:The studio PC, chosen")?;
     app.wait_for("label:windows-build, chosen")?;
     app.wait_for("label:Where: windows-build, on The studio PC")?;
     done_choosing(&mut app)?;
@@ -1487,6 +1487,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:New session")?;
     app.wait_for("label:Where: windows-build, on The studio PC")?;
     app.press("label:Where: windows-build, on The studio PC")?;
+    app.press("id:where-device")?;
     app.press(&format!("label:{HERE}"))?;
     app.wait_for("label:Where: No folder")?;
     done_choosing(&mut app)?;
@@ -1995,6 +1996,7 @@ fn a_device_paired_with_one_computer_comes_to_see_the_computer_that_one_is_paire
     app.wait_for("Nothing here yet")?;
     app.wait_for("text:/^This device now sees The studio PC too\\.$/")?;
     app.press("label:/^Where: No folder, on /")?;
+    app.press("id:where-device")?;
     app.press("label:The studio PC")?;
     app.wait_for("label:Where: No folder, on The studio PC")?;
     done_choosing(&mut app)?;
