@@ -1,6 +1,26 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Bytes;
+use crate::{Bytes, SessionId};
+
+/// Live computer (screen/input) and browser activity on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HostActivity {
+    /// Whether this computer's screen, mouse, or keyboard is actively being driven.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer: bool,
+    /// Session currently driving the computer, when known (for example via a screen claim).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_session: Option<SessionId>,
+    /// Sessions currently running an active `agent-browser` instance on this host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub browser_sessions: Vec<SessionId>,
+}
+
+impl HostActivity {
+    pub fn is_active(&self) -> bool {
+        self.computer || !self.browser_sessions.is_empty()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Area {

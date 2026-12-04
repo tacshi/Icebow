@@ -101,6 +101,37 @@ impl Browser {
             let _ = tokio::fs::remove_dir_all(folder).await;
         }
     }
+
+    /// Sessions on this host that currently have an active `agent-browser` namespace folder.
+    pub(crate) fn active_sessions() -> Vec<SessionId> {
+        let Some(root) = sockets(|name| std::env::var_os(name), home_dir().as_deref()) else {
+            return Vec::new();
+        };
+        active_sessions_in(&root.join("namespaces"))
+    }
+}
+
+/// Sessions with non-empty `gannet-<id>` folders under `namespaces`.
+fn active_sessions_in(namespaces: &Path) -> Vec<SessionId> {
+    let Ok(entries) = std::fs::read_dir(namespaces) else {
+        return Vec::new();
+    };
+    let mut sessions = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else { continue };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(id) = name.strip_prefix("gannet-").filter(|id| !id.is_empty()) else { continue };
+        let has_files = std::fs::read_dir(entry.path()).ok().is_some_and(|mut inside| inside.next().is_some());
+        if has_files {
+            sessions.push(SessionId(id.to_owned()));
+        }
+    }
+    sessions.sort_by(|a, b| a.0.cmp(&b.0));
+    sessions
 }
 
 impl Kept {
@@ -271,5 +302,19 @@ mod tests {
         assert!(!sockets.join("namespaces/gannet-w8").exists());
         assert!(theirs.join("default.lock").is_file() && sockets.join("default.lock").is_file());
         let _ = std::fs::remove_dir_all(&sockets);
+    }
+
+    #[test]
+    fn active_sessions_lists_only_non_empty_gannet_namespaces() {
+        let root = std::env::temp_dir().join(format!("gannet-browser-active-{}", std::process::id()));
+        let namespaces = root.join("namespaces");
+        std::fs::create_dir_all(namespaces.join("gannet-w9/run")).unwrap();
+        std::fs::create_dir_all(namespaces.join("gannet-w2/run")).unwrap();
+        std::fs::create_dir_all(namespaces.join("gannet-empty")).unwrap();
+        std::fs::create_dir_all(namespaces.join("other-tool/run")).unwrap();
+        std::fs::write(namespaces.join("gannet-w9/run/default.lock"), "").unwrap();
+        std::fs::write(namespaces.join("gannet-w2/run/default.sock"), "").unwrap();
+        assert_eq!(active_sessions_in(&namespaces), vec![SessionId("w2".to_owned()), SessionId("w9".to_owned())]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

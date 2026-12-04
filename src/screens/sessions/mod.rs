@@ -31,14 +31,14 @@ use crate::{
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Quoting,
-        Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
-        add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, fingers, following,
-        foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath, list_head,
-        listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line,
+        Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place,
+        QuotaEntry, Quoting, Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting,
+        WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact, feed, file_size,
+        fingers, following, foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath,
+        list_head, listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line,
         picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
-        result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack, stacked,
-        steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
+        resolve_glow, result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack,
+        stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
         waiting_list, way_button, where_chip, worktree_check,
     },
     voice,
@@ -1694,9 +1694,8 @@ fn fallback_agents(
 }
 
 fn paused_failover_note(paused: &gannet_proto::Paused, now_ms: f64, primary_name: &str, count: usize) -> String {
-    let reset = (paused.until_ms > 0)
-        .then(|| timeline::resets_in(now_ms, paused.until_ms))
-        .filter(|left| !left.is_empty());
+    let reset =
+        (paused.until_ms > 0).then(|| timeline::resets_in(now_ms, paused.until_ms)).filter(|left| !left.is_empty());
     let head = match reset {
         Some(left) => format!("{} resets in {left}.", paused.name),
         None => format!("{} cannot work right now.", paused.name),
@@ -2362,7 +2361,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             }
         });
     }
-    let whole = view().flex_1().test_id("screen");
+    let whole = view().relative().flex_1().test_id("screen");
     let whole = match is_desktop() {
         true => whole.on_mouse_up(move |up: &MouseEvent| match up.button {
             Some(MouseButton::Back) => ways.go(Go::Back),
@@ -2371,7 +2370,23 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }),
         false => whole,
     };
-    whole.child(for_form(move || screen(desk, open, ways)))
+    let glow = border_glow(
+        move || {
+            let hosts: Vec<HostGlowInput> = desk
+                .hosts()
+                .into_iter()
+                .map(|host| HostGlowInput {
+                    home: host.place().home().to_path_buf(),
+                    computer_name: host.computer_name(),
+                    elsewhere: host.elsewhere(),
+                    activity: host.activity(),
+                })
+                .collect();
+            resolve_glow(&hosts, desk.several())
+        },
+        move |home, id| desk.open(&home, &id),
+    );
+    whole.child(for_form(move || screen(desk, open, ways))).child(glow)
 }
 
 fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
@@ -2514,11 +2529,10 @@ mod tests {
             fallback_agents(&agents, "Claude Code", "claude", &[]).into_iter().map(|a| a.id).collect();
         assert_eq!(picks, vec!["agy", "codex", "unknown-login", "low"]);
 
-        let ordered: Vec<String> =
-            fallback_agents(&agents, "Claude Code", "claude", &["low".into(), "codex".into()])
-                .into_iter()
-                .map(|a| a.id)
-                .collect();
+        let ordered: Vec<String> = fallback_agents(&agents, "Claude Code", "claude", &["low".into(), "codex".into()])
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
         assert_eq!(ordered, vec!["low", "codex", "agy", "unknown-login"]);
     }
 

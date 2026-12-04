@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use crate::{
     Area, Branching, Bytes, Cells, Chosen, DeviceId, Event, GitHubApproval, GitHubKind, GitHubLink, HandedFile, Hello,
-    HostId, HostSettings, JobId, JobShell, JobSync, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq, SessionId,
-    Shell, Simulator, SimulatorId, TerminalId, Touch,
+    HostActivity, HostId, HostSettings, JobId, JobShell, JobSync, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq,
+    SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +61,7 @@ pub enum Frame {
     Asking {
         asking: bool,
     },
+    Activity(HostActivity),
     Output {
         terminal: TerminalId,
         data: Bytes,

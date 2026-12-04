@@ -1,6 +1,6 @@
 use gannet_proto::{
-    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, JobId, JobStatus, Opener, Permissions, Point,
-    Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    Computer, Device, DeviceId, HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus, Opener, Permissions,
+    Point, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +98,7 @@ pub enum Update {
     FileRead { session: SessionId, file: Box<gannet_proto::ShownFile> },
     Picture(Box<gannet_proto::Picture>),
     Asking(bool),
+    Activity(HostActivity),
     Printed(Printed),
     Terminals(Vec<Shell>),
     TerminalOpened { shell: Shell, tag: Option<String> },
