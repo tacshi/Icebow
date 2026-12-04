@@ -187,6 +187,10 @@ impl Drafts {
         self.attached.get()
     }
 
+    pub(crate) fn has_attached(&self) -> bool {
+        self.attached.with(|attached| !attached.is_empty())
+    }
+
     pub(crate) fn attach(&self, files: Vec<PathBuf>) {
         self.attached.update(|attached| {
             for file in files {
