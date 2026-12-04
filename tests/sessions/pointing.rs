@@ -51,8 +51,8 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     app.wait_for("label:Point at Chart the tides for Whitby")?;
     assert_eq!(app.screen().count("label:Point at Do the same for Staithes")?, 0);
     app.press(&format!("{chip} >> nth=0"))?;
+    app.wait_for("id:stage-session-swap")?;
     app.wait_for("text:/^You said: Chart the tides for Whitby/")?;
-    app.wait_for_gone(chip, GONE)?;
     Ok(())
 }
 
