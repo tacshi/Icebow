@@ -83,6 +83,34 @@ struct SessionRow {
     muted: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Commands,
+    Repos,
+    Sessions,
+}
+
+impl Section {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Commands => "Commands",
+            Self::Repos => "Repos",
+            Self::Sessions => "Sessions",
+        }
+    }
+}
+
+impl EntryKind {
+    fn section(&self) -> Option<Section> {
+        match self {
+            Self::Command(_) => Some(Section::Commands),
+            Self::Project { .. } => Some(Section::Repos),
+            Self::Session { .. } => Some(Section::Sessions),
+            Self::CreateSession(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     key: String,
@@ -266,6 +294,8 @@ fn build_commands(has_open: bool, is_muted: bool, results: &SessionResults) -> V
     items
 }
 
+const EMPTY_COMMAND_LIMIT: usize = 5;
+
 fn build_entries(
     mode: Mode,
     query: &str,
@@ -277,6 +307,21 @@ fn build_entries(
 ) -> Vec<Entry> {
     let trimmed = query.trim();
     let mut entries = Vec::new();
+
+    // 1. Commands (in Mode::All), with title matches before subtitle-only matches.
+    // Cap empty-query commands so recent sessions stay visible without scrolling.
+    if mode == Mode::All {
+        let mut commands: Vec<Entry> = build_commands(has_open, open_muted, results)
+            .into_iter()
+            .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
+            .collect();
+        if trimmed.is_empty() {
+            commands.truncate(EMPTY_COMMAND_LIMIT);
+        } else {
+            commands.sort_by_key(|command| !matches_query(trimmed, &[&command.title]));
+        }
+        entries.append(&mut commands);
+    }
 
     // Repos to start a new session in, by name or computer (most recent first), once something is typed.
     let mut repos = Vec::new();
@@ -298,7 +343,7 @@ fn build_entries(
         }
     }
 
-    // 1. Sessions (ranked: Needs you -> Working -> Recent -> Archived)
+    // 2. Sessions (ranked: Needs you -> Working -> Recent -> Archived)
     let mut ranked: Vec<&SessionRow> = sessions
         .iter()
         .filter(|row| {
@@ -343,15 +388,6 @@ fn build_entries(
         });
     }
     entries.append(&mut repos);
-
-    // 2. Commands (in Mode::All)
-    if mode == Mode::All {
-        for command in build_commands(has_open, open_muted, results) {
-            if matches_query(trimmed, &[&command.title, &command.subtitle]) {
-                entries.push(command);
-            }
-        }
-    }
 
     // 3. Create session on the fly when user typed a query
     if !trimmed.is_empty() {
@@ -548,7 +584,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
             let placeholder = move || -> String {
                 match mode() {
-                    Mode::All => "Search sessions, repos, and commands\u{2026}".to_owned(),
+                    Mode::All => "Search commands, sessions, and repos\u{2026}".to_owned(),
                     Mode::Sessions => "Search sessions or repos\u{2026}".to_owned(),
                 }
             };
@@ -635,8 +671,30 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         )
                         .into_element();
                 }
-                let mut rows = Vec::with_capacity(entries.len());
+                let mut rows = Vec::with_capacity(entries.len() + 3);
+                let mut last_section: Option<Section> = None;
                 for (index, entry) in entries.into_iter().enumerate() {
+                    let section = entry.kind.section();
+                    if let Some(section) = section
+                        && last_section != Some(section)
+                    {
+                        let first = index == 0;
+                        rows.push(
+                            view()
+                                .px_2p5()
+                                .pt(px(if first { 4.0 } else { 10.0 }))
+                                .pb_1()
+                                .child(
+                                    label(section.title(), Type::Micro)
+                                        .font_weight(STRONG)
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .into_element(),
+                        );
+                        last_section = Some(section);
+                    } else if section.is_none() && index > 0 {
+                        rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(|| theme().border).into_element());
+                    }
                     let active = move || selected.get() == index;
                     let dot = match entry.kind {
                         EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
@@ -900,5 +958,63 @@ mod tests {
         assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
         assert!(toggled.iter().any(|e| e.title == "Open Handed Files"));
         assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
+    }
+
+    #[test]
+    fn palette_prioritises_commands_over_sessions_in_all_mode() {
+        let none = SessionResults::default();
+        let sessions = vec![
+            SessionRow {
+                host_idx: 0,
+                id: SessionId("w73".into()),
+                title: "Session reset flicker on new session".into(),
+                folder: Some("Gannet".into()),
+                computer: "ROCKYPC".into(),
+                state: SessionState::Waiting,
+                archived: false,
+                updated_ms: 20,
+                muted: false,
+            },
+            SessionRow {
+                host_idx: 0,
+                id: SessionId("w42".into()),
+                title: "New Session Experience Redesign".into(),
+                folder: Some("Gannet".into()),
+                computer: "ROCKYPC".into(),
+                state: SessionState::Done,
+                archived: false,
+                updated_ms: 10,
+                muted: false,
+            },
+        ];
+
+        // Query matching both a command and sessions puts the command first
+        let queried = build_entries(Mode::All, "New session", &[], &sessions, false, false, &none);
+        assert!(matches!(queried[0].kind, EntryKind::Command(CommandId::NewSession)));
+        assert!(matches!(&queried[1].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
+        assert!(matches!(&queried[2].kind, EntryKind::Session { id, .. } if id.0 == "w42"));
+        assert!(matches!(&queried[3].kind, EntryKind::CreateSession(q) if q == "New session"));
+
+        // Empty query in All mode lists a capped set of commands before sessions
+        let empty = build_entries(Mode::All, "", &[], &sessions, false, false, &none);
+        let command_count = empty.iter().filter(|e| matches!(e.kind, EntryKind::Command(_))).count();
+        assert_eq!(command_count, EMPTY_COMMAND_LIMIT);
+        let last_command = empty.iter().rposition(|e| matches!(e.kind, EntryKind::Command(_))).unwrap();
+        let first_session = empty.iter().position(|e| matches!(e.kind, EntryKind::Session { .. })).unwrap();
+        assert!(last_command < first_session);
+
+        // Non-empty query searches all commands (beyond the empty-query cap)
+        let theme_cmds = build_entries(Mode::All, "appearance", &[], &[], false, false, &none);
+        assert!(theme_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
+
+        // Title matches rank ahead of subtitle-only command matches
+        let dark = build_entries(Mode::All, "dark", &[], &[], false, false, &none);
+        assert!(matches!(dark[0].kind, EntryKind::Command(CommandId::ThemeDark)));
+        assert!(matches!(dark[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
+
+        // Sessions mode still omits commands
+        let sessions_only = build_entries(Mode::Sessions, "New session", &[], &sessions, false, false, &none);
+        assert!(!sessions_only.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
+        assert!(matches!(&sessions_only[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
     }
 }
