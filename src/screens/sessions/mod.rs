@@ -1275,19 +1275,33 @@ fn pane(
     composing: Signal<bool>,
     settings_open: Open,
 ) -> impl IntoElement {
-    let host = computed(move || desk.current());
-    let open = computed(move || desk.current().shown_session().map(|session| session.id));
-    let showing = computed(move || showing(desk.current()));
-    let offers = computed(move || desk.has_sessions() || !desk.projects().is_empty());
-    let welcoming = computed(move || settings::welcome_step(desk));
+    #[derive(Clone, PartialEq)]
+    enum Pane {
+        Opened(Host, SessionId),
+        Welcome(&'static str),
+        Start,
+        Nothing(Host, Showing),
+    }
+    let shown = computed(move || {
+        let host = desk.current();
+        if let Some(session) = host.shown_session() {
+            return Pane::Opened(host, session.id);
+        }
+        if let Some(step) = settings::welcome_step(desk) {
+            return Pane::Welcome(step);
+        }
+        match showing(host) {
+            Showing::Sessions | Showing::Nothing if desk.has_sessions() || !desk.projects().is_empty() => Pane::Start,
+            other => Pane::Nothing(host, other),
+        }
+    });
     dynamic(move || {
-        let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
-        let welcoming = welcoming.get();
-        untracked(|| match (open, showing, welcoming) {
-            (Some(id), _, _) => opened(desk, host, id, field, gh).into_element(),
-            (None, _, Some(step)) => settings::welcome(desk, step, settings_open),
-            (None, Showing::Sessions | Showing::Nothing, None) if offers => start(desk, field).into_element(),
-            (None, other, None) => nothing(desk, host, field, composing, other),
+        let shown = shown.get();
+        untracked(|| match shown {
+            Pane::Opened(host, id) => opened(desk, host, id, field, gh).into_element(),
+            Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
+            Pane::Start => start(desk, field).into_element(),
+            Pane::Nothing(host, other) => nothing(desk, host, field, composing, other),
         })
     })
 }

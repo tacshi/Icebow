@@ -2077,3 +2077,93 @@ fn on_a_mac_reopening_from_the_dock_brings_back_a_closed_window_with_its_session
     assert!(windows.quit(), "closing the last window on Windows still quits the app");
     Ok(())
 }
+
+#[test]
+fn switching_devices_in_the_where_picker_keeps_the_home_page_mounted_without_layout_animation() -> Result<(), String> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use nsh_core::MountItem;
+
+    let bench = Bench::new("where-switch");
+    let _host = linked_host(&bench.home);
+    let (own, _heard) = device(&bench.home, None);
+    let local = bench.home.join("local-app");
+    std::fs::create_dir_all(&local).unwrap();
+    asked(&own, gannet_proto::Call::AddProject { path: local.to_string_lossy().into_owned() })?;
+
+    let pc_home = std::env::temp_dir().join(format!("mf-app-where-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = computer(&pc_home, false);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let build = pc_home.join("windows-build");
+    std::fs::create_dir_all(&build).unwrap();
+    asked(&pc_own, gannet_proto::Call::AddProject { path: build.to_string_lossy().into_owned() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    gannet_client::join(&bench.home, &long, HERE, true)?;
+
+    let mut app = bench.app(PANES);
+    app.wait_for("text:/^Recent projects$/")?;
+    app.wait_for("label:Where: local-app")?;
+
+    let watching = Arc::new(AtomicBool::new(false));
+    let animated = Arc::new(AtomicBool::new(false));
+    let watch = watching.clone();
+    let saw_animation = animated.clone();
+    app.observe(move |_, batch| {
+        if !watch.load(Ordering::Relaxed) {
+            return;
+        }
+        for item in &batch.items {
+            if let MountItem::LayoutAnimation(animation) = item
+                && animation.update.is_some()
+            {
+                saw_animation.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+
+    let home_id = app.screen().id("text:/^Recent projects$/")?;
+
+    // Switch from this computer to The studio PC inside the Where picker.
+    app.press("label:Where: local-app")?;
+    app.press("id:where-device")?;
+    app.wait_for("label:The studio PC")?;
+    animated.store(false, Ordering::Relaxed);
+    watching.store(true, Ordering::Relaxed);
+    app.press("label:The studio PC")?;
+    app.wait_for("label:windows-build")?;
+    watching.store(false, Ordering::Relaxed);
+    assert_eq!(
+        app.screen().id("text:/^Recent projects$/")?,
+        home_id,
+        "switching devices on the home screen must not remount the home page"
+    );
+    assert!(
+        !animated.load(Ordering::Relaxed),
+        "switching devices in the Where picker must not trigger a layout update animation"
+    );
+
+    // Switch back to this computer and verify the same invariants.
+    app.press("id:where-device")?;
+    app.wait_for(&format!("label:{HERE}"))?;
+    animated.store(false, Ordering::Relaxed);
+    watching.store(true, Ordering::Relaxed);
+    app.press(&format!("label:{HERE}"))?;
+    app.wait_for("label:local-app")?;
+    watching.store(false, Ordering::Relaxed);
+    assert_eq!(
+        app.screen().id("text:/^Recent projects$/")?,
+        home_id,
+        "switching back to this computer on the home screen must not remount the home page"
+    );
+    assert!(
+        !animated.load(Ordering::Relaxed),
+        "switching back in the Where picker must not trigger a layout update animation"
+    );
+
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}
