@@ -175,23 +175,27 @@ where
                 .shadow_lg()
                 .child(shown)
         };
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    listed.set(*open);
-                    if !*open {
-                        browsing.set(false);
+        crate::ui::motion::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                        if !*open {
+                            browsing.set(false);
+                        }
                     }
-                }
-            })
-            .placement(Placement::Top)
-            .align(Align::Start)
-            .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
-            .trigger(button)
-            .child(dynamic(list))
-            .into_element()
+                })
+                .placement(Placement::Top)
+                .align(Align::Start)
+                .offset(px(8.0))
+                .margin(px(tokens::MARGIN))
+                .trigger(button)
+                .child(dynamic(list)),
+            Placement::Top,
+            Align::Start,
+        )
+        .into_element()
     }
 }
 

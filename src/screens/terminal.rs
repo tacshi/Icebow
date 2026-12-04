@@ -354,20 +354,24 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
             let items = move || agent_items(&agents(), |agent| agent_name(host, agent));
             return system_menu(|| "Agents of other sessions".into(), items, open, trigger).into_element();
         }
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    listed.set(*open);
-                }
-            })
-            .placement(Placement::Bottom)
-            .align(Align::End)
-            .offset(px(6.0))
-            .margin(px(8.0))
-            .trigger(trigger)
-            .child(dynamic(list))
-            .into_element()
+        crate::ui::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                    }
+                })
+                .placement(Placement::Bottom)
+                .align(Align::End)
+                .offset(px(6.0))
+                .margin(px(8.0))
+                .trigger(trigger)
+                .child(dynamic(list)),
+            Placement::Bottom,
+            Align::End,
+        )
+        .into_element()
     };
     when(move || !agents().is_empty(), more)
 }
@@ -477,20 +481,24 @@ fn machine_picker(desk: Desk, active: Host, on_pick: Rc<dyn Fn(Host)>) -> impl I
             };
             return system_menu(|| "Choose computer".into(), items, pick_by_key, trigger).into_element();
         }
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    listed.set(*open);
-                }
-            })
-            .placement(Placement::Bottom)
-            .align(Align::Start)
-            .offset(px(6.0))
-            .margin(px(8.0))
-            .trigger(trigger)
-            .child(dynamic(list))
-            .into_element()
+        crate::ui::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                    }
+                })
+                .placement(Placement::Bottom)
+                .align(Align::Start)
+                .offset(px(6.0))
+                .margin(px(8.0))
+                .trigger(trigger)
+                .child(dynamic(list)),
+            Placement::Bottom,
+            Align::Start,
+        )
+        .into_element()
     };
     when(move || desk.several(), trigger)
 }

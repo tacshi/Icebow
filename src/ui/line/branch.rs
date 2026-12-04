@@ -118,24 +118,28 @@ where
                 if within.get() { untracked(|| carried().into_element()) } else { untracked(|| top().into_element()) };
             card(300.0).child(panel)
         };
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    if *open {
-                        within.set(false);
-                        on_open();
+        crate::ui::motion::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        if *open {
+                            within.set(false);
+                            on_open();
+                        }
+                        listed.set(*open);
                     }
-                    listed.set(*open);
-                }
-            })
-            .placement(Placement::Top)
-            .align(Align::Start)
-            .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
-            .trigger(chip)
-            .child(dynamic(list))
-            .into_element()
+                })
+                .placement(Placement::Top)
+                .align(Align::Start)
+                .offset(px(8.0))
+                .margin(px(tokens::MARGIN))
+                .trigger(chip)
+                .child(dynamic(list)),
+            Placement::Top,
+            Align::Start,
+        )
+        .into_element()
     }
 }
 

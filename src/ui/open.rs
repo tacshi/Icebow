@@ -102,20 +102,24 @@ pub fn open_in(
             let open = move |key: &str| on_open(&SharedString::from(key.to_owned()));
             return system_menu(|| "Open somewhere else".into(), items, open, more).into_element();
         }
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    listed.set(*open);
-                }
-            })
-            .placement(Placement::Bottom)
-            .align(Align::End)
-            .offset(px(8.0))
-            .margin(px(8.0))
-            .trigger(more)
-            .child(dynamic(list))
-            .into_element()
+        super::motion::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                    }
+                })
+                .placement(Placement::Bottom)
+                .align(Align::End)
+                .offset(px(8.0))
+                .margin(px(8.0))
+                .trigger(more)
+                .child(dynamic(list)),
+            Placement::Bottom,
+            Align::End,
+        )
+        .into_element()
     };
     let rest = when(
         move || places().len() > 1,
