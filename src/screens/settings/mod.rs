@@ -494,10 +494,12 @@ fn instructions_on(host: Host) -> impl IntoElement {
     let own = move || SharedString::from(host.settings().map(|settings| settings.own_words).unwrap_or_default());
     let keep = move |id: &str, words: String| host.set(&format!("instruction:{id}"), &words);
     let switch = move |id: &str, off: bool| host.set(&format!("instruction-off:{id}"), if off { "true" } else { "" });
+    let delete = move |id: &str| host.set(&format!("instruction-deleted:{id}"), "true");
+    let restore = move |id: &str| host.set(&format!("instruction-deleted:{id}"), "");
     let says = move || {
         let words: usize = pieces()
             .iter()
-            .filter(|piece| !piece.off)
+            .filter(|piece| !piece.off && !piece.deleted)
             .map(|piece| piece.yours.as_ref().unwrap_or(&piece.gannets).split_whitespace().count())
             .sum();
         SharedString::from(format!(
@@ -535,7 +537,7 @@ fn instructions_on(host: Host) -> impl IntoElement {
             move |words| host.set("own-words", &words),
         );
         view()
-            .child(group_of("What agents are told", habits(kind(true), keep, switch)))
+            .child(group_of("What agents are told", habits(kind(true), keep, switch, delete, restore)))
             .child(group_of("Your own words", spaced(view().gap_2().child(note(file)).child(own_words))))
             .child(group_of("How Gannet works", workings(kind(false))))
     };
@@ -719,10 +721,7 @@ fn resolved_failover_order(settings: &HostSettings) -> (Vec<AgentOffer>, Vec<Age
             included.push(agent.clone());
         }
     }
-    let excluded = available
-        .into_iter()
-        .filter(|agent| !included.iter().any(|kept| kept.id == agent.id))
-        .collect();
+    let excluded = available.into_iter().filter(|agent| !included.iter().any(|kept| kept.id == agent.id)).collect();
     if included.is_empty() { (excluded, Vec::new()) } else { (included, excluded) }
 }
 
@@ -1494,9 +1493,8 @@ fn archived_subtitle(listed: &Listed, several: bool) -> SharedString {
 }
 
 fn archived(desk: Desk, open: Open) -> impl IntoElement {
-    let sessions = computed(move || {
-        desk.sessions().into_iter().filter(|listed| listed.session.archived).collect::<Vec<_>>()
-    });
+    let sessions =
+        computed(move || desk.sessions().into_iter().filter(|listed| listed.session.archived).collect::<Vec<_>>());
     let empty = move || sessions.with(Vec::is_empty);
     let row = move |item: ReadSignal<Listed>, index: ReadSignal<usize>| {
         let (host, id) = item.with_untracked(|listed| (listed.host, listed.session.id.clone()));
@@ -1560,47 +1558,44 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
         }
     });
     let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, result_opens, result_closes);
-    when(
-        on_screen,
-        move || {
-            let shown = move || {
-                open.get().filter(|part| *part != LIST).unwrap_or_else(|| {
-                    if is_open() { first(desk) } else { last_part.get() }
-                })
-            };
-            let body = dynamic(move || {
-                let part = shown();
-                let _own = desk.own();
-                untracked(|| body(desk, open, part))
-            });
-            let host_status = move || {
-                let host = desk.own().unwrap_or_else(|| desk.current());
-                match host.settings() {
-                    Some(settings) => HostStatus {
-                        name: SharedString::from(settings.name),
-                        detail: SharedString::from(format!("Running \u{00b7} {}", settings.build)),
-                        online: true,
-                    },
-                    None if host.has_host() => {
-                        HostStatus { name: host.computer_name(), detail: "Reconnecting\u{2026}".into(), online: false }
-                    }
-                    None => HostStatus { name: "Host".into(), detail: "Not running".into(), online: false },
+    when(on_screen, move || {
+        let shown = move || {
+            open.get()
+                .filter(|part| *part != LIST)
+                .unwrap_or_else(|| if is_open() { first(desk) } else { last_part.get() })
+        };
+        let body = dynamic(move || {
+            let part = shown();
+            let _own = desk.own();
+            untracked(|| body(desk, open, part))
+        });
+        let host_status = move || {
+            let host = desk.own().unwrap_or_else(|| desk.current());
+            match host.settings() {
+                Some(settings) => HostStatus {
+                    name: SharedString::from(settings.name),
+                    detail: SharedString::from(format!("Running \u{00b7} {}", settings.build)),
+                    online: true,
+                },
+                None if host.has_host() => {
+                    HostStatus { name: host.computer_name(), detail: "Reconnecting\u{2026}".into(), online: false }
                 }
-            };
-            settings_frame(
-                parts(desk),
-                shown,
-                move |part| open.set(Some(part)),
-                move || open.set(None),
-                host_status,
-                move || open.set(Some(ABOUT)),
-                &card_motion,
-                &backdrop_motion,
-                is_open,
-                body,
-            )
-        },
-    )
+                None => HostStatus { name: "Host".into(), detail: "Not running".into(), online: false },
+            }
+        };
+        settings_frame(
+            parts(desk),
+            shown,
+            move |part| open.set(Some(part)),
+            move || open.set(None),
+            host_status,
+            move || open.set(Some(ABOUT)),
+            &card_motion,
+            &backdrop_motion,
+            is_open,
+            body,
+        )
+    })
     .into_element()
 }
 
