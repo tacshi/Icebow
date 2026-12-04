@@ -15,7 +15,7 @@ use gannet_proto::{
 };
 
 use crate::{
-    link::{By, Link, Printed, Said, Step, Update},
+    link::{By, CanvasRef, Link, Printed, Said, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -503,6 +503,7 @@ impl Keeper {
                             about: Vec::new(),
                             from: None,
                             drawn: None,
+                            canvas: None,
                             files: Vec::new(),
                             mentions: Vec::new(),
                             todos: Vec::new(),
@@ -534,6 +535,12 @@ impl Keeper {
                             Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
                             Item::Visual { title, svg } => {
                                 timeline.steps.push(Step { drawn: Some(svg), ..step(title, By::Visual) });
+                            }
+                            Item::Canvas { producer, id, title, rev } => {
+                                timeline.steps.push(Step {
+                                    canvas: Some(CanvasRef { producer, id, rev }),
+                                    ..step(title, By::Canvas)
+                                });
                             }
                             Item::Todos { items } => {
                                 timeline.steps.push(Step { todos: items, ..step(String::new(), By::Todos) });
@@ -573,6 +580,10 @@ impl Keeper {
                 Frame::Copied { terminal, text } => (self.hear)(Update::Copied { terminal, text }),
                 Frame::Terminals { terminals } => (self.hear)(Update::Terminals(terminals)),
                 Frame::Simulators { simulators } => (self.hear)(Update::Simulators(simulators)),
+                Frame::Canvas { canvas } => (self.hear)(Update::Canvas(canvas)),
+                Frame::CanvasRemoved { scope, producer, id } => {
+                    (self.hear)(Update::CanvasRemoved { scope, producer, id })
+                }
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }

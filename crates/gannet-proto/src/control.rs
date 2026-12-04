@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, Branching, Bytes, Cells, Chosen, DeviceId, Event, GitHubApproval, GitHubKind, GitHubLink, HandedFile, Hello,
-    HostActivity, HostId, HostSettings, JobId, JobShell, JobSync, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq,
-    SessionId, Shell, Simulator, SimulatorId, TerminalId, Touch,
+    Area, Branching, Bytes, Canvas, CanvasFocus, CanvasPatch, CanvasScope, Cells, Chosen, DeviceId, Event,
+    GitHubApproval, GitHubKind, GitHubLink, HandedFile, Hello, HostActivity, HostId, HostSettings, JobId, JobShell,
+    JobSync, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq, SessionId, Shell, Simulator, SimulatorId,
+    TerminalId, Touch,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +80,14 @@ pub enum Frame {
     },
     Simulators {
         simulators: Vec<Simulator>,
+    },
+    Canvas {
+        canvas: Box<Canvas>,
+    },
+    CanvasRemoved {
+        scope: CanvasScope,
+        producer: String,
+        id: String,
     },
     Bye {
         reason: String,
@@ -358,6 +367,72 @@ pub enum Call {
     },
     #[serde(rename = "visuals.draw")]
     Draw { session: SessionId, title: String, svg: String },
+    #[serde(rename = "canvas.open")]
+    CanvasOpen {
+        session: SessionId,
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+        title: String,
+        html: String,
+        #[serde(default)]
+        state: Value,
+        #[serde(default)]
+        focus: CanvasFocus,
+    },
+    #[serde(rename = "canvas.update")]
+    CanvasUpdate {
+        session: SessionId,
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        patches: Vec<CanvasPatch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<Value>,
+    },
+    #[serde(rename = "canvas.read")]
+    CanvasRead {
+        session: SessionId,
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_html: bool,
+    },
+    #[serde(rename = "canvas.event")]
+    CanvasEvent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+        action: String,
+        #[serde(default)]
+        payload: Value,
+    },
+    #[serde(rename = "canvas.state")]
+    CanvasSetState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+        #[serde(default)]
+        patch: Value,
+    },
+    #[serde(rename = "canvas.close")]
+    CanvasClose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+    },
     #[serde(rename = "sessions.busy")]
     Busy {
         session: SessionId,
@@ -721,6 +796,10 @@ fn is_false(flag: &bool) -> bool {
     !*flag
 }
 
+fn default_canvas_producer() -> String {
+    crate::CANVAS_PRODUCER_AGENT.to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
@@ -764,6 +843,14 @@ pub enum Item {
     Visual {
         title: String,
         svg: String,
+    },
+    Canvas {
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+        title: String,
+        #[serde(default)]
+        rev: u64,
     },
     Picture {
         file: HandedFile,

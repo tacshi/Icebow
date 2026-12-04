@@ -143,7 +143,29 @@ CREATE TABLE IF NOT EXISTS brought (
 CREATE TABLE IF NOT EXISTS pr_reviews (
     repo TEXT NOT NULL, number INTEGER NOT NULL, head_sha TEXT NOT NULL, session_id INTEGER NOT NULL,
     reviewed_ms INTEGER NOT NULL, PRIMARY KEY (repo, number)
-);";
+);
+CREATE TABLE IF NOT EXISTS canvases (
+    scope TEXT NOT NULL,
+    producer TEXT NOT NULL,
+    id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    html TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT '{}',
+    focus TEXT NOT NULL DEFAULT 'auto',
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (scope, producer, id)
+);
+CREATE TABLE IF NOT EXISTS canvas_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    producer TEXT NOT NULL,
+    canvas_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT 'null',
+    at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS canvas_events_by_canvas ON canvas_events (scope, producer, canvas_id, seq);";
 
 const AFRESH: &str = "
 DROP TABLE IF EXISTS items;
@@ -2121,6 +2143,273 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    pub(crate) fn upsert_canvas(
+        &mut self,
+        scope: &gannet_proto::CanvasScope,
+        producer: &str,
+        id: &str,
+        title: &str,
+        html: &str,
+        state: &serde_json::Value,
+        focus: gannet_proto::CanvasFocus,
+    ) -> Result<(gannet_proto::Canvas, bool)> {
+        let scope_key = canvas_scope_key(scope);
+        let state_text = serde_json::to_string(state)?;
+        let focus_text = canvas_focus_str(focus);
+        let now = now_ms();
+        let existing_rev: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT rev FROM canvases WHERE scope = ?1 AND producer = ?2 AND id = ?3",
+                params![scope_key, producer, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (rev, created) = match existing_rev {
+            Some(prev) => ((prev.max(0) as u64) + 1, false),
+            None => (1, true),
+        };
+        self.db.execute(
+            "INSERT INTO canvases (scope, producer, id, title, rev, html, state, focus, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(scope, producer, id) DO UPDATE SET
+                 title = excluded.title,
+                 rev = excluded.rev,
+                 html = excluded.html,
+                 state = excluded.state,
+                 focus = excluded.focus,
+                 updated_ms = excluded.updated_ms",
+            params![scope_key, producer, id, title, rev as i64, html, state_text, focus_text, now],
+        )?;
+        let canvas = gannet_proto::Canvas {
+            id: id.to_owned(),
+            producer: producer.to_owned(),
+            scope: scope.clone(),
+            title: title.to_owned(),
+            rev,
+            html: html.to_owned(),
+            state: state.clone(),
+            updated_at: now as u64,
+            focus,
+        };
+        Ok((canvas, created))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update_canvas(
+        &mut self,
+        scope: &gannet_proto::CanvasScope,
+        producer: &str,
+        id: &str,
+        title: Option<&str>,
+        html: Option<&str>,
+        patches: &[gannet_proto::CanvasPatch],
+        state: Option<serde_json::Value>,
+    ) -> Result<gannet_proto::Canvas> {
+        let mut current = self
+            .canvas(scope, producer, id)?
+            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
+        if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+            current.title = title.to_owned();
+        }
+        if let Some(html) = html {
+            current.html = html.to_owned();
+        }
+        for patch in patches {
+            if patch.find.is_empty() {
+                bail!("A canvas patch's `find` string cannot be empty.");
+            }
+            if !current.html.contains(&patch.find) {
+                bail!("Could not find patch target in canvas `{id}` HTML.");
+            }
+            current.html = current.html.replacen(&patch.find, &patch.replace, 1);
+        }
+        if let Some(patch_state) = state {
+            gannet_proto::merge_json_state(&mut current.state, patch_state);
+        }
+        if current.html.len() > gannet_proto::MAX_CANVAS_HTML {
+            bail!("Canvas HTML is too large: keep it under {} KB.", gannet_proto::MAX_CANVAS_HTML / 1024);
+        }
+        let state_text = serde_json::to_string(&current.state)?;
+        if state_text.len() > gannet_proto::MAX_CANVAS_STATE {
+            bail!("Canvas state is too large: keep it under {} KB.", gannet_proto::MAX_CANVAS_STATE / 1024);
+        }
+        current.rev += 1;
+        let now = now_ms();
+        current.updated_at = now as u64;
+        let scope_key = canvas_scope_key(scope);
+        self.db.execute(
+            "UPDATE canvases SET title = ?1, rev = ?2, html = ?3, state = ?4, updated_ms = ?5
+             WHERE scope = ?6 AND producer = ?7 AND id = ?8",
+            params![current.title, current.rev as i64, current.html, state_text, now, scope_key, producer, id],
+        )?;
+        Ok(current)
+    }
+
+    pub(crate) fn canvas(
+        &self,
+        scope: &gannet_proto::CanvasScope,
+        producer: &str,
+        id: &str,
+    ) -> Result<Option<gannet_proto::Canvas>> {
+        let scope_key = canvas_scope_key(scope);
+        self.db
+            .query_row(
+                "SELECT scope, producer, id, title, rev, html, state, focus, updated_ms
+                 FROM canvases WHERE scope = ?1 AND producer = ?2 AND id = ?3",
+                params![scope_key, producer, id],
+                canvas_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn canvases(&self, session: Option<&SessionId>) -> Result<Vec<gannet_proto::Canvas>> {
+        let mut all = match session {
+            Some(session) => {
+                let session_key = canvas_scope_key(&gannet_proto::CanvasScope::session(session.clone()));
+                let mut stmt = self.db.prepare(
+                    "SELECT scope, producer, id, title, rev, html, state, focus, updated_ms
+                     FROM canvases WHERE scope = ?1 OR scope = 'host'
+                     ORDER BY updated_ms ASC, id ASC",
+                )?;
+                let rows = stmt.query_map([session_key], canvas_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            }
+            None => {
+                let mut stmt = self.db.prepare(
+                    "SELECT scope, producer, id, title, rev, html, state, focus, updated_ms
+                     FROM canvases WHERE scope = 'host'
+                     ORDER BY updated_ms ASC, id ASC",
+                )?;
+                let rows = stmt.query_map([], canvas_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            }
+        };
+        all.retain(|c| !c.id.is_empty());
+        Ok(all)
+    }
+
+    pub(crate) fn record_canvas_event(
+        &mut self,
+        scope: &gannet_proto::CanvasScope,
+        producer: &str,
+        id: &str,
+        action: &str,
+        payload: &serde_json::Value,
+    ) -> Result<gannet_proto::CanvasEvent> {
+        let scope_key = canvas_scope_key(scope);
+        let payload_text = serde_json::to_string(payload)?;
+        let now = now_ms();
+        self.db.execute(
+            "INSERT INTO canvas_events (scope, producer, canvas_id, action, payload, at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![scope_key, producer, id, action, payload_text, now],
+        )?;
+        let seq = self.db.last_insert_rowid().max(0) as u64;
+        Ok(gannet_proto::CanvasEvent { seq, action: action.to_owned(), payload: payload.clone(), at: now as u64 })
+    }
+
+    pub(crate) fn canvas_events(
+        &self,
+        scope: &gannet_proto::CanvasScope,
+        producer: &str,
+        id: &str,
+        limit: usize,
+    ) -> Result<Vec<gannet_proto::CanvasEvent>> {
+        let scope_key = canvas_scope_key(scope);
+        let mut stmt = self.db.prepare(
+            "SELECT seq, action, payload, at_ms FROM (
+                 SELECT seq, action, payload, at_ms FROM canvas_events
+                 WHERE scope = ?1 AND producer = ?2 AND canvas_id = ?3
+                 ORDER BY seq DESC LIMIT ?4
+             ) ORDER BY seq ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![scope_key, producer, id, limit as i64], |row| {
+                let seq: i64 = row.get(0)?;
+                let action: String = row.get(1)?;
+                let payload_text: String = row.get(2)?;
+                let at_ms: i64 = row.get(3)?;
+                let payload = serde_json::from_str(&payload_text).unwrap_or(serde_json::Value::Null);
+                Ok(gannet_proto::CanvasEvent { seq: seq.max(0) as u64, action, payload, at: at_ms.max(0) as u64 })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn delete_canvas(
+        &mut self,
+        scope: &gannet_proto::CanvasScope,
+        producer: &str,
+        id: &str,
+    ) -> Result<bool> {
+        let scope_key = canvas_scope_key(scope);
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM canvas_events WHERE scope = ?1 AND producer = ?2 AND canvas_id = ?3",
+            params![scope_key, producer, id],
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM canvases WHERE scope = ?1 AND producer = ?2 AND id = ?3",
+            params![scope_key, producer, id],
+        )?;
+        tx.commit()?;
+        Ok(removed > 0)
+    }
+}
+
+fn canvas_scope_key(scope: &gannet_proto::CanvasScope) -> String {
+    match scope {
+        gannet_proto::CanvasScope::Session { session } => format!("session:{}", session.0),
+        gannet_proto::CanvasScope::Host => "host".to_owned(),
+    }
+}
+
+fn parse_canvas_scope(raw: &str) -> gannet_proto::CanvasScope {
+    match raw.strip_prefix("session:") {
+        Some(session) if !session.is_empty() => gannet_proto::CanvasScope::session(SessionId(session.to_owned())),
+        _ => gannet_proto::CanvasScope::Host,
+    }
+}
+
+fn canvas_focus_str(focus: gannet_proto::CanvasFocus) -> &'static str {
+    match focus {
+        gannet_proto::CanvasFocus::Auto => "auto",
+        gannet_proto::CanvasFocus::Passive => "passive",
+    }
+}
+
+fn parse_canvas_focus(raw: &str) -> gannet_proto::CanvasFocus {
+    match raw {
+        "passive" => gannet_proto::CanvasFocus::Passive,
+        _ => gannet_proto::CanvasFocus::Auto,
+    }
+}
+
+fn canvas_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<gannet_proto::Canvas> {
+    let scope_raw: String = row.get(0)?;
+    let producer: String = row.get(1)?;
+    let id: String = row.get(2)?;
+    let title: String = row.get(3)?;
+    let rev: i64 = row.get(4)?;
+    let html: String = row.get(5)?;
+    let state_raw: String = row.get(6)?;
+    let focus_raw: String = row.get(7)?;
+    let updated_ms: i64 = row.get(8)?;
+    let state = serde_json::from_str(&state_raw).unwrap_or_else(|_| serde_json::json!({}));
+    Ok(gannet_proto::Canvas {
+        id,
+        producer,
+        scope: parse_canvas_scope(&scope_raw),
+        title,
+        rev: rev.max(1) as u64,
+        html,
+        state,
+        updated_at: updated_ms.max(0) as u64,
+        focus: parse_canvas_focus(&focus_raw),
+    })
 }
 
 #[cfg(test)]
@@ -2640,6 +2929,57 @@ mod tests {
             )
             .unwrap();
         assert!(store.has_human_said(&session.id).unwrap());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn canvases_upsert_patch_record_events_and_delete() {
+        let (folder, mut store) = fresh("canvases");
+        let scope = gannet_proto::CanvasScope::session(SessionId("w1".into()));
+        let (created, is_new) = store
+            .upsert_canvas(
+                &scope,
+                gannet_proto::CANVAS_PRODUCER_AGENT,
+                "pricing",
+                "Pricing",
+                "<div>Old</div>",
+                &serde_json::json!({ "tier": "pro", "seats": 3 }),
+                gannet_proto::CanvasFocus::Auto,
+            )
+            .unwrap();
+        assert!(is_new);
+        assert_eq!(created.rev, 1);
+
+        let patched = store
+            .update_canvas(
+                &scope,
+                gannet_proto::CANVAS_PRODUCER_AGENT,
+                "pricing",
+                Some("Pricing v2"),
+                None,
+                &[gannet_proto::CanvasPatch { find: "Old".into(), replace: "New".into() }],
+                Some(serde_json::json!({ "seats": 5, "trial": true })),
+            )
+            .unwrap();
+        assert_eq!(patched.rev, 2);
+        assert_eq!(patched.title, "Pricing v2");
+        assert_eq!(patched.html, "<div>New</div>");
+        assert_eq!(patched.state, serde_json::json!({ "tier": "pro", "seats": 5, "trial": true }));
+
+        let ev = store
+            .record_canvas_event(
+                &scope,
+                gannet_proto::CANVAS_PRODUCER_AGENT,
+                "pricing",
+                "submit",
+                &serde_json::json!({ "ok": true }),
+            )
+            .unwrap();
+        assert_eq!(ev.action, "submit");
+        assert_eq!(store.canvas_events(&scope, gannet_proto::CANVAS_PRODUCER_AGENT, "pricing", 10).unwrap().len(), 1);
+        assert_eq!(store.canvases(Some(&SessionId("w1".into()))).unwrap().len(), 1);
+        assert!(store.delete_canvas(&scope, gannet_proto::CANVAS_PRODUCER_AGENT, "pricing").unwrap());
+        assert!(store.canvases(Some(&SessionId("w1".into()))).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

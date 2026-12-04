@@ -196,6 +196,14 @@ pub(crate) struct Visual {
     pub svg: SharedString,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CanvasCard {
+    pub producer: SharedString,
+    pub id: SharedString,
+    pub title: SharedString,
+    pub rev: u64,
+}
+
 impl Visual {
     pub(crate) fn proportion(&self) -> Option<f32> {
         let at = self.svg.find("viewBox=")?;
@@ -237,6 +245,7 @@ pub(crate) enum Block {
     Work(Work),
     Answer(Answer),
     Visual(Visual),
+    Canvas(CanvasCard),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -576,6 +585,18 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 built.blocks.push(Block::Visual(Visual { title: step.text.clone().into(), svg }));
                 built.mark(step.at);
             }
+            By::Canvas => {
+                built.close(step.at, Stands::Done);
+                if let Some(canvas) = &step.canvas {
+                    built.blocks.push(Block::Canvas(CanvasCard {
+                        producer: canvas.producer.clone().into(),
+                        id: canvas.id.clone().into(),
+                        title: step.text.clone().into(),
+                        rev: canvas.rev,
+                    }));
+                }
+                built.mark(step.at);
+            }
             By::Agent => built.step(&step.text),
             By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
             By::Mentions => built.mention(&step.mentions),
@@ -616,7 +637,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
         match block {
             Block::Said(said) => next = said.back.filter(|back| back.fork).map(|back| Fork::Before(back.said)),
             Block::Answer(Answer { reply: Some(reply), .. }) => reply.fork = next,
-            Block::Answer(_) | Block::Work(_) | Block::Visual(_) => {}
+            Block::Answer(_) | Block::Work(_) | Block::Visual(_) | Block::Canvas(_) => {}
         }
     }
 }
@@ -634,6 +655,7 @@ mod tests {
             about: Vec::new(),
             from: None,
             drawn: None,
+            canvas: None,
             files: Vec::new(),
             mentions: Vec::new(),
             todos: Vec::new(),
@@ -779,6 +801,7 @@ mod tests {
                 Block::Work(_) => "work",
                 Block::Answer(_) => "answer",
                 Block::Visual(_) => "visual",
+                Block::Canvas(_) => "canvas",
             })
             .collect();
         assert_eq!(shapes, ["said", "work", "visual", "work"]);
@@ -834,6 +857,7 @@ mod tests {
                 Block::Work(_) => "work",
                 Block::Answer(_) => "answer",
                 Block::Visual(_) => "visual",
+                Block::Canvas(_) => "canvas",
             })
             .collect();
         assert_eq!(kinds, ["said", "work", "answer", "said", "work", "answer"]);

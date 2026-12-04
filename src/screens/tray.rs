@@ -11,6 +11,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 use super::{background, github};
 use crate::{
     host::Host,
+    stage::{Stage, SurfaceId},
     timeline,
     ui::{
         BarButton, Corner, Icon, Ink, Running, STRONG, Type, corner, dialog_frame, icon, icon_of, ink, label, listed,
@@ -32,6 +33,7 @@ enum Kind {
     PrAutoWake,
     Background,
     Attached,
+    Canvas { producer: String, id: String },
 }
 
 impl Kind {
@@ -45,6 +47,7 @@ impl Kind {
             Kind::PrAutoWake => "PR auto-wake",
             Kind::Background => "Background",
             Kind::Attached => "Attached",
+            Kind::Canvas { .. } => "Canvas",
         }
     }
 
@@ -58,6 +61,7 @@ impl Kind {
             Kind::PrAutoWake => Icon::Eye,
             Kind::Background => Icon::Terminal,
             Kind::Attached => Icon::Attach,
+            Kind::Canvas { .. } => Icon::Screen,
         }
     }
 
@@ -259,7 +263,7 @@ fn open_checks(ci: Option<&Ci>) {
     }
 }
 
-fn open(host: Host, gh: github::Open, session: &SessionSummary, kind: &Kind) {
+fn open(host: Host, gh: github::Open, stage: Option<Stage>, session: &SessionSummary, kind: &Kind) {
     match kind {
         Kind::Changes => host.open_changes(&session.id),
         Kind::Files => host.open_files(&session.id, false),
@@ -277,6 +281,11 @@ fn open(host: Host, gh: github::Open, session: &SessionSummary, kind: &Kind) {
         }
         Kind::Background => host.open_background(&session.id),
         Kind::Attached => host.open_files(&session.id, true),
+        Kind::Canvas { producer, id } => {
+            if let Some(stage) = stage {
+                stage.open(SurfaceId::canvas(producer, id));
+            }
+        }
     }
 }
 
@@ -287,8 +296,22 @@ fn lines(
     of: impl Fn() -> Option<SessionId> + Copy + 'static,
     on_open: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let stage = use_context::<Stage>();
     let session = move || of().and_then(|id| host.session(&id));
-    let all = move || session().map(|session| rows(&session)).unwrap_or_default();
+    let all = move || {
+        let Some(session) = session() else { return Vec::new() };
+        let mut items = rows(&session);
+        for canvas in host.canvases_for(Some(&session.id)) {
+            let says = if canvas.rev > 1 { format!("{} · rev {}", canvas.title, canvas.rev) } else { canvas.title };
+            items.push(Row {
+                kind: Kind::Canvas { producer: canvas.producer, id: canvas.id },
+                says,
+                live: false,
+                merged: false,
+            });
+        }
+        items
+    };
     let line = move |row: ReadSignal<Row>, _| {
         let (kind, merged) = row.with_untracked(|row| (row.kind.clone(), row.merged));
         let says = move || SharedString::from(row.with(|row| row.says.clone()));
@@ -307,7 +330,7 @@ fn lines(
                     if kind_press != Kind::PrAutoWake {
                         on_open();
                     }
-                    open(host, gh, &session, &kind_press);
+                    open(host, gh, stage, &session, &kind_press);
                 }
             })
             .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end))
@@ -321,7 +344,15 @@ fn lines(
 /// the keyboard), and a line pressed closes it as its view opens.
 pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open) -> impl IntoElement {
     let session = move || host().open_session();
-    let summary = computed(move || session().map(|session| tray_summary(&session)).unwrap_or((0, TrayTone::Quiet)));
+    let summary = computed(move || {
+        session()
+            .map(|session| {
+                let (count, tone) = tray_summary(&session);
+                let canvases = host().canvases_for(Some(&session.id)).len();
+                (count + canvases, tone)
+            })
+            .unwrap_or((0, TrayTone::Quiet))
+    });
     when(
         move || summary.get().0 > 0,
         move || {
@@ -420,7 +451,9 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
         }
     };
     BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || {
-        session().is_some_and(|(host, id)| host.session(&id).is_some_and(|session| holds(&session)))
+        session().is_some_and(|(host, id)| {
+            host.session(&id).is_some_and(|session| holds(&session)) || !host.canvases_for(Some(&id)).is_empty()
+        })
     })
 }
 

@@ -4,8 +4,8 @@ use std::{
 };
 
 use gannet_proto::{
-    Call, Described, Errand, ErrandState, GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, RemoteJob,
-    ReviewVerdict, SessionId, SessionState, Shell, TerminalId,
+    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Described, Errand, ErrandState, GitHubApproval, GitHubKind,
+    GitHubLink, JobShell, MergeMethod, RemoteJob, ReviewVerdict, SessionId, SessionState, Shell, TerminalId,
 };
 use serde_json::{Value, json};
 
@@ -23,6 +23,9 @@ const CLAIM: &str = "claim";
 const RELEASE: &str = "release_claim";
 const ALLOW: &str = "ask_to_allow";
 const DRAW: &str = "draw";
+const CANVAS_OPEN: &str = "canvas_open";
+const CANVAS_UPDATE: &str = "canvas_update";
+const CANVAS_READ: &str = "canvas_read";
 const LINK_GITHUB: &str = "link_github_item";
 const WATCH_PR: &str = "watch_pull_request";
 const UNWATCH_PR: &str = "unwatch_pull_request";
@@ -33,7 +36,7 @@ const READ_TERMINAL: &str = "read_terminal";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 18] = [
+const BUSY: [(&str, &str); 21] = [
     (LIST, "Looking at your computers\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
@@ -45,6 +48,9 @@ const BUSY: [(&str, &str); 18] = [
     (RELEASE, "Letting it go\u{2026}"),
     (ALLOW, "Asking you to allow it\u{2026}"),
     (DRAW, "Drawing\u{2026}"),
+    (CANVAS_OPEN, "Opening canvas\u{2026}"),
+    (CANVAS_UPDATE, "Updating canvas\u{2026}"),
+    (CANVAS_READ, "Reading canvas\u{2026}"),
     (LINK_GITHUB, "Linking GitHub item\u{2026}"),
     (WATCH_PR, "Watching pull request\u{2026}"),
     (UNWATCH_PR, "Stopping PR watch\u{2026}"),
@@ -280,6 +286,81 @@ fn tools() -> Value {
                     "svg": { "type": "string", "description": "The whole <svg> document." }
                 },
                 "required": ["title", "svg"]
+            }
+        },
+        {
+            "name": CANVAS_OPEN,
+            "description": "Opens or replaces an interactive HTML canvas in Gannet's Right Stage (docked beside \
+                            the conversation on desktop, sheet on mobile). Use this for interactive prototypes, \
+                            dashboards, calculators, rich visualizers, tables, or tools the person can manipulate; \
+                            use `draw` for simple static inline SVG sketches. Canvases are strictly offline by \
+                            default (CSP blocks external network requests and CDNs), so write self-contained \
+                            HTML/CSS/JS. Style with Gannet's injected CSS variables (`var(--gannet-bg)`, \
+                            `var(--gannet-fg)`, `var(--gannet-card)`, `var(--gannet-muted)`, \
+                            `var(--gannet-accent)`, `var(--gannet-border)`) so it adapts to light and dark mode. \
+                            Use `window.gannet.state`, `window.gannet.onState(fn)`, `window.gannet.setState(patch)` \
+                            (persists state without waking you), and `window.gannet.emit(action, payload)` \
+                            (use action `\"send\"` with a string message to send a reply into this session).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Stable lowercase slug (a-z, 0-9, -, _), e.g. `pricing-calc`."
+                    },
+                    "title": { "type": "string", "description": "Short human-readable title shown in Stage." },
+                    "html": { "type": "string", "description": "Self-contained HTML document (offline, no CDN links)." },
+                    "state": { "description": "Optional initial JSON state exposed as `window.gannet.state`." },
+                    "focus": {
+                        "type": "string",
+                        "enum": ["auto", "passive"],
+                        "description": "Whether to auto-open Stage on creation (default `auto`) or stay passive."
+                    }
+                },
+                "required": ["id", "title", "html"]
+            }
+        },
+        {
+            "name": CANVAS_UPDATE,
+            "description": "Updates an existing canvas by `id`. Pass `state` to push live JSON data via \
+                            `window.gannet.onState` without reloading the WebView; pass `patches` (targeted \
+                            `{ find, replace }` edits) or `html` to change the markup.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The canvas slug to update." },
+                    "title": { "type": "string", "description": "Optional new title." },
+                    "html": { "type": "string", "description": "Optional full replacement HTML." },
+                    "patches": {
+                        "type": "array",
+                        "description": "Optional targeted find/replace edits applied in order to the HTML.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "find": { "type": "string" },
+                                "replace": { "type": "string" }
+                            },
+                            "required": ["find", "replace"]
+                        }
+                    },
+                    "state": { "description": "Optional JSON merge-patch applied to `window.gannet.state`." }
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": CANVAS_READ,
+            "description": "Reads the current revision, JSON state, and recent user events emitted from a canvas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The canvas slug to read." },
+                    "include_html": {
+                        "type": "boolean",
+                        "description": "Include the full HTML source (default false)."
+                    }
+                },
+                "required": ["id"]
             }
         },
         {
@@ -692,6 +773,64 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
         DRAW => {
             let draw = Call::Draw { session: session.clone(), title: text("title")?, svg: text("svg")? };
             Ok((words(gannet_client::ask_once(home, draw)?), None))
+        }
+        CANVAS_OPEN => {
+            let focus = match maybe("focus").as_deref() {
+                Some("passive") => CanvasFocus::Passive,
+                Some("auto") | None => CanvasFocus::Auto,
+                Some(other) => return Err(format!("{name}: unknown focus `{other}` (use auto or passive).")),
+            };
+            let state = given.get("state").cloned().unwrap_or_else(|| json!({}));
+            let open = Call::CanvasOpen {
+                session: session.clone(),
+                producer: CANVAS_PRODUCER_AGENT.to_owned(),
+                id: text("id")?,
+                title: text("title")?,
+                html: text("html")?,
+                state,
+                focus,
+            };
+            Ok((words(gannet_client::ask_once(home, open)?), None))
+        }
+        CANVAS_UPDATE => {
+            let patches = match given.get("patches").and_then(Value::as_array) {
+                Some(items) => items
+                    .iter()
+                    .map(|item| {
+                        let find = item["find"]
+                            .as_str()
+                            .ok_or_else(|| format!("{name}: each patch needs `find` as text."))?
+                            .to_owned();
+                        let replace = item["replace"]
+                            .as_str()
+                            .ok_or_else(|| format!("{name}: each patch needs `replace` as text."))?
+                            .to_owned();
+                        Ok(CanvasPatch { find, replace })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                None => Vec::new(),
+            };
+            let update = Call::CanvasUpdate {
+                session: session.clone(),
+                producer: CANVAS_PRODUCER_AGENT.to_owned(),
+                id: text("id")?,
+                title: maybe("title"),
+                html: maybe("html"),
+                patches,
+                state: given.get("state").cloned(),
+            };
+            Ok((words(gannet_client::ask_once(home, update)?), None))
+        }
+        CANVAS_READ => {
+            let include_html = given["include_html"].as_bool().unwrap_or(false);
+            let read = Call::CanvasRead {
+                session: session.clone(),
+                producer: CANVAS_PRODUCER_AGENT.to_owned(),
+                id: text("id")?,
+                include_html,
+            };
+            let answer = gannet_client::ask_once(home, read)?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         LINK_GITHUB => {
             let kind = match text("kind")?.as_str() {
@@ -1179,5 +1318,17 @@ mod tests {
              a session with message_session."
         );
         assert!(listed(&[mac]).contains("No other computer is paired with this one."));
+    }
+
+    #[test]
+    fn canvas_tools_are_listed_and_auto_allowed() {
+        let listed = tools();
+        let names: Vec<&str> = listed.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&CANVAS_OPEN));
+        assert!(names.contains(&CANVAS_UPDATE));
+        assert!(names.contains(&CANVAS_READ));
+        assert_eq!(auto_allow(&json!({ "name": "mcp__gannet__canvas_open" })), Some("Opening canvas\u{2026}"));
+        assert_eq!(auto_allow(&json!({ "name": "mcp__gannet__canvas_update" })), Some("Updating canvas\u{2026}"));
+        assert_eq!(auto_allow(&json!({ "name": "mcp__gannet__canvas_read" })), Some("Reading canvas\u{2026}"));
     }
 }
