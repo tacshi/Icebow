@@ -1,5 +1,5 @@
 //! The list of sessions beside or under the open one: the group each is listed in (it needs the
-//! person, it works, it is done, settled or archived), and the row that shows it, with what can be
+//! person, it works, it is done or settled), and the row that shows it, with what can be
 //! done to it from there.
 
 use gannet_proto::{CiState, PrOffer, SessionId, SessionState, SessionSummary};
@@ -42,13 +42,9 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let working: Holds = |_, listed| at_work(&listed.session);
     let done: Holds = |_, listed| resting(&listed.session) && !listed.session.settled && !listed.session.archived;
     let settled: Holds = |_, listed| resting(&listed.session) && listed.session.settled && !listed.session.archived;
-    let archived: Holds = |_, listed| listed.session.archived;
     let settled_shown: Holds = |desk, listed| {
         let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
         resting(&listed.session) && listed.session.settled && !listed.session.archived && open
-    };
-    let archived_shown: Holds = |desk, listed| {
-        listed.session.archived && (desk.unfolded(Folds::Archived) || listed.host.is_open(&listed.session.id))
     };
     let groups = view()
         .gap_3()
@@ -63,22 +59,13 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
             },
         ))
         .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
-    let folds = view()
-        .gap_3()
-        .child(when(
-            move || count(settled)() > 0,
-            move || {
-                let open = move || desk.unfolded(Folds::Settled);
-                fold("Settled", count(settled), open, move || desk.fold(Folds::Settled), rows(settled_shown))
-            },
-        ))
-        .child(when(
-            move || count(archived)() > 0,
-            move || {
-                let open = move || desk.unfolded(Folds::Archived);
-                fold("Archived", count(archived), open, move || desk.fold(Folds::Archived), rows(archived_shown))
-            },
-        ));
+    let folds = view().gap_3().child(when(
+        move || count(settled)() > 0,
+        move || {
+            let open = move || desk.unfolded(Folds::Settled);
+            fold("Settled", count(settled), open, move || desk.fold(Folds::Settled), rows(settled_shown))
+        },
+    ));
     let found = computed(move || desk.found());
     let looking = move || found.with(Option::is_some);
     let matches = move || found.with(|found| found.as_ref().map_or(0, Vec::len));

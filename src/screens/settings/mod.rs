@@ -10,7 +10,7 @@ use nsh_base::{dialog, theme};
 use nsh_core::{ModalPresentation, platform::Os, prelude::*};
 
 use crate::{
-    desk::Desk,
+    desk::{Desk, Listed},
     host::Host,
     prefs::{AppIcon, RemoteEditor, quota_strip_hideable},
     presence,
@@ -35,6 +35,7 @@ const APPEARANCE: &str = "appearance";
 const AGENT: &str = "agent";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
+const ARCHIVED: &str = "archived";
 const PROJECTS: &str = "projects";
 pub(crate) const PAIRED: &str = "paired";
 pub(crate) const ABOUT: &str = "about";
@@ -95,6 +96,13 @@ fn parts(desk: Desk) -> Vec<Part> {
         Icon::Shield,
         agents,
         "allow screen recording accessibility full disk access mouse keyboard",
+    ));
+    parts.push(part(
+        ARCHIVED,
+        "Archived",
+        Icon::Archive,
+        agents,
+        "archived sessions restore bring back hidden put away",
     ));
     let workspace = Some("Workspace");
     parts.push(part(PROJECTS, "Projects", Icon::Folder, workspace, "folders add remove repositories"));
@@ -1447,12 +1455,74 @@ fn about(desk: Desk) -> impl IntoElement {
         .child(diagnostics)
 }
 
+fn archived_subtitle(listed: &Listed, several: bool) -> SharedString {
+    let mut parts = Vec::new();
+    if !listed.session.projects.is_empty() {
+        parts.push(listed.session.projects.join(", "));
+    }
+    parts.push(listed.session.id.0.clone());
+    if several {
+        let computer = listed.host.computer_name();
+        if !computer.is_empty() {
+            parts.push(computer.to_string());
+        }
+    }
+    if listed.session.updated_ms > 0 {
+        let ago = timeline::brief(listed.host.now_ms(), listed.session.updated_ms);
+        if !ago.is_empty() {
+            parts.push(ago);
+        }
+    }
+    parts.join(" \u{00b7} ").into()
+}
+
+fn archived(desk: Desk, open: Open) -> impl IntoElement {
+    let sessions = computed(move || {
+        desk.sessions().into_iter().filter(|listed| listed.session.archived).collect::<Vec<_>>()
+    });
+    let empty = move || sessions.with(Vec::is_empty);
+    let row = move |item: ReadSignal<Listed>, index: ReadSignal<usize>| {
+        let (host, id) = item.with_untracked(|listed| (listed.host, listed.session.id.clone()));
+        let id = stored(id);
+        let title = move || {
+            item.with(|listed| {
+                if listed.session.title.is_empty() {
+                    SharedString::from(listed.session.id.0.clone())
+                } else {
+                    SharedString::from(listed.session.title.clone())
+                }
+            })
+        };
+        let subtitle = move || item.with(|listed| archived_subtitle(listed, desk.several()));
+        let under = label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
+        let open_row = tile_row(glyph_tile(Icon::Archive), title, under, view())
+            .accessibility_label(move || Some(SharedString::from(format!("Open {}", title()))))
+            .on_press(move || {
+                open.set(None);
+                desk.open_on(&host, &id.get());
+            });
+        let restore = row_button("Bring back")
+            .accessibility_label(move || Some(SharedString::from(format!("Bring back {}", title()))))
+            .on_press(move || host.archive(&id.get(), false));
+        view()
+            .child(when(move || index.get() > 0, rule))
+            .child(view().flex_row().items_center().gap_2().py_1().child(open_row).child(restore))
+    };
+    let content = view()
+        .child(when(empty, || {
+            note("No archived sessions. Archive a finished session from its menu to keep it out of the sidebar.")
+        }))
+        .child(each(sessions, Listed::key, row));
+    view().child(group_of("Archived sessions", spaced(content)))
+}
+
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, own) => general(desk, own).into_element(),
         (AGENT, _) => agent(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
+        (ARCHIVED, _) => archived(desk, open).into_element(),
         (PROJECTS, _) => projects(desk).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),

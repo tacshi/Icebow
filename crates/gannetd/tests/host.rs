@@ -169,10 +169,13 @@ fn an_ended_session_is_put_away_brought_back_and_is_back_when_it_goes_on() {
     });
     assert!(why.starts_with("A session that is going cannot be archived"), "{why}");
     sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done);
+    assert!(device.does(Call::Settle { session: session.clone() }));
+    sessions_when(&updates, |sessions| sessions[0].settled);
     assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
     sessions_when(&updates, |sessions| sessions[0].archived);
     assert!(device.does(Call::Archive { session: session.clone(), archived: false }));
-    sessions_when(&updates, |sessions| !sessions[0].archived);
+    let back = sessions_when(&updates, |sessions| !sessions[0].archived);
+    assert!(!back[0].settled, "brought back, it is done again, not settled");
     assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
     sessions_when(&updates, |sessions| sessions[0].archived);
     assert!(device.send("And again", &[], Some(&session), None));

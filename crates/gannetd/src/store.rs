@@ -1980,8 +1980,12 @@ impl Store {
         if archived && !matches!(state_named(&state), SessionState::Done | SessionState::Stopped) {
             bail!("A session that is going cannot be archived. Stop it first, or wait for it to finish.")
         }
-        let now =
-            tx.execute("UPDATE sessions SET archived = ?2 WHERE id = ?1 AND archived != ?2", params![id, archived])?;
+        // Brought back, it is done again (not settled), where the person finds it.
+        let now = tx.execute(
+            "UPDATE sessions SET archived = ?2, settled = CASE WHEN ?2 THEN settled ELSE 0 END
+             WHERE id = ?1 AND archived != ?2",
+            params![id, archived],
+        )?;
         if now == 0 {
             return Ok(None);
         }
