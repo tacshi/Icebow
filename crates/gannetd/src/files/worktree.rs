@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use gannet_proto::Base;
 
 use super::{
-    branch::{Branch, checked_out, in_a_worktree, in_its_trunk, succeeds, trunk, trunk_base},
+    branch::{Branch, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, succeeds, trunk, trunk_base},
     git, hooks, out, word,
 };
 
@@ -148,7 +148,10 @@ impl Worktree {
             return Ok(None);
         }
         let (base, named) = match from {
-            Base::Trunk => (trunk_base(&self.origin), trunk(&self.origin)),
+            Base::Trunk => {
+                fetch_trunk(&self.origin);
+                (trunk_base(&self.origin), trunk(&self.origin))
+            }
             Base::Current => (None, checked_out(&self.origin)),
         };
         let base = base.as_deref().unwrap_or("HEAD");
@@ -658,6 +661,53 @@ mod tests {
         run(&wt.at, &["commit", "--quiet", "-m", "untrusted hook"]);
         assert!(wt.remove(), "untrusted gannet.json inside worktree must be ignored on teardown");
         assert!(!pwn.exists(), "teardown hook from worktree must never execute");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_worktree_from_trunk_fetches_the_latest_remote_main_even_when_local_repo_is_dirty_and_stale() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-latest-main-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (remote, repo, other) = (home.join("remote.git"), home.join("repo"), home.join("other"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_owned()
+        };
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join("notes.txt"), "v1\n").unwrap();
+        run(&repo, &["add", "notes.txt"]);
+        run(&repo, &["commit", "--quiet", "-m", "v1"]);
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+
+        // Another clone pushes a newer commit to origin/main while `repo` stays stale and dirty.
+        run(&home, &["clone", "--quiet", remote.to_str().unwrap(), other.to_str().unwrap()]);
+        std::fs::write(other.join("notes.txt"), "v2\n").unwrap();
+        run(&other, &["commit", "--quiet", "-am", "v2 on origin/main"]);
+        let latest_main = run(&other, &["rev-parse", "HEAD"]);
+        run(&other, &["push", "--quiet", "origin", "main"]);
+
+        // Dirty the local repo checkout and switch it onto a feature branch.
+        run(&repo, &["switch", "--quiet", "-c", "wip-branch"]);
+        std::fs::write(repo.join("notes.txt"), "local uncommitted edit\n").unwrap();
+        std::fs::write(repo.join("untracked.txt"), "scratch\n").unwrap();
+
+        let wt = Worktree::of(&home, "w95", "repo", repo.clone());
+        assert_eq!(wt.make_from(Base::Trunk).unwrap().as_deref(), Some("main"));
+        assert_eq!(
+            word(git(&wt.at).args(["rev-parse", "HEAD"])).unwrap(),
+            latest_main,
+            "new worktree must start from the latest fetched origin/main"
+        );
+        assert_eq!(std::fs::read_to_string(wt.at.join("notes.txt")).unwrap(), "v2\n");
+        assert!(!wt.at.join("untracked.txt").exists(), "dirty files from main checkout must not leak into worktree");
         let _ = std::fs::remove_dir_all(home);
     }
 }

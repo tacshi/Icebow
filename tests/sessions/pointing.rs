@@ -12,7 +12,7 @@ fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said
     std::fs::write(folder.join("src/moon.rs"), "fn moon() {}\n").unwrap();
     app.wait_for("label:Work in tides")?;
     app.press("label:Work in tides")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
     app.type_text(LINE, "Read @mo")?;
     app.wait_for("label:Point at moon.rs")?;
     app.press("label:Point at moon.rs")?;

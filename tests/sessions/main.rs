@@ -179,12 +179,12 @@ fn git(folder: &std::path::Path, args: &[&str]) -> String {
 const ON_MAIN: &str = "label:Branch: main, in the folder itself";
 const NEW_FROM_MAIN: &str = "label:Branch: a new one from main, in a folder of its own";
 
-/// Says the next session’s work goes on a new branch from main, in a folder of its own.
-fn from_main(app: &mut Headless) -> Result<(), String> {
+/// Says the next session’s work goes in the folder itself, on main.
+fn on_main(app: &mut Headless) -> Result<(), String> {
     app.press("label:/^Branch: /")?;
-    app.wait_for("label:A new branch from main")?;
-    app.press("label:A new branch from main")?;
-    app.wait_for(NEW_FROM_MAIN)
+    app.wait_for("label:Here, on main")?;
+    app.press("label:Here, on main")?;
+    app.wait_for(ON_MAIN)
 }
 
 const PHONE: f32 = 390.0;
@@ -1092,7 +1092,8 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
     app.wait_for("label:Where: tide-tables")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
     say(&mut app, "Please note it")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     app.wait_for("label:Runs in tide-tables, branch main")?;
@@ -1143,7 +1144,7 @@ fn changes_supports_non_wrap_and_fullscreen_on_touch() -> Result<(), String> {
     let mut app = bench.touch(PANES);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Please note it")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     results(&mut app)?;
@@ -1190,7 +1191,8 @@ fn a_file_link_in_what_was_said_displays_in_gannet() -> Result<(), String> {
     let walkthrough = bench.home.join("code").join("tide-tables").join("walkthrough.md");
     std::fs::write(&walkthrough, "# Quota Walkthrough\n\nAll targeted tests passed.\n").unwrap();
     app.wait_for("label:Where: tide-tables")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
     let url = file_address(&walkthrough);
     say(&mut app, &format!("Full details are in [walkthrough.md]({url})."))?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
@@ -1214,7 +1216,7 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
     app.wait_for("label:Where: tide-tables")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Please note it")?;
     results(&mut app)?;
     app.wait_for("label:Changes, 2 files")?;

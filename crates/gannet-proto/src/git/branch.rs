@@ -45,6 +45,9 @@ pub struct Branches {
     /// Whether the branch checked out holds work the trunk does not.
     #[serde(default)]
     pub own_work: bool,
+    /// Whether the repository's working tree has uncommitted changes.
+    #[serde(default)]
+    pub dirty: bool,
     /// The branches here, newest first.
     #[serde(default)]
     pub local: Vec<KnownBranch>,
