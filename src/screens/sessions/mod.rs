@@ -2334,7 +2334,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             }
             return true;
         }
-        !browser && github::open_url_in_app(host, gh, url)
+        false
     })));
     let ways = Ways {
         desk,
