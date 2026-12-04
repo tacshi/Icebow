@@ -508,6 +508,7 @@ impl Rv {
         effect(move || {
             rv.layout_rev.get();
             rv.sel_rev.get();
+            rv.content_height.get();
             if rv.scroll_pending.get() {
                 untracked(|| rv.scroll_into_view());
             }
@@ -3099,6 +3100,13 @@ impl Rv {
         } else {
             return;
         };
+        // A new line's text is laid out before the content box grows to hold it, so the scroll
+        // view cannot yet go as far as the caret: it stops short, the line half shown. Scroll as
+        // far as it goes and again once the content has grown (the effect follows its height).
+        let room = self.content_height.get_untracked() - height;
+        if y > room + px(0.5) {
+            self.scroll_pending.set(true);
+        }
         self.scroll
             .scroll_to(Point::new(px(0.0), y.max(px(0.0))), false);
     }
