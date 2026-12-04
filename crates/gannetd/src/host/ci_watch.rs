@@ -32,6 +32,8 @@ use crate::{
 };
 
 pub(crate) const PR_WATCH_WAKE_LIMIT: u32 = 10;
+const PR_POLL_UNKNOWN: Duration = Duration::from_secs(3);
+const PR_UNKNOWN_FAST_RETRIES: u8 = 3;
 const PR_POLL_ACTIVE: Duration = Duration::from_secs(30);
 const PR_POLL_QUIET: Duration = Duration::from_secs(60);
 const PR_POLL_STARVED: Duration = Duration::from_secs(5 * 60);
@@ -583,12 +585,15 @@ impl CiWatch {
         let host = Arc::downgrade(self);
         let wake = Arc::clone(&self.wake);
         tokio::spawn(async move {
+            let mut unknown_polls: HashMap<SessionId, (String, u8)> = HashMap::new();
             loop {
                 let Some(watch) = host.upgrade() else { return };
                 let active = github_db::active_pr_watches(&watch.shared).unwrap_or_default();
                 let mut starved = false;
                 let mut any_fresh = false;
+                let mut any_unknown = false;
                 let now = now_ms();
+                unknown_polls.retain(|sid, _| active.iter().any(|(a, _)| a == sid));
                 for (session, record) in active {
                     if now.saturating_sub(record.since_ms) < ACTIVE_WINDOW_MS {
                         any_fresh = true;
@@ -602,10 +607,25 @@ impl CiWatch {
                     let Some(snap) = files::github::pr_watch_snapshot(&record.folder, record.state.number).await else {
                         continue;
                     };
+                    let open = !snap.state.eq_ignore_ascii_case("MERGED") && !snap.state.eq_ignore_ascii_case("CLOSED");
+                    if open && snap.mergeable == Mergeability::Unknown {
+                        let entry = unknown_polls.entry(session.clone()).or_insert_with(|| (snap.head_sha.clone(), 0));
+                        if entry.0 != snap.head_sha {
+                            *entry = (snap.head_sha.clone(), 0);
+                        }
+                        if entry.1 < PR_UNKNOWN_FAST_RETRIES {
+                            entry.1 += 1;
+                            any_unknown = true;
+                        }
+                    } else {
+                        unknown_polls.remove(&session);
+                    }
                     watch.apply_pr_snapshot(&session, &record, &snap, &on_wake, &on_merged);
                 }
                 let sleep_for = if starved {
                     PR_POLL_STARVED
+                } else if any_unknown {
+                    PR_POLL_UNKNOWN
                 } else if any_fresh {
                     PR_POLL_ACTIVE
                 } else {

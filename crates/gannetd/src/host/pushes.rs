@@ -6,12 +6,12 @@
 //! says: it is sealed with a key the phone gave with its token, and opened on the phone by Gannet's
 //! notice extension (packaging/ios/notices); what goes in the clear is the host and session it opens.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 use gannet_proto::{
     Bytes, DeviceId, Event, HostId, SessionId,
-    notice::{self, Notice, Opens, Seen},
+    notice::{self, News, Notice, Opens, Seen},
 };
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use rusqlite::{Connection, params};
@@ -36,6 +36,7 @@ pub(super) fn service() -> Option<String> {
 pub(super) struct Pushes {
     shared: Arc<Shared>,
     service: Option<(String, reqwest::Client)>,
+    done_hold: Duration,
 }
 
 impl Pushes {
@@ -47,7 +48,13 @@ impl Pushes {
                 None
             }
         });
-        Arc::new(Self { shared, service })
+        Arc::new(Self { shared, service, done_hold: notice::DONE_HOLD })
+    }
+
+    #[cfg(test)]
+    fn with_done_hold(shared: Arc<Shared>, service: Option<String>, done_hold: Duration) -> Arc<Self> {
+        let service = service.and_then(|url| client().ok().map(|c| (url, c)));
+        Arc::new(Self { shared, service, done_hold })
     }
 
     /// Keeps the push token `device` gave, with the key it seals its notices with, in place of
@@ -90,22 +97,64 @@ impl Pushes {
         let (pushes, mut changes) = (self.clone(), self.shared.listen());
         tokio::spawn(async move {
             let mut seen = pushes.standing();
+            let mut held: HashMap<SessionId, tokio::task::AbortHandle> = HashMap::new();
             loop {
                 match changes.recv().await {
                     Ok(Change::Shell(Event::Session { session, .. })) => {
+                        if notice::cancel_held_done(&session)
+                            && let Some(handle) = held.remove(&session.id)
+                        {
+                            handle.abort();
+                        }
                         let heard = seen.heard(session.id.clone(), &session).filter(|_| !session.archived);
-                        if let Some((_, notice)) = heard {
-                            let session = session.id.clone();
-                            pushes.tell(notice, |host| Opens::Session { host, session, answers: None });
+                        if let Some((news, notice)) = heard {
+                            if let Some(handle) = held.remove(&session.id) {
+                                handle.abort();
+                            }
+                            if news == News::Done && notice::should_hold_done(&session) {
+                                let (pushes, session_id, hold) = (pushes.clone(), session.id.clone(), pushes.done_hold);
+                                let handle = tokio::spawn(async move {
+                                    tokio::time::sleep(hold).await;
+                                    let still_clean = pushes
+                                        .shared
+                                        .store()
+                                        .summary(&session_id)
+                                        .ok()
+                                        .flatten()
+                                        .is_none_or(|latest| !notice::cancel_held_done(&latest));
+                                    if still_clean {
+                                        pushes.tell(notice, |host| Opens::Session {
+                                            host,
+                                            session: session_id,
+                                            answers: None,
+                                        });
+                                    }
+                                })
+                                .abort_handle();
+                                held.insert(session.id.clone(), handle);
+                            } else {
+                                let session = session.id.clone();
+                                pushes.tell(notice, |host| Opens::Session { host, session, answers: None });
+                            }
                         }
                     }
-                    Ok(Change::Shell(Event::Gone { id, .. })) => seen.forget(&id),
+                    Ok(Change::Shell(Event::Gone { id, .. })) => {
+                        seen.forget(&id);
+                        if let Some(handle) = held.remove(&id) {
+                            handle.abort();
+                        }
+                    }
                     Ok(Change::Asking(true)) => {
                         let name = pushes.shared.name().unwrap_or_else(|| "Your computer".to_owned());
                         pushes.tell(notice::asking(&name), |host| Opens::Screen { host });
                     }
                     Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => seen = pushes.standing(),
+                    Err(RecvError::Lagged(_)) => {
+                        for (_, handle) in held.drain() {
+                            handle.abort();
+                        }
+                        seen = pushes.standing();
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -448,6 +497,44 @@ mod tests {
         assert_eq!(pushes.phones().unwrap(), Vec::new());
         let none = Pushes::new(shared, None);
         assert!(!none.keep(&phone, &first, true, None).unwrap(), "a host that pushes none says so");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn held_pr_done_push_cancels_on_auto_wake_and_sends_when_clean() {
+        let home = std::env::temp_dir().join(format!("gannet-pushed-hold-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let phone = DeviceId("phone".into());
+        shared.store().trust(&phone, "iPhone").unwrap();
+        let (url, mut heard) = service(false).await;
+        let pushes = Pushes::with_done_hold(shared.clone(), Some(url), Duration::from_millis(80));
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        pushes.watch();
+
+        let pr_event = |state: &str, says: &str| {
+            let summary: gannet_proto::SessionSummary = serde_json::from_value(json!({
+                "id": "w9", "title": "Fix video jump", "state": state, "says": says,
+                "pr_watch": { "number": 161, "url": "https://github.com/tacshi/Gannet/pull/161" }
+            }))
+            .unwrap();
+            Change::Shell(Event::Session { seq: gannet_proto::Seq(1), session: Box::new(summary) })
+        };
+
+        // Turn 1 ends, then PR Watch immediately auto-wakes for conflicts -> no Done push.
+        shared.tell(pr_event("running", ""));
+        shared.tell(pr_event("done", "Opened PR #161."));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        shared.tell(pr_event("running", "Resolving merge conflicts."));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(160), heard.recv()).await.is_err(),
+            "auto-woke turn must cancel the held Done push"
+        );
+
+        // Turn 2 finishes cleanly with no conflicts -> Done push arrives after hold.
+        shared.tell(pr_event("done", "Resolved conflicts and pushed."));
+        let pushed = tokio::time::timeout(Duration::from_secs(2), heard.recv()).await.unwrap().unwrap();
+        assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} Resolved conflicts and pushed.");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
