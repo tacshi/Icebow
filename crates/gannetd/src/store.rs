@@ -272,6 +272,8 @@ pub(crate) struct MadePlace {
     pub folder: PathBuf,
     pub branches: Vec<String>,
     pub merged_prs: Vec<(u64, String)>,
+    pub open_prs: Vec<(u64, String)>,
+    pub held_elsewhere: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1037,11 +1039,11 @@ impl Store {
         }
 
         let mut links_stmt = self.db.prepare(
-            "SELECT repo, number, coalesce(head_sha, '') FROM session_github_links
-             WHERE session_id = ?1 AND kind = 'pull_request' AND state = 'merged'",
+            "SELECT repo, number, state, coalesce(head_sha, '') FROM session_github_links
+             WHERE session_id = ?1 AND kind = 'pull_request' AND state IN ('merged', 'open')",
         )?;
-        let links: Vec<(String, u64, String)> = links_stmt
-            .query_map([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?)))?
+        let links: Vec<(String, u64, String, String)> = links_stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
 
         let own = format!("gannet/{}", session.0);
@@ -1067,12 +1069,25 @@ impl Store {
                 }
             }
             let slug = crate::files::repo_slug(&folder);
-            let merged_prs: Vec<(u64, String)> = links
-                .iter()
-                .filter(|(repo, _, _)| repo.is_empty() || slug.as_deref() == Some(repo.as_str()))
-                .map(|(_, num, sha)| (*num, sha.clone()))
-                .collect();
-            places.push(MadePlace { folder, branches, merged_prs });
+            let mut merged_prs = Vec::new();
+            let mut open_prs = Vec::new();
+            for (repo, num, state, sha) in &links {
+                if !repo.is_empty() && slug.as_deref() != Some(repo.as_str()) {
+                    continue;
+                }
+                if state == "merged" {
+                    merged_prs.push((*num, sha.clone()));
+                } else if !sha.is_empty() {
+                    open_prs.push((*num, sha.clone()));
+                }
+            }
+            places.push(MadePlace {
+                folder,
+                branches,
+                merged_prs,
+                open_prs,
+                held_elsewhere: held_elsewhere.clone(),
+            });
         }
         Ok(places)
     }

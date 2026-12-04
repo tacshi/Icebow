@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use gannet_proto::Base;
 
 use super::{
-    branch::{Branch, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, succeeds, trunk, trunk_base},
+    branch::{Branch, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, is_clean, succeeds, trunk, trunk_base},
     git, hooks, out, word,
 };
 
@@ -174,7 +174,21 @@ impl Worktree {
     }
 
     pub(crate) fn remove(&self) -> bool {
+        self.remove_settled(false)
+    }
+
+    /// Removes this worktree from git and disk. When `landed` is true and no tracked files have
+    /// uncommitted edits, retries with `--force` so untracked build leftovers (e.g. Cargo.lock)
+    /// do not block cleanup. Also cleans up empty non-worktree directories left behind on Windows.
+    pub(crate) fn remove_settled(&self, landed: bool) -> bool {
         if !self.at.is_dir() {
+            let _ = out(git(&self.origin).args(["worktree", "prune"]));
+            if let Some(parent) = self.at.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+            return true;
+        }
+        if !self.at.join(".git").exists() && std::fs::remove_dir(&self.at).is_ok() {
             let _ = out(git(&self.origin).args(["worktree", "prune"]));
             if let Some(parent) = self.at.parent() {
                 let _ = std::fs::remove_dir(parent);
@@ -185,11 +199,32 @@ impl Worktree {
             crate::host_log!("worktree teardown hook failed for {}: {why:#}", self.at.display());
             return false;
         }
-        let removed = out(git(&self.origin).args(["worktree", "remove", &self.at.to_string_lossy()])).is_ok();
-        if removed && let Some(parent) = self.at.parent() {
-            let _ = std::fs::remove_dir(parent);
+        let at = self.at.to_string_lossy();
+        let mut removed = out(git(&self.origin).args(["worktree", "remove", &at]));
+        if removed.is_err() && landed && is_clean(&self.at) {
+            removed = out(git(&self.origin).args(["worktree", "remove", "--force", &at]));
         }
-        removed
+        match removed {
+            Ok(_) => {
+                if let Some(parent) = self.at.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+                true
+            }
+            Err(why) => {
+                // On Windows, `git worktree remove` can unregister the worktree and delete `.git`
+                // while leaving an empty directory behind briefly.
+                if !self.at.join(".git").exists() && std::fs::remove_dir(&self.at).is_ok() {
+                    let _ = out(git(&self.origin).args(["worktree", "prune"]));
+                    if let Some(parent) = self.at.parent() {
+                        let _ = std::fs::remove_dir(parent);
+                    }
+                    return true;
+                }
+                crate::host_log!("could not remove worktree {}: {why:#}", self.at.display());
+                false
+            }
+        }
     }
 
     /// The branch Gannet made for this worktree once all of its work landed, at the commit it
@@ -708,6 +743,48 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(wt.at.join("notes.txt")).unwrap(), "v2\n");
         assert!(!wt.at.join("untracked.txt").exists(), "dirty files from main checkout must not leak into worktree");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn remove_settled_handles_untracked_files_when_landed_and_empty_leftover_dirs() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-settled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+        run(&repo, &["add", "--all"]);
+        run(&repo, &["commit", "--quiet", "-m", "first"]);
+
+        // 1. Landed worktree with an untracked build file is removed, while modified tracked files block removal.
+        let wt = Worktree::of(&home, "w95", "repo", repo.clone());
+        wt.make_from(Base::Trunk).unwrap();
+        std::fs::write(wt.at.join("Cargo.lock"), "untracked\n").unwrap();
+        assert!(!wt.remove_settled(false), "unlanded worktree keeps untracked files");
+        std::fs::write(wt.at.join("tracked.txt"), "modified\n").unwrap();
+        assert!(!wt.remove_settled(true), "modified tracked file still blocks removal even when landed");
+        std::fs::write(wt.at.join("tracked.txt"), "hello\n").unwrap();
+        assert!(wt.remove_settled(true), "landed worktree with only untracked build files is removed");
+        assert!(!wt.at.exists());
+
+        // 2. Empty non-worktree directory left behind on Windows is cleaned up, while non-empty ones stay.
+        let stale = Worktree::of(&home, "w96", "repo", repo.clone());
+        std::fs::create_dir_all(&stale.at).unwrap();
+        std::fs::write(stale.at.join("keep.txt"), "user file\n").unwrap();
+        assert!(!stale.remove_settled(true), "non-empty non-worktree directory is preserved");
+        std::fs::remove_file(stale.at.join("keep.txt")).unwrap();
+        assert!(stale.remove_settled(false), "empty leftover non-worktree directory is cleaned up");
+        assert!(!stale.at.exists());
+        assert!(!stale.at.parent().unwrap().exists());
         let _ = std::fs::remove_dir_all(home);
     }
 }
