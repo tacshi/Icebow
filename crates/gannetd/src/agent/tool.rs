@@ -296,8 +296,10 @@ fn tools() -> Value {
                             use `draw` for simple static inline SVG sketches. Canvases are strictly offline by \
                             default (CSP blocks external network requests and CDNs), so write self-contained \
                             HTML/CSS/JS. Style with Gannet's injected CSS variables (`var(--gannet-bg)`, \
-                            `var(--gannet-fg)`, `var(--gannet-card)`, `var(--gannet-muted)`, \
-                            `var(--gannet-accent)`, `var(--gannet-border)`) so it adapts to light and dark mode. \
+                            `var(--gannet-fg)`, `var(--gannet-card)`, `var(--gannet-muted)` for subtle \
+                            surfaces, `var(--gannet-muted-fg)` for secondary text, `var(--gannet-accent)`, \
+                            `var(--gannet-accent-fg)` for text on accent, `var(--gannet-border)`) so it \
+                            adapts to light and dark mode. \
                             Use `window.gannet.state`, `window.gannet.onState(fn)`, `window.gannet.setState(patch)` \
                             (persists state without waking you), and `window.gannet.emit(action, payload)` \
                             (use action `\"send\"` with a string message to send a reply into this session).",

@@ -46,7 +46,8 @@ fn current_theme_json() -> Value {
         "card": hex_of(color(tokens.card)),
         "muted": hex_of(color(tokens.muted)),
         "mutedFg": hex_of(color(tokens.muted_foreground)),
-        "accent": hex_of(color(tokens.accent)),
+        "accent": hex_of(color(tokens.primary)),
+        "accentFg": hex_of(color(tokens.primary_foreground)),
         "border": hex_of(color(tokens.border)),
     })
 }
@@ -114,6 +115,7 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
     root.style.setProperty('--gannet-muted', t.muted || '');
     root.style.setProperty('--gannet-muted-fg', t.mutedFg || '');
     root.style.setProperty('--gannet-accent', t.accent || '');
+    root.style.setProperty('--gannet-accent-fg', t.accentFg || '');
     root.style.setProperty('--gannet-border', t.border || '');
     root.style.colorScheme = t.dark ? 'dark' : 'light';
   }}
@@ -510,5 +512,14 @@ mod tests {
         assert!(!script.contains("</script>"));
         assert!(script.contains("\\u003c/script\\u003e"));
         assert!(script.contains("window.gannet = gannet;"));
+    }
+
+    #[test]
+    fn bridge_script_applies_muted_fg_and_accent_fg_vars() {
+        let script = bridge_script(&json!({}), &json!({ "dark": true, "mutedFg": "#a3a29a", "accent": "#ecebe6", "accentFg": "#141413" }));
+        assert!(script.contains("--gannet-muted-fg"));
+        assert!(script.contains("--gannet-accent-fg"));
+        assert!(script.contains("#a3a29a"));
+        assert!(script.contains("#141413"));
     }
 }

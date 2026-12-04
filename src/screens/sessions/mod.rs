@@ -1286,15 +1286,15 @@ fn pane(
     }
     let shown = computed(move || {
         let host = desk.current();
-        let open = host.shown_session().map(|session| session.id);
-        let showing = showing(host);
-        let offers = desk.has_sessions() || !desk.projects().is_empty();
-        let welcoming = settings::welcome_step(desk);
-        match (open, showing, welcoming) {
-            (Some(id), _, _) => Pane::Opened(host, id),
-            (None, _, Some(step)) => Pane::Welcome(step),
-            (None, Showing::Sessions | Showing::Nothing, None) if offers => Pane::Start,
-            (None, other, None) => Pane::Nothing(host, other),
+        if let Some(session) = host.shown_session() {
+            return Pane::Opened(host, session.id);
+        }
+        if let Some(step) = settings::welcome_step(desk) {
+            return Pane::Welcome(step);
+        }
+        match showing(host) {
+            Showing::Sessions | Showing::Nothing if desk.has_sessions() || !desk.projects().is_empty() => Pane::Start,
+            other => Pane::Nothing(host, other),
         }
     });
     dynamic(move || {
@@ -1353,8 +1353,12 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         },
         on_toggle: move |computer: &SharedString, place: &SharedString| {
             if let Some(host) = host_of(computer) {
-                desk.work_on(&host);
-                host.toggle_project(&project(place));
+                let id = project(place);
+                if untracked(|| desk.current()) != host {
+                    desk.start_in(&host, &id);
+                } else {
+                    host.toggle_project(&id);
+                }
             }
         },
         on_add: move || desk.current().add_project(),

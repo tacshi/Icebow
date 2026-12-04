@@ -17,10 +17,7 @@ use crate::{
     desk::Desk,
     host::Host,
     stage::SurfaceId,
-    ui::{
-        BarAction, BarButton, BarTitle, Dot, Icon, LineField, PageBar, QuotaTone, capsule, capsule_button,
-        quota_button_spoken, worst_quota_tone,
-    },
+    ui::{BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, quota_button_spoken},
 };
 
 /// The GitHub button's glyph on iOS, the one Gannet draws elsewhere: SF Symbols has no pull request.
@@ -181,11 +178,6 @@ impl Bars {
             move || quota.set(true),
         )
         .shown_when(move || quota_entries(desk).iter().any(|entry| entry.quota.is_some()))
-        .dot_when(move || match worst_quota_tone(&quota_entries(desk)) {
-            Some(QuotaTone::Spent) => Some(Dot::Danger),
-            Some(QuotaTone::Low) => Some(Dot::Attention),
-            _ => None,
-        })
     }
 
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
