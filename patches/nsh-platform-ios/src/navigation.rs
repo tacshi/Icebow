@@ -883,6 +883,10 @@ pub(crate) struct NavIvars {
     mounter: SharedMounter,
     /// The app's own change of screens is being applied.
     applying: Cell<bool>,
+    /// Safe area compensation is being applied; guards against synchronous
+    /// re-entry when `setAdditionalSafeAreaInsets:` fires
+    /// `viewSafeAreaInsetsDidChange`.
+    holding_safe_area: Cell<bool>,
 }
 
 /// The recognizers of `nav`'s swipe back: the screen edge's and, since
@@ -1093,11 +1097,12 @@ fn hold_safe_area(nav: &UINavigationController) {
         Some((above, frame)) => {
             let (bounds, area) = (above.bounds(), above.safeAreaInsets());
             let safe = view.safeAreaInsets();
-            // What is added is never negative, so UIKit's floor at zero
-            // never cuts the sum: less what was added, the safe area is
-            // exactly what UIKit granted.
+            // UIKit may not reflect `added` 1:1 in `view.safeAreaInsets()` while
+            // a transform or sheet presentation is active; clamping `safe - added`
+            // at zero keeps the compensation bounded by `owed` instead of growing
+            // across passes.
             let short = |owed: CGFloat, safe: CGFloat, added: CGFloat| {
-                (owed.max(0.0) - (safe - added)).max(0.0)
+                (owed.max(0.0) - (safe - added).max(0.0)).max(0.0)
             };
             UIEdgeInsets {
                 top: short(
@@ -1272,8 +1277,7 @@ define_class!(
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
             size_screens(self);
-            clip_side_safe_area(self);
-            hold_safe_area(self);
+            self.update_safe_area();
             // A column of a split (or its compact stack): the core lays the
             // column's pages out at the size the split gives it.
             let ivars = self.ivars();
@@ -1290,8 +1294,7 @@ define_class!(
         fn view_safe_area_insets_did_change(&self) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), viewSafeAreaInsetsDidChange] };
-            clip_side_safe_area(self);
-            hold_safe_area(self);
+            self.update_safe_area();
         }
     }
 );
@@ -1302,11 +1305,28 @@ impl NavController {
             stack,
             mounter,
             applying: Cell::new(false),
+            holding_safe_area: Cell::new(false),
         });
         // SAFETY: UIViewController's designated initializer.
         unsafe {
             msg_send![super(this), initWithNibName: Option::<&NSString>::None, bundle: Option::<&NSObject>::None]
         }
+    }
+
+    fn update_safe_area(&self) {
+        struct Reset<'a>(&'a Cell<bool>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let flag = &self.ivars().holding_safe_area;
+        if flag.replace(true) {
+            return;
+        }
+        let _reset = Reset(flag);
+        clip_side_safe_area(self);
+        hold_safe_area(self);
     }
 }
 
