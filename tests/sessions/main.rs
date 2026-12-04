@@ -1531,6 +1531,47 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     Ok(())
 }
 
+#[test]
+fn picking_a_folder_on_another_device_picks_only_that_folder() -> Result<(), String> {
+    let bench = Bench::new("other-device-folder");
+    let _host = linked_host(&bench.home);
+    bench.project("Gannet");
+    let pc_home = std::env::temp_dir().join(format!("mf-app-rockypc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = computer(&pc_home, false);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "ROCKYPC".into() })?;
+    let gannet = pc_home.join("Gannet");
+    let scratch = pc_home.join("scratch-2026-05");
+    std::fs::create_dir_all(&gannet).unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    asked(&pc_own, gannet_proto::Call::AddProject { path: gannet.to_string_lossy().into_owned() })?;
+    asked(&pc_own, gannet_proto::Call::AddProject { path: scratch.to_string_lossy().into_owned() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    gannet_client::join(&bench.home, &long, HERE, true)?;
+    let mut app = bench.app(PANES);
+    app.wait_for("label:Where: Gannet")?;
+    app.wait_for("label:Work in scratch-2026-05")?;
+    // Search for Gannet in the folder picker and pick ROCKYPC's copy under "Other devices":
+    // switching devices must not auto-pick ROCKYPC's most recent folder (scratch-2026-05) first.
+    app.press("label:Where: Gannet")?;
+    app.type_text("label:Search folders", "Gannet")?;
+    app.wait_for("text:Other devices")?;
+    app.press("label:Gannet, ROCKYPC")?;
+    app.wait_for("label:Where: Gannet, on ROCKYPC")?;
+    app.wait_for("label:Gannet, chosen")?;
+    // Picking the other device's most recent folder directly must also keep it chosen, not toggle it off.
+    app.press(&format!("label:Gannet, {HERE}"))?;
+    app.wait_for("label:Where: Gannet")?;
+    app.clear("label:Search folders")?;
+    app.type_text("label:Search folders", "scratch")?;
+    app.wait_for("label:scratch-2026-05, ROCKYPC")?;
+    app.press("label:scratch-2026-05, ROCKYPC")?;
+    app.wait_for("label:Where: scratch-2026-05, on ROCKYPC")?;
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}
+
 fn computer(home: &std::path::Path, tools: bool) -> Running {
     let agent = built("examples/scripted_agent").to_string_lossy().into_owned();
     let tool = tools.then(|| Program::At(built("gannetd")));
