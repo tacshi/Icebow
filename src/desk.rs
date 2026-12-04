@@ -267,7 +267,6 @@ impl Along {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Folds {
     Settled,
-    Archived,
 }
 
 #[derive(Clone, PartialEq)]

@@ -3,7 +3,7 @@ use super::*;
 const TIDY: &str = "id:inbox >> text:/^Tidy the notes$/";
 
 #[test]
-fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back() -> Result<(), String> {
+fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back_to_done() -> Result<(), String> {
     let bench = Bench::new("menu");
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
@@ -16,11 +16,20 @@ fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back() -> Res
     app.wait_for("label:Settled: 1, folded")?;
     app.right_click(TIDY)?;
     app.press("text:/^Archive$/")?;
-    app.wait_for("label:Archived: 1, folded")?;
+    app.wait_for_gone(TIDY, GONE)?;
     assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
-    app.right_click(TIDY)?;
-    app.press("text:/^Bring back$/")?;
-    app.wait_for("label:Settled: 1, folded")?;
+    assert_eq!(app.screen().count("label:/^Archived: /")?, 0, "Archived is not shown in the sidebar");
+    app.press("label:Settings")?;
+    app.wait_for("label:Close Settings")?;
+    app.press("id:settings >> text:/^Archived$/")?;
+    app.wait_for("id:settings-body >> text:/^Tidy the notes$/")?;
+    app.press("label:Bring back Tidy the notes")?;
+    app.wait_for("id:settings-body >> text:/No archived sessions/")?;
+    app.press("label:Close Settings")?;
+    app.wait_for_gone("label:Close Settings", GONE)?;
+    app.wait_for("id:inbox >> text:/^Done$/")?;
+    app.wait_for(TIDY)?;
+    assert_eq!(app.screen().count("label:/^Settled: /")?, 0, "brought back, it is done, not settled");
     assert_eq!(app.screen().count("label:/^Archived: /")?, 0);
     Ok(())
 }

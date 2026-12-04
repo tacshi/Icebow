@@ -142,52 +142,38 @@ fn host_list(
 /// connected, or opens a host picker popover when two or more are connected.
 pub(crate) fn toolbar_button(desk: Desk) -> impl IntoElement {
     let any = computed(move || !screen_hosts(desk).is_empty());
-    let many = computed(move || screen_hosts(desk).len() > 1);
     when(
         move || any.get(),
         move || {
-            dynamic(move || {
-                if !many.get() {
-                    return waiting_icon_button(
-                        Icon::Screen,
-                        move || button_name(desk),
-                        move || any_asking(desk),
-                    )
-                    .test_id("look-at-screen")
-                    .on_press(move || {
-                        if let Some(target) = untracked(|| screen_hosts(desk)).into_iter().next() {
-                            look_at(desk, target);
-                        }
-                    })
-                    .into_element();
-                }
-                let listed = signal(false);
-                let trigger = waiting_icon_button(
-                    Icon::Screen,
-                    move || button_name(desk),
-                    move || any_asking(desk),
-                )
+            let listed = signal(false);
+            let trigger = waiting_icon_button(Icon::Screen, move || button_name(desk), move || any_asking(desk))
                 .test_id("look-at-screen")
                 .selected(move || listed.get());
-                animate_popover(
-                    popover()
-                        .open(move || Some(listed.get()))
-                        .on_open_change(move |event: &PopoverEvent| {
-                            if let PopoverEvent::OpenChange(open, _) = event {
-                                listed.set(*open);
+            animate_popover(
+                popover()
+                    .open(move || Some(listed.get()))
+                    .on_open_change(move |event: &PopoverEvent| {
+                        if let PopoverEvent::OpenChange(open, _) = event {
+                            if *open {
+                                let hosts = untracked(|| screen_hosts(desk));
+                                if hosts.len() == 1 {
+                                    listed.set(false);
+                                    look_at(desk, hosts[0]);
+                                    return;
+                                }
                             }
-                        })
-                        .placement(Placement::Bottom)
-                        .align(Align::End)
-                        .offset(px(6.0))
-                        .margin(px(8.0))
-                        .trigger(trigger)
-                        .child(dynamic(host_list(desk, None, listed))),
-                    Placement::Bottom,
-                    Align::End,
-                )
-                .into_element()
-            })
+                            listed.set(*open);
+                        }
+                    })
+                    .placement(Placement::Bottom)
+                    .align(Align::End)
+                    .offset(px(6.0))
+                    .margin(px(8.0))
+                    .trigger(trigger)
+                    .child(dynamic(host_list(desk, None, listed))),
+                Placement::Bottom,
+                Align::End,
+            )
         },
     )
 }
