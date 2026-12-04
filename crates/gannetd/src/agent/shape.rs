@@ -46,7 +46,7 @@ pub(super) struct Turn {
     calls: HashMap<String, Call>,
     doing: String,
     listed: Vec<Todo>,
-    message: String,
+    message: super::Words,
     summing: Option<String>,
     thought: String,
     thinking: String,
@@ -351,15 +351,18 @@ fn step(call: &Call) -> Option<String> {
 }
 
 impl Turn {
+    pub(super) fn with_words(words: super::Words) -> Self {
+        Self { message: words, ..Self::default() }
+    }
+
     /// The agent's words since its last step, kept as a note of their own: once it goes on to a
     /// step, or once the person speaks into its turn.
     pub(super) fn said(&mut self) -> Option<Shown> {
-        let said = std::mem::take(&mut self.message);
-        Some(said.trim()).filter(|said| !said.is_empty()).map(|said| Shown::Said(said.to_owned()))
+        self.message.take().map(Shown::Said)
     }
 
-    pub(super) fn saying(&self) -> Option<&str> {
-        Some(self.message.trim()).filter(|said| !said.is_empty())
+    pub(super) fn saying(&self) -> Option<String> {
+        self.message.snapshot()
     }
 
     pub(super) fn shown(&mut self, update: &Value) -> Vec<Shown> {
@@ -520,7 +523,7 @@ impl Turn {
     fn step(&mut self, update: &Value) -> Option<String> {
         match update["sessionUpdate"].as_str()? {
             "agent_message_chunk" => {
-                self.message.push_str(update["content"]["text"].as_str().unwrap_or(""));
+                self.message.push(update["content"]["text"].as_str().unwrap_or(""));
                 None
             }
             "agent_thought_chunk" => {
@@ -616,8 +619,12 @@ impl Turn {
         }
     }
 
-    pub(super) fn message(&self) -> &str {
-        self.message.trim()
+    pub(super) fn message(&self) -> String {
+        self.message.snapshot().unwrap_or_default()
+    }
+
+    pub(super) fn take_message(&mut self) -> String {
+        self.message.take().unwrap_or_default()
     }
 }
 

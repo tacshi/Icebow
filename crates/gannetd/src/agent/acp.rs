@@ -635,6 +635,10 @@ fn ended_on(plan: String, options: &[AgentOption], turn: u64) -> Did {
 }
 
 impl Speaking {
+    fn new(words: super::Words) -> Self {
+        Self { seen: shape::Turn::with_words(words), ..Self::default() }
+    }
+
     fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
         for shown in self.seen.shown(update) {
             match shown {
@@ -656,7 +660,7 @@ impl Speaking {
             && due
             && let Some(words) = self.seen.saying()
         {
-            did(turn, Did::Saying(words.to_owned()));
+            did(turn, Did::Saying(words));
             self.passed = Some(std::time::Instant::now());
         }
     }
@@ -1012,7 +1016,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let asked = session.wire.say(&session.id, &said).await?;
         self.answering = said.of;
         self.stopping = false;
-        self.doing = Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::default() };
+        self.start.words.clear();
+        self.doing = Doing::Prompted {
+            turn: said.turn,
+            asked: Some(asked),
+            speaking: Speaking::new(self.start.words.clone()),
+        };
         Ok(())
     }
 
@@ -1025,7 +1034,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         if self.steering.is_empty() {
-            let (turn, message, plan) = (*turn, speaking.seen.message().to_owned(), speaking.proposed.take());
+            let (turn, message, plan) = (*turn, speaking.seen.take_message(), speaking.proposed.take());
             self.last_replied = message.clone();
             (self.did)(turn, Did::Finished(message));
             let waiting_on_plan = if let Some(plan) = plan {
@@ -1087,12 +1096,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Noticed::Listed => (self.did)(self.last, Did::Tasks(self.tasks.listed())),
             Noticed::Woke(why) if can_wake => {
                 self.abandon_guess().await;
-                self.doing = Doing::OnItsOwn { turn: self.last, speaking: Speaking::default() };
+                self.start.words.clear();
+                self.doing = Doing::OnItsOwn { turn: self.last, speaking: Speaking::new(self.start.words.clone()) };
                 (self.did)(self.last, Did::Woke(why));
             }
             Noticed::Rested => {
-                if let Doing::OnItsOwn { turn, speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                    let message = speaking.seen.message().to_owned();
+                if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
+                    let message = speaking.seen.take_message();
                     self.last_replied = message.clone();
                     (self.did)(turn, Did::Finished(message));
                     let waiting_on_plan = if let Some(plan) = speaking.proposed {
@@ -1324,6 +1334,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     if let Some(plan) = speaking.proposed.take() {
                         (self.did)(*turn, Did::Proposal(plan));
                     }
+                    self.start.words.clear();
                     (self.did)(*turn, Did::Stopped);
                     self.follow.clear();
                     self.steering.clear();
@@ -1360,7 +1371,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     }
                     return Ok(());
                 };
-                let guess = seen.message().lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+                let message = seen.message();
+                let guess = message.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
                 let guess = guess.trim_matches(['"', '\'', '`', '*', '\u{201c}', '\u{201d}']).trim();
                 let usable = ended["stopReason"] != "cancelled" && !guess.is_empty() && guess.chars().count() <= GUESS;
                 if usable {
@@ -1605,6 +1617,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 if let Some(plan) = speaking.proposed.take() {
                     (self.did)(turn, Did::Proposal(plan));
                 }
+                self.start.words.clear();
                 (self.did)(turn, Did::Stopped);
                 self.follow.clear();
                 self.steering.clear();

@@ -1821,22 +1821,33 @@ impl Store {
         Ok(Some((timed, event)))
     }
 
-    pub(crate) fn steer(&mut self, session: &SessionId, said: &Item, hops: u32) -> Result<Option<(Timed, Event)>> {
+    pub(crate) fn steer(
+        &mut self,
+        session: &SessionId,
+        before: Option<&Item>,
+        said: &Item,
+        hops: u32,
+    ) -> Result<Option<(Vec<Timed>, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
+        let added = 1 + i64::from(before.is_some());
         let place = tx
             .query_row(
-                "UPDATE sessions SET items = items + 1, updated_ms = ?2, hops = ?3
+                "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3
                  WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items",
-                params![id, now_ms(), hops],
+                params![id, now_ms(), hops, added],
                 seq,
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
-        let timed = put(&tx, id, place, said)?;
+        let mut recorded = Vec::with_capacity(added as usize);
+        if let Some(before) = before {
+            recorded.push(put(&tx, id, Seq(place.0 - 1), before)?);
+        }
+        recorded.push(put(&tx, id, place, said)?);
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(Some((timed, event)))
+        Ok(Some((recorded, event)))
     }
 
     /// Shows the person what a session asks, and it waits for the answer. A session that had
@@ -3008,7 +3019,7 @@ mod tests {
             from: Some("Parent on Mac".into()),
             files: Vec::new(),
         };
-        store.steer(&session.id, &from_agent, 1).unwrap();
+        store.steer(&session.id, None, &from_agent, 1).unwrap();
         assert!(!store.has_human_said(&session.id).unwrap());
 
         store.settle(&session.id, SessionState::Done, "Done.").unwrap();
@@ -3024,6 +3035,35 @@ mod tests {
             )
             .unwrap();
         assert!(store.has_human_said(&session.id).unwrap());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn steering_records_the_agents_words_before_what_the_person_said() {
+        let (folder, mut store) = fresh("steer-before");
+        let Event::Session { session, .. } = store
+            .start(
+                "Check status",
+                "Starting",
+                &[],
+                Taken { agent: "Antigravity", choice: "antigravity", hops: 0 },
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected session");
+        };
+        let note = Item::Note { text: "Want me to fix it?".into() };
+        let reply = Item::Said { delivery: None, text: "Yes".into(), about: Vec::new(), from: None, files: Vec::new() };
+        let (recorded, _) = store.steer(&session.id, Some(&note), &reply, 0).unwrap().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].item, note);
+        assert_eq!(recorded[1].item, reply);
+        assert!(recorded[0].seq < recorded[1].seq);
+        let items = store.items_after(&session.id, None).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].item, note);
+        assert_eq!(items[1].item, reply);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

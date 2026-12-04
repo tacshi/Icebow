@@ -416,7 +416,7 @@ fn antigravity_hears_what_is_said_while_it_works_as_a_prompt_and_its_words_so_fa
     let at = |by: By, text: &str| steps.iter().position(|step| step.by == by && step.text.contains(text));
     let (before, said, answer) =
         (at(By::AgentSaid, "Waiting for it"), at(By::Person, "Too soon"), at(By::Answer, "Carried on"));
-    assert!(before.is_some() && said.is_some() && said < answer, "{steps:?}");
+    assert!(before.is_some() && said.is_some() && before < said && said < answer, "{steps:?}");
     assert_eq!(offered(&updates, &session), "Commit the changes");
     device.send("What do you remember?", &[], Some(&session), None);
     let next = answer_of(&updates, &session, "Remembered:");
