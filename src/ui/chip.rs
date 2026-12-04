@@ -148,8 +148,8 @@ impl PullRequestChipStatus {
     fn tone(self) -> GitHubTone {
         match self {
             Self::Clear | Self::Open => GitHubTone::Success,
-            Self::Failed | Self::Conflicts | Self::Closed => GitHubTone::Danger,
-            Self::AwaitingApproval => GitHubTone::Warning,
+            Self::Failed | Self::Closed => GitHubTone::Danger,
+            Self::Conflicts | Self::AwaitingApproval => GitHubTone::Warning,
             Self::Merged => GitHubTone::Done,
             Self::Draft => GitHubTone::Neutral,
         }
@@ -157,6 +157,37 @@ impl PullRequestChipStatus {
 
     fn tinted(self) -> bool {
         matches!(self, Self::Failed | Self::Conflicts | Self::AwaitingApproval)
+    }
+
+    fn chip_bg(self) -> AdaptiveColor {
+        match self {
+            Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionWash),
+            Self::Failed => tokens::ink(Ink::DangerWash),
+            _ => theme().background.opacity(BACKED),
+        }
+    }
+
+    fn chip_fg(self) -> AdaptiveColor {
+        match self {
+            Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionText),
+            Self::Failed => GitHubTone::Danger.fg(),
+            _ => theme().muted_foreground,
+        }
+    }
+
+    fn chip_border(self) -> AdaptiveColor {
+        match self {
+            Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionText).opacity(0.22),
+            Self::Failed => GitHubTone::Danger.fg().opacity(0.22),
+            _ => theme().border.opacity(0.0),
+        }
+    }
+
+    fn glyph_fg(self) -> AdaptiveColor {
+        match self {
+            Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionText),
+            _ => self.tone().fg(),
+        }
     }
 }
 
@@ -175,15 +206,11 @@ pub fn pull_request_chip(
         .gap_1p5()
         .px_2()
         .rounded(|| tokens::corner(Corner::Small))
-        .bg(move || {
-            let current = status();
-            if current.tinted() { current.tone().bg() } else { theme().background.opacity(BACKED) }
-        })
-        .backdrop_blur(px(8.0))
-        .text_color(move || {
-            let current = status();
-            if current.tinted() { theme().foreground } else { theme().muted_foreground }
-        })
+        .border_1()
+        .border_color(move || status().chip_border())
+        .bg(move || status().chip_bg())
+        .style_when(move || !status().tinted(), |s| s.backdrop_blur(px(8.0)))
+        .text_color(move || status().chip_fg())
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -193,7 +220,7 @@ pub fn pull_request_chip(
         .child(
             view()
                 .flex_shrink_0()
-                .text_color(move || status().tone().fg())
+                .text_color(move || status().glyph_fg())
                 .child(icon_of(move || status().glyph(), 14.0)),
         )
         .child(one_line(says))
@@ -464,6 +491,18 @@ mod tests {
         assert_eq!(unpraised("Opus 4.5 (1M context)"), "Opus 4.5 (1M context)");
         assert_eq!(unpraised("(recommended)"), "(recommended)");
         assert_eq!(unpraised("Haiku"), "Haiku");
+    }
+
+    #[test]
+    fn conflicts_and_awaiting_approval_use_warning_tone_and_tint() {
+        assert_eq!(PullRequestChipStatus::Conflicts.tone(), GitHubTone::Warning);
+        assert!(PullRequestChipStatus::Conflicts.tinted());
+        assert_eq!(PullRequestChipStatus::AwaitingApproval.tone(), GitHubTone::Warning);
+        assert!(PullRequestChipStatus::AwaitingApproval.tinted());
+        assert_eq!(PullRequestChipStatus::Failed.tone(), GitHubTone::Danger);
+        assert!(PullRequestChipStatus::Failed.tinted());
+        assert!(!PullRequestChipStatus::Clear.tinted());
+        assert!(!PullRequestChipStatus::Open.tinted());
     }
 
     #[test]
