@@ -1150,23 +1150,25 @@ fn column(
         let host = host.get();
         untracked(|| nothing(desk, host, field, composing, now))
     });
-    let page = computed(move || {
-        let host = host.get();
-        match open.get() {
-            Some(id) => Some((host, Some(id))),
-            None if bars.is_some() && composing.get() => Some((host, None)),
-            None => None,
-        }
+    #[derive(Clone, PartialEq)]
+    enum Page {
+        Opened(Host, SessionId),
+        Composing,
+    }
+    let page = computed(move || match open.get() {
+        Some(id) => Some(Page::Opened(host.get(), id)),
+        None if bars.is_some() && composing.get() => Some(Page::Composing),
+        None => None,
     });
     let session = dynamic(move || {
         let target = page.get();
         untracked(|| match target {
-            Some((host, Some(id))) => {
+            Some(Page::Opened(host, id)) => {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
                 let bar = bars.map(|bars| bars.session(host, id.clone()));
                 Some(stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh)))
             }
-            Some((_, None)) => {
+            Some(Page::Composing) => {
                 let bar = bars.map(Bars::composing);
                 Some(stacked("new-session", bar, move || stop_composing(composing), start(desk, field)))
             }
@@ -1305,19 +1307,33 @@ fn pane(
     composing: Signal<bool>,
     settings_open: Open,
 ) -> impl IntoElement {
-    let host = computed(move || desk.current());
-    let open = computed(move || desk.current().shown_session().map(|session| session.id));
-    let showing = computed(move || showing(desk.current()));
-    let offers = computed(move || desk.has_sessions() || !desk.projects().is_empty());
-    let welcoming = computed(move || settings::welcome_step(desk));
+    #[derive(Clone, PartialEq)]
+    enum Pane {
+        Opened(Host, SessionId),
+        Welcome(&'static str),
+        Start,
+        Nothing(Host, Showing),
+    }
+    let shown = computed(move || {
+        let host = desk.current();
+        if let Some(session) = host.shown_session() {
+            return Pane::Opened(host, session.id);
+        }
+        if let Some(step) = settings::welcome_step(desk) {
+            return Pane::Welcome(step);
+        }
+        match showing(host) {
+            Showing::Sessions | Showing::Nothing if desk.has_sessions() || !desk.projects().is_empty() => Pane::Start,
+            other => Pane::Nothing(host, other),
+        }
+    });
     dynamic(move || {
-        let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
-        let welcoming = welcoming.get();
-        untracked(|| match (open, showing, welcoming) {
-            (Some(id), _, _) => opened(desk, host, id, field, gh).into_element(),
-            (None, _, Some(step)) => settings::welcome(desk, step, settings_open),
-            (None, Showing::Sessions | Showing::Nothing, None) if offers => start(desk, field).into_element(),
-            (None, other, None) => nothing(desk, host, field, composing, other),
+        let shown = shown.get();
+        untracked(|| match shown {
+            Pane::Opened(host, id) => opened(desk, host, id, field, gh).into_element(),
+            Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
+            Pane::Start => start(desk, field).into_element(),
+            Pane::Nothing(host, other) => nothing(desk, host, field, composing, other),
         })
     })
 }
@@ -1367,8 +1383,12 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         },
         on_toggle: move |computer: &SharedString, place: &SharedString| {
             if let Some(host) = host_of(computer) {
-                desk.work_on(&host);
-                host.toggle_project(&project(place));
+                let id = project(place);
+                if untracked(|| desk.current()) != host {
+                    desk.start_in(&host, &id);
+                } else {
+                    host.toggle_project(&id);
+                }
             }
         },
         on_add: move || desk.current().add_project(),

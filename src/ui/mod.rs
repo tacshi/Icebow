@@ -17,7 +17,7 @@ mod text;
 mod tokens;
 
 pub(crate) use button::{
-    BarAction, BarButton, Dot, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
+    BarAction, BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
     corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, picked_tile_row, small_icon_button,
     small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
@@ -51,7 +51,6 @@ pub(crate) use motion::{
 pub(crate) use open::open_in;
 pub(crate) use quota::{
     QuotaEntry, QuotaTone, quota_button_spoken, quota_details, quota_sheet, quota_strip, quota_subtitle,
-    worst_quota_tone,
 };
 pub(crate) use session::{
     Act, Answers, Face, Glanced, Origin, RoleCardStatus, RoleCards, SessionRow, Spot, Waiting, asking_card, glance,

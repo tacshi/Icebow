@@ -506,20 +506,6 @@ fn unknown_cell(entry: &QuotaEntry) -> View {
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(track)
 }
 
-/// Most urgent quota tone across `entries`, if any agent is low or spent.
-pub fn worst_quota_tone(entries: &[QuotaEntry]) -> Option<QuotaTone> {
-    let mut worst = None;
-    for entry in entries {
-        let Some(quota) = &entry.quota else { continue };
-        match QuotaTone::of_quota(quota) {
-            QuotaTone::Spent => return Some(QuotaTone::Spent),
-            QuotaTone::Low => worst = Some(QuotaTone::Low),
-            QuotaTone::Healthy | QuotaTone::Unlimited => {}
-        }
-    }
-    worst
-}
-
 fn entries_summary(entries: &[QuotaEntry]) -> String {
     entries
         .iter()
@@ -865,9 +851,6 @@ mod tests {
             glyph: Icon::OpenAi,
             quota: Some(sample_quota(0, 0, None)),
         };
-        assert_eq!(worst_quota_tone(std::slice::from_ref(&healthy)), None);
-        assert_eq!(worst_quota_tone(&[healthy.clone(), low.clone()]), Some(QuotaTone::Low));
-        assert_eq!(worst_quota_tone(&[healthy.clone(), low.clone(), spent.clone()]), Some(QuotaTone::Spent));
         assert_eq!(quota_button_spoken(&[]), "Quota");
         assert_eq!(quota_button_spoken(&[spent, low]), "Agent quota: Codex 0% left, Antigravity 5% left");
         assert_eq!(updated_phrase(&[healthy], now + 120_000.0), "Updated 2 min ago");
@@ -1058,7 +1041,7 @@ mod tests {
         use nsh_engine::{EngineConfig, Points, Root, Size};
         use nsh_testing::Headless;
 
-        use super::super::button::{BarButton, Dot, capsule};
+        use super::super::button::{BarButton, capsule};
 
         #[component]
         fn PhoneQuotaHarness() -> impl IntoElement {
@@ -1086,12 +1069,7 @@ mod tests {
                 "gauge.medium",
                 move || quota_button_spoken(&entries()),
                 move || open.set(true),
-            )
-            .dot_when(move || match worst_quota_tone(&entries()) {
-                Some(QuotaTone::Spent) => Some(Dot::Danger),
-                Some(QuotaTone::Low) => Some(Dot::Attention),
-                _ => None,
-            });
+            );
             view()
                 .flex_1()
                 .child(capsule([btn]))

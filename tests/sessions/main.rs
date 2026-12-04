@@ -1531,6 +1531,47 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     Ok(())
 }
 
+#[test]
+fn picking_a_folder_on_another_device_picks_only_that_folder() -> Result<(), String> {
+    let bench = Bench::new("other-device-folder");
+    let _host = linked_host(&bench.home);
+    bench.project("Gannet");
+    let pc_home = std::env::temp_dir().join(format!("mf-app-rockypc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = computer(&pc_home, false);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "ROCKYPC".into() })?;
+    let gannet = pc_home.join("Gannet");
+    let scratch = pc_home.join("scratch-2026-05");
+    std::fs::create_dir_all(&gannet).unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    asked(&pc_own, gannet_proto::Call::AddProject { path: gannet.to_string_lossy().into_owned() })?;
+    asked(&pc_own, gannet_proto::Call::AddProject { path: scratch.to_string_lossy().into_owned() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    gannet_client::join(&bench.home, &long, HERE, true)?;
+    let mut app = bench.app(PANES);
+    app.wait_for("label:Where: Gannet")?;
+    app.wait_for("label:Work in scratch-2026-05")?;
+    // Search for Gannet in the folder picker and pick ROCKYPC's copy under "Other devices":
+    // switching devices must not auto-pick ROCKYPC's most recent folder (scratch-2026-05) first.
+    app.press("label:Where: Gannet")?;
+    app.type_text("label:Search folders", "Gannet")?;
+    app.wait_for("text:Other devices")?;
+    app.press("label:Gannet, ROCKYPC")?;
+    app.wait_for("label:Where: Gannet, on ROCKYPC")?;
+    app.wait_for("label:Gannet, chosen")?;
+    // Picking the other device's most recent folder directly must also keep it chosen, not toggle it off.
+    app.press(&format!("label:Gannet, {HERE}"))?;
+    app.wait_for("label:Where: Gannet")?;
+    app.clear("label:Search folders")?;
+    app.type_text("label:Search folders", "scratch")?;
+    app.wait_for("label:scratch-2026-05, ROCKYPC")?;
+    app.press("label:scratch-2026-05, ROCKYPC")?;
+    app.wait_for("label:Where: scratch-2026-05, on ROCKYPC")?;
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}
+
 fn computer(home: &std::path::Path, tools: bool) -> Running {
     let agent = built("examples/scripted_agent").to_string_lossy().into_owned();
     let tool = tools.then(|| Program::At(built("gannetd")));
@@ -2075,5 +2116,95 @@ fn on_a_mac_reopening_from_the_dock_brings_back_a_closed_window_with_its_session
     windows.wait_for("id:inbox")?;
     windows.press_window_close("main")?;
     assert!(windows.quit(), "closing the last window on Windows still quits the app");
+    Ok(())
+}
+
+#[test]
+fn switching_devices_in_the_where_picker_keeps_the_home_page_mounted_without_layout_animation() -> Result<(), String> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use nsh_core::MountItem;
+
+    let bench = Bench::new("where-switch");
+    let _host = linked_host(&bench.home);
+    let (own, _heard) = device(&bench.home, None);
+    let local = bench.home.join("local-app");
+    std::fs::create_dir_all(&local).unwrap();
+    asked(&own, gannet_proto::Call::AddProject { path: local.to_string_lossy().into_owned() })?;
+
+    let pc_home = std::env::temp_dir().join(format!("mf-app-where-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = computer(&pc_home, false);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let build = pc_home.join("windows-build");
+    std::fs::create_dir_all(&build).unwrap();
+    asked(&pc_own, gannet_proto::Call::AddProject { path: build.to_string_lossy().into_owned() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    gannet_client::join(&bench.home, &long, HERE, true)?;
+
+    let mut app = bench.app(PANES);
+    app.wait_for("text:/^Recent projects$/")?;
+    app.wait_for("label:Where: local-app")?;
+
+    let watching = Arc::new(AtomicBool::new(false));
+    let animated = Arc::new(AtomicBool::new(false));
+    let watch = watching.clone();
+    let saw_animation = animated.clone();
+    app.observe(move |_, batch| {
+        if !watch.load(Ordering::Relaxed) {
+            return;
+        }
+        for item in &batch.items {
+            if let MountItem::LayoutAnimation(animation) = item
+                && animation.update.is_some()
+            {
+                saw_animation.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+
+    let home_id = app.screen().id("text:/^Recent projects$/")?;
+
+    // Switch from this computer to The studio PC inside the Where picker.
+    app.press("label:Where: local-app")?;
+    app.press("id:where-device")?;
+    app.wait_for("label:The studio PC")?;
+    animated.store(false, Ordering::Relaxed);
+    watching.store(true, Ordering::Relaxed);
+    app.press("label:The studio PC")?;
+    app.wait_for("label:windows-build")?;
+    watching.store(false, Ordering::Relaxed);
+    assert_eq!(
+        app.screen().id("text:/^Recent projects$/")?,
+        home_id,
+        "switching devices on the home screen must not remount the home page"
+    );
+    assert!(
+        !animated.load(Ordering::Relaxed),
+        "switching devices in the Where picker must not trigger a layout update animation"
+    );
+
+    // Switch back to this computer and verify the same invariants.
+    app.press("id:where-device")?;
+    app.wait_for(&format!("label:{HERE}"))?;
+    animated.store(false, Ordering::Relaxed);
+    watching.store(true, Ordering::Relaxed);
+    app.press(&format!("label:{HERE}"))?;
+    app.wait_for("label:local-app")?;
+    watching.store(false, Ordering::Relaxed);
+    assert_eq!(
+        app.screen().id("text:/^Recent projects$/")?,
+        home_id,
+        "switching back to this computer on the home screen must not remount the home page"
+    );
+    assert!(
+        !animated.load(Ordering::Relaxed),
+        "switching back in the Where picker must not trigger a layout update animation"
+    );
+
+    let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }

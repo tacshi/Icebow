@@ -1668,7 +1668,12 @@ fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
     device.add_project(repo.to_str().unwrap());
     let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
 
-    device.send("What is in here?", std::slice::from_ref(&project.id), None, None);
+    assert!(device.does(Call::Send(gannet_proto::Saying {
+        text: "What is in here?".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(gannet_proto::Branching::Here),
+        ..gannet_proto::Saying::default()
+    })));
     let session = started(&updates);
     assert_eq!(ended(&updates, &session, SessionState::Done).changes, None);
     device.open_changes(&session);

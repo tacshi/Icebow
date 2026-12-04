@@ -8,7 +8,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
-    button::{TILE, focus_ring, glyph_tile},
+    button::{TILE, focus_ring, glyph_tile, hint_on},
     icons::{Icon, icon, icon_of},
     motion,
     quota::{glance_text_for, quota_glance_for},
@@ -172,10 +172,12 @@ const AGENT_RAIL: f32 = 204.0;
 
 /// A computer's agents for Settings: a rail of them beside the chosen one's header (its
 /// Use in Gannet switch and what it waits to have done) and what `body` holds for it. On a
-/// narrow window the rail becomes a strip of chips above it. The one new sessions start with is
-/// chosen at first.
+/// narrow window the rail becomes a strip of chips above it. A `+` button in the rail header
+/// (or pinned at the end of the chip strip) opens `add` in-place so a custom agent can be set up
+/// without cluttering the list. The one new sessions start with is chosen at first.
 pub fn agent_split<B: IntoElement + 'static>(
     all: impl Fn() -> Vec<AgentRow> + Copy + 'static,
+    add: impl Fn() -> AgentRow + Copy + 'static,
     on_act: impl Fn(&SharedString) + Copy + 'static,
     on_toggle: impl Fn(&SharedString, bool) + Copy + 'static,
     body: impl Fn(SharedString) -> B + Copy + 'static,
@@ -192,12 +194,21 @@ pub fn agent_split<B: IntoElement + 'static>(
         let list = all();
         let picked = picked.get();
         list.iter().find(|agent| agent.key == picked).cloned().or_else(|| {
-            let key = first(&list);
-            list.into_iter().find(|agent| agent.key == key)
+            let extra = add();
+            if extra.key == picked {
+                Some(extra)
+            } else {
+                let key = first(&list);
+                list.into_iter().find(|agent| agent.key == key).or(Some(extra))
+            }
         })
     });
     let chosen_key =
         computed(move || chosen.with(|agent| agent.as_ref().map(|agent| agent.key.clone()).unwrap_or_default()));
+    let adding = computed(move || {
+        let key = add().key;
+        chosen_key.get() == key && !all().iter().any(|agent| agent.key == key)
+    });
     let compact = computed(tokens::compact);
 
     let pickable = move |agent: ReadSignal<AgentRow>| {
@@ -247,6 +258,8 @@ pub fn agent_split<B: IntoElement + 'static>(
         let marks = view()
             .flex_row()
             .items_center()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .gap_1p5()
             .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
             .child(when(off(agent), || quiet_pill("Off")))
@@ -257,11 +270,16 @@ pub fn agent_split<B: IntoElement + 'static>(
                     let caption = move || {
                         agent.with(|agent| if agent.act.is_empty() { agent.says.clone() } else { agent.act.clone() })
                     };
-                    label(caption, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+                    label(caption, Type::Micro)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .number_of_lines(1)
+                        .text_color(|| theme().muted_foreground)
                 },
             ));
         pickable(agent)
             .w_full()
+            .overflow_hidden()
             .gap_2p5()
             .p_2()
             .child(glyph_tile(agent.with_untracked(|agent| agent.glyph)).style_when(off(agent), |s| s.opacity(0.5)))
@@ -279,36 +297,89 @@ pub fn agent_split<B: IntoElement + 'static>(
                     .child(marks),
             )
     };
+    let add_button = move || {
+        nsh_base::button()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border.opacity(0.0))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(|| theme().foreground))
+            .focus_visible(focus_ring)
+            .style_when(
+                move || adding.get(),
+                |s| s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground).shadow_sm(),
+            )
+            .selected(move || adding.get())
+            .accessibility_label("Add another agent")
+            .child(hint_on("Add another agent", Placement::Bottom))
+            .on_press(move || picked.set(add().key))
+            .child(icon(Icon::Plus, 15.0))
+    };
     let strip = move || {
-        scroll()
-            .horizontal()
+        view()
+            .flex_row()
+            .items_center()
             .flex_shrink_0()
             .border_b(px(1.0))
             .border_color(|| theme().border)
             .bg(|| theme().muted.opacity(0.28))
-            .child(view().flex_row().items_center().gap_1p5().px_2p5().py_2().child(each(
-                all,
-                |agent: &AgentRow| agent.key.clone(),
-                chip,
-            )))
+            .child(
+                scroll()
+                    .horizontal()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(view().flex_row().items_center().gap_1p5().pl_2p5().pr_2().py_2().child(each(
+                        all,
+                        |agent: &AgentRow| agent.key.clone(),
+                        chip,
+                    ))),
+            )
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .border_l(px(1.0))
+                    .border_color(|| theme().border)
+                    .px_2()
+                    .py_2()
+                    .child(add_button().size(px(tokens::control()))),
+            )
     };
     let rail = move || {
+        let side = if tokens::fingers() { 28.0 } else { 24.0 };
+        let slop = if tokens::fingers() { ((tokens::touch_target() - side) / 2.0).max(0.0) } else { 0.0 };
+        let rail_head = view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .pl_2()
+            .pr_0p5()
+            .py_0p5()
+            .child(label("Agents", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground))
+            .child(add_button().size(px(side)).hit_slop(EdgeInsets {
+                top: px(slop),
+                right: px(slop),
+                bottom: px(slop),
+                left: px(slop),
+            }));
         view()
             .w(px(AGENT_RAIL))
             .flex_shrink_0()
+            .overflow_hidden()
             .bg(|| theme().muted.opacity(0.28))
             .border_r(px(1.0))
             .border_color(|| theme().border)
             .p_2()
             .gap_1()
-            .child(
-                label("Agents", Type::Micro)
-                    .font_weight(STRONG)
-                    .text_color(|| theme().muted_foreground)
-                    .px_2()
-                    .pt_1()
-                    .pb_0p5(),
-            )
+            .child(rail_head)
             .child(each(all, |agent: &AgentRow| agent.key.clone(), rail_item))
     };
 

@@ -823,9 +823,11 @@ impl Desk {
 
     /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
     pub(crate) fn start_in(&self, host: &Host, project: &ProjectId) {
-        host.close_session();
-        self.work_on(host);
-        host.work_in(project);
+        batch(|| {
+            host.close_session();
+            host.work_in(project);
+            self.show(host);
+        });
     }
 
     /// Every computer's projects, in the order they were added, so that using one moves none.
