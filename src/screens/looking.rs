@@ -1,15 +1,260 @@
 use gannet_proto::Key;
+use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
 
 use crate::{
+    desk::Desk,
     host::{Host, device_name, off_thread},
     looking::Looking,
     ui::{
-        Icon, Size, Type, Variant, button, filling, icon_button, icon_of, label, note, result_frame, screen_picture,
-        secret_field, small_icon_button,
+        Corner, Icon, Ink, Size, Type, Variant, animate_popover, button, corner, filling, icon_button, icon_of, ink,
+        label, note, result_frame_with, screen_picture, secret_field, small_icon_button, system_menu,
+        waiting_icon_button,
     },
     unlock,
 };
+
+const ROW_HEIGHT: f32 = 32.0;
+
+/// Connected remote computers whose screen can be viewed right now.
+pub(crate) fn screen_hosts(desk: Desk) -> Vec<Host> {
+    desk.hosts().into_iter().filter(|host| host.elsewhere() && host.connected() && host.shows_screen()).collect()
+}
+
+/// Whether any reachable remote computer's system is currently asking on its screen.
+pub(crate) fn any_asking(desk: Desk) -> bool {
+    screen_hosts(desk).into_iter().any(|host| host.asking())
+}
+
+/// The computer whose screen is currently open, if any.
+pub(crate) fn active_host(desk: Desk) -> Option<Host> {
+    desk.hosts().into_iter().find(|host| host.looking().is_some())
+}
+
+/// Opens `target`'s screen, closing any other open screen viewer first.
+pub(crate) fn look_at(desk: Desk, target: Host) {
+    for host in untracked(|| desk.hosts()) {
+        if host != target && untracked(|| host.looking().is_some()) {
+            host.stop_looking();
+        }
+    }
+    target.look_at_screen();
+}
+
+/// Closes any open screen viewer across all hosts.
+pub(crate) fn stop_all(desk: Desk) {
+    for host in untracked(|| desk.hosts()) {
+        if untracked(|| host.looking().is_some()) {
+            host.stop_looking();
+        }
+    }
+}
+
+/// Accessible name / tooltip for the toolbar Screen button across all reachable remote hosts.
+pub(crate) fn button_name(desk: Desk) -> SharedString {
+    let hosts = screen_hosts(desk);
+    if hosts.iter().any(|host| host.asking()) {
+        if hosts.len() > 1 {
+            "Screen: a computer is asking".into()
+        } else {
+            "Screen: its system is asking".into()
+        }
+    } else {
+        "Screen".into()
+    }
+}
+
+/// Menu label for a single host in a system menu.
+pub(crate) fn host_action_name(host: Host) -> SharedString {
+    let name = host.computer_name();
+    if host.asking() { format!("{name} (Asking)").into() } else { name }
+}
+
+/// Shared host list rendered inside the toolbar popover and the in-viewer host switcher.
+fn host_list(
+    desk: Desk,
+    active: Option<Host>,
+    listed: Signal<bool>,
+) -> impl Fn() -> View + Clone + 'static {
+    move || {
+        let computers = move || screen_hosts(desk);
+        let row = move |host: ReadSignal<Host>, _| {
+            let host = host.get_untracked();
+            let chosen = active.is_some_and(|current| current == host);
+            let name = move || host.computer_name();
+            let asking = move || host.asking();
+            let is_current = move || active.is_none() && desk.current() == host;
+            let spoken = move || {
+                if asking() {
+                    SharedString::from(format!("{}, its system is asking", name()))
+                } else {
+                    name()
+                }
+            };
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .h(px(ROW_HEIGHT))
+                .rounded(|| corner(Corner::Small))
+                .hover(|s| s.bg(|| theme().muted))
+                .test_id(&format!("look-at-screen-{}", host.key()))
+                .accessibility_label(move || Some(spoken()))
+                .on_press(move || {
+                    listed.set(false);
+                    look_at(desk, host);
+                })
+                .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Screen, 13.0)))
+                .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+                .child(when(asking, move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention)))
+                        .child(label("Asking", Type::Micro).text_color(|| ink(Ink::Attention)))
+                }))
+                .child(when(
+                    move || !asking() && is_current(),
+                    || label("Current", Type::Micro).text_color(|| theme().muted_foreground),
+                ))
+                .child(when(
+                    move || chosen,
+                    || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
+                ))
+        };
+        view()
+            .w(px(236.0))
+            .p_1p5()
+            .gap_0p5()
+            .rounded(|| corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .child(label("Screen", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+            .child(each(computers, |host: &Host| host.key(), row))
+    }
+}
+
+/// The desktop toolbar button that opens a remote computer's screen directly when only one is
+/// connected, or opens a host picker popover when two or more are connected.
+pub(crate) fn toolbar_button(desk: Desk) -> impl IntoElement {
+    let any = computed(move || !screen_hosts(desk).is_empty());
+    let many = computed(move || screen_hosts(desk).len() > 1);
+    when(
+        move || any.get(),
+        move || {
+            dynamic(move || {
+                if !many.get() {
+                    return waiting_icon_button(
+                        Icon::Screen,
+                        move || button_name(desk),
+                        move || any_asking(desk),
+                    )
+                    .test_id("look-at-screen")
+                    .on_press(move || {
+                        if let Some(target) = untracked(|| screen_hosts(desk)).into_iter().next() {
+                            look_at(desk, target);
+                        }
+                    })
+                    .into_element();
+                }
+                let listed = signal(false);
+                let trigger = waiting_icon_button(
+                    Icon::Screen,
+                    move || button_name(desk),
+                    move || any_asking(desk),
+                )
+                .test_id("look-at-screen")
+                .selected(move || listed.get());
+                animate_popover(
+                    popover()
+                        .open(move || Some(listed.get()))
+                        .on_open_change(move |event: &PopoverEvent| {
+                            if let PopoverEvent::OpenChange(open, _) = event {
+                                listed.set(*open);
+                            }
+                        })
+                        .placement(Placement::Bottom)
+                        .align(Align::End)
+                        .offset(px(6.0))
+                        .margin(px(8.0))
+                        .trigger(trigger)
+                        .child(dynamic(host_list(desk, None, listed))),
+                    Placement::Bottom,
+                    Align::End,
+                )
+                .into_element()
+            })
+        },
+    )
+}
+
+/// Compact computer switcher shown in the Screen viewer header when 2+ remote hosts are connected.
+fn host_picker(desk: Desk, active: Host) -> impl IntoElement {
+    let many = move || screen_hosts(desk).len() > 1;
+    when(many, move || {
+        let listed = signal(false);
+        let active_name = move || active.computer_name();
+        let active_asking = move || active.asking();
+        let trigger = nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .h(px(26.0))
+            .px_2()
+            .max_w(px(180.0))
+            .rounded(|| corner(Corner::Small))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .text_color(|| theme().foreground)
+            .hover(|s| s.bg(|| theme().muted))
+            .test_id("switch-screen-host")
+            .accessibility_label(move || Some(SharedString::from(format!("Screen computer: {}", active_name()))))
+            .child(when(active_asking, || view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention))))
+            .child(when(
+                move || !active_asking(),
+                || view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Computer, 12.0)),
+            ))
+            .child(label(active_name, Type::Meta).number_of_lines(1).flex_shrink(1.0))
+            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 11.0)));
+        if !is_desktop() {
+            let items = move || {
+                let entries = screen_hosts(desk).into_iter().map(|host| {
+                    MenuButtonItem::new(host.key(), host_action_name(host)).checked(host == active)
+                });
+                vec![MenuButtonItem::section("Screen", entries).single_selection(true)]
+            };
+            let pick_by_key = move |key: &str| {
+                if let Some(target) = untracked(|| screen_hosts(desk)).into_iter().find(|h| h.key().as_ref() == key) {
+                    look_at(desk, target);
+                }
+            };
+            return system_menu(|| "Choose computer".into(), items, pick_by_key, trigger).into_element();
+        }
+        animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                    }
+                })
+                .placement(Placement::Bottom)
+                .align(Align::Start)
+                .offset(px(6.0))
+                .margin(px(8.0))
+                .trigger(trigger)
+                .child(dynamic(host_list(desk, Some(active), listed))),
+            Placement::Bottom,
+            Align::Start,
+        )
+        .into_element()
+    })
+}
 
 /// What the picture of a computer's screen is to the person, said beside its name.
 fn says(looking: &Looking) -> SharedString {
@@ -29,94 +274,135 @@ fn says(looking: &Looking) -> SharedString {
     }
 }
 
-pub(crate) fn screen(host: Host) -> impl IntoElement {
-    when(
-        move || host.looking().is_some(),
+pub(crate) fn screen(desk: Desk) -> impl IntoElement {
+    let active = computed(move || active_host(desk));
+    dynamic(move || {
+        let Some(host) = active.get() else {
+            return view().into_element();
+        };
+        untracked(|| viewer(desk, host).into_element())
+    })
+}
+
+fn viewer(desk: Desk, host: Host) -> impl IntoElement {
+    let looking = move || host.looking().unwrap_or_default();
+    let name = move || host.host_name().unwrap_or_else(|| "The computer".into());
+    let many = move || screen_hosts(desk).len() > 1;
+    let subtitle = move || {
+        if many() {
+            says(&looking())
+        } else {
+            SharedString::from(format!("{} \u{00b7} {}", name(), says(&looking())))
+        }
+    };
+    let of = move || if is_desktop() { SharedString::default() } else { subtitle() };
+    let middle = if is_desktop() {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .min_w(px(0.0))
+            .child(host_picker(desk, host))
+            .child(
+                label(subtitle, Type::Micro)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_color(|| theme().muted_foreground),
+            )
+            .into_element()
+    } else {
+        when(many, move || view().px_4().pb_2().items_start().child(host_picker(desk, host))).into_element()
+    };
+    let face = face_id(host);
+    let (typing, full) = (signal(false), signal(false));
+    let sees = move || looking().refused().is_none();
+    let tools = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(when(
+            move || looking().asked() && sees(),
+            move || {
+                let words =
+                    move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
+                button(Variant::Default, Size::Sm, words)
+                    .on_press(move || host.see_whole_screen(!looking().whole()))
+            },
+        ))
+        .child(when(
+            move || !sees(),
+            move || button(Variant::Default, Size::Sm, "Try again").on_press(move || host.look_at_screen()),
+        ))
+        .child(when(
+            move || face.kept.get() && !looking().locked(),
+            move || button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()),
+        ))
+        .child(when(
+            move || sees() && !looking().locked(),
+            move || {
+                small_icon_button(Icon::Keyboard, || "Type on it".into())
+                    .style_when(
+                        move || typing.get(),
+                        |s| s.bg(|| nsh_base::theme().muted).text_color(|| nsh_base::theme().foreground),
+                    )
+                    .on_press(move || typing.update(|typing| *typing = !*typing))
+            },
+        ))
+        .child(when(sees, move || {
+            small_icon_button(Icon::Expand, || "Full screen".into()).on_press(move || full.set(true))
+        }));
+    let picture = when(sees, move || {
+        screen_picture(
+            move || looking().source(),
+            move |x, y| host.press_screen(x, y),
+            move |text| host.type_on_screen(text),
+            move |key| host.press_key_on_screen(key),
+            move || !full.get() && !looking().locked() && !typing.get(),
+        )
+    });
+    let offer = when(
+        move || face.offered.get(),
         move || {
-            let looking = move || host.looking().unwrap_or_default();
-            let name = move || host.host_name().unwrap_or_else(|| "The computer".into());
-            let of = move || SharedString::from(format!("{} \u{00b7} {}", name(), says(&looking())));
-            let face = face_id(host);
-            let (typing, full) = (signal(false), signal(false));
-            let sees = move || looking().refused().is_none();
-            let tools = view()
+            let asks = format!(
+                "It unlocked. Keep its password on this {}, to unlock it with Face ID next time?",
+                device_name()
+            );
+            view()
                 .flex_row()
                 .items_center()
-                .gap_1()
-                .child(when(
-                    move || looking().asked() && sees(),
-                    move || {
-                        let words =
-                            move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
-                        button(Variant::Default, Size::Sm, words)
-                            .on_press(move || host.see_whole_screen(!looking().whole()))
-                    },
-                ))
-                .child(when(
-                    move || !sees(),
-                    move || button(Variant::Default, Size::Sm, "Try again").on_press(move || host.look_at_screen()),
-                ))
-                .child(when(
-                    move || face.kept.get() && !looking().locked(),
-                    move || button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()),
-                ))
-                .child(when(
-                    move || sees() && !looking().locked(),
-                    move || {
-                        small_icon_button(Icon::Keyboard, || "Type on it".into())
-                            .style_when(
-                                move || typing.get(),
-                                |s| s.bg(|| nsh_base::theme().muted).text_color(|| nsh_base::theme().foreground),
-                            )
-                            .on_press(move || typing.update(|typing| *typing = !*typing))
-                    },
-                ))
-                .child(when(sees, move || {
-                    small_icon_button(Icon::Expand, || "Full screen".into()).on_press(move || full.set(true))
-                }));
-            let picture = when(sees, move || {
-                screen_picture(
-                    move || looking().source(),
-                    move |x, y| host.press_screen(x, y),
-                    move |text| host.type_on_screen(text),
-                    move |key| host.press_key_on_screen(key),
-                    move || !full.get() && !looking().locked() && !typing.get(),
-                )
-            });
-            let offer = when(
-                move || face.offered.get(),
-                move || {
-                    let asks = format!(
-                        "It unlocked. Keep its password on this {}, to unlock it with Face ID next time?",
-                        device_name()
-                    );
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(view().flex_1().child(note(asks)))
-                        .child(button(Variant::Default, Size::Sm, "Not now").on_press(move || face.decline()))
-                        .child(button(Variant::Primary, Size::Sm, "Keep").on_press(move || face.keep()))
-                },
-            );
-            let was_locked = stored(false);
-            effect(move || {
-                let locked = looking().locked();
-                if was_locked.replace(locked) && !locked {
-                    face.unlocked();
-                }
-            });
-            let body = view()
-                .flex_1()
-                .gap_3()
-                .px_2p5()
-                .py_2()
-                .child(picture)
-                .child(offer)
-                .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))
-                .child(when(move || full.get(), move || full_screen(host, face, looking, typing, full)));
-            result_frame(Icon::Screen, "Screen", of, move || host.stop_looking(), tools, body)
+                .gap_2()
+                .child(view().flex_1().child(note(asks)))
+                .child(button(Variant::Default, Size::Sm, "Not now").on_press(move || face.decline()))
+                .child(button(Variant::Primary, Size::Sm, "Keep").on_press(move || face.keep()))
         },
+    );
+    let was_locked = stored(false);
+    effect(move || {
+        let locked = looking().locked();
+        if was_locked.replace(locked) && !locked {
+            face.unlocked();
+        }
+    });
+    let body = view()
+        .flex_1()
+        .gap_3()
+        .px_2p5()
+        .py_2()
+        .child(picture)
+        .child(offer)
+        .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))
+        .child(when(move || full.get(), move || full_screen(host, face, looking, typing, full)));
+    result_frame_with(
+        Icon::Screen,
+        "Screen",
+        of,
+        Some(middle),
+        move || host.stop_looking(),
+        tools,
+        Vec::new(),
+        body,
     )
 }
 

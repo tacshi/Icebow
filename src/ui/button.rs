@@ -531,7 +531,7 @@ pub const LINE_BUTTON: f32 = 28.0;
 /// One action inside a [`BarButton`]'s menu.
 #[derive(Clone)]
 pub struct BarAction {
-    pub key: &'static str,
+    pub key: SharedString,
     pub icon: Icon,
     pub symbol: &'static str,
     pub name: SharedString,
@@ -559,6 +559,7 @@ pub struct BarButton {
     name: Rc<dyn Fn() -> SharedString>,
     press: Rc<dyn Fn()>,
     menu: Option<BarMenu>,
+    press_single: bool,
     shown: Option<Holds>,
     waits: Option<(Holds, &'static str)>,
     dot: Option<Rc<dyn Fn() -> Option<Dot>>>,
@@ -582,6 +583,7 @@ impl BarButton {
             name: Rc::new(name),
             press: Rc::new(press),
             menu: None,
+            press_single: false,
             shown: None,
             waits: None,
             dot: None,
@@ -604,11 +606,18 @@ impl BarButton {
             name: Rc::new(name),
             press: Rc::new(|| {}),
             menu: Some(Rc::new(actions)),
+            press_single: false,
             shown: None,
             waits: None,
             dot: None,
             open: None,
         }
+    }
+
+    /// When a menu currently has only one action, pressing the button runs it directly instead of
+    /// opening a 1-item menu.
+    pub fn press_single(self) -> Self {
+        Self { press_single: true, ..self }
     }
 
     pub fn shown_when(self, shown: impl Fn() -> bool + 'static) -> Self {
@@ -651,6 +660,10 @@ impl BarButton {
             if actions.is_empty() {
                 return None;
             }
+            if self.press_single && actions.len() == 1 {
+                let press = actions[0].press.clone();
+                return Some(item.on_press(move || press()));
+            }
             let entries = actions.into_iter().map(|action| {
                 let press = action.press;
                 let entry = MenuItem::new(action.name.as_str()).symbol(action.symbol).on_select(move || press());
@@ -673,6 +686,35 @@ impl BarButton {
                 (None, None) => small_icon_button(self.icon, name),
             };
             match self.menu.clone() {
+                Some(menu) if self.press_single => {
+                    let key = self.key;
+                    let icon = self.icon;
+                    let waits = self.waits.clone();
+                    let open = self.open.clone();
+                    let count_menu = menu.clone();
+                    let many = computed(move || count_menu().len() > 1);
+                    dynamic(move || {
+                        let button = match (&waits, &open) {
+                            (Some((waits, _)), _) => waiting_icon_button(icon, name, copied(waits.clone())),
+                            (None, Some((open, _))) => tool_button(icon, name, copied(open.clone())),
+                            (None, None) => small_icon_button(icon, name),
+                        };
+                        if many.get() {
+                            bar_menu_trigger(key, name, menu.clone(), button, Placement::Bottom, Align::End)
+                        } else {
+                            let menu = menu.clone();
+                            button
+                                .test_id(key)
+                                .on_press(move || {
+                                    if let Some(action) = untracked(|| menu()).into_iter().next() {
+                                        (action.press)();
+                                    }
+                                })
+                                .into_element()
+                        }
+                    })
+                    .into_element()
+                }
                 Some(menu) => bar_menu_trigger(self.key, name, menu, button, Placement::Bottom, Align::End),
                 None => button.test_id(self.key).on_press(move || press()).into_element(),
             }
@@ -742,7 +784,7 @@ fn bar_menu_items(actions: &[BarAction]) -> Vec<MenuButtonItem> {
     actions
         .iter()
         .map(|action| {
-            let item = MenuButtonItem::new(action.key, action.name.clone()).icon(action.symbol);
+            let item = MenuButtonItem::new(action.key.clone(), action.name.clone()).icon(action.symbol);
             if action.checked { item.checked(true) } else { item }
         })
         .collect()
@@ -762,7 +804,7 @@ fn bar_menu_trigger(
             move || bar_menu_items(&menu())
         };
         let select = move |id: &str| {
-            if let Some(action) = menu().into_iter().find(|action| action.key == id) {
+            if let Some(action) = menu().into_iter().find(|action| action.key.as_ref() == id) {
                 (action.press)();
             }
         };
@@ -784,7 +826,7 @@ fn bar_menu_trigger(
                 .ease_out()
                 .hover(|s| s.bg(|| theme().muted))
                 .focus_visible(focus_ring)
-                .test_id(action.key)
+                .test_id(action.key.as_ref())
                 .accessibility_label(action.name.clone())
                 .on_press(move || {
                     listed.set(false);
@@ -942,7 +984,7 @@ mod target_tests {
     fn bar_menu_items_carry_symbols_and_only_tick_open_tools() {
         let actions = vec![
             BarAction {
-                key: "look-at-screen",
+                key: "look-at-screen".into(),
                 icon: Icon::Screen,
                 symbol: "display",
                 name: "Screen".into(),
@@ -950,7 +992,7 @@ mod target_tests {
                 press: Rc::new(|| {}),
             },
             BarAction {
-                key: "terminal-button",
+                key: "terminal-button".into(),
                 icon: Icon::Terminal,
                 symbol: "terminal",
                 name: "Terminal".into(),
@@ -977,5 +1019,18 @@ mod target_tests {
             move || actions.clone(),
         );
         assert!(full.item().is_some(), "a non-empty bar menu produces a native header item");
+
+        let single = BarButton::menu("look-at-screen", Icon::Screen, "display", || "Screen".into(), || {
+            vec![BarAction {
+                key: "look-at-screen:one".into(),
+                icon: Icon::Screen,
+                symbol: "display",
+                name: "Mac Studio".into(),
+                checked: false,
+                press: Rc::new(|| {}),
+            }]
+        })
+        .press_single();
+        assert!(single.item().is_some(), "a single-action press_single bar button produces a direct header item");
     }
 }
