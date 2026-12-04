@@ -47,6 +47,8 @@ const BRING_IN_NEW: &str = "bring_in_new";
 const INSTRUCTION: &str = "instruction:";
 /// A piece of what Gannet tells agents that the person turned off, by its id.
 const INSTRUCTION_OFF: &str = "instruction-off:";
+/// A template piece of what Gannet tells agents that the person removed, by its id.
+const INSTRUCTION_DELETED: &str = "instruction-deleted:";
 /// The person's own words, told agents after Gannet's.
 const OWN_WORDS: &str = "own-words";
 
@@ -356,14 +358,46 @@ impl Setup {
             kept.filter_map(|(key, kept)| Some((key.strip_prefix(prefix)?.to_owned(), kept))).collect::<Vec<_>>()
         };
         let off = under(INSTRUCTION_OFF).into_iter().map(|(id, _)| id);
+        let deleted = under(INSTRUCTION_DELETED).into_iter().map(|(id, _)| id);
         let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
-        told::Theirs::from_kept(under(INSTRUCTION), off, own, told::own_file(self.shared.home()))
+        told::Theirs::from_kept(under(INSTRUCTION), off, deleted, own, told::own_file(self.shared.home()))
     }
 
     /// Keeps the person's words in place of a piece of what Gannet tells agents (`instruction:<id>`),
-    /// whether they turned one off (`instruction-off:<id>`, `true` or empty), or their own words:
-    /// from any of their devices, as what they say to a session is.
+    /// whether they turned one off (`instruction-off:<id>`, `true` or empty), whether they removed
+    /// a template (`instruction-deleted:<id>`, `true` or empty, or `*` to restore all), or their
+    /// own words: from any of their devices, as what they say to a session is.
     fn set_words(&self, key: &str, words: &str) -> Result<()> {
+        if let Some(id) = key.strip_prefix(INSTRUCTION_DELETED) {
+            if id == "*" {
+                return match words {
+                    "false" | "0" | "off" | "" => {
+                        let mut store = self.store();
+                        for piece_id in told::changeable_ids() {
+                            let del_key = format!("{INSTRUCTION_DELETED}{piece_id}");
+                            if store.setting(&del_key)?.is_some() {
+                                store.unset(&del_key)?;
+                                store.unset(&format!("{INSTRUCTION_OFF}{piece_id}"))?;
+                                store.unset(&format!("{INSTRUCTION}{piece_id}"))?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    other => bail!("All removed templates are restored with empty or false, not {other}."),
+                };
+            }
+            told::switchable(id)?;
+            return match words {
+                "true" | "1" | "on" => self.store().set(key, "true"),
+                "false" | "0" | "off" | "" => {
+                    let mut store = self.store();
+                    store.unset(key)?;
+                    store.unset(&format!("{INSTRUCTION_OFF}{id}"))?;
+                    store.unset(&format!("{INSTRUCTION}{id}"))
+                }
+                other => bail!("A template is removed with true and restored with false, not {other}."),
+            };
+        }
         if let Some(id) = key.strip_prefix(INSTRUCTION_OFF) {
             told::switchable(id)?;
             return match words {
@@ -374,10 +408,15 @@ impl Setup {
         }
         if let Some(id) = key.strip_prefix(INSTRUCTION) {
             let off = format!("{INSTRUCTION_OFF}{id}");
+            let deleted = format!("{INSTRUCTION_DELETED}{id}");
             let mut store = self.store();
             return match told::kept(id, words)? {
-                told::Kept::Theirs(kept) => store.set(key, &kept).and_then(|()| store.unset(&off)),
-                told::Kept::Gannets => store.unset(key).and_then(|()| store.unset(&off)),
+                told::Kept::Theirs(kept) => {
+                    store.set(key, &kept).and_then(|()| store.unset(&off)).and_then(|()| store.unset(&deleted))
+                }
+                told::Kept::Gannets => {
+                    store.unset(key).and_then(|()| store.unset(&off)).and_then(|()| store.unset(&deleted))
+                }
                 told::Kept::Off => store.unset(key).and_then(|()| store.set(&off, "true")),
             };
         }
@@ -744,7 +783,11 @@ impl Setup {
         if let Some(option) = key.strip_prefix(OPTION) {
             return self.choose_option(option, value);
         }
-        if key.starts_with(INSTRUCTION) || key.starts_with(INSTRUCTION_OFF) || key == OWN_WORDS {
+        if key.starts_with(INSTRUCTION)
+            || key.starts_with(INSTRUCTION_OFF)
+            || key.starts_with(INSTRUCTION_DELETED)
+            || key == OWN_WORDS
+        {
             return self.set_words(key, value);
         }
         if key == GUARDIAN {

@@ -268,9 +268,27 @@ fn the_persons_words_reach_each_new_session_in_place_of_gannets_and_after_them()
     assert!(own.does(set("instruction:tidying", &piece("tidying").gannets)));
     assert!(own.does(set("instruction:waits", &piece("waits").gannets)));
     let back = settings_where(&updates, |settings| {
-        settings.instructions.iter().all(|piece| piece.yours.is_none() && !piece.off)
+        settings.instructions.iter().all(|piece| piece.yours.is_none() && !piece.off && !piece.deleted)
     });
     assert_eq!(back.own_words, "Answer in French.");
+    // Removing a template hides it from agents; restoring brings it back in Gannet's default words.
+    assert!(own.does(set("instruction-deleted:waits", "true")));
+    assert!(own.does(set("instruction-deleted:browsing", "true")));
+    let removed = settings_where(&updates, |settings| {
+        settings.instructions.iter().any(|p| p.id == "waits" && p.deleted)
+            && settings.instructions.iter().any(|p| p.id == "browsing" && p.deleted)
+    });
+    assert!(removed.instructions.iter().find(|p| p.id == "waits").unwrap().deleted);
+    assert!(own.does(set("instruction-deleted:handing", "true")));
+    let refused_del = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert_eq!(refused_del, "Handing over files is how Gannet works, so it stays in Gannet\u{2019}s words.");
+    assert!(own.does(set("instruction-deleted:*", "")));
+    let restored =
+        settings_where(&updates, |settings| settings.instructions.iter().all(|piece| !piece.deleted && !piece.off));
+    assert!(!restored.instructions.iter().find(|p| p.id == "waits").unwrap().deleted);
 }
 
 #[test]

@@ -75,10 +75,13 @@ fn what_gannet_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_wor
     open(&mut app)?;
     app.wait_for("text:/^Handing over files$/")?;
     assert_eq!(app.screen().count("label:Handing over files")?, 0, "how Gannet works is not changed here");
+    assert_eq!(app.screen().count("label:Tidying up after a merge")?, 0, "details start folded");
     assert_eq!(app.screen().count("text:/^Yours$/")?, 0);
+    app.press("id:instruction-tidying >> text:/^Tidying up after a merge$/")?;
+    app.wait_for("label:Tidying up after a merge")?;
     app.clear("label:Tidying up after a merge")?;
     app.type_text("label:Tidying up after a merge", "Leave every branch as it is.")?;
-    app.press("text:/^Save$/")?;
+    app.press("id:instruction-tidying >> text:/^Save$/")?;
     app.wait_for("text:/^Yours$/")?;
     app.type_text("label:Your own words", "Answer in French.")?;
     app.press("text:/^Save$/")?;
@@ -90,21 +93,35 @@ fn what_gannet_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_wor
     let kept =
         |app: &Headless, field: &str| app.screen().input_text(field).map(|text| text.unwrap_or_default().to_owned());
     assert_eq!(kept(&app, "label:Your own words")?, "Answer in French.");
+    app.press("id:instruction-tidying >> text:/^Tidying up after a merge$/")?;
+    app.wait_for("label:Tidying up after a merge")?;
     assert_eq!(kept(&app, "label:Tidying up after a merge")?, "Leave every branch as it is.");
     app.press("text:/^Use Gannet\u{2019}s words$/")?;
     app.wait_for_gone("text:/^Yours$/", GONE)?;
     let back = kept(&app, "label:Tidying up after a merge")?;
     assert!(back.starts_with("Once work is merged"), "{back}");
-    app.press("id:instruction-browsing >> text:/^Turn off$/")?;
+    // Toggle off and back on with the switch (consistent with Agents).
+    app.press("id:instruction-browsing >> label:Use Looking at web pages")?;
     app.wait_for("id:instruction-browsing >> text:/^Off$/")?;
-    assert_eq!(app.screen().count("label:Looking at web pages")?, 0, "a piece turned off shows no words");
-    app.press("id:instruction-browsing >> text:/^Turn on$/")?;
-    app.wait_for("label:Looking at web pages")?;
+    assert_eq!(app.screen().count("label:Looking at web pages")?, 0, "a piece turned off stays folded");
+    app.press("id:instruction-browsing >> label:Use Looking at web pages")?;
+    app.wait_for_gone("id:instruction-browsing >> text:/^Off$/", GONE)?;
+    // Delete a seed template from its unfolded details, then restore it.
+    app.press("id:instruction-browsing >> text:/^Looking at web pages$/")?;
+    app.wait_for("id:instruction-browsing >> text:/^Delete$/")?;
+    app.press("id:instruction-browsing >> text:/^Delete$/")?;
+    app.wait_for_gone("id:instruction-browsing", GONE)?;
+    app.wait_for("text:/^Restore removed \\(1\\)$/")?;
+    app.press("text:/^Restore removed \\(1\\)$/")?;
+    app.wait_for("label:Restore Looking at web pages")?;
+    app.press("label:Restore Looking at web pages")?;
+    app.wait_for("id:instruction-browsing")?;
+    app.wait_for_gone("text:/^Restore removed/", GONE)?;
     let mut phone = bench.app(PHONE);
     phone.wait_for("label:Settings")?;
     phone.press("label:Settings")?;
     phone.press("text:/^Instructions$/")?;
-    phone.wait_for("label:Tidying up after a merge")?;
+    phone.wait_for("text:/^Tidying up after a merge$/")?;
     assert_eq!(kept(&phone, "label:Your own words")?, "Answer in French.");
     Ok(())
 }

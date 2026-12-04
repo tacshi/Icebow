@@ -149,22 +149,24 @@ struct Changed {
     from: String,
 }
 
-/// The person's words: in place of the pieces they changed, which pieces they turned off, and
-/// their own after Gannet's, typed and in their AGENTS.md.
+/// The person's words: in place of the pieces they changed, which pieces they turned off or
+/// removed, and their own after Gannet's, typed and in their AGENTS.md.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Theirs {
     changed: HashMap<String, Changed>,
     off: HashSet<String>,
+    deleted: HashSet<String>,
     own: String,
     file: String,
 }
 
 impl Theirs {
     /// Their words as the host keeps them: what [`Kept::Theirs`] gave for each piece they changed,
-    /// by its id, the ids they turned off, their own words, and their AGENTS.md.
+    /// by its id, the ids they turned off or removed, their own words, and their AGENTS.md.
     pub(super) fn from_kept(
         changed: impl IntoIterator<Item = (String, String)>,
         off: impl IntoIterator<Item = String>,
+        deleted: impl IntoIterator<Item = String>,
         own: String,
         file: String,
     ) -> Self {
@@ -173,7 +175,8 @@ impl Theirs {
             changed.into_iter().filter_map(read).partition(|(_, changed)| !changed.words.trim().is_empty());
         // Words emptied before pieces could be turned off said nothing, as off does now.
         let off = off.into_iter().chain(emptied.into_keys()).collect();
-        Self { changed, off, own, file }
+        let deleted = deleted.into_iter().collect();
+        Self { changed, off, deleted, own, file }
     }
 
     pub(super) fn own(&self) -> &str {
@@ -182,6 +185,10 @@ impl Theirs {
 
     fn is_off(&self, piece: &Piece) -> bool {
         piece.changeable && self.off.contains(piece.id)
+    }
+
+    fn is_deleted(&self, piece: &Piece) -> bool {
+        piece.changeable && self.deleted.contains(piece.id)
     }
 
     fn changed(&self, piece: &Piece) -> Option<&Changed> {
@@ -193,16 +200,19 @@ impl Theirs {
     }
 
     /// What Gannet tells the agent of a session that `has` what it has, in the person's words where
-    /// they put theirs, and without the pieces they turned off.
+    /// they put theirs, and without the pieces they turned off or removed.
     pub(super) fn told(&self, has: &Has) -> String {
-        let said = PIECES.iter().filter(|piece| piece.goes.to(has) && !self.is_off(piece)).map(|piece| {
-            let words = self.words(piece).trim();
-            match piece.then {
-                Some(Folder::Handed) => format!("{words} {}", has.handed.display()),
-                Some(Folder::Received) => format!("{words} {}", has.received.display()),
-                None => words.to_owned(),
-            }
-        });
+        let said = PIECES
+            .iter()
+            .filter(|piece| piece.goes.to(has) && !self.is_off(piece) && !self.is_deleted(piece))
+            .map(|piece| {
+                let words = self.words(piece).trim();
+                match piece.then {
+                    Some(Folder::Handed) => format!("{words} {}", has.handed.display()),
+                    Some(Folder::Received) => format!("{words} {}", has.received.display()),
+                    None => words.to_owned(),
+                }
+            });
         let gannets = said.collect::<Vec<_>>().join(" ");
         [gannets.as_str(), self.own.trim(), self.file.trim()]
             .into_iter()
@@ -236,6 +246,7 @@ impl Theirs {
                 changeable: piece.changeable,
                 moved: changed.is_some_and(|changed| changed.from != piece.words),
                 off: self.is_off(piece),
+                deleted: self.is_deleted(piece),
             }
         };
         PIECES.iter().map(shown).collect()
@@ -276,9 +287,14 @@ pub(super) fn kept(id: &str, words: &str) -> Result<Kept> {
     })
 }
 
-/// Checks that the person may turn the piece `id` off.
+/// Checks that the person may turn the piece `id` off or remove it.
 pub(super) fn switchable(id: &str) -> Result<()> {
     changeable(id).map(|_| ())
+}
+
+/// The ids of all pieces the person may turn off, edit, or remove.
+pub(super) fn changeable_ids() -> impl Iterator<Item = &'static str> {
+    PIECES.iter().filter(|piece| piece.changeable).map(|piece| piece.id)
 }
 
 /// The person's own words, as the host keeps them.
@@ -381,12 +397,14 @@ mod tests {
         let theirs = Theirs::from_kept(
             [changed("tidying", "Leave every branch as it is.")],
             ["waits".to_owned(), "handing".to_owned()],
+            ["browsing".to_owned(), "handing".to_owned()],
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
-        let told = theirs.told(&has(true, false, true));
+        let told = theirs.told(&has(true, true, true));
         assert!(told.contains(" Leave every branch as it is. "), "{told}");
         assert!(!told.contains(words("tidying")) && !told.contains("The person's time is precious"), "{told}");
+        assert!(!told.contains("agent-browser"), "a removed template is not told: {told}");
         assert!(told.contains(words("handing")), "what Gannet's features need cannot be turned off: {told}");
         assert!(told.ends_with("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     }
@@ -394,9 +412,9 @@ mod tests {
     #[test]
     fn words_emptied_before_pieces_could_be_turned_off_turn_it_off() {
         let emptied = serde_json::to_string(&Changed { words: String::new(), from: words("waits").into() }).unwrap();
-        let theirs = Theirs::from_kept([("waits".to_owned(), emptied)], [], String::new(), String::new());
+        let theirs = Theirs::from_kept([("waits".to_owned(), emptied)], [], [], String::new(), String::new());
         let waits = theirs.listed(Path::new("/gannet")).into_iter().find(|piece| piece.id == "waits").unwrap();
-        assert!(waits.off && waits.yours.is_none());
+        assert!(waits.off && !waits.deleted && waits.yours.is_none());
     }
 
     #[test]
@@ -427,6 +445,7 @@ mod tests {
         let theirs = Theirs::from_kept(
             [("waits".to_owned(), stale.unwrap()), changed("tidying", "Leave every branch as it is.")],
             ["browsing".to_owned()],
+            ["github-habits".to_owned()],
             String::new(),
             String::new(),
         );
@@ -438,6 +457,7 @@ mod tests {
             (Some("Leave every branch as it is."), false)
         );
         assert!(of("browsing").off && !of("tidying").off);
+        assert!(of("github-habits").deleted && !of("tidying").deleted);
         assert!(
             of("handing")
                 .gannets

@@ -415,6 +415,10 @@ pub struct Instruction {
     /// The person turned it off, so agents are told nothing of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// The person removed this template from their list; agents are told nothing of it until
+    /// restored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     /// Gannet's words for it changed since the person put theirs in its place.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
