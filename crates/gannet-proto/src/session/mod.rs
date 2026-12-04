@@ -185,6 +185,9 @@ pub struct SessionSummary {
     /// Bound role sidecar metadata when this session runs as an `@role` child of another session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<crate::SessionRole>,
+    /// Its role hooks are paused: no role offers or runs itself in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub role_hooks_muted: bool,
 }
 
 /// Why a session waits for its agent, and until when if the agent said.

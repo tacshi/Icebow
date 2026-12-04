@@ -13,7 +13,7 @@ use nsh_core::{
 use super::{
     asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
-    notice::{AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice},
+    notice::{AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, role_offer_notice},
     pictures, words,
 };
 use crate::{
@@ -701,6 +701,7 @@ enum Shape {
     Visual,
     Canvas,
     Role,
+    RoleOffer,
 }
 
 fn is_automated(said: &Said) -> bool {
@@ -721,6 +722,7 @@ fn shape(block: &Block) -> Shape {
         Block::Visual(_) => Shape::Visual,
         Block::Canvas(_) => Shape::Canvas,
         Block::Role(_) => Shape::Role,
+        Block::RoleOffer(_) => Shape::RoleOffer,
     }
 }
 
@@ -746,7 +748,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
-            Block::Canvas(_) | Block::Role(_) => {}
+            Block::Canvas(_) | Block::Role(_) | Block::RoleOffer(_) => {}
         }
     }
     all
@@ -870,6 +872,31 @@ pub fn history(
                     open
                 });
                 automated_card(notice, on_ask, view(), signal(false), open).into_element()
+            }
+            Shape::RoleOffer => {
+                let shown = move || {
+                    block.with(|(_, block)| match block {
+                        Block::RoleOffer(card) => Some(card.clone()),
+                        _ => None,
+                    })
+                };
+                let kept = stored(use_context::<RoleCards>());
+                let ran = move || {
+                    let card = shown()?;
+                    kept.get().and_then(|roles| (roles.ran_since)(&card.handle, card.at))
+                };
+                let notice = move || match shown() {
+                    Some(card) => role_offer_notice(&card, ran().is_some()),
+                    None => AutomatedNotice::new(Tone::Quiet),
+                };
+                let press: Rc<dyn Fn()> = Rc::new(move || {
+                    let (Some(roles), Some(card)) = (kept.get(), untracked(shown)) else { return };
+                    match untracked(ran) {
+                        Some(child) => (roles.open)(&child),
+                        None => (roles.run)(&card.handle, &card.ask),
+                    }
+                });
+                automated_card(notice, on_ask, view(), signal(false), Some(press)).into_element()
             }
             Shape::Work => {
                 let shown = move || {

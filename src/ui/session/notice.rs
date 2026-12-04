@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gannet_proto::{Quote, SessionId, SessionState};
+use gannet_proto::{Quote, RoleHookEvent, SessionId, SessionState};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
@@ -9,7 +9,7 @@ use super::{
     words,
 };
 use crate::{
-    timeline::RoleCard,
+    timeline::{RoleCard, RoleOfferCard},
     ui::{
         button::focus_ring,
         icons::{Icon, icon, icon_of},
@@ -84,6 +84,30 @@ pub struct RoleCardStatus {
 pub struct RoleCards {
     pub status: Rc<dyn Fn(&SessionId) -> Option<RoleCardStatus>>,
     pub open: Rc<dyn Fn(&SessionId)>,
+    /// The sidecar of a role (by handle) in this session that has begun a turn since a moment
+    /// (ms): the run an offer from then led to.
+    pub ran_since: Rc<dyn Fn(&str, u64) -> Option<SessionId>>,
+    /// Runs a role (by handle) in this session with what it is asked.
+    pub run: Rc<dyn Fn(&str, &str)>,
+}
+
+/// A role's hook offering to run it, in the same grammar: `@reviewer · After changes`, why, what
+/// it would be asked as the prompt, and Run; once run, Open, to its sidecar.
+pub(super) fn role_offer_notice(card: &RoleOfferCard, ran: bool) -> AutomatedNotice {
+    let when = match card.event {
+        RoleHookEvent::OnPlanProposal => "On a plan",
+        RoleHookEvent::AfterTurnWithChanges | RoleHookEvent::OnCiFail => "After changes",
+    };
+    AutomatedNotice {
+        source: SharedString::from(format!("@{}", card.handle)),
+        subject: Some(SharedString::from(when)),
+        summary: card.why.clone(),
+        prompt: card.ask.clone(),
+        icon: Icon::At,
+        tag: SharedString::from(if ran { "Ran" } else { "Offered" }),
+        opens: Some(SharedString::from(if ran { "Open" } else { "Run" })),
+        ..AutomatedNotice::new(if ran { Tone::Quiet } else { Tone::Live })
+    }
 }
 
 /// A `@role` sidecar's card in the main timeline, in PR Watch's grammar: `@reviewer · Codex`, its
@@ -539,6 +563,30 @@ mod tests {
         assert_eq!((done.badge, done.tone), (None, Tone::Quiet));
         assert_eq!(done.summary.as_ref(), "Review the changes");
         assert_eq!(done.opens.as_deref(), Some("Viewing"));
+    }
+
+    #[test]
+    fn a_role_offer_reads_as_a_notice_to_run_it_then_to_open_it() {
+        let card = RoleOfferCard {
+            handle: "reviewer".into(),
+            label: "Reviewer".into(),
+            event: RoleHookEvent::AfterTurnWithChanges,
+            why: "Turn 2 changed 2 files (5 lines)".into(),
+            ask: "Review the latest changes.".into(),
+            at: 1,
+        };
+        let offered = role_offer_notice(&card, false);
+        assert_eq!(offered.source.as_ref(), "@reviewer");
+        assert_eq!(offered.subject.as_deref(), Some("After changes"));
+        assert_eq!(offered.summary.as_ref(), "Turn 2 changed 2 files (5 lines)");
+        assert_eq!(offered.prompt.as_ref(), "Review the latest changes.");
+        assert_eq!(
+            (offered.tag.as_ref(), offered.opens.as_deref(), offered.tone),
+            ("Offered", Some("Run"), Tone::Live)
+        );
+        let ran = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnPlanProposal, ..card }, true);
+        assert_eq!(ran.subject.as_deref(), Some("On a plan"));
+        assert_eq!((ran.tag.as_ref(), ran.opens.as_deref(), ran.tone), ("Ran", Some("Open"), Tone::Quiet));
     }
 
     #[test]

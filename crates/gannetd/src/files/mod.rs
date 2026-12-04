@@ -129,6 +129,16 @@ pub(crate) fn changed(folder: &Path, before: &str, after: &str) -> Result<Vec<Ch
     Ok(files)
 }
 
+/// What `git <args>` prints in `dir`, trimmed: none when it fails or prints nothing.
+pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git").args(args).current_dir(dir).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
 pub(crate) fn diff(folder: &Path, before: &str, after: &str, path: &str) -> Result<(String, bool)> {
     shown(folder, before, after, Some(path))
 }

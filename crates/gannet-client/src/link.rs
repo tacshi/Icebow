@@ -28,6 +28,15 @@ pub struct RoleRef {
     pub child: SessionId,
 }
 
+/// A role's hook offering to run it: the step's text is what the role would be asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleOfferRef {
+    pub handle: String,
+    pub label: String,
+    pub event: gannet_proto::RoleHookEvent,
+    pub why: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: String,
@@ -37,6 +46,7 @@ pub struct Step {
     pub drawn: Option<String>,
     pub canvas: Option<CanvasRef>,
     pub role: Option<RoleRef>,
+    pub offer: Option<RoleOfferRef>,
     pub files: Vec<HandedFile>,
     pub mentions: Vec<gannet_proto::Mention>,
     pub todos: Vec<gannet_proto::Todo>,
@@ -60,6 +70,8 @@ pub enum By {
     Visual,
     Canvas,
     Role,
+    /// A role's hook offering to run it.
+    RoleOffer,
 }
 
 /// What the person said, given to the host with `Client::say`. What becomes of it is heard with

@@ -248,6 +248,17 @@ pub(crate) struct RoleCard {
     pub asked: SharedString,
 }
 
+/// A role's hook offering to run it: `why`, and what it would be `ask`ed, offered `at` (ms).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoleOfferCard {
+    pub handle: SharedString,
+    pub label: SharedString,
+    pub event: gannet_proto::RoleHookEvent,
+    pub why: SharedString,
+    pub ask: SharedString,
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Block {
     Said(Said),
@@ -256,6 +267,7 @@ pub(crate) enum Block {
     Visual(Visual),
     Canvas(CanvasCard),
     Role(RoleCard),
+    RoleOffer(RoleOfferCard),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -620,6 +632,20 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 }
                 built.mark(step.at);
             }
+            By::RoleOffer => {
+                built.close(step.at, Stands::Done);
+                if let Some(offer) = &step.offer {
+                    built.blocks.push(Block::RoleOffer(RoleOfferCard {
+                        handle: offer.handle.clone().into(),
+                        label: offer.label.clone().into(),
+                        event: offer.event,
+                        why: offer.why.clone().into(),
+                        ask: step.text.clone().into(),
+                        at: step.at,
+                    }));
+                }
+                built.mark(step.at);
+            }
             By::Agent => built.step(&step.text),
             By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
             By::Mentions => built.mention(&step.mentions),
@@ -660,7 +686,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
         match block {
             Block::Said(said) => next = said.back.filter(|back| back.fork).map(|back| Fork::Before(back.said)),
             Block::Answer(Answer { reply: Some(reply), .. }) => reply.fork = next,
-            Block::Answer(_) | Block::Work(_) | Block::Visual(_) | Block::Canvas(_) | Block::Role(_) => {}
+            Block::Answer(_) | Block::Work(_) | Block::Visual(_) | Block::Canvas(_) | Block::Role(_) | Block::RoleOffer(_) => {}
         }
     }
 }
@@ -673,6 +699,7 @@ mod tests {
 
     fn step(by: By, text: &str, at: u64) -> Step {
         Step {
+            offer: None,
             text: text.into(),
             by,
             about: Vec::new(),
@@ -827,6 +854,7 @@ mod tests {
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
                 Block::Role(_) => "role",
+                Block::RoleOffer(_) => "role offer",
             })
             .collect();
         assert_eq!(shapes, ["said", "work", "visual", "work"]);
@@ -884,6 +912,7 @@ mod tests {
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
                 Block::Role(_) => "role",
+                Block::RoleOffer(_) => "role offer",
             })
             .collect();
         assert_eq!(kinds, ["said", "work", "answer", "said", "work", "answer"]);

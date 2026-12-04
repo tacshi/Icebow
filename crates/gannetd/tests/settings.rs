@@ -1212,7 +1212,10 @@ mod roles {
 
     use super::common::{Person, connected, device, home, scripted_agent, sessions_when, until};
     use gannet_client::{By, Update};
-    use gannet_proto::{Call, HostSettings, InvokeRole, RoleAccess, RoleContextMode, RoleSpec, Saying, SessionState};
+    use gannet_proto::{
+        Call, HostSettings, InvokeRole, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleSpec, Saying,
+        SessionState,
+    };
     use gannetd::{Config, KnownAgent, Running};
 
     fn role_host(home: &Path) -> Running {
@@ -1484,5 +1487,115 @@ mod roles {
             "expected main turn to complete with injected role context: {}",
             parent_done.says
         );
+    }
+
+    fn tide_tables(home: &Path) -> std::path::PathBuf {
+        let repo = home.join("code").join("tide-tables");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["add", "--all"]);
+        git(&["commit", "--quiet", "-m", "first"]);
+        repo
+    }
+
+    fn offers(updates: &std::sync::mpsc::Receiver<Update>, session: &gannet_proto::SessionId, at_least: usize) -> Vec<gannet_client::Step> {
+        until(updates, |u| match u {
+            Update::Steps { session: of, steps } if of == session => {
+                let offers: Vec<_> = steps.iter().filter(|step| step.by == By::RoleOffer).cloned().collect();
+                (offers.len() >= at_least).then_some(offers)
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn hooks_offer_after_changes_run_on_plans_and_pause_when_muted() {
+        let home = home("roles-hooks");
+        let _host = role_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        let hooked = |label: &str, event, mode| {
+            let mut spec = RoleSpec {
+                label: label.into(),
+                agent: Some("reviewer-acp".into()),
+                context_mode: RoleContextMode::DiffAndGoal,
+                ..RoleSpec::default()
+            };
+            spec.set_hook(event, mode);
+            spec
+        };
+        let reviewer = hooked("Reviewer", RoleHookEvent::AfterTurnWithChanges, RoleHookMode::Offer);
+        let brainstormer = hooked("Brainstormer", RoleHookEvent::OnPlanProposal, RoleHookMode::Auto);
+        assert!(client.does(Call::SaveRole { handle: "reviewer".into(), role: Some(reviewer) }));
+        assert!(client.does(Call::SaveRole { handle: "brainstormer".into(), role: Some(brainstormer) }));
+        until(&updates, |u| match u {
+            Update::Settings(s) if s.roles.iter().filter(|r| !r.hooks.is_empty()).count() == 2 => Some(()),
+            _ => None,
+        });
+
+        let repo = tide_tables(&home);
+        client.add_project(repo.to_str().unwrap());
+        let project = until(&updates, |u| match u {
+            Update::Projects(projects) if projects.len() == 1 => Some(projects[0].id.clone()),
+            _ => None,
+        });
+
+        // A turn that changes nothing offers nothing.
+        assert!(client.send("Look around", std::slice::from_ref(&project), None, None));
+        let session = until(&updates, |u| match u {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == session && s.state == SessionState::Done));
+
+        // A turn that changes files offers @reviewer, with why and what it would be asked.
+        assert!(client.send("Please note it", &[], Some(&session), None));
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == session && s.turns == 2 && s.state == SessionState::Done)
+        });
+        let (viewer, viewing) = device(&home);
+        connected(&viewing);
+        assert!(viewer.watch(&session));
+        let offered = offers(&viewing, &session, 1);
+        assert_eq!(offered.len(), 1, "only the turn that changed files offers");
+        let offer = offered[0].offer.as_ref().unwrap();
+        assert_eq!((offer.handle.as_str(), offer.event), ("reviewer", RoleHookEvent::AfterTurnWithChanges));
+        assert!(offer.why.starts_with("Turn 2 changed 2 files"), "{}", offer.why);
+        assert!(offered[0].text.contains("After turn 2"), "{}", offered[0].text);
+
+        // Paused, a turn that changes files offers nothing more.
+        assert!(client.does(Call::MuteRoleHooks { session: session.clone(), muted: true }));
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == session && s.role_hooks_muted));
+        assert!(client.send("Please note it again", &[], Some(&session), None));
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == session && s.turns == 3 && s.state == SessionState::Done)
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        let (later, later_updates) = device(&home);
+        connected(&later_updates);
+        assert!(later.watch(&session));
+        assert_eq!(offers(&later_updates, &session, 1).len(), 1, "a paused session offers nothing");
+        assert!(client.does(Call::MuteRoleHooks { session: session.clone(), muted: false }));
+
+        // A plan put forward runs @brainstormer at once, in a sidecar of the session.
+        assert!(client.send("Please propose a plan", &[], Some(&session), None));
+        let list = sessions_when(&updates, |list| {
+            list.iter().any(|s| s.role.as_ref().is_some_and(|r| r.handle == "brainstormer" && r.parent == session))
+        });
+        let sidecar = list.iter().find(|s| s.role.as_ref().is_some_and(|r| r.handle == "brainstormer")).unwrap();
+        assert_eq!(sidecar.agent, "ReviewerAgent");
+        assert!(sidecar.title.contains("Brainstormer"), "{}", sidecar.title);
     }
 }

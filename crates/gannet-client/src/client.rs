@@ -15,7 +15,7 @@ use gannet_proto::{
 };
 
 use crate::{
-    link::{By, CanvasRef, Link, Printed, RoleRef, Said, Step, Update},
+    link::{By, CanvasRef, Link, Printed, RoleOfferRef, RoleRef, Said, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -505,6 +505,7 @@ impl Keeper {
                             drawn: None,
                             canvas: None,
                             role: None,
+                            offer: None,
                             files: Vec::new(),
                             mentions: Vec::new(),
                             todos: Vec::new(),
@@ -547,6 +548,12 @@ impl Keeper {
                                 timeline.steps.push(Step {
                                     role: Some(RoleRef { handle, label, agent, child }),
                                     ..step(asked, By::Role)
+                                });
+                            }
+                            Item::RoleOffer { handle, label, event, why, ask } => {
+                                timeline.steps.push(Step {
+                                    offer: Some(RoleOfferRef { handle, label, event, why }),
+                                    ..step(ask, By::RoleOffer)
                                 });
                             }
                             Item::Todos { items } => {

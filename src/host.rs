@@ -1324,6 +1324,26 @@ impl Host {
         });
     }
 
+    /// Runs `@handle` in `session`'s sidecar with `ask`, as a role's hook offered.
+    pub(crate) fn run_role(&self, session: &SessionId, handle: &str, ask: String) {
+        let call = Call::InvokeRole(InvokeRole {
+            session: Some(session.clone()),
+            role: handle.to_owned(),
+            text: ask,
+            ..InvokeRole::default()
+        });
+        if !self.client.with(|client| client.ask(call)) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Pauses or resumes every role hook in `session`.
+    pub(crate) fn mute_role_hooks(&self, session: &SessionId, muted: bool) {
+        self.client.with(|client| {
+            client.ask(Call::MuteRoleHooks { session: session.clone(), muted });
+        });
+    }
+
     pub(crate) fn restore_default_roles(&self) {
         self.client.with(|client| {
             client.ask(Call::RestoreDefaultRoles {});
@@ -2342,6 +2362,7 @@ impl Host {
                     };
                     let agent = self.agent.get_untracked().unwrap_or_default();
                     let summary = SessionSummary {
+                        role_hooks_muted: false,
                         id: SessionId(STARTING_ID.to_owned()),
                         title: title.clone(),
                         asked: Some(title),
@@ -2969,6 +2990,7 @@ mod tests {
         PendingStart {
             session: None,
             summary: SessionSummary {
+                role_hooks_muted: false,
                 id: SessionId(STARTING_ID.to_owned()),
                 title: "New chat".to_owned(),
                 asked: Some("New chat".to_owned()),

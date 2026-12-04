@@ -766,7 +766,8 @@ impl RoleContextMode {
     }
 }
 
-/// Session lifecycle events that may trigger a role hook (Phase 1.5 execution; reserved in schema now).
+/// What in a session may set a role going on its own: a turn that changed files, or a plan the
+/// agent put forward. (`on_ci_fail` is kept for later and fires nothing yet.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleHookEvent {
@@ -785,7 +786,38 @@ pub enum RoleHookMode {
     Auto,
 }
 
-/// Hook configuration reserved on a role definition.
+impl RoleHookEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AfterTurnWithChanges => "after_turn_with_changes",
+            Self::OnPlanProposal => "on_plan_proposal",
+            Self::OnCiFail => "on_ci_fail",
+        }
+    }
+
+    /// Reads an event as `gannetd role set --hook` writes it.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "after_turn_with_changes" | "after_turn" | "changes" => Some(Self::AfterTurnWithChanges),
+            "on_plan_proposal" | "plan" => Some(Self::OnPlanProposal),
+            "on_ci_fail" | "ci" => Some(Self::OnCiFail),
+            _ => None,
+        }
+    }
+}
+
+impl RoleHookMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "offer" => Some(Self::Offer),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
+/// When a role sets itself going: on `event`, offering a one-tap run or running at once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleHook {
     pub event: RoleHookEvent,
@@ -853,6 +885,22 @@ pub struct RoleOffer {
     pub disabled_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<RoleHook>,
+}
+
+impl RoleSpec {
+    /// How this role answers `event`: off unless a hook says otherwise.
+    pub fn hook_mode(&self, event: RoleHookEvent) -> RoleHookMode {
+        self.hooks.iter().find(|hook| hook.event == event).map_or(RoleHookMode::Off, |hook| hook.mode)
+    }
+
+    /// Sets how this role answers `event`, keeping the hook's other settings; off drops the hook.
+    pub fn set_hook(&mut self, event: RoleHookEvent, mode: RoleHookMode) {
+        match self.hooks.iter_mut().find(|hook| hook.event == event) {
+            _ if mode == RoleHookMode::Off => self.hooks.retain(|hook| hook.event != event),
+            Some(hook) => hook.mode = mode,
+            None => self.hooks.push(RoleHook { event, mode, min_changed_lines: 0 }),
+        }
+    }
 }
 
 impl RoleOffer {

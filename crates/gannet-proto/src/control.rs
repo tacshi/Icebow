@@ -121,6 +121,9 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_history: bool,
     },
+    /// Pauses (or resumes) every role hook in `session`, for scratch work.
+    #[serde(rename = "sessions.muteRoleHooks")]
+    MuteRoleHooks { session: SessionId, muted: bool },
     /// Saves or deletes (`role: None`) a `@role` in `<GANNET_HOME>/roles.json`.
     #[serde(rename = "roles.save")]
     SaveRole {
@@ -922,6 +925,15 @@ pub enum Item {
         child: SessionId,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         asked: String,
+    },
+    /// A role's hook offering to run it, for the person to take with one tap: `why` it is
+    /// offered, and what the role would be `ask`ed.
+    RoleOffer {
+        handle: String,
+        label: String,
+        event: crate::RoleHookEvent,
+        why: String,
+        ask: String,
     },
     Picture {
         file: HandedFile,

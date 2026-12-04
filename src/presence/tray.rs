@@ -273,6 +273,7 @@ mod tests {
         (
             PathBuf::from("/tmp/host"),
             SessionSummary {
+                role_hooks_muted: false,
                 id: SessionId(id.into()),
                 title: title.into(),
                 asked: None,

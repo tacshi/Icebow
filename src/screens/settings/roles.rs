@@ -1,5 +1,6 @@
 use gannet_proto::{
-    AgentOffer, RoleAccess, RoleContextMode, RoleOffer, RoleSpec, built_in_role_templates, valid_role_handle,
+    AgentOffer, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, built_in_role_templates,
+    valid_role_handle,
 };
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -153,6 +154,28 @@ fn roles_on(host: Host) -> impl IntoElement {
                 },
             );
 
+            let hook_control = move |event: RoleHookEvent, name: &'static str| {
+                segmented_words(
+                    name,
+                    vec![("off", "Off"), ("offer", "Offer"), ("auto", "Run")],
+                    move || {
+                        let mode = role.with(|r| r.to_spec().hook_mode(event));
+                        match mode {
+                            RoleHookMode::Off => "off",
+                            RoleHookMode::Offer => "offer",
+                            RoleHookMode::Auto => "auto",
+                        }
+                    },
+                    move |choice| {
+                        if let Some(mode) = RoleHookMode::parse(choice) {
+                            save_role_with(host, role, |s| s.set_hook(event, mode));
+                        }
+                    },
+                )
+            };
+            let after_changes = hook_control(RoleHookEvent::AfterTurnWithChanges, "After a turn changes files");
+            let on_plan = hook_control(RoleHookEvent::OnPlanProposal, "When the agent puts forward a plan");
+
             let prompt_field = kept_words(
                 "Role instructions".into(),
                 move || role.with(|r| SharedString::from(r.system_prompt.clone())),
@@ -182,6 +205,16 @@ fn roles_on(host: Host) -> impl IntoElement {
                 .child(view().gap_1p5().child(label("Provider", Type::Meta).font_weight(STRONG)).child(agent_pills))
                 .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control))
                 .child(setting("Context", "What Gannet packs automatically when invoking this role.", context_control))
+                .child(setting(
+                    "After changes",
+                    "When a turn of the session changes files: offer a one-tap run, or run it at once.",
+                    after_changes,
+                ))
+                .child(setting(
+                    "On a plan",
+                    "When the session's agent puts forward a plan, before you approve it.",
+                    on_plan,
+                ))
                 .child(
                     view().gap_1p5().child(label("Default prompt", Type::Meta).font_weight(STRONG)).child(default_ask),
                 )

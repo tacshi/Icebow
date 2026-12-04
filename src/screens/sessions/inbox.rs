@@ -124,6 +124,8 @@ pub(super) fn acted_on(
             ARCHIVE => host.archive(&session, true),
             RESTORE => host.archive(&session, false),
             MUTE | UNMUTE => desk.toggle_mute(&host, &session),
+            PAUSE_HOOKS => host.mute_role_hooks(&session, true),
+            RESUME_HOOKS => host.mute_role_hooks(&session, false),
             _ => {}
         }
     };
@@ -158,6 +160,8 @@ const ARCHIVE: &str = "archive";
 const RESTORE: &str = "restore";
 const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
+const PAUSE_HOOKS: &str = "pause-hooks";
+const RESUME_HOOKS: &str = "resume-hooks";
 
 fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     let act = |key, name, symbol| Act { key, name, symbol };
@@ -174,6 +178,13 @@ fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     }
     if !session.archived {
         items.push(if muted { act(UNMUTE, "Unmute", "bell") } else { act(MUTE, "Mute", "bell.slash") });
+    }
+    if !session.archived && session.role.is_none() {
+        items.push(if session.role_hooks_muted {
+            act(RESUME_HOOKS, "Resume role hooks", "play.circle")
+        } else {
+            act(PAUSE_HOOKS, "Pause role hooks", "pause.circle")
+        });
     }
     items
 }
@@ -268,6 +279,7 @@ fn offers(session: &SessionSummary) -> bool {
 /// stopped and settled, with nothing in it.
 pub(super) fn gone(id: &SessionId) -> SessionSummary {
     SessionSummary {
+        role_hooks_muted: false,
         id: id.clone(),
         title: String::new(),
         asked: None,
@@ -392,9 +404,21 @@ mod tests {
         let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
         let keys =
             |muted, can_beside| acts(&done, muted, can_beside).into_iter().map(|act| act.key).collect::<Vec<_>>();
-        assert_eq!(keys(false, false), vec![SETTLE, ARCHIVE, MUTE]);
-        assert_eq!(keys(true, false), vec![SETTLE, ARCHIVE, UNMUTE]);
-        assert_eq!(keys(false, true), vec![BESIDE, SETTLE, ARCHIVE, MUTE]);
+        assert_eq!(keys(false, false), vec![SETTLE, ARCHIVE, MUTE, PAUSE_HOOKS]);
+        assert_eq!(keys(true, false), vec![SETTLE, ARCHIVE, UNMUTE, PAUSE_HOOKS]);
+        assert_eq!(keys(false, true), vec![BESIDE, SETTLE, ARCHIVE, MUTE, PAUSE_HOOKS]);
+        let paused = SessionSummary { role_hooks_muted: true, ..done.clone() };
+        assert_eq!(acts(&paused, false, false).last().map(|act| act.key), Some(RESUME_HOOKS));
+        let sidecar = SessionSummary {
+            role: Some(gannet_proto::SessionRole {
+                handle: "reviewer".into(),
+                label: "Reviewer".into(),
+                parent: SessionId("w0".into()),
+                access: gannet_proto::RoleAccess::ReadOnly,
+            }),
+            ..done.clone()
+        };
+        assert!(!acts(&sidecar, false, false).iter().any(|act| act.key == PAUSE_HOOKS), "a sidecar fires no hooks");
         let archived = SessionSummary { archived: true, ..done };
         let archived_keys: Vec<_> = acts(&archived, false, true).into_iter().map(|act| act.key).collect();
         assert_eq!(archived_keys, vec![RESTORE]);
