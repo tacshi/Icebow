@@ -1333,16 +1333,23 @@ fn inline_of(
         offset += len;
     }
     emit_widgets(&mut out, &mut text_at, size, true);
-    if text_at == 0 {
+    // An empty textblock, or one ending in a line break: the line after the break has no
+    // character of its own, so the text engine gives it no (or a glyphless, short) line box and
+    // the caret there is drawn small or out of place. The filler gives it the block's metrics.
+    let ends_in_break = matches!(
+        out.pieces.last(),
+        Some(Piece::Leaf { node, text: None, .. }) if node.ty().spec().leaf_text.as_deref() == Some("\n")
+    );
+    if text_at == 0 || ends_in_break {
         out.pieces.push(Piece::Filler);
         out.map.runs.push(Run {
-            doc: 0,
+            doc: size,
             doc_len: 0,
-            text: 0,
+            text: text_at,
             text_len: 1,
             side: -1,
         });
-        text_at = 1;
+        text_at += 1;
     }
     out.map.size = size;
     out.map.len = text_at;
@@ -2543,6 +2550,36 @@ mod tests {
         let inline = inline_of(&p, 1, &[], None, &[], |_| None);
         assert_eq!(inline.pieces, [Piece::Filler]);
         assert_eq!(inline.map.to_text(0), 1);
+    }
+
+    #[test]
+    fn a_textblock_ending_in_a_line_break_has_a_filler_after_it() {
+        let schema = starter::schema();
+        let doc = schema
+            .node_from_json(&json!({"type": "doc", "content": [
+                {"type": "paragraph", "content": [
+                    {"type": "text", "text": "ab"},
+                    {"type": "hardBreak"}
+                ]}
+            ]}))
+            .unwrap();
+        let inline = inline_of(&doc.child(0).clone(), 1, &[], None, &[], |_| None);
+        assert!(matches!(inline.pieces.last(), Some(Piece::Filler)));
+        // The caret after the break stands on the filler's line, past it.
+        assert_eq!(inline.map.to_text(3), 4);
+        assert_eq!(inline.map.to_doc(3), 3);
+        assert_eq!(inline.map.len, 4);
+
+        let mid = schema
+            .node_from_json(&json!({"type": "doc", "content": [
+                {"type": "paragraph", "content": [
+                    {"type": "hardBreak"},
+                    {"type": "text", "text": "ab"}
+                ]}
+            ]}))
+            .unwrap();
+        let inline = inline_of(&mid.child(0).clone(), 1, &[], None, &[], |_| None);
+        assert!(!inline.pieces.contains(&Piece::Filler));
     }
 }
 
