@@ -1337,8 +1337,12 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         },
         on_toggle: move |computer: &SharedString, place: &SharedString| {
             if let Some(host) = host_of(computer) {
-                desk.work_on(&host);
-                host.toggle_project(&project(place));
+                let id = project(place);
+                if untracked(|| desk.current()) != host {
+                    desk.start_in(&host, &id);
+                } else {
+                    host.toggle_project(&id);
+                }
             }
         },
         on_add: move || desk.current().add_project(),
