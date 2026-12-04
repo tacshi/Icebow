@@ -323,8 +323,8 @@ fn top(
         .items_center()
         .gap_0p5()
         .child(live)
-        .child(cmd)
         .child(results)
+        .child(cmd)
         .child(screen)
         .child(tools)
         .child(gear);

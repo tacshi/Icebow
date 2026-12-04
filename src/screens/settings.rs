@@ -174,7 +174,7 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
             "Paired computers",
             setting(
                 "Allow localhost previews",
-                "Lets paired computers tunnel local dev servers (ports 1024+) running on this machine into their browser.",
+                "Lets your paired computers open local dev servers running here (like localhost:3000) in their browser over Gannet\u{2019}s encrypted link. Ports 1024+ only.",
                 toggle(
                     "Allow localhost previews",
                     allow_tunnels,
