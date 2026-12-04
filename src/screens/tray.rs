@@ -61,7 +61,7 @@ impl Kind {
             Kind::PrAutoWake => Icon::Eye,
             Kind::Background => Icon::Terminal,
             Kind::Attached => Icon::Attach,
-            Kind::Canvas { .. } => Icon::Screen,
+            Kind::Canvas { .. } => Icon::Canvas,
         }
     }
 
