@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use nsh_core::prelude::*;
@@ -13,6 +14,8 @@ const STAGE_SPLIT: &str = "stage_split";
 const TRAY: &str = "tray";
 const LOCAL_HOST: &str = "local_host";
 const REMOTE_EDITOR: &str = "remote_editor";
+const REMOTE_EDITOR_NAME: &str = "remote_editor_name";
+const REMOTE_EDITOR_URI: &str = "remote_editor_uri";
 const SSH_HOST: &str = "ssh_host";
 const PREVIEW_TUNNELS: &str = "preview_tunnels";
 const MUTED: &str = "muted";
@@ -24,46 +27,87 @@ const WELCOMED: &str = "welcomed";
 const WELCOMED_BEFORE: [&str; 4] = ["role", "agents", "permissions", "phone"];
 
 /// Which local editor opens files and folders from paired remote computers on desktop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemoteEditor {
-    #[default]
-    Cursor,
+    GrokBuild,
     VsCode,
+    VsCodeInsiders,
     Zed,
+    Devin,
+    Antigravity,
+    Custom,
     LocalCopy,
 }
 
 impl RemoteEditor {
-    pub(crate) const ALL: [RemoteEditor; 4] =
-        [RemoteEditor::Cursor, RemoteEditor::VsCode, RemoteEditor::Zed, RemoteEditor::LocalCopy];
+    /// Built-in editors that can be auto-detected on this machine, in preference order.
+    pub(crate) const BUILTINS: [RemoteEditor; 6] = [
+        RemoteEditor::GrokBuild,
+        RemoteEditor::VsCode,
+        RemoteEditor::VsCodeInsiders,
+        RemoteEditor::Zed,
+        RemoteEditor::Devin,
+        RemoteEditor::Antigravity,
+    ];
+
+    pub(crate) const ALL: [RemoteEditor; 8] = [
+        RemoteEditor::GrokBuild,
+        RemoteEditor::VsCode,
+        RemoteEditor::VsCodeInsiders,
+        RemoteEditor::Zed,
+        RemoteEditor::Devin,
+        RemoteEditor::Antigravity,
+        RemoteEditor::Custom,
+        RemoteEditor::LocalCopy,
+    ];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
-            RemoteEditor::Cursor => "cursor",
+            RemoteEditor::GrokBuild => "cursor",
             RemoteEditor::VsCode => "vscode",
+            RemoteEditor::VsCodeInsiders => "vscode-insiders",
             RemoteEditor::Zed => "zed",
+            RemoteEditor::Devin => "devin",
+            RemoteEditor::Antigravity => "antigravity",
+            RemoteEditor::Custom => "custom",
             RemoteEditor::LocalCopy => "local_copy",
         }
     }
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|editor| editor.key() == key)
+        match key {
+            "grok_build" | "grok-build" => Some(RemoteEditor::GrokBuild),
+            "windsurf" => Some(RemoteEditor::Devin),
+            _ => Self::ALL.into_iter().find(|editor| editor.key() == key),
+        }
+    }
+
+    pub(crate) fn is_builtin(self) -> bool {
+        Self::BUILTINS.contains(&self)
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            RemoteEditor::Cursor => "Cursor",
+            RemoteEditor::GrokBuild => "Grok Build",
             RemoteEditor::VsCode => "VS Code",
+            RemoteEditor::VsCodeInsiders => "VS Code Insiders",
             RemoteEditor::Zed => "Zed",
+            RemoteEditor::Devin => "Devin",
+            RemoteEditor::Antigravity => "Antigravity",
+            RemoteEditor::Custom => "Custom editor",
             RemoteEditor::LocalCopy => "Local copy",
         }
     }
 
     pub(crate) fn about(self) -> &'static str {
         match self {
-            RemoteEditor::Cursor => "Opens remote files and folders in Cursor over SSH.",
+            RemoteEditor::GrokBuild => "Opens remote files and folders in Grok Build over SSH.",
             RemoteEditor::VsCode => "Opens remote files and folders in VS Code over SSH.",
+            RemoteEditor::VsCodeInsiders => "Opens remote files and folders in VS Code Insiders over SSH.",
             RemoteEditor::Zed => "Opens remote files and folders in Zed over SSH.",
+            RemoteEditor::Devin => "Opens remote files and folders in Devin over SSH.",
+            RemoteEditor::Antigravity => "Opens remote files and folders in Antigravity over SSH.",
+            RemoteEditor::Custom => "Opens remote files and folders with your custom SSH URI.",
             RemoteEditor::LocalCopy => "Saves a temporary copy locally and opens it in your default app.",
         }
     }
@@ -78,16 +122,283 @@ impl RemoteEditor {
         let encoded_path = encode_uri_path(path);
         let suffix = line.map(|l| format!(":{l}")).unwrap_or_default();
         match self {
-            RemoteEditor::Cursor => {
+            RemoteEditor::GrokBuild => {
                 Some(format!("cursor://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
             }
             RemoteEditor::VsCode => {
                 Some(format!("vscode://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
             }
+            RemoteEditor::VsCodeInsiders => Some(format!(
+                "vscode-insiders://vscode-remote/ssh-remote+{}{encoded_path}{suffix}",
+                encode_uri_host(host)
+            )),
             RemoteEditor::Zed => Some(format!("zed://ssh/{host}{encoded_path}{suffix}")),
-            RemoteEditor::LocalCopy => None,
+            RemoteEditor::Devin => {
+                Some(format!("devin://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
+            }
+            RemoteEditor::Antigravity => {
+                Some(format!("antigravity://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
+            }
+            RemoteEditor::Custom | RemoteEditor::LocalCopy => None,
         }
     }
+}
+
+/// Builds a remote-SSH URI from a user-supplied URI template or bare scheme name.
+///
+/// Accepts either a full template containing `{host}`, `{path}`, and optional `{line}` tokens
+/// (for example `vscodium://vscode-remote/ssh-remote+{host}{path}{line}` or
+/// `zed://ssh/{host}{path}{line}`), or a bare scheme name like `vscodium` / `windsurf://` which
+/// expands to the standard VS Code remote-SSH URI format.
+pub(crate) fn custom_ssh_uri(template: &str, ssh_host: &str, remote_path: &str, line: Option<u32>) -> Option<String> {
+    let raw = template.trim();
+    let host = ssh_host.trim();
+    let path = remote_path.trim();
+    if raw.is_empty() || host.is_empty() || !path.starts_with('/') {
+        return None;
+    }
+    let encoded_host = encode_uri_host(host);
+    let encoded_path = encode_uri_path(path);
+    let suffix = line.map(|l| format!(":{l}")).unwrap_or_default();
+    if let Some(scheme) = bare_uri_scheme(raw) {
+        return Some(format!("{scheme}://vscode-remote/ssh-remote+{encoded_host}{encoded_path}{suffix}"));
+    }
+    if !raw.contains("://") {
+        return None;
+    }
+    let has_line = raw.contains("{line}");
+    let mut uri = raw
+        .replace("{host}", &encoded_host)
+        .replace("{path}", &encoded_path)
+        .replace("{line}", &suffix);
+    if !has_line && !suffix.is_empty() {
+        uri.push_str(&suffix);
+    }
+    Some(uri)
+}
+
+fn bare_uri_scheme(raw: &str) -> Option<&str> {
+    let scheme = raw.strip_suffix("://").unwrap_or(raw);
+    if !scheme.is_empty()
+        && !scheme.contains("://")
+        && scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        Some(scheme)
+    } else {
+        None
+    }
+}
+
+/// Returns the built-in editors detected on this desktop computer, cached for the session.
+pub(crate) fn detected_remote_editors() -> &'static [RemoteEditor] {
+    static DETECTED: OnceLock<Vec<RemoteEditor>> = OnceLock::new();
+    DETECTED.get_or_init(detect_installed_editors)
+}
+
+fn detect_installed_editors() -> Vec<RemoteEditor> {
+    RemoteEditor::BUILTINS.into_iter().filter(|&editor| is_editor_installed(editor)).collect()
+}
+
+fn is_editor_installed(editor: RemoteEditor) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let (apps, bins): (&[&str], &[&str]) = match editor {
+            RemoteEditor::GrokBuild => (&["Grok Build.app", "Cursor.app"], &["grok-build", "cursor"]),
+            RemoteEditor::VsCode => (&["Visual Studio Code.app"], &["code"]),
+            RemoteEditor::VsCodeInsiders => (&["Visual Studio Code - Insiders.app"], &["code-insiders"]),
+            RemoteEditor::Zed => (&["Zed.app", "Zed Preview.app"], &["zed"]),
+            RemoteEditor::Devin => (&["Devin.app", "Devin Desktop.app", "Windsurf.app"], &["devin", "windsurf"]),
+            RemoteEditor::Antigravity => (&["Antigravity.app"], &["antigravity"]),
+            RemoteEditor::Custom | RemoteEditor::LocalCopy => return false,
+        };
+        let home_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
+        for app in apps {
+            if Path::new("/Applications").join(app).exists() {
+                return true;
+            }
+            if let Some(dir) = &home_apps
+                && dir.join(app).exists()
+            {
+                return true;
+            }
+        }
+        return bins.iter().any(|bin| command_in_path(bin));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let (rel_exes, bins): (&[&str], &[&str]) = match editor {
+            RemoteEditor::GrokBuild => (
+                &["Grok Build\\Grok Build.exe", "cursor\\Cursor.exe", "Cursor\\Cursor.exe"],
+                &["grok-build", "cursor"],
+            ),
+            RemoteEditor::VsCode => (&["Microsoft VS Code\\Code.exe"], &["code"]),
+            RemoteEditor::VsCodeInsiders => (&["Microsoft VS Code Insiders\\Code - Insiders.exe"], &["code-insiders"]),
+            RemoteEditor::Zed => (&["Zed\\Zed.exe"], &["zed"]),
+            RemoteEditor::Devin => (
+                &["Devin\\Devin.exe", "Devin Desktop\\Devin Desktop.exe", "Windsurf\\Windsurf.exe"],
+                &["devin", "windsurf"],
+            ),
+            RemoteEditor::Antigravity => (&["Antigravity\\Antigravity.exe"], &["antigravity"]),
+            RemoteEditor::Custom | RemoteEditor::LocalCopy => return false,
+        };
+        let mut roots = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let local = PathBuf::from(local);
+            roots.push(local.join("Programs"));
+            roots.push(local);
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            roots.push(PathBuf::from(pf));
+        }
+        for root in &roots {
+            for rel in rel_exes {
+                if root.join(rel).exists() {
+                    return true;
+                }
+            }
+        }
+        return bins.iter().any(|bin| command_in_path(bin));
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let (bins, desktops): (&[&str], &[&str]) = match editor {
+            RemoteEditor::GrokBuild => (&["grok-build", "cursor"], &["grok-build.desktop", "cursor.desktop"]),
+            RemoteEditor::VsCode => (&["code"], &["code.desktop"]),
+            RemoteEditor::VsCodeInsiders => (&["code-insiders"], &["code-insiders.desktop"]),
+            RemoteEditor::Zed => (&["zed", "zeditor"], &["dev.zed.Zed.desktop", "zed.desktop"]),
+            RemoteEditor::Devin => (&["devin", "windsurf"], &["devin.desktop", "windsurf.desktop"]),
+            RemoteEditor::Antigravity => (&["antigravity"], &["antigravity.desktop"]),
+            RemoteEditor::Custom | RemoteEditor::LocalCopy => return false,
+        };
+        if bins.iter().any(|bin| command_in_path(bin)) {
+            return true;
+        }
+        let home_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/applications"));
+        for desktop in desktops {
+            if Path::new("/usr/share/applications").join(desktop).exists() {
+                return true;
+            }
+            if let Some(dir) = &home_apps
+                && dir.join(desktop).exists()
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn command_in_path(name: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    let exts = ["", ".exe", ".cmd", ".bat"];
+    #[cfg(not(target_os = "windows"))]
+    let exts = [""];
+    for dir in std::env::split_paths(&paths) {
+        for ext in exts {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Inspects a manually picked application or executable path and returns `(display_name, ssh_uri_template)`.
+pub(crate) fn inspect_editor_app(path: &Path) -> (String, String) {
+    let raw_name = path
+        .file_stem()
+        .or_else(|| path.file_name())
+        .map(|s| s.to_string_lossy().trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Custom editor".to_owned());
+
+    // On macOS, inspect Info.plist inside `.app` bundles to find the registered URL scheme.
+    if let Some(scheme) = plist_url_scheme(path) {
+        return (raw_name, template_for_scheme(&scheme));
+    }
+
+    let lower = raw_name.to_lowercase();
+    let scheme = if lower.contains("cursor") || lower.contains("grok build") || lower == "grok-build" {
+        "cursor".to_owned()
+    } else if lower.contains("insiders") {
+        "vscode-insiders".to_owned()
+    } else if lower.contains("visual studio code") || lower == "code" || lower == "vscode" {
+        "vscode".to_owned()
+    } else if lower.contains("zed") {
+        "zed".to_owned()
+    } else if lower.contains("windsurf") {
+        "windsurf".to_owned()
+    } else if lower.contains("devin") {
+        "devin".to_owned()
+    } else if lower.contains("antigravity") {
+        "antigravity".to_owned()
+    } else if lower.contains("vscodium") || lower == "codium" {
+        "vscodium".to_owned()
+    } else if lower.contains("trae") {
+        "trae".to_owned()
+    } else if lower.contains("kiro") {
+        "kiro".to_owned()
+    } else if lower.contains("positron") {
+        "positron".to_owned()
+    } else {
+        let slug: String =
+            lower.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        if slug.is_empty() { "vscode".to_owned() } else { slug }
+    };
+    (raw_name, template_for_scheme(&scheme))
+}
+
+fn template_for_scheme(scheme: &str) -> String {
+    if scheme.eq_ignore_ascii_case("zed") {
+        "zed://ssh/{host}{path}{line}".to_owned()
+    } else {
+        format!("{scheme}://vscode-remote/ssh-remote+{{host}}{{path}}{{line}}")
+    }
+}
+
+fn plist_url_scheme(app_path: &Path) -> Option<String> {
+    let plist_path = app_path.join("Contents").join("Info.plist");
+    let content = std::fs::read_to_string(plist_path).ok()?;
+    extract_plist_url_scheme(&content)
+}
+
+fn extract_plist_url_scheme(plist: &str) -> Option<String> {
+    let marker = "<key>CFBundleURLSchemes</key>";
+    let mut rest = plist;
+    while let Some(idx) = rest.find(marker) {
+        let after = &rest[idx + marker.len()..];
+        let Some(arr_start) = after.find("<array>") else {
+            return None;
+        };
+        let arr = &after[arr_start + "<array>".len()..];
+        let Some(arr_end) = arr.find("</array>") else {
+            return None;
+        };
+        let mut body = &arr[..arr_end];
+        while let Some(s_start) = body.find("<string>") {
+            let after_s = &body[s_start + "<string>".len()..];
+            let Some(s_end) = after_s.find("</string>") else {
+                break;
+            };
+            let scheme = after_s[..s_end].trim();
+            if !scheme.is_empty()
+                && !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "file" | "mailto")
+                && bare_uri_scheme(scheme).is_some()
+            {
+                return Some(scheme.to_owned());
+            }
+            body = &after_s[s_end + "</string>".len()..];
+        }
+        rest = &arr[arr_end + "</array>".len()..];
+    }
+    None
 }
 
 fn encode_uri_host(host: &str) -> String {
@@ -142,7 +453,9 @@ struct Chosen {
     stage_split: Option<f32>,
     tray_icon: bool,
     local_host: Option<bool>,
-    remote_editor: RemoteEditor,
+    remote_editor: Option<RemoteEditor>,
+    custom_editor_name: String,
+    custom_editor_uri: String,
     ssh_hosts: HashMap<String, String>,
     preview_tunnels: bool,
     muted: Vec<String>,
@@ -162,7 +475,9 @@ impl Default for Chosen {
             stage_split: None,
             tray_icon: true,
             local_host: None,
-            remote_editor: RemoteEditor::default(),
+            remote_editor: None,
+            custom_editor_name: String::new(),
+            custom_editor_uri: String::new(),
             ssh_hosts: HashMap::new(),
             preview_tunnels: true,
             muted: Vec::new(),
@@ -218,7 +533,9 @@ impl Chosen {
                 (TRAY, "on" | "true" | "1") => chosen.tray_icon = true,
                 (LOCAL_HOST, "off" | "false" | "0") => chosen.local_host = Some(false),
                 (LOCAL_HOST, "on" | "true" | "1") => chosen.local_host = Some(true),
-                (REMOTE_EDITOR, editor) => chosen.remote_editor = RemoteEditor::from_key(editor).unwrap_or_default(),
+                (REMOTE_EDITOR, editor) => chosen.remote_editor = RemoteEditor::from_key(editor),
+                (REMOTE_EDITOR_NAME, name) => chosen.custom_editor_name = name.to_owned(),
+                (REMOTE_EDITOR_URI, uri) => chosen.custom_editor_uri = uri.to_owned(),
                 (SSH_HOST, pair) => {
                     if let Some((host_id, ssh)) = pair.split_once('\t')
                         && !host_id.trim().is_empty()
@@ -264,8 +581,14 @@ impl Chosen {
         if let Some(on) = self.local_host {
             out.push_str(&format!("{LOCAL_HOST}={}\n", if on { "on" } else { "off" }));
         }
-        if self.remote_editor != RemoteEditor::default() {
-            out.push_str(&format!("{REMOTE_EDITOR}={}\n", self.remote_editor.key()));
+        if let Some(editor) = self.remote_editor {
+            out.push_str(&format!("{REMOTE_EDITOR}={}\n", editor.key()));
+        }
+        if !self.custom_editor_name.trim().is_empty() {
+            out.push_str(&format!("{REMOTE_EDITOR_NAME}={}\n", self.custom_editor_name.trim()));
+        }
+        if !self.custom_editor_uri.trim().is_empty() {
+            out.push_str(&format!("{REMOTE_EDITOR_URI}={}\n", self.custom_editor_uri.trim()));
         }
         let mut ssh: Vec<(&String, &String)> = self.ssh_hosts.iter().collect();
         ssh.sort_by(|a, b| a.0.cmp(b.0));
@@ -414,11 +737,58 @@ impl Prefs {
     }
 
     pub(crate) fn remote_editor(&self) -> RemoteEditor {
+        self.chosen.with(|chosen| {
+            chosen.remote_editor.unwrap_or_else(|| {
+                detected_remote_editors().first().copied().unwrap_or(RemoteEditor::LocalCopy)
+            })
+        })
+    }
+
+    pub(crate) fn saved_remote_editor(&self) -> Option<RemoteEditor> {
         self.chosen.with(|chosen| chosen.remote_editor)
     }
 
     pub(crate) fn set_remote_editor(&self, editor: RemoteEditor) {
-        self.keep(|chosen| chosen.remote_editor = editor);
+        self.keep(|chosen| chosen.remote_editor = Some(editor));
+    }
+
+    pub(crate) fn custom_editor_name(&self) -> String {
+        self.chosen.with(|chosen| chosen.custom_editor_name.clone())
+    }
+
+    pub(crate) fn custom_editor_uri(&self) -> String {
+        self.chosen.with(|chosen| chosen.custom_editor_uri.clone())
+    }
+
+    pub(crate) fn set_custom_editor(&self, name: &str, uri: &str) {
+        let name = name.trim().to_owned();
+        let uri = uri.trim().to_owned();
+        self.keep(|chosen| {
+            chosen.custom_editor_name = name;
+            chosen.custom_editor_uri = uri;
+            chosen.remote_editor = Some(RemoteEditor::Custom);
+        });
+    }
+
+    pub(crate) fn remote_editor_name(&self) -> String {
+        let editor = self.remote_editor();
+        if editor == RemoteEditor::Custom {
+            let custom = self.custom_editor_name();
+            if !custom.trim().is_empty() {
+                return custom;
+            }
+        }
+        editor.name().to_owned()
+    }
+
+    pub(crate) fn remote_editor_ssh_uri(&self, ssh_host: &str, remote_path: &str, line: Option<u32>) -> Option<String> {
+        let editor = self.remote_editor();
+        if editor == RemoteEditor::Custom {
+            let template = self.custom_editor_uri();
+            custom_ssh_uri(&template, ssh_host, remote_path, line)
+        } else {
+            editor.ssh_uri(ssh_host, remote_path, line)
+        }
     }
 
     pub(crate) fn ssh_host(&self, host_id: &str) -> Option<String> {
@@ -578,7 +948,9 @@ mod tests {
                     stage_split: Some(0.62),
                     tray_icon: false,
                     local_host: Some(false),
-                    remote_editor: RemoteEditor::Zed,
+                    remote_editor: Some(RemoteEditor::Zed),
+                    custom_editor_name: "VSCodium".to_owned(),
+                    custom_editor_uri: "vscodium://vscode-remote/ssh-remote+{host}{path}{line}".to_owned(),
                     ssh_hosts,
                     preview_tunnels: false,
                     muted: vec!["local\tw9".to_owned()],
@@ -601,7 +973,9 @@ mod tests {
                 stage_split: None,
                 tray_icon: true,
                 local_host: None,
-                remote_editor: RemoteEditor::Cursor,
+                remote_editor: None,
+                custom_editor_name: String::new(),
+                custom_editor_uri: String::new(),
                 ssh_hosts: HashMap::new(),
                 preview_tunnels: true,
                 muted: Vec::new(),
@@ -635,9 +1009,13 @@ mod tests {
     }
 
     #[test]
-    fn remote_editor_builds_ssh_uris_for_cursor_vscode_and_zed() {
+    fn remote_editor_builds_ssh_uris_for_all_builtin_editors() {
+        assert_eq!(RemoteEditor::GrokBuild.name(), "Grok Build");
+        assert_eq!(RemoteEditor::from_key("cursor"), Some(RemoteEditor::GrokBuild));
+        assert_eq!(RemoteEditor::from_key("windsurf"), Some(RemoteEditor::Devin));
+
         assert_eq!(
-            RemoteEditor::Cursor.ssh_uri("mac-studio", "/Users/me/app/src/lib.rs", Some(42)).as_deref(),
+            RemoteEditor::GrokBuild.ssh_uri("mac-studio", "/Users/me/app/src/lib.rs", Some(42)).as_deref(),
             Some("cursor://vscode-remote/ssh-remote+mac-studio/Users/me/app/src/lib.rs:42")
         );
         assert_eq!(
@@ -645,11 +1023,77 @@ mod tests {
             Some("vscode://vscode-remote/ssh-remote+user@studio.local/Users/me/my%20app/main.rs")
         );
         assert_eq!(
+            RemoteEditor::VsCodeInsiders.ssh_uri("mac-studio", "/Users/me/app", Some(7)).as_deref(),
+            Some("vscode-insiders://vscode-remote/ssh-remote+mac-studio/Users/me/app:7")
+        );
+        assert_eq!(
             RemoteEditor::Zed.ssh_uri("mac-studio", "/Users/me/app", None).as_deref(),
             Some("zed://ssh/mac-studio/Users/me/app")
         );
+        assert_eq!(
+            RemoteEditor::Devin.ssh_uri("mac-studio", "/Users/me/app", Some(3)).as_deref(),
+            Some("devin://vscode-remote/ssh-remote+mac-studio/Users/me/app:3")
+        );
+        assert_eq!(
+            RemoteEditor::Antigravity.ssh_uri("mac-studio", "/Users/me/app", None).as_deref(),
+            Some("antigravity://vscode-remote/ssh-remote+mac-studio/Users/me/app")
+        );
         assert_eq!(RemoteEditor::LocalCopy.ssh_uri("mac-studio", "/Users/me/app", None), None);
-        assert_eq!(RemoteEditor::Cursor.ssh_uri("", "/Users/me/app", None), None);
-        assert_eq!(RemoteEditor::Cursor.ssh_uri("mac-studio", "relative/path.rs", None), None);
+        assert_eq!(RemoteEditor::Custom.ssh_uri("mac-studio", "/Users/me/app", None), None);
+        assert_eq!(RemoteEditor::GrokBuild.ssh_uri("", "/Users/me/app", None), None);
+        assert_eq!(RemoteEditor::GrokBuild.ssh_uri("mac-studio", "relative/path.rs", None), None);
+    }
+
+    #[test]
+    fn custom_ssh_uri_supports_templates_and_bare_schemes() {
+        assert_eq!(
+            custom_ssh_uri("vscodium", "mac-studio", "/Users/me/my app/lib.rs", Some(12)).as_deref(),
+            Some("vscodium://vscode-remote/ssh-remote+mac-studio/Users/me/my%20app/lib.rs:12")
+        );
+        assert_eq!(
+            custom_ssh_uri("windsurf://", "mac-studio", "/Users/me/app", None).as_deref(),
+            Some("windsurf://vscode-remote/ssh-remote+mac-studio/Users/me/app")
+        );
+        assert_eq!(
+            custom_ssh_uri("custom://ssh/{host}{path}", "mac-studio", "/repo/a.rs", Some(9)).as_deref(),
+            Some("custom://ssh/mac-studio/repo/a.rs:9")
+        );
+        assert_eq!(
+            custom_ssh_uri("custom://ssh/{host}{path}{line}", "mac-studio", "/repo/a.rs", None).as_deref(),
+            Some("custom://ssh/mac-studio/repo/a.rs")
+        );
+        assert_eq!(custom_ssh_uri("", "mac-studio", "/repo/a.rs", None), None);
+        assert_eq!(custom_ssh_uri("not a valid uri", "mac-studio", "/repo/a.rs", None), None);
+    }
+
+    #[test]
+    fn inspect_editor_app_infers_name_and_scheme_from_path_or_plist() {
+        assert_eq!(
+            inspect_editor_app(Path::new("/Applications/VSCodium.app")),
+            ("VSCodium".to_owned(), "vscodium://vscode-remote/ssh-remote+{host}{path}{line}".to_owned())
+        );
+        assert_eq!(
+            inspect_editor_app(Path::new("C:\\Program Files\\Zed\\Zed.exe")),
+            ("Zed".to_owned(), "zed://ssh/{host}{path}{line}".to_owned())
+        );
+        assert_eq!(
+            inspect_editor_app(Path::new("/Applications/Grok Build.app")),
+            ("Grok Build".to_owned(), "cursor://vscode-remote/ssh-remote+{host}{path}{line}".to_owned())
+        );
+        let plist = r#"
+            <dict>
+              <key>CFBundleURLTypes</key>
+              <array>
+                <dict>
+                  <key>CFBundleURLSchemes</key>
+                  <array>
+                    <string>https</string>
+                    <string>kiro</string>
+                  </array>
+                </dict>
+              </array>
+            </dict>
+        "#;
+        assert_eq!(extract_plist_url_scheme(plist).as_deref(), Some("kiro"));
     }
 }

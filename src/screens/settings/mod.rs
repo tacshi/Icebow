@@ -7,19 +7,24 @@ use gannet_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, Fetched, HostId, HostSettings, KeepAwake,
     Permissions, Project, ProjectId, SessionState, THIS_COMPUTER,
 };
-use nsh_base::{dialog, theme};
-use nsh_core::{ModalPresentation, platform::Os, prelude::*};
+use nsh_base::{dialog, input, theme};
+use nsh_core::{
+    ModalPresentation,
+    file_dialog::{FileFilter, OpenDialog},
+    platform::Os,
+    prelude::*,
+};
 
 use crate::{
     desk::{Desk, Listed},
     host::Host,
-    prefs::{AppIcon, RemoteEditor, quota_strip_hideable},
+    prefs::{AppIcon, RemoteEditor, custom_ssh_uri, detected_remote_editors, inspect_editor_app, quota_strip_hideable},
     presence,
     scanner::scans,
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
-        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_split, allowances,
+        PageBar, Paired, Part, Pick, Projects, STRONG, Size, Type, Variant, Way, agent_split, allowances, button,
         compact, corner, danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits,
         kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details,
         result_closes, result_opens, row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame,
@@ -209,21 +214,293 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
 
     let prefs = desk.prefs();
     let remote_tools = is_desktop().then(|| {
+        const CHOOSE_MANUALLY: &str = "choose_manually";
+        let manual_open = signal(false);
+        let draft_name = signal(prefs.custom_editor_name());
+        let draft_uri = signal(prefs.custom_editor_uri());
+        let browse_error = signal(Option::<String>::None);
+
+        let open_manual = move || {
+            draft_name.set(prefs.custom_editor_name());
+            draft_uri.set(prefs.custom_editor_uri());
+            browse_error.set(None);
+            manual_open.set(true);
+        };
+
         let choices = move || {
-            RemoteEditor::ALL
-                .into_iter()
+            let detected = detected_remote_editors();
+            let mut items: Vec<Pick> = detected
+                .iter()
                 .map(|editor| Pick {
                     key: editor.key().into(),
                     name: editor.name().into(),
                     about: editor.about().into(),
                 })
-                .collect::<Vec<_>>()
+                .collect();
+            if let Some(saved) = prefs.saved_remote_editor()
+                && saved.is_builtin()
+                && !detected.contains(&saved)
+            {
+                items.push(Pick {
+                    key: saved.key().into(),
+                    name: format!("{} (not found)", saved.name()).into(),
+                    about: "Saved editor was not detected on this computer.".into(),
+                });
+            }
+            let custom_uri = prefs.custom_editor_uri();
+            if prefs.remote_editor() == RemoteEditor::Custom || !custom_uri.trim().is_empty() {
+                let custom_name = prefs.custom_editor_name();
+                let name = if custom_name.trim().is_empty() {
+                    RemoteEditor::Custom.name().to_owned()
+                } else {
+                    custom_name
+                };
+                let about = if custom_uri.trim().is_empty() {
+                    RemoteEditor::Custom.about().to_owned()
+                } else {
+                    custom_uri
+                };
+                items.push(Pick {
+                    key: RemoteEditor::Custom.key().into(),
+                    name: name.into(),
+                    about: about.into(),
+                });
+            }
+            items.push(Pick {
+                key: RemoteEditor::LocalCopy.key().into(),
+                name: RemoteEditor::LocalCopy.name().into(),
+                about: RemoteEditor::LocalCopy.about().into(),
+            });
+            items.push(Pick {
+                key: CHOOSE_MANUALLY.into(),
+                name: "Choose manually\u{2026}".into(),
+                about: "Pick an app or enter a custom SSH URI.".into(),
+            });
+            items
         };
+
         let choose = move |key: &SharedString| {
+            if key.as_str() == CHOOSE_MANUALLY {
+                open_manual();
+                return;
+            }
             if let Some(editor) = RemoteEditor::from_key(key) {
                 prefs.set_remote_editor(editor);
+                manual_open.set(false);
             }
         };
+
+        let browse_app = move || {
+            browse_error.set(None);
+            let mut asks = OpenDialog::files().title("Choose local editor").button_label("Choose");
+            match os() {
+                Os::MacOs => {
+                    asks = asks.filter(FileFilter::new("Applications", ["app"]));
+                }
+                Os::Windows => {
+                    asks = asks.filter(FileFilter::new("Applications", ["exe", "cmd", "bat"]));
+                }
+                _ => {}
+            }
+            drop(spawn(async move {
+                match pick_paths(asks).await {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            let (name, uri) = inspect_editor_app(&path);
+                            draft_name.try_set(name);
+                            draft_uri.try_set(uri);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(why) => {
+                        browse_error.try_set(Some(format!("Could not open file chooser: {why}")));
+                    }
+                }
+            }));
+        };
+
+        let manual_panel = when(
+            move || manual_open.get(),
+            move || {
+                let save_valid = move || {
+                    custom_ssh_uri(&draft_uri.get(), "host", "/repo/main.rs", None).is_some()
+                };
+                let save_custom = move || {
+                    if !save_valid() {
+                        return;
+                    }
+                    let name = draft_name.get_untracked();
+                    let uri = draft_uri.get_untracked();
+                    prefs.set_custom_editor(&name, &uri);
+                    manual_open.set(false);
+                };
+
+                let name_input = input()
+                    .value(move || draft_name.get())
+                    .on_change(move |text: &str| draft_name.set(text.to_owned()))
+                    .placeholder("e.g. VSCodium, Trae, Windsurf")
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .label("Editor name")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(34.0))
+                    .px_3()
+                    .text_size(px(13.5))
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card);
+
+                let uri_input = input()
+                    .value(move || draft_uri.get())
+                    .on_change(move |text: &str| draft_uri.set(text.to_owned()))
+                    .on_submit(move |_: &str| save_custom())
+                    .placeholder("vscodium://vscode-remote/ssh-remote+{host}{path}{line}")
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .auto_capitalize(AutoCapitalize::None)
+                    .auto_correct(false)
+                    .label("SSH URI template")
+                    .w_full()
+                    .h(px(34.0))
+                    .px_3()
+                    .text_size(px(13.0))
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card);
+
+                let preview = dynamic(move || {
+                    let raw = draft_uri.get();
+                    if raw.trim().is_empty() {
+                        return None::<View>;
+                    }
+                    match custom_ssh_uri(&raw, "mac-studio", "/repo/src/main.rs", Some(42)) {
+                        Some(rendered) => Some(
+                            view()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(|| corner(Corner::Small))
+                                .bg(|| theme().muted)
+                                .gap_0p5()
+                                .child(
+                                    label("Preview", Type::Micro)
+                                        .font_weight(STRONG)
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .child(
+                                    mono(SharedString::from(rendered), Type::Micro)
+                                        .text_color(|| theme().foreground),
+                                ),
+                        ),
+                        None => Some(view().child(
+                            label(
+                                "Enter a URI scheme (like vscodium) or a full template containing ://.",
+                                Type::Micro,
+                            )
+                            .text_color(|| theme().destructive),
+                        )),
+                    }
+                });
+
+                let error_note = dynamic(move || {
+                    browse_error.get().map(|err| {
+                        label(SharedString::from(err), Type::Micro).text_color(|| theme().destructive)
+                    })
+                });
+
+                view()
+                    .mt_2()
+                    .p_3()
+                    .gap_2p5()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().background)
+                    .child(
+                        view()
+                            .gap_0p5()
+                            .child(label("Custom local editor", Type::Step).font_weight(STRONG))
+                            .child(
+                                label(
+                                    "Pick an app to detect its URI scheme, or enter a custom SSH URI template.",
+                                    Type::Micro,
+                                )
+                                .text_color(|| theme().muted_foreground),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(label("Application", Type::Micro).font_weight(STRONG))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(name_input)
+                                    .child(row_button("Browse\u{2026}").on_press(browse_app)),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(label("SSH URI template", Type::Micro).font_weight(STRONG))
+                            .child(uri_input)
+                            .child(
+                                label(
+                                    "Tokens: {host}, {path}, {line} \u{2014} or enter a URI scheme like vscodium.",
+                                    Type::Micro,
+                                )
+                                .text_color(|| theme().muted_foreground),
+                            ),
+                    )
+                    .child(preview)
+                    .child(error_note)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(row_button("Cancel").on_press(move || manual_open.set(false)))
+                            .child(
+                                button(Variant::Primary, Size::Sm, "Save")
+                                    .disabled(move || !save_valid())
+                                    .on_press(save_custom),
+                            ),
+                    )
+            },
+        );
+
+        let custom_summary = when(
+            move || !manual_open.get() && prefs.remote_editor() == RemoteEditor::Custom,
+            move || {
+                let uri = move || {
+                    let u = prefs.custom_editor_uri();
+                    if u.trim().is_empty() {
+                        SharedString::from("No SSH URI configured.")
+                    } else {
+                        SharedString::from(u)
+                    }
+                };
+                view()
+                    .mt_1p5()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        mono(uri, Type::Micro)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .number_of_lines(1)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(row_button("Edit\u{2026}").on_press(open_manual))
+            },
+        );
+
         group_of(
             "Opening remote work",
             view()
@@ -237,6 +514,8 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         choose,
                     ),
                 ))
+                .child(custom_summary)
+                .child(manual_panel)
                 .child(rule())
                 .child(setting(
                     "Preview remote servers locally",

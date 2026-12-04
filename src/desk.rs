@@ -1428,9 +1428,11 @@ impl Desk {
         }
         let editor = self.prefs.remote_editor();
         let has_ssh = host.host_id().and_then(|id| self.prefs.ssh_host(&id.0)).is_some();
-        match (editor, has_ssh) {
+        let can_ssh = has_ssh
+            && (editor != RemoteEditor::Custom || !self.prefs.custom_editor_uri().trim().is_empty());
+        match (editor, can_ssh) {
             (RemoteEditor::LocalCopy, _) | (_, false) => "Open local copy".into(),
-            (editor, true) => format!("Open in {} (SSH)", editor.name()).into(),
+            (_, true) => format!("Open in {} (SSH)", self.prefs.remote_editor_name()).into(),
         }
     }
 
@@ -1451,10 +1453,9 @@ impl Desk {
         }
         let (path, parsed_line) = split_remote_target(raw_path);
         let line = line.or(parsed_line);
-        let editor = self.prefs.remote_editor();
         let ssh = host.host_id().and_then(|id| self.prefs.ssh_host(&id.0));
         if let Some(ssh) = ssh
-            && let Some(uri) = editor.ssh_uri(&ssh, path, line)
+            && let Some(uri) = self.prefs.remote_editor_ssh_uri(&ssh, path, line)
         {
             drop(open_url(&uri));
             return;
