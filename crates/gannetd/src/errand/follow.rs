@@ -90,8 +90,11 @@ impl Following<'_> {
                     Update::Link(Link::Unpaired) => bail!("{computer} no longer shares its sessions with this computer."),
                     Update::Refused(why) => bail!("{computer} would not take it: {why}"),
                     Update::Started(session) => {
-                        if self.aim.to.is_none() && mine == Mine::Unknown {
-                            mine = Mine::Turn(1);
+                        if self.aim.to.is_none() {
+                            self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
+                            if mine == Mine::Unknown {
+                                mine = Mine::Turn(1);
+                            }
                         }
                         self.entry.now.send_modify(|errand| errand.session = Some(session.clone()));
                         theirs = Some(session);
@@ -182,7 +185,12 @@ impl Following<'_> {
             let mut theirs = None;
             loop {
                 match self.updates.recv().await? {
-                    Update::Started(session) => theirs = Some(session),
+                    Update::Started(session) => {
+                        if self.aim.to.is_none() {
+                            self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
+                        }
+                        theirs = Some(session);
+                    }
                     Update::Sent { session, turn: Some(turn), .. } => return Some((session, Mine::Turn(turn))),
                     Update::Sent { session, held: Some(id), .. } => {
                         return Some((session, Mine::Held { id, turn: None }));

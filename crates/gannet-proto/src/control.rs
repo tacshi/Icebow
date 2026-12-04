@@ -123,6 +123,10 @@ pub enum Call {
     },
     #[serde(rename = "sessions.settle")]
     Settle { session: SessionId },
+    /// Settles a helper session started by another session when its parent settles, only if it is
+    /// resting with no running background tasks, no pending offers, and no human-authored turns.
+    #[serde(rename = "sessions.settleHelper")]
+    SettleHelper { session: SessionId },
     #[serde(rename = "sessions.archive")]
     Archive { session: SessionId, archived: bool },
     #[serde(rename = "sessions.watchCi")]
