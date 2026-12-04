@@ -112,9 +112,6 @@ impl AgentQuota {
     /// all weekly windows (`window_mins == 10_080`) when any exist, otherwise
     /// the single binding window (if any).
     pub fn summary_windows(&self) -> Vec<&QuotaWindow> {
-        const FIVE_HOUR_MINS: u64 = 300;
-        const WEEKLY_MINS: u64 = 10_080;
-
         let five_hour: Vec<&QuotaWindow> =
             self.windows.iter().filter(|window| window.window_mins == FIVE_HOUR_MINS).collect();
         if !five_hour.is_empty() {
@@ -128,11 +125,37 @@ impl AgentQuota {
         self.binding_window().into_iter().collect()
     }
 
+    /// The one window a compact glance shows for an agent running `model`. It comes from the pool
+    /// that model draws on, or the first pool listed when no window names it: a spent window
+    /// when the pool has one, since nothing runs then, else its 5-hour window, else its weekly
+    /// one, else its tightest.
+    pub fn glance_window(&self, model: Option<&str>) -> Option<&QuotaWindow> {
+        let named = model.and_then(|model| {
+            self.windows
+                .iter()
+                .filter_map(|window| window.draws_on(model).map(|len| (len, window)))
+                .max_by_key(|(len, _)| *len)
+                .map(|(_, window)| window)
+        });
+        let pool = &named.or_else(|| self.windows.first())?.pool;
+        let pooled = || self.windows.iter().filter(move |window| &window.pool == pool);
+        let lowest_of =
+            |mins: u64| pooled().filter(|window| window.window_mins == mins).min_by_key(|w| w.remaining_pct);
+        pooled()
+            .find(|window| window.remaining_pct == 0)
+            .or_else(|| lowest_of(FIVE_HOUR_MINS))
+            .or_else(|| lowest_of(WEEKLY_MINS))
+            .or_else(|| pooled().min_by_key(|window| window.remaining_pct))
+    }
+
     /// Whether the agent's included quota is currently exhausted.
     pub fn is_spent(&self) -> bool {
         self.spent || self.windows.iter().any(|window| window.remaining_pct == 0)
     }
 }
+
+const FIVE_HOUR_MINS: u64 = 300;
+const WEEKLY_MINS: u64 = 10_080;
 
 /// One rolling or fixed quota window, normalized to remaining percentage (0..=100).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -149,6 +172,32 @@ pub struct QuotaWindow {
     /// Unix timestamp in milliseconds when this window resets, 0 if unknown or inactive.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub resets_at_ms: u64,
+    /// The pool it limits, when the agent splits its quota by model (Antigravity's
+    /// "Gemini Models"); empty when every model shares it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool: String,
+    /// The models drawing on that pool, as the agent names them; empty when every model does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
+impl QuotaWindow {
+    /// How closely `model` is one of the models drawing on this window: the length of the
+    /// listed name it is, or starts with as a whole word (`Gemini 4 Neon (High)`), if any.
+    fn draws_on(&self, model: &str) -> Option<usize> {
+        let model = model.trim().to_lowercase();
+        self.models
+            .iter()
+            .map(|name| name.trim().to_lowercase())
+            .filter(|name| {
+                !name.is_empty()
+                    && model
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
+            })
+            .map(|name| name.len())
+            .max()
+    }
 }
 
 /// Provider-granted quota reset tickets (e.g. Codex `rateLimitResetCredits`).
@@ -412,6 +461,7 @@ mod tests {
                     remaining_pct: 64,
                     window_mins: 10_080,
                     resets_at_ms: 500_000,
+                    ..Default::default()
                 },
                 QuotaWindow {
                     id: "5h".into(),
@@ -419,6 +469,7 @@ mod tests {
                     remaining_pct: 18,
                     window_mins: 300,
                     resets_at_ms: 900_000,
+                    ..Default::default()
                 },
             ],
             ..AgentQuota::default()
@@ -434,6 +485,7 @@ mod tests {
                     remaining_pct: 20,
                     window_mins: 10_080,
                     resets_at_ms: 100_000,
+                    ..Default::default()
                 },
                 QuotaWindow {
                     id: "5h".into(),
@@ -441,6 +493,7 @@ mod tests {
                     remaining_pct: 20,
                     window_mins: 300,
                     resets_at_ms: 200_000,
+                    ..Default::default()
                 },
             ],
             ..AgentQuota::default()
@@ -469,6 +522,7 @@ mod tests {
                     remaining_pct: 100,
                     window_mins: 300,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
                 QuotaWindow {
                     id: "7d".into(),
@@ -476,6 +530,7 @@ mod tests {
                     remaining_pct: 75,
                     window_mins: 10_080,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
             ],
             ..AgentQuota::default()
@@ -490,6 +545,7 @@ mod tests {
                     remaining_pct: 45,
                     window_mins: 300,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
                 QuotaWindow {
                     id: "gemini-7d".into(),
@@ -497,6 +553,7 @@ mod tests {
                     remaining_pct: 56,
                     window_mins: 10_080,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
                 QuotaWindow {
                     id: "claude-5h".into(),
@@ -504,6 +561,7 @@ mod tests {
                     remaining_pct: 0,
                     window_mins: 300,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
                 QuotaWindow {
                     id: "claude-7d".into(),
@@ -511,6 +569,7 @@ mod tests {
                     remaining_pct: 50,
                     window_mins: 10_080,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
             ],
             ..AgentQuota::default()
@@ -527,6 +586,7 @@ mod tests {
                 remaining_pct: 75,
                 window_mins: 10_080,
                 resets_at_ms: 0,
+                ..Default::default()
             }],
             ..AgentQuota::default()
         };
@@ -539,6 +599,7 @@ mod tests {
                 remaining_pct: 0,
                 window_mins: 0,
                 resets_at_ms: 1_000,
+                ..Default::default()
             }],
             spent: true,
             ..AgentQuota::default()
@@ -547,5 +608,90 @@ mod tests {
             session_fallback.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
             vec!["session"]
         );
+    }
+
+    fn window(id: &str, pool: &str, models: &[&str], remaining_pct: u8, window_mins: u64) -> QuotaWindow {
+        QuotaWindow {
+            id: id.into(),
+            label: id.into(),
+            remaining_pct,
+            window_mins,
+            pool: pool.into(),
+            models: models.iter().map(|m| (*m).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn antigravity(windows: Vec<QuotaWindow>) -> AgentQuota {
+        AgentQuota { windows, ..AgentQuota::default() }
+    }
+
+    const GEMINI: &[&str] = &["Gemini 4 Neon", "Gemini 4 Carbon", "Orchestrator (Argon)"];
+    const THIRD: &[&str] = &["Claude Opus 5.5", "Claude Sonnet 5.5"];
+
+    fn split_pools() -> AgentQuota {
+        antigravity(vec![
+            window("gemini-weekly", "Gemini", GEMINI, 16, WEEKLY_MINS),
+            window("gemini-5h", "Gemini", GEMINI, 96, FIVE_HOUR_MINS),
+            window("3p-weekly", "Claude/GPT", THIRD, 4, WEEKLY_MINS),
+            window("3p-5h", "Claude/GPT", THIRD, 100, FIVE_HOUR_MINS),
+            window("argon-weekly-1", "Argon", &["Gemini 4 Argon"], 42, WEEKLY_MINS),
+        ])
+    }
+
+    fn glanced<'a>(quota: &'a AgentQuota, model: Option<&str>) -> Option<&'a str> {
+        quota.glance_window(model).map(|w| w.id.as_str())
+    }
+
+    #[test]
+    fn glance_shows_the_chosen_models_pool_five_hour_window() {
+        let quota = split_pools();
+        assert_eq!(glanced(&quota, Some("Gemini 4 Neon")), Some("gemini-5h"));
+        assert_eq!(glanced(&quota, Some("gemini 4 carbon (high)")), Some("gemini-5h"));
+        assert_eq!(glanced(&quota, Some("Claude Sonnet 5.5")), Some("3p-5h"));
+    }
+
+    #[test]
+    fn glance_falls_back_to_the_pools_weekly_window() {
+        let quota = split_pools();
+        assert_eq!(glanced(&quota, Some("Gemini 4 Argon")), Some("argon-weekly-1"));
+        let no_gemini_5h = antigravity(vec![
+            window("gemini-weekly", "Gemini", GEMINI, 16, WEEKLY_MINS),
+            window("3p-5h", "Claude/GPT", THIRD, 100, FIVE_HOUR_MINS),
+        ]);
+        assert_eq!(glanced(&no_gemini_5h, Some("Gemini 4 Neon")), Some("gemini-weekly"));
+    }
+
+    #[test]
+    fn glance_without_a_named_model_shows_the_first_pool() {
+        let quota = split_pools();
+        assert_eq!(glanced(&quota, None), Some("gemini-5h"));
+        assert_eq!(glanced(&quota, Some("Some New Model")), Some("gemini-5h"));
+    }
+
+    #[test]
+    fn glance_shows_a_spent_window_over_a_full_five_hour_one() {
+        let blocked_pool = antigravity(vec![
+            window("gemini-weekly", "Gemini", GEMINI, 0, WEEKLY_MINS),
+            window("gemini-5h", "Gemini", GEMINI, 96, FIVE_HOUR_MINS),
+            window("3p-weekly", "Claude/GPT", THIRD, 0, WEEKLY_MINS),
+        ]);
+        assert_eq!(glanced(&blocked_pool, Some("Gemini 4 Neon")), Some("gemini-weekly"));
+        let one_pool =
+            antigravity(vec![window("5h", "", &[], 100, FIVE_HOUR_MINS), window("7d", "", &[], 0, WEEKLY_MINS)]);
+        assert_eq!(glanced(&one_pool, Some("Claude Sonnet 5.5")), Some("7d"));
+        // Another pool being spent does not touch the chosen one.
+        assert_eq!(glanced(&split_pools(), Some("Gemini 4 Neon")), Some("gemini-5h"));
+    }
+
+    #[test]
+    fn glance_on_a_single_pool_agent_prefers_its_five_hour_window() {
+        let quota =
+            antigravity(vec![window("5h", "", &[], 51, FIVE_HOUR_MINS), window("7d", "", &[], 30, WEEKLY_MINS)]);
+        assert_eq!(glanced(&quota, Some("Claude Sonnet 5.5")), Some("5h"));
+        assert_eq!(glanced(&quota, None), Some("5h"));
+        let odd = antigravity(vec![window("day", "", &[], 70, 1_440), window("month", "", &[], 20, 43_200)]);
+        assert_eq!(glanced(&odd, None), Some("month"));
+        assert_eq!(glanced(&AgentQuota::default(), None), None);
     }
 }

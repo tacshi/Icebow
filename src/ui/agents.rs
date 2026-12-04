@@ -1,0 +1,380 @@
+//! A computer's agents in Settings and in Welcome:
+//! - [`agent_list`]: a row each that opens on its settings, one at a time (Welcome).
+//! - [`agent_split`]: a rail of agents beside the chosen one's header and settings, or a strip of
+//!   them above it on a narrow window (Settings → Agents).
+
+use gannet_proto::AgentQuota;
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::{
+    button::{TILE, focus_ring, glyph_tile},
+    icons::{Icon, icon, icon_of},
+    motion,
+    quota::{glance_text_for, quota_glance_for},
+    settings::{pill, quiet_pill, row_button, toggle},
+    text::{STRONG, Type, label, mono},
+    tokens::{self, Corner},
+};
+
+/// One agent in the list of a computer's agents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRow {
+    pub key: SharedString,
+    pub glyph: Icon,
+    pub name: SharedString,
+    pub version: SharedString,
+    /// Where it comes from, or what is happening to it.
+    pub says: SharedString,
+    /// New sessions start with it.
+    pub usual: bool,
+    /// Turned off in Gannet.
+    pub disabled: bool,
+    /// It can be turned on and off in Gannet: an installed agent Gannet knows.
+    pub toggleable: bool,
+    pub act: SharedString,
+    /// Remaining quota snapshot, when known.
+    pub quota: Option<AgentQuota>,
+    /// The model it runs, as it names it, to read the quota of that model's pool; empty when not known.
+    pub model: SharedString,
+}
+
+impl AgentRow {
+    fn glance(&self) -> Option<View> {
+        self.quota.as_ref().map(|quota| quota_glance_for(quota, &self.model))
+    }
+
+    /// What a screen reader says for its row, ending in what pressing it does (`state`).
+    fn spoken(&self, state: &str) -> SharedString {
+        let mut said: Vec<String> = [&self.name, &self.version, &self.says]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        if let Some(quota) = &self.quota {
+            let left = glance_text_for(quota, &self.model);
+            said.push(if left.ends_with('%') { format!("{left} quota left") } else { format!("quota {left}") });
+        }
+        let usual = if self.usual { ", new sessions start with it" } else { "" };
+        SharedString::from(format!("{}{usual}. {state}", said.join(", ").trim_end_matches('.')))
+    }
+}
+
+/// Its name, version, and marks: Default for the one new sessions start with, Off when turned off.
+fn named(agent: impl Fn() -> AgentRow + Copy + 'static, size: Type) -> View {
+    let name = move || agent().name;
+    let version = move || agent().version;
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_w(px(0.0))
+        .child(label(name, size).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(when(
+            move || !agent().version.is_empty(),
+            move || mono(version, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
+        ))
+        .child(when(move || agent().usual, || pill("Default")))
+        .child(when(move || agent().disabled, || quiet_pill("Off")))
+}
+
+/// A computer's agents, a row each: its name and version, where it comes from, what it waits to
+/// have done, and a mark on the one new sessions start with. A row opens on what `body` holds for
+/// it, one at a time, the one new sessions start with at first.
+pub fn agent_list<B: IntoElement + 'static>(
+    all: impl Fn() -> Vec<AgentRow> + Copy + 'static,
+    on_act: impl Fn(&SharedString) + Copy + 'static,
+    body: impl Fn(SharedString) -> B + Copy + 'static,
+) -> View {
+    let open = signal(untracked(|| all().into_iter().find(|agent| agent.usual).map(|agent| agent.key)));
+    let row = move |agent: ReadSignal<AgentRow>, at: ReadSignal<usize>| {
+        let key = stored(agent.with_untracked(|agent| agent.key.clone()));
+        let opened = computed(move || open.with(|open| open.as_ref() == Some(&key.get())));
+        let row = move || agent.get();
+        let glance = move || dynamic(move || untracked(move || agent.with(AgentRow::glance)));
+        let words = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap_0p5()
+            .child(named(row, Type::Body))
+            .child(when(
+                move || !row().says.is_empty(),
+                move || label(move || row().says, Type::Step).text_pretty().text_color(|| theme().muted_foreground),
+            ))
+            .child(when(move || tokens::compact() && row().quota.is_some(), move || view().pt_0p5().child(glance())));
+        let inline_quota =
+            when(move || !tokens::compact() && row().quota.is_some(), move || view().pr_1().child(glance()));
+        let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
+        let spoken = move || {
+            let state = if opened.get() { "Hide its settings" } else { "Show its settings" };
+            Some(agent.with(|agent| agent.spoken(state)))
+        };
+        let head = nsh_base::button()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .pl_3()
+            .pr_2()
+            .py_2p5()
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) }))
+            .child(
+                glyph_tile(agent.with_untracked(|agent| agent.glyph))
+                    .style_when(move || row().disabled, |s| s.opacity(0.5)),
+            )
+            .child(words)
+            .child(inline_quota)
+            .child(view().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+        let act = when(
+            move || !row().act.is_empty(),
+            move || {
+                let spoken = move || agent.with(|agent| SharedString::from(format!("{} {}", agent.act, agent.name)));
+                view().pr_3().child(
+                    row_button(move || row().act)
+                        .accessibility_label(move || Some(spoken()))
+                        .on_press(move || on_act(&key.get())),
+                )
+            },
+        );
+        let shown = when(move || opened.get(), move || view().pl(px(TILE + 24.0)).pr_3().pb_3().child(body(key.get())));
+        let row_head = view()
+            .flex_row()
+            .items_center()
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .child(head)
+            .child(act);
+        view()
+            .style_when(move || at.get() > 0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
+            .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
+            .child(row_head)
+            .child(shown)
+    };
+    card().child(each(all, |agent: &AgentRow| agent.key.clone(), row))
+}
+
+fn card() -> View {
+    view()
+        .rounded(|| tokens::corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .overflow_hidden()
+}
+
+/// Width of the rail of agents beside the chosen one, on a wide window.
+const AGENT_RAIL: f32 = 204.0;
+
+/// A computer's agents for Settings: a rail of them beside the chosen one's header (its
+/// Use in Gannet switch and what it waits to have done) and what `body` holds for it. On a
+/// narrow window the rail becomes a strip of chips above it. The one new sessions start with is
+/// chosen at first.
+pub fn agent_split<B: IntoElement + 'static>(
+    all: impl Fn() -> Vec<AgentRow> + Copy + 'static,
+    on_act: impl Fn(&SharedString) + Copy + 'static,
+    on_toggle: impl Fn(&SharedString, bool) + Copy + 'static,
+    body: impl Fn(SharedString) -> B + Copy + 'static,
+) -> View {
+    let first = |list: &[AgentRow]| {
+        list.iter()
+            .find(|agent| agent.usual)
+            .or_else(|| list.first())
+            .map(|agent| agent.key.clone())
+            .unwrap_or_default()
+    };
+    let picked = signal(untracked(|| first(&all())));
+    let chosen = computed(move || {
+        let list = all();
+        let picked = picked.get();
+        list.iter().find(|agent| agent.key == picked).cloned().or_else(|| {
+            let key = first(&list);
+            list.into_iter().find(|agent| agent.key == key)
+        })
+    });
+    let chosen_key =
+        computed(move || chosen.with(|agent| agent.as_ref().map(|agent| agent.key.clone()).unwrap_or_default()));
+    let compact = computed(tokens::compact);
+
+    let pickable = move |agent: ReadSignal<AgentRow>| {
+        let key = stored(agent.with_untracked(|agent| agent.key.clone()));
+        let is_chosen = computed(move || chosen_key.get() == key.get());
+        let spoken = move || {
+            let state = if is_chosen.get() { "Selected" } else { "Show its settings" };
+            Some(agent.with(|agent| agent.spoken(state)))
+        };
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border.opacity(0.0))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.55)))
+            .focus_visible(focus_ring)
+            .style_when(move || is_chosen.get(), |s| s.bg(|| theme().card).border_color(|| theme().border).shadow_sm())
+            .accessibility_label(spoken)
+            .on_press(move || picked.set(key.get()))
+    };
+    let off = move |agent: ReadSignal<AgentRow>| move || agent.with(|agent| agent.disabled);
+    let chip = move |agent: ReadSignal<AgentRow>, _| {
+        pickable(agent)
+            .flex_shrink_0()
+            .gap_1p5()
+            .h(px(tokens::control()))
+            .px_2p5()
+            .child(
+                view()
+                    .style_when(off(agent), |s| s.opacity(0.5))
+                    .child(icon(agent.with_untracked(|agent| agent.glyph), 15.0)),
+            )
+            .child(
+                label(move || agent.get().name, Type::Step)
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1)
+                    .style_when(off(agent), |s| s.text_color(|| theme().muted_foreground)),
+            )
+            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
+            .child(when(off(agent), || quiet_pill("Off")))
+    };
+    let rail_item = move |agent: ReadSignal<AgentRow>, _| {
+        let marks = view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
+            .child(when(off(agent), || quiet_pill("Off")))
+            .child(dynamic(move || untracked(move || agent.with(AgentRow::glance))))
+            .child(when(
+                move || agent.with(|agent| !agent.usual && !agent.disabled && agent.quota.is_none()),
+                move || {
+                    let caption = move || {
+                        agent.with(|agent| if agent.act.is_empty() { agent.says.clone() } else { agent.act.clone() })
+                    };
+                    label(caption, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+                },
+            ));
+        pickable(agent)
+            .w_full()
+            .gap_2p5()
+            .p_2()
+            .child(glyph_tile(agent.with_untracked(|agent| agent.glyph)).style_when(off(agent), |s| s.opacity(0.5)))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap_0p5()
+                    .child(
+                        label(move || agent.get().name, Type::Step)
+                            .font_weight(FontWeight::MEDIUM)
+                            .number_of_lines(1)
+                            .style_when(off(agent), |s| s.text_color(|| theme().muted_foreground)),
+                    )
+                    .child(marks),
+            )
+    };
+    let strip = move || {
+        scroll()
+            .horizontal()
+            .flex_shrink_0()
+            .border_b(px(1.0))
+            .border_color(|| theme().border)
+            .bg(|| theme().muted.opacity(0.28))
+            .child(view().flex_row().items_center().gap_1p5().px_2p5().py_2().child(each(
+                all,
+                |agent: &AgentRow| agent.key.clone(),
+                chip,
+            )))
+    };
+    let rail = move || {
+        view()
+            .w(px(AGENT_RAIL))
+            .flex_shrink_0()
+            .bg(|| theme().muted.opacity(0.28))
+            .border_r(px(1.0))
+            .border_color(|| theme().border)
+            .p_2()
+            .gap_1()
+            .child(
+                label("Agents", Type::Micro)
+                    .font_weight(STRONG)
+                    .text_color(|| theme().muted_foreground)
+                    .px_2()
+                    .pt_1()
+                    .pb_0p5(),
+            )
+            .child(each(all, |agent: &AgentRow| agent.key.clone(), rail_item))
+    };
+
+    let row = move || {
+        chosen.get().unwrap_or_else(|| AgentRow {
+            key: SharedString::default(),
+            glyph: Icon::Terminal,
+            name: SharedString::default(),
+            version: SharedString::default(),
+            says: SharedString::default(),
+            usual: false,
+            disabled: false,
+            toggleable: false,
+            act: SharedString::default(),
+            quota: None,
+            model: SharedString::default(),
+        })
+    };
+    let act = move || {
+        when(
+            move || !row().act.is_empty(),
+            move || {
+                let spoken = move || row().act.to_string() + " " + &row().name;
+                row_button(move || row().act)
+                    .accessibility_label(move || Some(SharedString::from(spoken())))
+                    .on_press(move || on_act(&chosen_key.get()))
+            },
+        )
+    };
+    let switch = move || {
+        when(
+            move || row().toggleable,
+            move || toggle("Use in Gannet", move || !row().disabled, move |on| on_toggle(&chosen_key.get(), on)),
+        )
+    };
+    let glyph = move || {
+        dynamic(move || {
+            let glyph = row().glyph;
+            untracked(move || glyph_tile(glyph).style_when(move || row().disabled, |s| s.opacity(0.5)))
+        })
+    };
+    let header = move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_3p5()
+            .border_b(px(1.0))
+            .border_color(|| theme().border)
+            .child(glyph())
+            .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(named(row, Type::Body).flex_wrap()).child(when(
+                move || !row().says.is_empty(),
+                move || label(move || row().says, Type::Step).text_pretty().text_color(|| theme().muted_foreground),
+            )))
+            .child(view().flex_row().flex_shrink_0().items_center().gap_2().child(act()).child(switch()))
+    };
+    let detail = view().flex_1().min_w(px(0.0)).child(when(move || chosen.with(Option::is_some), header)).child(
+        view().px_4().py_3p5().child(dynamic(move || {
+            let key = chosen_key.get();
+            untracked(move || body(key).into_element())
+        })),
+    );
+    card()
+        .style_when(move || !compact.get(), |s| s.flex_row())
+        .child(when(move || compact.get(), strip))
+        .child(when(move || !compact.get(), rail))
+        .child(detail)
+}

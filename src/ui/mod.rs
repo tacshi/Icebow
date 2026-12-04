@@ -1,3 +1,4 @@
+mod agents;
 mod button;
 mod chip;
 mod devices;
@@ -58,8 +59,9 @@ pub(crate) use session::{
     todos::todos_card,
     turn::{OpenLink, Quoting, Unfolded, history, printout, reading, reading_document},
 };
+pub(crate) use agents::{AgentRow, agent_list, agent_split};
 pub(crate) use settings::{
-    AgentRow, Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, agent_list, allowances,
+    Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, allowances,
     danger_row_button, group_of, grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button,
     rule, scope_pick, segmented, segmented_words, setting, settings_frame, settings_list, spaced, status_note,
     swatches, toggle, ways, workings,

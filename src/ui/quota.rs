@@ -84,16 +84,7 @@ impl QuotaTone {
     }
 
     pub fn of_quota(quota: &AgentQuota) -> Self {
-        if quota.is_spent() {
-            return Self::Spent;
-        }
-        if let Some(binding) = quota.binding_window() {
-            return Self::of_window(binding.remaining_pct, false);
-        }
-        if quota.credits.as_ref().is_some_and(|credits| credits.unlimited) {
-            return Self::Unlimited;
-        }
-        Self::Healthy
+        Glance::of_agent(quota).tone()
     }
 
     fn text_color(self) -> AdaptiveColor {
@@ -121,23 +112,71 @@ const UNKNOWN: &str = "\u{2014}";
 /// The expanded strip's note for such an agent.
 const UNKNOWN_NOTE: &str = "No live reading. Shown once it reaches a limit.";
 
+/// What a compact glance reads: one window, if any, and whether nothing runs.
+#[derive(Clone, Copy)]
+struct Glance<'a> {
+    quota: &'a AgentQuota,
+    window: Option<&'a QuotaWindow>,
+    spent: bool,
+}
+
+impl<'a> Glance<'a> {
+    /// The agent as a whole: its tightest window, spent when any window is.
+    fn of_agent(quota: &'a AgentQuota) -> Self {
+        Self { quota, window: quota.binding_window(), spent: quota.is_spent() }
+    }
+
+    /// The agent running `model` (empty when not known): that model's pool's window, so another
+    /// pool running out does not read as this one.
+    fn of_model(quota: &'a AgentQuota, model: &str) -> Self {
+        let window = quota.glance_window(Some(model).filter(|model| !model.is_empty()));
+        Self { quota, window, spent: quota.spent || window.is_some_and(|window| window.remaining_pct == 0) }
+    }
+
+    fn tone(self) -> QuotaTone {
+        match self.window {
+            _ if self.spent => QuotaTone::Spent,
+            Some(window) => QuotaTone::of_window(window.remaining_pct, false),
+            None if self.quota.credits.as_ref().is_some_and(|credits| credits.unlimited) => QuotaTone::Unlimited,
+            None => QuotaTone::Healthy,
+        }
+    }
+
+    fn text(self) -> String {
+        if self.spent {
+            return "0%".to_owned();
+        }
+        if let Some(window) = self.window {
+            return format!("{}%", window.remaining_pct);
+        }
+        match &self.quota.credits {
+            Some(credits) if credits.unlimited => "Unlimited".to_owned(),
+            Some(credits) => credits.balance.clone(),
+            None => String::new(),
+        }
+    }
+
+    fn view(self) -> View {
+        let tone = self.tone();
+        let bar = self.window.map(|window| quota_meter(window.remaining_pct, self.spent, Some(38.0)));
+        view().flex_row().flex_shrink_0().items_center().gap_1p5().child(bar).child(
+            label(SharedString::from(self.text()), Type::Micro)
+                .font_weight(STRONG)
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(move || tone.text_color()),
+        )
+    }
+}
+
 /// Short value text for a quota snapshot (`72%`, `0%`, `Unlimited`).
 pub fn glance_text(quota: &AgentQuota) -> String {
-    if quota.is_spent() {
-        return "0%".to_owned();
-    }
-    if let Some(binding) = quota.binding_window() {
-        return format!("{}%", binding.remaining_pct);
-    }
-    if let Some(credits) = &quota.credits {
-        if credits.unlimited {
-            return "Unlimited".to_owned();
-        }
-        if !credits.balance.is_empty() {
-            return credits.balance.clone();
-        }
-    }
-    String::new()
+    Glance::of_agent(quota).text()
+}
+
+/// [`glance_text`] for the agent running `model` (empty when not known).
+pub fn glance_text_for(quota: &AgentQuota, model: &str) -> String {
+    Glance::of_model(quota, model).text()
 }
 
 /// Concise subtitle for mobile native menus (`72% left`, `18% left · resets in 1h 42m`, `0% left · resets in 42m`).
@@ -212,18 +251,14 @@ pub fn quota_meter(remaining_pct: u8, spent: bool, width: Option<f32>) -> View {
     track.child(fill)
 }
 
-/// Compact inline meter + tabular percentage (used on Settings collapsed rows and AgentMenu rows).
+/// Compact inline meter + tabular percentage (used on the Line's Agent menu rows).
 pub fn quota_glance(quota: &AgentQuota) -> View {
-    let tone = QuotaTone::of_quota(quota);
-    let says = SharedString::from(glance_text(quota));
-    let bar = quota.binding_window().map(|binding| quota_meter(binding.remaining_pct, quota.is_spent(), Some(38.0)));
-    view().flex_row().flex_shrink_0().items_center().gap_1p5().child(bar).child(
-        label(says, Type::Micro)
-            .font_weight(STRONG)
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_color(move || tone.text_color()),
-    )
+    Glance::of_agent(quota).view()
+}
+
+/// [`quota_glance`] for the agent running `model` (empty when not known), in Settings' agents.
+pub fn quota_glance_for(quota: &AgentQuota, model: &str) -> View {
+    Glance::of_model(quota, model).view()
 }
 
 /// One window row in the expanded breakdown: label, live relative reset countdown, `%`, and bar.
@@ -767,6 +802,7 @@ mod tests {
                 remaining_pct: pct,
                 window_mins: 300,
                 resets_at_ms,
+                ..Default::default()
             }],
             reset_tickets: tickets.map(|available| ResetTickets { available, ..Default::default() }),
             credits: None,
@@ -860,6 +896,7 @@ mod tests {
                                     remaining_pct: 92,
                                     window_mins: 300,
                                     resets_at_ms: 0,
+                                    ..Default::default()
                                 },
                                 QuotaWindow {
                                     id: "7d".into(),
@@ -867,6 +904,7 @@ mod tests {
                                     remaining_pct: 75,
                                     window_mins: 10_080,
                                     resets_at_ms: 0,
+                                    ..Default::default()
                                 },
                             ],
                             ..AgentQuota::default()
@@ -884,6 +922,7 @@ mod tests {
                                 remaining_pct: 79,
                                 window_mins: 10_080,
                                 resets_at_ms: 0,
+                                ..Default::default()
                             }],
                             ..AgentQuota::default()
                         }),
@@ -901,6 +940,7 @@ mod tests {
                                     remaining_pct: 45,
                                     window_mins: 300,
                                     resets_at_ms: 0,
+                                    ..Default::default()
                                 },
                                 QuotaWindow {
                                     id: "gemini-7d".into(),
@@ -908,6 +948,7 @@ mod tests {
                                     remaining_pct: 56,
                                     window_mins: 10_080,
                                     resets_at_ms: 0,
+                                    ..Default::default()
                                 },
                                 QuotaWindow {
                                     id: "claude-5h".into(),
@@ -915,6 +956,7 @@ mod tests {
                                     remaining_pct: 0,
                                     window_mins: 300,
                                     resets_at_ms: 0,
+                                    ..Default::default()
                                 },
                                 QuotaWindow {
                                     id: "claude-7d".into(),
@@ -922,6 +964,7 @@ mod tests {
                                     remaining_pct: 50,
                                     window_mins: 10_080,
                                     resets_at_ms: 0,
+                                    ..Default::default()
                                 },
                             ],
                             ..AgentQuota::default()
@@ -976,6 +1019,7 @@ mod tests {
                                 remaining_pct: 81,
                                 window_mins: 300,
                                 resets_at_ms: 0,
+                                ..Default::default()
                             },
                             QuotaWindow {
                                 id: "claude-5h".into(),
@@ -983,6 +1027,7 @@ mod tests {
                                 remaining_pct: 100,
                                 window_mins: 300,
                                 resets_at_ms: 0,
+                                ..Default::default()
                             },
                         ],
                         ..AgentQuota::default()
@@ -1100,8 +1145,22 @@ mod tests {
             quota: Some(AgentQuota {
                 checked_ms: 1_000_000,
                 windows: vec![
-                    QuotaWindow { id: "g".into(), label: "Gemini".into(), remaining_pct: 60, window_mins: 300, resets_at_ms: 0 },
-                    QuotaWindow { id: "c".into(), label: "Claude".into(), remaining_pct: 20, window_mins: 300, resets_at_ms: 0 },
+                    QuotaWindow {
+                        id: "g".into(),
+                        label: "Gemini".into(),
+                        remaining_pct: 60,
+                        window_mins: 300,
+                        resets_at_ms: 0,
+                        ..Default::default()
+                    },
+                    QuotaWindow {
+                        id: "c".into(),
+                        label: "Claude".into(),
+                        remaining_pct: 20,
+                        window_mins: 300,
+                        resets_at_ms: 0,
+                        ..Default::default()
+                    },
                 ],
                 ..Default::default()
             }),

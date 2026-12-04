@@ -18,7 +18,7 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
-        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, corner,
+        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_split, allowances, compact, corner,
         danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words,
         label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details, result_closes, result_opens,
         row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame, settings_list,
@@ -343,26 +343,42 @@ fn signs_in(agent: &AgentOffer) -> bool {
 
 const SIGN_IN: &str = "Sign in";
 
+/// The model an agent runs, as it names it (`Gemini 4 Neon`), from its Model option.
+fn model_named(options: &[AgentOption]) -> SharedString {
+    let Some(model) = options.iter().find(|option| option.category.eq_ignore_ascii_case("model")) else {
+        return SharedString::default();
+    };
+    let value = if model.chosen.is_empty() { &model.current } else { &model.chosen };
+    let named = model.choices.iter().find(|choice| &choice.value == value).map(|choice| &choice.name);
+    named.unwrap_or(value).clone().into()
+}
+
 fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
     let usual = usual_agent(settings);
-    let known = settings.agents.iter().map(|agent| AgentRow {
-        key: agent.id.clone().into(),
-        glyph: Icon::of_agent(&agent.name),
-        name: agent.name.clone().into(),
-        version: agent.version.clone().into(),
-        says: agent_says(agent).into(),
-        usual: agent.found && !agent.disabled && agent.id == usual,
-        disabled: agent.found && agent.disabled,
-        act: match () {
-            _ if agent.installing => SharedString::default(),
-            _ if agent.disabled => SharedString::default(),
-            _ if signs_in(agent) => SIGN_IN.into(),
-            _ if !changes || !agent.installable => SharedString::default(),
-            _ if agent.version.is_empty() => "Install".into(),
-            _ if !agent.latest.is_empty() => "Update".into(),
-            _ => SharedString::default(),
-        },
-        quota: if agent.disabled { None } else { agent.quota.clone() },
+    let known = settings.agents.iter().map(|agent| {
+        let is_usual = agent.found && !agent.disabled && agent.id == usual;
+        let options = if is_usual && !settings.options.is_empty() { &settings.options } else { &agent.options };
+        AgentRow {
+            key: agent.id.clone().into(),
+            glyph: Icon::of_agent(&agent.name),
+            name: agent.name.clone().into(),
+            version: agent.version.clone().into(),
+            says: agent_says(agent).into(),
+            usual: is_usual,
+            disabled: agent.found && agent.disabled,
+            toggleable: agent.found,
+            act: match () {
+                _ if agent.installing => SharedString::default(),
+                _ if agent.disabled => SharedString::default(),
+                _ if signs_in(agent) => SIGN_IN.into(),
+                _ if !changes || !agent.installable => SharedString::default(),
+                _ if agent.version.is_empty() => "Install".into(),
+                _ if !agent.latest.is_empty() => "Update".into(),
+                _ => SharedString::default(),
+            },
+            quota: if agent.disabled { None } else { agent.quota.clone() },
+            model: model_named(options),
+        }
     });
     let custom = AgentRow {
         key: AGENT_CUSTOM.into(),
@@ -376,8 +392,10 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
         },
         usual: usual == AGENT_CUSTOM,
         disabled: false,
+        toggleable: false,
         act: SharedString::default(),
         quota: None,
+        model: SharedString::default(),
     };
     known.chain(std::iter::once(custom)).collect()
 }
@@ -676,14 +694,15 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         },
     );
     let rows = move || agent_rows(&settings(), changes);
-    view()
-        .gap_3()
-        .child(none)
-        .child(head)
-        .child(guardian)
-        .child(failover)
-        .child(failover_order)
-        .child(agent_list(rows, act, move |key| agent_body(host, open, key, changes)))
+    let on_toggle = move |key: &SharedString, enabled: bool| {
+        host.set(&format!("agent-disabled:{key}"), if enabled { "false" } else { "true" });
+    };
+    view().gap_3().child(none).child(head).child(guardian).child(failover).child(failover_order).child(agent_split(
+        rows,
+        act,
+        on_toggle,
+        move |key| agent_body(host, open, key, changes),
+    ))
 }
 
 fn resolved_failover_order(settings: &HostSettings) -> (Vec<AgentOffer>, Vec<AgentOffer>) {
@@ -758,7 +777,6 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         }
     };
     let disabled = move || !custom && offer().is_some_and(|agent| agent.disabled);
-    let installed = move || !custom && offer().is_some_and(|agent| agent.found);
     let startable = move || {
         if custom {
             !settings().command.trim().is_empty()
@@ -775,24 +793,8 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             })
         },
     );
-    let availability = when(installed, move || {
-        let toggle_label = move || -> SharedString { if disabled() { "Turn on".into() } else { "Turn off".into() } };
-        let about = move || -> SharedString {
-            if disabled() {
-                "Hidden from new sessions and the quota bar. Existing sessions keep their history.".into()
-            } else {
-                "Turn off to hide this agent from new sessions and the quota bar.".into()
-            }
-        };
-        setting(
-            "Use in Gannet",
-            about,
-            row_button(toggle_label).on_press(move || {
-                let next = if untracked(disabled) { "false" } else { "true" };
-                host.set(&format!("agent-disabled:{}", key.get()), next);
-            }),
-        )
-    });
+    let disabled_note =
+        when(disabled, || note("Hidden from new sessions and the quota bar. Existing sessions keep their history."));
     let start = dynamic(move || {
         let (usual, startable, disabled) = (usual(), startable(), disabled());
         untracked(|| match () {
@@ -852,7 +854,11 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     SIGN_IN.into()
                 }
             };
-            setting(heading, about, view().flex_row().flex_wrap().gap_2().child(buttons).child(sign_out))
+            view().gap_3().child(rule()).child(setting(
+                heading,
+                about,
+                view().flex_row().flex_wrap().gap_2().child(buttons).child(sign_out),
+            ))
         },
     );
     let confirming_uninstall = signal(false);
@@ -881,7 +887,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 .on_press(move || confirming_uninstall.set(true))
                 .into_element()
         });
-        setting("Gannet\u{2019}s copy", about, controls)
+        view().gap_3().child(rule()).child(setting("Gannet\u{2019}s copy", about, controls))
     });
     let options = move || {
         let settings = settings();
@@ -932,7 +938,14 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 let agent = offer().unwrap_or_default();
                 let now = host.now_ms();
                 untracked(move || match &agent.quota {
-                    Some(quota) => quota_details(quota, now).into_element(),
+                    Some(quota) => view()
+                        .p_3()
+                        .rounded(|| corner(Corner::Medium))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().muted.opacity(0.3))
+                        .child(quota_details(quota, now))
+                        .into_element(),
                     None if agent.signed_in == Some(false) => {
                         note("Quota shows here once it is signed in.").into_element()
                     }
@@ -943,21 +956,25 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     .into_element(),
                 })
             });
-            view()
-                .gap_1p5()
-                .child(label("Quota", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
-                .child(block)
+            view().gap_3().child(rule()).child(
+                view()
+                    .gap_1p5()
+                    .child(label("Quota", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+                    .child(block),
+            )
         },
     );
-    let own = view()
-        .gap_1()
-        .child(label("Its own settings", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
-        .child(unheard_yet)
-        .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row)));
+    let own = view().gap_3().child(rule()).child(
+        view()
+            .gap_1()
+            .child(label("Its own settings", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+            .child(unheard_yet)
+            .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row))),
+    );
     view()
         .gap_3()
         .child(command)
-        .child(availability)
+        .child(disabled_note)
         .child(start)
         .child(signing)
         .child(quota)
