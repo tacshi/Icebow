@@ -320,3 +320,60 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
     assert_eq!(app.screen().count("text:/^Say what you want$/")?, 0, "it never went back to the start page");
     Ok(())
 }
+
+#[test]
+fn picking_a_recent_project_on_another_computer_keeps_the_start_page_in_place() -> Result<(), String> {
+    let bench = Bench::new("recent-computers");
+    let _host = linked_host(&bench.home);
+    bench.project("storefront");
+    let pc_home = std::env::temp_dir().join(format!("mf-app-recent-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = linked_host(&pc_home);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let build = pc_home.join("windows-build");
+    std::fs::create_dir_all(&build).unwrap();
+    asked(&pc_own, gannet_proto::Call::AddProject { path: build.to_string_lossy().into_owned() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    gannet_client::join(&bench.home, &long, "This Mac", true)?;
+
+    let mut app = bench.mac(PANES);
+    app.wait_for("text:/^Say what you want$/")?;
+    app.wait_for("label:Work in storefront")?;
+    app.wait_for("label:Work in windows-build")?;
+    let heading = app.screen().id("text:/^Say what you want$/")?;
+    let line_top = top_of(&app, LINE)?;
+    app.press("label:Work in windows-build")?;
+    app.wait_for("label:Where: windows-build, on The studio PC")?;
+    assert_eq!(
+        app.screen().id("text:/^Say what you want$/")?,
+        heading,
+        "the start page stays mounted when picking a project on another computer"
+    );
+    assert!((top_of(&app, LINE)? - line_top).abs() < 1.0, "the Line stays in place across host switches");
+    app.press("label:Work in storefront")?;
+    app.wait_for("label:Where: storefront")?;
+    assert_eq!(
+        app.screen().id("text:/^Say what you want$/")?,
+        heading,
+        "the start page stays mounted when switching back to this computer"
+    );
+    assert!((top_of(&app, LINE)? - line_top).abs() < 1.0, "the Line stays in place when switching back");
+
+    let mut phone = bench.app(COLUMN);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    phone.wait_for("text:/^Say what you want$/")?;
+    phone.wait_for("label:Work in storefront")?;
+    phone.wait_for("label:Work in windows-build")?;
+    let mobile_heading = phone.screen().id("text:/^Say what you want$/")?;
+    phone.press("label:Work in windows-build")?;
+    phone.wait_for("label:Where: windows-build, on The studio PC")?;
+    assert_eq!(
+        phone.screen().id("text:/^Say what you want$/")?,
+        mobile_heading,
+        "the mobile start page stays mounted when picking a project on another computer"
+    );
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}

@@ -1120,23 +1120,25 @@ fn column(
         let host = host.get();
         untracked(|| nothing(desk, host, field, composing, now))
     });
-    let page = computed(move || {
-        let host = host.get();
-        match open.get() {
-            Some(id) => Some((host, Some(id))),
-            None if bars.is_some() && composing.get() => Some((host, None)),
-            None => None,
-        }
+    #[derive(Clone, PartialEq)]
+    enum Page {
+        Opened(Host, SessionId),
+        Composing,
+    }
+    let page = computed(move || match open.get() {
+        Some(id) => Some(Page::Opened(host.get(), id)),
+        None if bars.is_some() && composing.get() => Some(Page::Composing),
+        None => None,
     });
     let session = dynamic(move || {
         let target = page.get();
         untracked(|| match target {
-            Some((host, Some(id))) => {
+            Some(Page::Opened(host, id)) => {
                 let key = format!("{}/{}", host.place().home().display(), id.0);
                 let bar = bars.map(|bars| bars.session(host, id.clone()));
                 Some(stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh)))
             }
-            Some((_, None)) => {
+            Some(Page::Composing) => {
                 let bar = bars.map(Bars::composing);
                 Some(stacked("new-session", bar, move || stop_composing(composing), start(desk, field)))
             }
