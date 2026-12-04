@@ -3,6 +3,7 @@
 
 mod brought;
 mod handover;
+mod role_hooks;
 mod roles;
 mod waiting;
 
@@ -340,6 +341,7 @@ impl Sessions {
                 | Item::Visual { .. }
                 | Item::Canvas { .. }
                 | Item::Role { .. }
+                | Item::RoleOffer { .. }
                 | Item::Picture { .. }
                 | Item::Todos { .. }
                 | Item::Proposal { .. }
@@ -1541,6 +1543,7 @@ impl Sessions {
                             continue;
                         }
                         let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed(_));
+                        let finished = matches!(did, Did::Finished(_));
                         let pushes = if ended {
                             stepped = None;
                             self.keep_after(session, turn, true).await
@@ -1559,6 +1562,9 @@ impl Sessions {
                         if ended {
                             self.ci.turn_ended(session, pushes);
                             self.landings.turn_ended();
+                            if finished {
+                                self.role_hooks_turn_ended(session, turn);
+                            }
                         }
                     }
                     None => break,
@@ -1650,7 +1656,10 @@ impl Sessions {
                 kept.and_then(|file| file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None)))
             }
             Did::Todos(items) => self.record(session, Item::Todos { items }, None),
-            Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
+            Did::Proposal(text) => {
+                self.role_hooks_planned(session, &text);
+                self.record(session, Item::Proposal { text }, None)
+            }
             Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
@@ -1688,11 +1697,18 @@ impl Sessions {
                     Ended::Now | Ended::Before => self.release(session).map(drop),
                 })
             }
-            Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
-                if !asked {
-                    self.decline(session, &request);
+            Did::Asked(request) => {
+                // A plan put to the person for approval (as Claude Code's leaving plan mode) is a plan
+                // put forward, for the roles hooked to plans.
+                if let Some(plan) = &request.plan {
+                    self.role_hooks_planned(session, plan);
                 }
-            }),
+                self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
+                    if !asked {
+                        self.decline(session, &request);
+                    }
+                })
+            }
             Did::Saying(text) => {
                 self.tell(Change::Saying { session: session.clone(), text });
                 Ok(())
@@ -2201,6 +2217,7 @@ impl Sessions {
     /// chose and tells it to go ahead; their no, or what they say instead, leaves it planning. A turn
     /// begun meanwhile, as one sending what they had said already, keeps the plan as written.
     fn put_plan(self: &Arc<Self>, session: &SessionId, request: Request, option: String) -> Result<()> {
+        self.role_hooks_planned(session, request.plan.as_deref().unwrap_or_default());
         if self.summary(session)?.is_some_and(|known| known.state != SessionState::Done) {
             let text = request.plan.unwrap_or_default();
             return self.record(session, Item::Proposal { text }, None);
@@ -2411,6 +2428,7 @@ mod exit_tests {
 
     fn helper_summary() -> SessionSummary {
         SessionSummary {
+            role_hooks_muted: false,
             id: SessionId("w2".into()),
             title: "Helper".into(),
             asked: None,

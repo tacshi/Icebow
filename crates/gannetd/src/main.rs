@@ -496,7 +496,8 @@ fn profile_cmd(args: &[String]) -> Result<String, String> {
 fn parse_role_set(args: &[String]) -> Result<(String, gannet_proto::RoleSpec), String> {
     let Some(handle) = args.first() else {
         return Err("usage: gannetd role set <handle> [--label <name>] [--agent <id>] [--access read_only|workspace] \
-             [--context diff_and_goal|repo_only|recent_summary] [--prompt <text>] [--default-ask <text>]"
+             [--context diff_and_goal|repo_only|recent_summary] [--prompt <text>] [--default-ask <text>] \
+             [--hook after_turn_with_changes|on_plan_proposal=off|offer|auto]"
             .into());
     };
     let handle = handle.trim().to_ascii_lowercase();
@@ -539,6 +540,16 @@ fn parse_role_set(args: &[String]) -> Result<(String, gannet_proto::RoleSpec), S
                 spec.default_ask = args.get(i + 1).ok_or("missing text after --default-ask")?.clone();
                 i += 2;
             }
+            "--hook" => {
+                let val = args.get(i + 1).ok_or("missing <event>=<mode> after --hook")?;
+                let (event, mode) = val.split_once('=').ok_or("--hook takes <event>=<off|offer|auto>")?;
+                let event =
+                    gannet_proto::RoleHookEvent::parse(event).ok_or_else(|| format!("unknown hook event `{event}`"))?;
+                let mode =
+                    gannet_proto::RoleHookMode::parse(mode).ok_or_else(|| format!("unknown hook mode `{mode}`"))?;
+                spec.set_hook(event, mode);
+                i += 2;
+            }
             other => return Err(format!("unknown role set flag: {other}")),
         }
     }
@@ -565,8 +576,13 @@ fn role_cmd(args: &[String]) -> Result<String, String> {
                 .iter()
                 .map(|(handle, r)| {
                     let agent = r.agent.as_deref().unwrap_or("(unconfigured)");
+                    let hooks: String = r
+                        .hooks
+                        .iter()
+                        .map(|hook| format!(" hook={}={:?}", hook.event.as_str(), hook.mode).to_lowercase())
+                        .collect();
                     format!(
-                        "@{handle:<18} {:<16} agent={agent:<18} access={} context={}",
+                        "@{handle:<18} {:<16} agent={agent:<18} access={} context={}{hooks}",
                         r.label,
                         r.access.as_str(),
                         r.context_mode.as_str()

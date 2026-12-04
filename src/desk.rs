@@ -767,6 +767,12 @@ impl Desk {
         host.send(text, pointed, inline);
     }
 
+    /// Asks the person which agent `role` should use before running it with `body`, as sending a
+    /// leading `@role` with none does.
+    pub(crate) fn choose_role_agent(&self, host: Host, role: RoleOffer, body: String) {
+        self.pending_role.set(Some(PendingRoleSetup { host, role, body }));
+    }
+
     pub(crate) fn pending_role(&self) -> Option<PendingRoleSetup> {
         self.pending_role.get()
     }
@@ -1543,6 +1549,7 @@ mod tests {
     #[test]
     fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was_added() {
         let session = |projects: &[&str], updated_ms| gannet_proto::SessionSummary {
+            role_hooks_muted: false,
             id: gannet_proto::SessionId(format!("w{updated_ms}")),
             title: String::new(),
             asked: None,

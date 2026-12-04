@@ -1305,6 +1305,7 @@ mod tests {
     #[test]
     fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reached_says_why() {
         let session = SessionSummary {
+            role_hooks_muted: false,
             id: SessionId("w2".into()),
             title: "Fix the\ntax totals".into(),
             asked: None,

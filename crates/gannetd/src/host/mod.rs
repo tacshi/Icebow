@@ -213,6 +213,7 @@ impl Host {
                 tokio::task::spawn_blocking(move || sessions.invoke_role(&req, screen)).await?
             }
             Call::ResetRole { session, role } => sessions.reset_role(&session, &role).map(done),
+            Call::MuteRoleHooks { session, muted } => sessions.mute_role_hooks(&session, muted).map(done),
             Call::ListRoles { session } => sessions.list_roles(&session),
             Call::ReadRoleResult { session, role, include_history } => {
                 sessions.read_role_result(&session, &role, include_history)

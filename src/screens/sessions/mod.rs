@@ -898,6 +898,23 @@ pub(super) fn opened_feed(
             })
         }),
         open: Rc::new(move |child: &SessionId| desk.open_beside(&host, child)),
+        ran_since: Rc::new(move |handle: &str, at: u64| {
+            let parent = id();
+            let ran = |summary: &SessionSummary| {
+                summary.role.as_ref().is_some_and(|role| role.parent == parent && role.handle == handle)
+                    && !summary.archived
+                    && summary.since_ms >= at
+            };
+            host.sessions().into_iter().find(ran).map(|summary| summary.id)
+        }),
+        run: Rc::new(move |handle: &str, ask: &str| {
+            let roles = untracked(|| host.roles());
+            match roles.into_iter().find(|role| role.handle == handle) {
+                Some(role) if !role.ready => desk.choose_role_agent(host, role, ask.to_owned()),
+                Some(_) => host.run_role(&untracked(id), handle, ask.to_owned()),
+                None => host.say(format!("@{handle} is no longer a role on this computer.")),
+            }
+        }),
     });
     let draft_hint = when(
         move || {

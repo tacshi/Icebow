@@ -52,7 +52,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- The turns it had when it last settled: it settles again only once a later turn leaves work.
     settled_turns INTEGER,
     -- JSON-encoded SessionRole when this session is a bound @role sidecar of another session.
-    role_meta TEXT
+    role_meta TEXT,
+    -- Its role hooks are paused (`host::sessions::role_hooks` keeps it).
+    role_hooks_muted INTEGER
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -130,6 +132,13 @@ CREATE TABLE IF NOT EXISTS session_children (
     child_session TEXT NOT NULL,
     PRIMARY KEY (parent_session_id, child_host, child_session)
 );
+-- The diff each role's hook last showed it in a session (`host::sessions::role_hooks`).
+CREATE TABLE IF NOT EXISTS session_role_hooks (
+    session_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    diff TEXT NOT NULL,
+    PRIMARY KEY (session_id, role)
+);
 CREATE TABLE IF NOT EXISTS session_roles (
     parent_session_id INTEGER NOT NULL,
     role TEXT NOT NULL,
@@ -182,6 +191,7 @@ DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS session_projects;
 DROP TABLE IF EXISTS session_children;
 DROP TABLE IF EXISTS session_roles;
+DROP TABLE IF EXISTS session_role_hooks;
 DROP TABLE IF EXISTS works;
 DROP TABLE IF EXISTS work_projects;";
 
@@ -406,7 +416,7 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch, paused, agents, asked_by, role_meta
+    pr_watch, paused, agents, asked_by, role_meta, coalesce(role_hooks_muted, 0)
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -477,6 +487,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         paused: row.get::<_, Option<String>>(27)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         from: row.get::<_, Option<String>>(29)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         role: row.get::<_, Option<String>>(30)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        role_hooks_muted: row.get(31)?,
     })
 }
 
@@ -691,6 +702,7 @@ impl Store {
                 ("asked_by", "TEXT"),
                 ("settled_turns", "INTEGER"),
                 ("role_meta", "TEXT"),
+                ("role_hooks_muted", "INTEGER"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }

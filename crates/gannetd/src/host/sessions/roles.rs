@@ -3,7 +3,6 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
 };
 
@@ -46,15 +45,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn run_git_capture(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).current_dir(dir).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!text.is_empty()).then_some(text)
-}
-
 fn build_diff_pack(folders: &[PathBuf]) -> String {
     let mut sections = Vec::new();
     for folder in folders {
@@ -66,20 +56,22 @@ fn build_diff_pack(folders: &[PathBuf]) -> String {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| folder.display().to_string());
         let mut block = format!("Repository: {name} ({})", folder.display());
-        if let Some(status) = run_git_capture(folder, &["status", "--short"]) {
+        if let Some(status) = files::git_output(folder, &["status", "--short"]) {
             block.push_str("\nGit status:\n");
             block.push_str(&status);
         } else {
             block.push_str("\nGit status: clean working tree.");
         }
-        if let Some(stat) = run_git_capture(folder, &["diff", "HEAD", "--stat"])
-            .or_else(|| run_git_capture(folder, &["diff", "--stat"]))
+        if let Some(stat) = files::git_output(folder, &["diff", "HEAD", "--stat"])
+            .or_else(|| files::git_output(folder, &["diff", "--stat"]))
         {
             block.push_str("\nDiff stat:\n");
             block.push_str(&stat);
         }
         let mut room = MAX_INLINE_DIFF_BYTES;
-        if let Some(diff) = run_git_capture(folder, &["diff", "HEAD"]).or_else(|| run_git_capture(folder, &["diff"])) {
+        if let Some(diff) =
+            files::git_output(folder, &["diff", "HEAD"]).or_else(|| files::git_output(folder, &["diff"]))
+        {
             if diff.len() <= room {
                 room -= diff.len();
                 block.push_str("\nUnified diff:\n```diff\n");
@@ -102,7 +94,7 @@ fn build_diff_pack(folders: &[PathBuf]) -> String {
 /// New files git does not track yet: `git diff HEAD` leaves them out, and they are often what most
 /// needs a review. Each text file that fits in `room` bytes is shown whole; the rest are named.
 fn untracked_pack(folder: &Path, mut room: usize) -> String {
-    let Some(listed) = run_git_capture(folder, &["ls-files", "--others", "--exclude-standard"]) else {
+    let Some(listed) = files::git_output(folder, &["ls-files", "--others", "--exclude-standard"]) else {
         return String::new();
     };
     let mut shown = String::new();
