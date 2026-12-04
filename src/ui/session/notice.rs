@@ -1,4 +1,6 @@
-use gannet_proto::Quote;
+use std::rc::Rc;
+
+use gannet_proto::{Quote, SessionId, SessionState};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
@@ -6,13 +8,16 @@ use super::{
     turn::{kept_lines, quotable},
     words,
 };
-use crate::ui::{
-    button::focus_ring,
-    icons::{Icon, icon, icon_of},
-    line::Fill,
-    motion,
-    text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    timeline::RoleCard,
+    ui::{
+        button::focus_ring,
+        icons::{Icon, icon, icon_of},
+        line::Fill,
+        motion,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 /// Severity/tone of an automated Gannet wake notice, mapped directly to semantic theme tokens.
@@ -24,6 +29,8 @@ pub(super) enum Tone {
     Destructive,
     /// Review comments or general automated wakes (`Ink::Live`).
     Live,
+    /// Something resting that asks nothing of the person, as a role sidecar that is done.
+    Quiet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +46,69 @@ pub(super) struct AutomatedNotice {
     /// Full prompt sent to the agent (without the raw `(Gannet ...)` prefix).
     pub prompt: SharedString,
     pub tone: Tone,
+    /// What leads the header, and the word at its end: PR Watch's eye and "Auto-woke".
+    pub icon: Icon,
+    pub tag: SharedString,
+    /// The word on the card's button when pressing it opens what the card is about.
+    pub opens: Option<SharedString>,
+}
+
+impl AutomatedNotice {
+    /// A notice of `tone` with PR Watch's look and nothing said yet.
+    pub(super) fn new(tone: Tone) -> Self {
+        Self {
+            source: SharedString::default(),
+            subject: None,
+            badge: None,
+            summary: SharedString::default(),
+            prompt: SharedString::default(),
+            tone,
+            icon: Icon::Eye,
+            tag: SharedString::from("Auto-woke"),
+            opens: None,
+        }
+    }
+}
+
+/// What a role card shows of its sidecar session, as the session screen knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleCardStatus {
+    pub state: SessionState,
+    pub says: SharedString,
+    pub viewing: bool,
+    pub read_only: bool,
+}
+
+/// How role cards in a timeline learn of their sidecars and open them beside the chat.
+#[derive(Clone)]
+pub struct RoleCards {
+    pub status: Rc<dyn Fn(&SessionId) -> Option<RoleCardStatus>>,
+    pub open: Rc<dyn Fn(&SessionId)>,
+}
+
+/// A `@role` sidecar's card in the main timeline, in PR Watch's grammar: `@reviewer · Codex`, its
+/// state as the badge, "Read-only" as the tag, what it says now, and what it was asked as the
+/// prompt.
+pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> AutomatedNotice {
+    let (badge, tone) = match status.map(|status| status.state) {
+        Some(SessionState::Running) => (Some("Working"), Tone::Live),
+        Some(SessionState::Waiting) => (Some("Needs you"), Tone::Attention),
+        Some(SessionState::Stopped) => (Some("Stopped"), Tone::Destructive),
+        _ => (None, Tone::Quiet),
+    };
+    let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
+    let read_only = status.is_none_or(|status| status.read_only);
+    AutomatedNotice {
+        source: SharedString::from(format!("@{}", card.handle)),
+        subject: (!card.agent.is_empty()).then(|| card.agent.clone()),
+        badge: badge.map(SharedString::from),
+        summary: says.unwrap_or_else(|| card.asked.clone()),
+        prompt: card.asked.clone(),
+        icon: Icon::At,
+        tag: SharedString::from(if read_only { "Read-only" } else { "" }),
+        opens: Some(SharedString::from(if status.is_some_and(|status| status.viewing) { "Viewing" } else { "Open" })),
+        ..AutomatedNotice::new(tone)
+    }
 }
 
 /// Parses an automated Gannet wake prompt such as `(Gannet PR Watch)\n...` into a structured
@@ -62,11 +132,9 @@ pub(super) fn parse_automated(text: &str) -> Option<AutomatedNotice> {
     } else {
         Some(AutomatedNotice {
             source: SharedString::from(source_raw.to_owned()),
-            subject: None,
-            badge: None,
             summary: SharedString::from(fallback_summary(body)),
             prompt: SharedString::from(body.to_owned()),
-            tone: Tone::Live,
+            ..AutomatedNotice::new(Tone::Live)
         })
     }
 }
@@ -172,7 +240,7 @@ fn parse_pr_watch(body: &str) -> AutomatedNotice {
         badge,
         summary: SharedString::from(summary),
         prompt: SharedString::from(body.to_owned()),
-        tone,
+        ..AutomatedNotice::new(tone)
     }
 }
 
@@ -192,6 +260,7 @@ fn accent_color(tone: Tone) -> AdaptiveColor {
         Tone::Attention => tokens::ink(Ink::Attention),
         Tone::Destructive => theme().destructive,
         Tone::Live => tokens::ink(Ink::Live),
+        Tone::Quiet => theme().muted_foreground.opacity(0.45),
     }
 }
 
@@ -200,6 +269,7 @@ fn badge_bg(tone: Tone) -> AdaptiveColor {
         Tone::Attention => tokens::ink(Ink::AttentionWash),
         Tone::Destructive => theme().destructive.opacity(0.12),
         Tone::Live => tokens::ink(Ink::LiveWash),
+        Tone::Quiet => theme().muted,
     }
 }
 
@@ -208,6 +278,7 @@ fn badge_fg(tone: Tone) -> AdaptiveColor {
         Tone::Attention => tokens::ink(Ink::AttentionText),
         Tone::Destructive => theme().destructive,
         Tone::Live => tokens::ink(Ink::Live),
+        Tone::Quiet => theme().muted_foreground,
     }
 }
 
@@ -218,6 +289,7 @@ pub(super) fn automated_card(
     on_ask: impl Fn(Quote) + Copy + 'static,
     acts: View,
     shown: Signal<bool>,
+    open_it: Option<Rc<dyn Fn()>>,
 ) -> impl IntoElement {
     let open = signal(false);
     let tone = move || notice().tone;
@@ -226,6 +298,8 @@ pub(super) fn automated_card(
     let badge = move || notice().badge;
     let summary = move || notice().summary;
     let prompt = move || notice().prompt;
+    let tag = move || notice().tag;
+    let opens = move || notice().opens.unwrap_or_default();
 
     let badge_view = when(
         move || badge().is_some(),
@@ -260,7 +334,7 @@ pub(super) fn automated_card(
                 .gap_1p5()
                 .min_w_0()
                 .flex_1()
-                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Eye, 13.0)))
+                .child(view().text_color(|| theme().muted_foreground).child(icon_of(move || notice().icon, 13.0)))
                 .child(label(source, Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
                 .child(when(
                     move || subject().is_some(),
@@ -283,9 +357,31 @@ pub(super) fn automated_card(
                 .child(badge_view),
         )
         .child(
-            label(|| SharedString::from("Auto-woke"), Type::Micro)
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
                 .flex_shrink_0()
-                .text_color(|| theme().muted_foreground),
+                .child(label(tag, Type::Micro).text_color(|| theme().muted_foreground))
+                .child(open_it.map(|open_it| {
+                    nsh_base::button()
+                        .flex_row()
+                        .items_center()
+                        .gap_0p5()
+                        .px_2()
+                        .py_0p5()
+                        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+                        .rounded(|| tokens::corner(Corner::Small))
+                        .bg(|| theme().muted)
+                        .text_color(|| theme().foreground)
+                        .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(focus_ring)
+                        .test_id(&format!("open-{}", untracked(source).trim_start_matches('@')))
+                        .accessibility_label(move || Some(SharedString::from(format!("{} {}", opens(), source()))))
+                        .on_press(move || open_it())
+                        .child(label(opens, Type::Micro).font_weight(STRONG))
+                        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 11.0)))
+                })),
         );
 
     let toggle = nsh_base::button()
@@ -412,6 +508,37 @@ mod tests {
         assert_eq!(parsed.badge.as_deref(), Some("CI failed"));
         assert_eq!(parsed.summary.as_ref(), "PR #77: CI failed · merge conflicts");
         assert_eq!(parsed.tone, Tone::Destructive);
+    }
+
+    #[test]
+    fn a_role_card_reads_as_a_notice_of_its_sidecar() {
+        let card = RoleCard {
+            handle: "reviewer".into(),
+            label: "Reviewer".into(),
+            agent: "Codex".into(),
+            child: SessionId("w9".into()),
+            asked: "Review the changes".into(),
+        };
+        let status = |state, says: &str, viewing| RoleCardStatus {
+            state,
+            says: SharedString::from(says.to_owned()),
+            viewing,
+            read_only: true,
+        };
+        let working = role_notice(&card, Some(&status(SessionState::Running, "Reading store.rs", false)));
+        assert_eq!(working.source.as_ref(), "@reviewer");
+        assert_eq!(working.subject.as_deref(), Some("Codex"));
+        assert_eq!(working.badge.as_deref(), Some("Working"));
+        assert_eq!(working.tone, Tone::Live);
+        assert_eq!(working.summary.as_ref(), "Reading store.rs");
+        assert_eq!(working.prompt.as_ref(), "Review the changes");
+        assert_eq!((working.tag.as_ref(), working.icon), ("Read-only", Icon::At));
+        assert_eq!(working.opens.as_deref(), Some("Open"));
+
+        let done = role_notice(&card, Some(&status(SessionState::Done, "", true)));
+        assert_eq!((done.badge, done.tone), (None, Tone::Quiet));
+        assert_eq!(done.summary.as_ref(), "Review the changes");
+        assert_eq!(done.opens.as_deref(), Some("Viewing"));
     }
 
     #[test]

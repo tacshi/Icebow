@@ -13,9 +13,10 @@ use tokio::sync::Notify;
 use anyhow::{Result, bail};
 use gannet_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, Event, HostId, HostSettings, KeepAwake,
-    SessionId, SessionState, Shell, THIS_COMPUTER, TaskState,
+    RoleOffer, RoleSpec, SessionId, SessionState, Shell, THIS_COMPUTER, TaskState,
 };
 
+pub mod roles;
 mod told;
 
 pub(super) use told::Has;
@@ -47,6 +48,8 @@ const BRING_IN_NEW: &str = "bring_in_new";
 const INSTRUCTION: &str = "instruction:";
 /// A piece of what Gannet tells agents that the person turned off, by its id.
 const INSTRUCTION_OFF: &str = "instruction-off:";
+/// A template piece of what Gannet tells agents that the person removed, by its id.
+const INSTRUCTION_DELETED: &str = "instruction-deleted:";
 /// The person's own words, told agents after Gannet's.
 const OWN_WORDS: &str = "own-words";
 
@@ -189,6 +192,65 @@ impl Setup {
 
     pub(super) fn profile_for(&self, session: &SessionId) -> Option<agent::profiles::ResolvedProfile> {
         self.profile(&self.choice_for(session))
+    }
+
+    pub(super) fn role(&self, handle: &str) -> Result<Option<(String, RoleSpec)>> {
+        let key = handle.trim().to_ascii_lowercase();
+        let file = roles::load(self.shared.home())?;
+        Ok(file.roles.get(&key).cloned().map(|spec| (key, spec)))
+    }
+
+    pub(super) fn save_role(&self, handle: &str, role: Option<RoleSpec>) -> Result<()> {
+        match role {
+            Some(spec) => {
+                roles::upsert(self.shared.home(), handle, spec)?;
+            }
+            None => {
+                roles::remove(self.shared.home(), handle)?;
+            }
+        }
+        self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(super) fn restore_default_roles(&self) -> Result<()> {
+        roles::restore_defaults(self.shared.home())?;
+        self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    fn role_offers(&self, all_agents: &[AgentOffer]) -> Vec<RoleOffer> {
+        let Ok(file) = roles::load(self.shared.home()) else { return Vec::new() };
+        file.roles
+            .into_iter()
+            .map(|(handle, spec)| {
+                let (agent_name, ready) = match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                    Some(choice) => {
+                        let matched = all_agents
+                            .iter()
+                            .find(|offer| offer.id == choice || offer.name.eq_ignore_ascii_case(choice));
+                        match matched {
+                            Some(offer) => (offer.name.clone(), offer.found && !offer.disabled),
+                            None => (choice.to_owned(), false),
+                        }
+                    }
+                    None => (String::new(), false),
+                };
+                RoleOffer {
+                    handle,
+                    label: spec.label,
+                    agent: spec.agent,
+                    agent_name,
+                    ready,
+                    access: spec.access,
+                    context_mode: spec.context_mode,
+                    system_prompt: spec.system_prompt,
+                    default_ask: spec.default_ask,
+                    disabled_tools: spec.disabled_tools,
+                    hooks: spec.hooks,
+                }
+            })
+            .collect()
     }
 
     fn profile_offers(&self) -> Vec<AgentOffer> {
@@ -356,14 +418,46 @@ impl Setup {
             kept.filter_map(|(key, kept)| Some((key.strip_prefix(prefix)?.to_owned(), kept))).collect::<Vec<_>>()
         };
         let off = under(INSTRUCTION_OFF).into_iter().map(|(id, _)| id);
+        let deleted = under(INSTRUCTION_DELETED).into_iter().map(|(id, _)| id);
         let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
-        told::Theirs::from_kept(under(INSTRUCTION), off, own, told::own_file(self.shared.home()))
+        told::Theirs::from_kept(under(INSTRUCTION), off, deleted, own, told::own_file(self.shared.home()))
     }
 
     /// Keeps the person's words in place of a piece of what Gannet tells agents (`instruction:<id>`),
-    /// whether they turned one off (`instruction-off:<id>`, `true` or empty), or their own words:
-    /// from any of their devices, as what they say to a session is.
+    /// whether they turned one off (`instruction-off:<id>`, `true` or empty), whether they removed
+    /// a template (`instruction-deleted:<id>`, `true` or empty, or `*` to restore all), or their
+    /// own words: from any of their devices, as what they say to a session is.
     fn set_words(&self, key: &str, words: &str) -> Result<()> {
+        if let Some(id) = key.strip_prefix(INSTRUCTION_DELETED) {
+            if id == "*" {
+                return match words {
+                    "false" | "0" | "off" | "" => {
+                        let mut store = self.store();
+                        for piece_id in told::changeable_ids() {
+                            let del_key = format!("{INSTRUCTION_DELETED}{piece_id}");
+                            if store.setting(&del_key)?.is_some() {
+                                store.unset(&del_key)?;
+                                store.unset(&format!("{INSTRUCTION_OFF}{piece_id}"))?;
+                                store.unset(&format!("{INSTRUCTION}{piece_id}"))?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    other => bail!("All removed templates are restored with empty or false, not {other}."),
+                };
+            }
+            told::switchable(id)?;
+            return match words {
+                "true" | "1" | "on" => self.store().set(key, "true"),
+                "false" | "0" | "off" | "" => {
+                    let mut store = self.store();
+                    store.unset(key)?;
+                    store.unset(&format!("{INSTRUCTION_OFF}{id}"))?;
+                    store.unset(&format!("{INSTRUCTION}{id}"))
+                }
+                other => bail!("A template is removed with true and restored with false, not {other}."),
+            };
+        }
         if let Some(id) = key.strip_prefix(INSTRUCTION_OFF) {
             told::switchable(id)?;
             return match words {
@@ -374,10 +468,15 @@ impl Setup {
         }
         if let Some(id) = key.strip_prefix(INSTRUCTION) {
             let off = format!("{INSTRUCTION_OFF}{id}");
+            let deleted = format!("{INSTRUCTION_DELETED}{id}");
             let mut store = self.store();
             return match told::kept(id, words)? {
-                told::Kept::Theirs(kept) => store.set(key, &kept).and_then(|()| store.unset(&off)),
-                told::Kept::Gannets => store.unset(key).and_then(|()| store.unset(&off)),
+                told::Kept::Theirs(kept) => {
+                    store.set(key, &kept).and_then(|()| store.unset(&off)).and_then(|()| store.unset(&deleted))
+                }
+                told::Kept::Gannets => {
+                    store.unset(key).and_then(|()| store.unset(&off)).and_then(|()| store.unset(&deleted))
+                }
                 told::Kept::Off => store.unset(key).and_then(|()| store.set(&off, "true")),
             };
         }
@@ -420,6 +519,7 @@ impl Setup {
         let taking = self.taking().map(|(name, _)| name);
         let mut all_agents: Vec<AgentOffer> = agents.collect();
         all_agents.extend(self.profile_offers());
+        let roles = self.role_offers(&all_agents);
         HostSettings {
             name: self.shared.name().unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
@@ -451,6 +551,7 @@ impl Setup {
             failover_order: self.failover_order(),
             bring_in_new: self.bring_in_new(),
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            roles,
         }
     }
 
@@ -744,7 +845,11 @@ impl Setup {
         if let Some(option) = key.strip_prefix(OPTION) {
             return self.choose_option(option, value);
         }
-        if key.starts_with(INSTRUCTION) || key.starts_with(INSTRUCTION_OFF) || key == OWN_WORDS {
+        if key.starts_with(INSTRUCTION)
+            || key.starts_with(INSTRUCTION_OFF)
+            || key.starts_with(INSTRUCTION_DELETED)
+            || key == OWN_WORDS
+        {
             return self.set_words(key, value);
         }
         if key == GUARDIAN {

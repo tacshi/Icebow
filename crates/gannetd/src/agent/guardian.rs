@@ -97,6 +97,149 @@ const SAFE_JS_BINARIES: &[&str] = &[
 
 const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh"];
 
+/// Evaluates an ACP permission request under deterministic read-only policy for `@role` sidecars.
+/// Allows workspace-scoped reads, search, read-only shell inspection, and read-only `git`/`gh`
+/// commands; denies edits, file writes, redirects, and mutating commands.
+pub(super) fn review_read_only(params: &Value, allowed_roots: &[PathBuf]) -> Verdict {
+    let call = &params["toolCall"];
+    let kind = call["kind"].as_str().unwrap_or("");
+    if let Some(summary) = super::tool::auto_allow(call) {
+        return Verdict::Allow(summary.to_owned());
+    }
+    match kind {
+        "read" | "search" => match classify_file_tool(call, kind, allowed_roots) {
+            Classification::Safe(summary) => Verdict::Allow(summary),
+            _ => {
+                Verdict::Deny("Read outside this workspace or of a sensitive file is blocked in read-only mode.".into())
+            }
+        },
+        "edit" | "write" | "delete" | "move" => {
+            Verdict::Deny("This role runs read-only; describe the suggested edit instead of modifying files.".into())
+        }
+        "execute" => {
+            let Some(line) = always::command_line(params) else {
+                return Verdict::Deny("Unrecognized shell command blocked in read-only role.".into());
+            };
+            let Some(commands) = always::commands(line) else {
+                return Verdict::Deny("Shell redirections or subshells are blocked in read-only role.".into());
+            };
+            if commands.is_empty() {
+                return Verdict::Deny("Empty shell command blocked in read-only role.".into());
+            }
+            if commands.iter().any(|cmd| is_hard_gated_command(cmd) || touches_disallowed_path(cmd, allowed_roots)) {
+                return Verdict::Deny("Sensitive or out-of-workspace command blocked in read-only role.".into());
+            }
+            let has_substantive = commands.iter().any(|cmd| !always::is_cd(cmd));
+            if has_substantive && commands.iter().all(|cmd| always::is_cd(cmd) || is_strictly_read_only_command(cmd)) {
+                Verdict::Allow(compact_summary(line))
+            } else {
+                Verdict::Deny(
+                    "This role runs read-only; only read-only inspection and read-only git/gh commands are allowed."
+                        .into(),
+                )
+            }
+        }
+        _ => Verdict::Deny("This role runs read-only; mutating actions are blocked.".into()),
+    }
+}
+
+fn is_strictly_read_only_command(command: &[String]) -> bool {
+    let Some(raw) = command.first() else { return false };
+    let prog = base_program(raw);
+    let args = &command[1..];
+    match prog {
+        "git" => is_read_only_git(command),
+        "gh" => is_read_only_gh(command),
+        "find" => !args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fprint0" | "-fls"
+            )
+        }),
+        _ => READ_ONLY_PROGRAMS.contains(&prog) && !writes_or_runs(prog, args),
+    }
+}
+
+/// Whether arguments turn a program that otherwise only reads into one that writes a file or runs
+/// another program: `sort -o`, `yq -i`, `tree -o`, `rg --pre`, `uniq in out`, `file -C`.
+fn writes_or_runs(prog: &str, args: &[String]) -> bool {
+    let flag = |short: &str, long: &str| {
+        args.iter().any(|arg| {
+            let arg = arg.as_str();
+            (!short.is_empty() && arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains(short))
+                || (!long.is_empty() && (arg == long || arg.starts_with(&format!("{long}="))))
+        })
+    };
+    match prog {
+        "sort" => flag("o", "--output"),
+        "yq" => flag("i", "--inplace"),
+        "tree" => flag("o", ""),
+        "file" => flag("C", "--compile"),
+        "rg" => flag("", "--pre"),
+        "fd" => flag("x", "--exec") || flag("X", "--exec-batch"),
+        "uniq" => args.iter().filter(|arg| !arg.starts_with('-')).count() > 1,
+        "date" => flag("s", "--set") || args.iter().any(|arg| !arg.starts_with('-') && !arg.starts_with('+')),
+        _ => false,
+    }
+}
+
+fn is_read_only_git(command: &[String]) -> bool {
+    // Skip leading git global flags like `-C <dir>` or `--no-pager`; refuse the ones that can make
+    // git run another program (`-c core.pager=…`, `-c alias.…`, `--exec-path`).
+    let mut i = 1;
+    while i < command.len() {
+        let arg = command[i].as_str();
+        if matches!(arg, "-c" | "--config-env") || arg.starts_with("--config-env=") || arg.starts_with("--exec-path") {
+            return false;
+        }
+        if matches!(arg, "-C" | "--git-dir" | "--work-tree") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(sub) = command.get(i).map(String::as_str) else { return false };
+    let rest = &command[i + 1..];
+    // `--output=<file>` writes a file; `-O<cmd>` / `--open-files-in-pager` and `--ext-diff` run one.
+    let runs_or_writes = rest.iter().any(|a| {
+        let a = a.as_str();
+        a.starts_with("--output")
+            || a.starts_with("--open-files-in-pager")
+            || a == "--ext-diff"
+            || (sub == "grep" && a.starts_with("-O"))
+    });
+    if runs_or_writes {
+        return false;
+    }
+    match sub {
+        "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "ls-tree" | "blame" | "describe"
+        | "shortlog" | "grep" | "merge-base" | "cat-file" | "rev-list" | "for-each-ref" => true,
+        "branch" => !rest.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-d" | "-D" | "-m" | "-M" | "-c" | "-C" | "--delete" | "--move" | "--copy" | "--set-upstream-to"
+            ) || !a.starts_with('-')
+        }),
+        _ => false,
+    }
+}
+
+fn is_read_only_gh(command: &[String]) -> bool {
+    let sub = command.get(1).map(String::as_str);
+    let action = command.get(2).map(String::as_str);
+    matches!(
+        (sub, action),
+        (Some("pr"), Some("view" | "diff" | "checks" | "list" | "status"))
+            | (Some("issue"), Some("view" | "list" | "status"))
+            | (Some("run"), Some("view" | "list"))
+            | (Some("repo"), Some("view"))
+    )
+}
+
 /// Evaluates an ACP permission request using the layered Guardian policy.
 pub(super) async fn review(params: &Value, allowed_roots: &[PathBuf]) -> Verdict {
     let reviewer = std::env::var(CLASSIFIER_ENV).ok().filter(|cmd| !cmd.trim().is_empty());
@@ -800,5 +943,78 @@ mod tests {
                 "external classifier must never override HardGate"
             );
         }
+    }
+
+    #[test]
+    fn read_only_role_allows_reads_and_blocks_writes_and_mutations() {
+        let root = std::env::temp_dir().join(format!("gannet-ro-guardian-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let file = root.join("src.rs");
+        let _ = std::fs::write(&file, "fn main() {}\n");
+
+        let read_req = json!({
+            "toolCall": { "kind": "read", "title": "Read src.rs", "locations": [{ "path": file.to_string_lossy() }] }
+        });
+        assert!(matches!(review_read_only(&read_req, std::slice::from_ref(&root)), Verdict::Allow(_)));
+
+        let edit_req = json!({
+            "toolCall": { "kind": "edit", "title": "Edit src.rs", "locations": [{ "path": file.to_string_lossy() }] }
+        });
+        assert!(matches!(review_read_only(&edit_req, std::slice::from_ref(&root)), Verdict::Deny(_)));
+
+        let git_diff = json!({
+            "toolCall": { "kind": "execute", "rawInput": { "command": "git diff --stat" } }
+        });
+        assert!(matches!(review_read_only(&git_diff, std::slice::from_ref(&root)), Verdict::Allow(_)));
+
+        let git_commit = json!({
+            "toolCall": { "kind": "execute", "rawInput": { "command": "git commit -m oops" } }
+        });
+        assert!(matches!(review_read_only(&git_commit, std::slice::from_ref(&root)), Verdict::Deny(_)));
+
+        let redirect = json!({
+            "toolCall": { "kind": "execute", "rawInput": { "command": "echo hi > pwn.txt" } }
+        });
+        assert!(matches!(review_read_only(&redirect, std::slice::from_ref(&root)), Verdict::Deny(_)));
+
+        let runs = |line: &str| {
+            let req = json!({ "toolCall": { "kind": "execute", "rawInput": { "command": line } } });
+            review_read_only(&req, std::slice::from_ref(&root))
+        };
+        for writes_or_runs in [
+            "git -c core.pager=touch-me log",
+            "git -c alias.x=!touch log",
+            "git --config-env=core.pager=X log",
+            "git diff --output=out.patch",
+            "git log -p --output=out.patch",
+            "git grep -Otouch needle",
+            "git grep --open-files-in-pager=touch needle",
+            "git diff --ext-diff",
+            "sort -o out.txt src.rs",
+            "sort --output=out.txt src.rs",
+            "yq -i .a=1 file.yaml",
+            "tree -o out.txt",
+            "rg --pre=touch needle",
+            "fd -x touch",
+            "fd --exec-batch touch",
+            "find . -fls out.txt",
+            "uniq src.rs out.txt",
+            "file -C -m magic",
+            "date 0101000026",
+        ] {
+            assert!(matches!(runs(writes_or_runs), Verdict::Deny(_)), "{writes_or_runs} must be blocked");
+        }
+        for reads in [
+            "git -C . log --oneline -5",
+            "git diff HEAD --stat",
+            "sort -n src.rs",
+            "rg needle",
+            "uniq src.rs",
+            "date +%s",
+        ] {
+            assert!(matches!(runs(reads), Verdict::Allow(_)), "{reads} must be allowed");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

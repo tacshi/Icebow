@@ -1,3 +1,4 @@
+mod roles;
 mod welcome;
 
 use std::time::Duration;
@@ -18,11 +19,12 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
-        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_split, allowances, compact, corner,
-        danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words,
-        label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details, result_closes, result_opens,
-        row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame, settings_list,
-        small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways, workings,
+        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_split, allowances,
+        compact, corner, danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits,
+        kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details,
+        result_closes, result_opens, row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame,
+        settings_list, small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways,
+        workings,
     },
 };
 
@@ -33,6 +35,7 @@ pub(crate) type Open = Signal<Option<&'static str>>;
 const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 const AGENT: &str = "agent";
+const ROLES: &str = "roles";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const ARCHIVED: &str = "archived";
@@ -83,6 +86,13 @@ fn parts(desk: Desk) -> Vec<Part> {
     ));
     let agents = Some("Sessions");
     parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
+    parts.push(part(
+        ROLES,
+        "Roles",
+        Icon::At,
+        agents,
+        "roles team reviewer brainstormer @role sidecar provider read only",
+    ));
     parts.push(part(
         INSTRUCTIONS,
         "Instructions",
@@ -353,6 +363,27 @@ fn model_named(options: &[AgentOption]) -> SharedString {
     named.unwrap_or(value).clone().into()
 }
 
+fn custom_agent_row(settings: &HostSettings) -> AgentRow {
+    let usual = usual_agent(settings);
+    AgentRow {
+        key: AGENT_CUSTOM.into(),
+        glyph: Icon::Terminal,
+        name: "Another agent".into(),
+        version: SharedString::default(),
+        says: match (settings.command.trim(), settings.taking.as_deref()) {
+            ("", Some(taking)) if usual == AGENT_CUSTOM => taking.to_owned().into(),
+            ("", _) => "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
+            (command, _) => command.to_owned().into(),
+        },
+        usual: usual == AGENT_CUSTOM,
+        disabled: false,
+        toggleable: false,
+        act: SharedString::default(),
+        quota: None,
+        model: SharedString::default(),
+    }
+}
+
 fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
     let usual = usual_agent(settings);
     let known = settings.agents.iter().map(|agent| {
@@ -380,24 +411,8 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
             model: model_named(options),
         }
     });
-    let custom = AgentRow {
-        key: AGENT_CUSTOM.into(),
-        glyph: Icon::Terminal,
-        name: "Another agent".into(),
-        version: SharedString::default(),
-        says: match (settings.command.trim(), settings.taking.as_deref()) {
-            ("", Some(taking)) if usual == AGENT_CUSTOM => taking.to_owned().into(),
-            ("", _) => "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
-            (command, _) => command.to_owned().into(),
-        },
-        usual: usual == AGENT_CUSTOM,
-        disabled: false,
-        toggleable: false,
-        act: SharedString::default(),
-        quota: None,
-        model: SharedString::default(),
-    };
-    known.chain(std::iter::once(custom)).collect()
+    let has_custom = !settings.command.trim().is_empty() || usual == AGENT_CUSTOM;
+    known.chain(has_custom.then(|| custom_agent_row(settings))).collect()
 }
 
 /// What a row says of an agent: what is happening to it, or who it is signed in as, and where it
@@ -494,10 +509,12 @@ fn instructions_on(host: Host) -> impl IntoElement {
     let own = move || SharedString::from(host.settings().map(|settings| settings.own_words).unwrap_or_default());
     let keep = move |id: &str, words: String| host.set(&format!("instruction:{id}"), &words);
     let switch = move |id: &str, off: bool| host.set(&format!("instruction-off:{id}"), if off { "true" } else { "" });
+    let delete = move |id: &str| host.set(&format!("instruction-deleted:{id}"), "true");
+    let restore = move |id: &str| host.set(&format!("instruction-deleted:{id}"), "");
     let says = move || {
         let words: usize = pieces()
             .iter()
-            .filter(|piece| !piece.off)
+            .filter(|piece| !piece.off && !piece.deleted)
             .map(|piece| piece.yours.as_ref().unwrap_or(&piece.gannets).split_whitespace().count())
             .sum();
         SharedString::from(format!(
@@ -535,7 +552,7 @@ fn instructions_on(host: Host) -> impl IntoElement {
             move |words| host.set("own-words", &words),
         );
         view()
-            .child(group_of("What agents are told", habits(kind(true), keep, switch)))
+            .child(group_of("What agents are told", habits(kind(true), keep, switch, delete, restore)))
             .child(group_of("Your own words", spaced(view().gap_2().child(note(file)).child(own_words))))
             .child(group_of("How Gannet works", workings(kind(false))))
     };
@@ -694,11 +711,13 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         },
     );
     let rows = move || agent_rows(&settings(), changes);
+    let add = move || custom_agent_row(&settings());
     let on_toggle = move |key: &SharedString, enabled: bool| {
         host.set(&format!("agent-disabled:{key}"), if enabled { "false" } else { "true" });
     };
     view().gap_3().child(none).child(head).child(guardian).child(failover).child(failover_order).child(agent_split(
         rows,
+        add,
         act,
         on_toggle,
         move |key| agent_body(host, open, key, changes),
@@ -719,10 +738,7 @@ fn resolved_failover_order(settings: &HostSettings) -> (Vec<AgentOffer>, Vec<Age
             included.push(agent.clone());
         }
     }
-    let excluded = available
-        .into_iter()
-        .filter(|agent| !included.iter().any(|kept| kept.id == agent.id))
-        .collect();
+    let excluded = available.into_iter().filter(|agent| !included.iter().any(|kept| kept.id == agent.id)).collect();
     if included.is_empty() { (excluded, Vec::new()) } else { (included, excluded) }
 }
 
@@ -1494,9 +1510,8 @@ fn archived_subtitle(listed: &Listed, several: bool) -> SharedString {
 }
 
 fn archived(desk: Desk, open: Open) -> impl IntoElement {
-    let sessions = computed(move || {
-        desk.sessions().into_iter().filter(|listed| listed.session.archived).collect::<Vec<_>>()
-    });
+    let sessions =
+        computed(move || desk.sessions().into_iter().filter(|listed| listed.session.archived).collect::<Vec<_>>());
     let empty = move || sessions.with(Vec::is_empty);
     let row = move |item: ReadSignal<Listed>, index: ReadSignal<usize>| {
         let (host, id) = item.with_untracked(|listed| (listed.host, listed.session.id.clone()));
@@ -1537,6 +1552,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, own) => general(desk, own).into_element(),
         (AGENT, _) => agent(desk, open).into_element(),
+        (ROLES, _) => roles::page(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (ARCHIVED, _) => archived(desk, open).into_element(),
@@ -1560,47 +1576,44 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
         }
     });
     let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, result_opens, result_closes);
-    when(
-        on_screen,
-        move || {
-            let shown = move || {
-                open.get().filter(|part| *part != LIST).unwrap_or_else(|| {
-                    if is_open() { first(desk) } else { last_part.get() }
-                })
-            };
-            let body = dynamic(move || {
-                let part = shown();
-                let _own = desk.own();
-                untracked(|| body(desk, open, part))
-            });
-            let host_status = move || {
-                let host = desk.own().unwrap_or_else(|| desk.current());
-                match host.settings() {
-                    Some(settings) => HostStatus {
-                        name: SharedString::from(settings.name),
-                        detail: SharedString::from(format!("Running \u{00b7} {}", settings.build)),
-                        online: true,
-                    },
-                    None if host.has_host() => {
-                        HostStatus { name: host.computer_name(), detail: "Reconnecting\u{2026}".into(), online: false }
-                    }
-                    None => HostStatus { name: "Host".into(), detail: "Not running".into(), online: false },
+    when(on_screen, move || {
+        let shown = move || {
+            open.get()
+                .filter(|part| *part != LIST)
+                .unwrap_or_else(|| if is_open() { first(desk) } else { last_part.get() })
+        };
+        let body = dynamic(move || {
+            let part = shown();
+            let _own = desk.own();
+            untracked(|| body(desk, open, part))
+        });
+        let host_status = move || {
+            let host = desk.own().unwrap_or_else(|| desk.current());
+            match host.settings() {
+                Some(settings) => HostStatus {
+                    name: SharedString::from(settings.name),
+                    detail: SharedString::from(format!("Running \u{00b7} {}", settings.build)),
+                    online: true,
+                },
+                None if host.has_host() => {
+                    HostStatus { name: host.computer_name(), detail: "Reconnecting\u{2026}".into(), online: false }
                 }
-            };
-            settings_frame(
-                parts(desk),
-                shown,
-                move |part| open.set(Some(part)),
-                move || open.set(None),
-                host_status,
-                move || open.set(Some(ABOUT)),
-                &card_motion,
-                &backdrop_motion,
-                is_open,
-                body,
-            )
-        },
-    )
+                None => HostStatus { name: "Host".into(), detail: "Not running".into(), online: false },
+            }
+        };
+        settings_frame(
+            parts(desk),
+            shown,
+            move |part| open.set(Some(part)),
+            move || open.set(None),
+            host_status,
+            move || open.set(Some(ABOUT)),
+            &card_motion,
+            &backdrop_motion,
+            is_open,
+            body,
+        )
+    })
     .into_element()
 }
 
@@ -1697,13 +1710,11 @@ mod tests {
                 ("Claude".into(), format!("ada@example.com \u{b7} Max 20x \u{b7} {own}"), true, String::new()),
                 ("Codex".into(), "Not signed in \u{b7} Your own install".into(), false, "Sign in".into()),
                 ("Quill".into(), "Not installed".into(), false, String::new()),
-                (
-                    "Another agent".into(),
-                    "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
-                    false,
-                    String::new()
-                ),
             ]
+        );
+        assert_eq!(
+            custom_agent_row(&settings).says,
+            "Any agent that speaks the Agent Client Protocol, started by a command you give."
         );
         assert_eq!(rows(&settings, false)[1].3, "Sign in", "an agent signs in from a phone too");
         assert_eq!(usual_agent(&settings), "claude-acp");

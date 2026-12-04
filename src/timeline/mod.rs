@@ -1,7 +1,7 @@
 pub(crate) mod naming;
 
 use gannet_client::{By, Step};
-use gannet_proto::{HandedFile, Mention, Quote, SessionSummary, Task, TaskState, Todo};
+use gannet_proto::{HandedFile, Mention, Quote, SessionId, SessionSummary, Task, TaskState, Todo};
 use nsh_core::prelude::SharedString;
 
 pub(crate) fn live(task: &Task) -> bool {
@@ -240,12 +240,22 @@ impl Folds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoleCard {
+    pub handle: SharedString,
+    pub label: SharedString,
+    pub agent: SharedString,
+    pub child: SessionId,
+    pub asked: SharedString,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Block {
     Said(Said),
     Work(Work),
     Answer(Answer),
     Visual(Visual),
     Canvas(CanvasCard),
+    Role(RoleCard),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -597,6 +607,19 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 }
                 built.mark(step.at);
             }
+            By::Role => {
+                built.close(step.at, Stands::Done);
+                if let Some(role) = &step.role {
+                    built.blocks.push(Block::Role(RoleCard {
+                        handle: role.handle.clone().into(),
+                        label: role.label.clone().into(),
+                        agent: role.agent.clone().into(),
+                        child: role.child.clone(),
+                        asked: step.text.clone().into(),
+                    }));
+                }
+                built.mark(step.at);
+            }
             By::Agent => built.step(&step.text),
             By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
             By::Mentions => built.mention(&step.mentions),
@@ -637,7 +660,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
         match block {
             Block::Said(said) => next = said.back.filter(|back| back.fork).map(|back| Fork::Before(back.said)),
             Block::Answer(Answer { reply: Some(reply), .. }) => reply.fork = next,
-            Block::Answer(_) | Block::Work(_) | Block::Visual(_) | Block::Canvas(_) => {}
+            Block::Answer(_) | Block::Work(_) | Block::Visual(_) | Block::Canvas(_) | Block::Role(_) => {}
         }
     }
 }
@@ -656,6 +679,7 @@ mod tests {
             from: None,
             drawn: None,
             canvas: None,
+            role: None,
             files: Vec::new(),
             mentions: Vec::new(),
             todos: Vec::new(),
@@ -802,6 +826,7 @@ mod tests {
                 Block::Answer(_) => "answer",
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
+                Block::Role(_) => "role",
             })
             .collect();
         assert_eq!(shapes, ["said", "work", "visual", "work"]);
@@ -858,6 +883,7 @@ mod tests {
                 Block::Answer(_) => "answer",
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
+                Block::Role(_) => "role",
             })
             .collect();
         assert_eq!(kinds, ["said", "work", "answer", "said", "work", "answer"]);

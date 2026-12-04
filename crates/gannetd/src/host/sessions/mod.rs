@@ -3,6 +3,7 @@
 
 mod brought;
 mod handover;
+mod roles;
 mod waiting;
 
 use std::{
@@ -338,6 +339,7 @@ impl Sessions {
                 | Item::Note { .. }
                 | Item::Visual { .. }
                 | Item::Canvas { .. }
+                | Item::Role { .. }
                 | Item::Picture { .. }
                 | Item::Todos { .. }
                 | Item::Proposal { .. }
@@ -528,6 +530,11 @@ impl Sessions {
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
         }
+        if !said.roles.is_empty() {
+            for role_output in self.role_context_for_main(&session, &said.roles).map_err(fail_back)? {
+                asked = format!("{asked}\n\n{role_output}");
+            }
+        }
         for other in &said.brought {
             asked = format!("{asked}\n\n{}", attached::elsewhere(&other.text, &other.on));
         }
@@ -703,6 +710,8 @@ impl Sessions {
             self.tell(Change::Shell(event));
         }
         if should_clear {
+            // Its role sidecars work in its worktree: they stop before the worktree goes.
+            self.settle_role_children(session);
             self.clear_worktrees(session);
             self.cascade_settle_children(session);
         }
@@ -1346,7 +1355,9 @@ impl Sessions {
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let has = Has { tools: tool.is_some(), browser: browser.is_some(), git, handed: &outbox, received: &inbox };
-        let told = self.setup.told(&has);
+        let mut told = self.setup.told(&has);
+        let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
+        let read_only = role_meta.as_ref().is_some_and(|r| r.access == gannet_proto::RoleAccess::ReadOnly);
         let before = if turn > 1 {
             let now = match &ask {
                 Ask::Turn { of, .. } => *of,
@@ -1362,7 +1373,16 @@ impl Sessions {
             None
         };
         let profile = self.setup.profile_for(session);
-        let (env, disabled_tools) = profile.map(|p| (p.env, p.disabled_tools)).unwrap_or_default();
+        let (env, mut disabled_tools) = profile.map(|p| (p.env, p.disabled_tools)).unwrap_or_default();
+        if let Some(role) = &role_meta {
+            let (role_extra, role_disabled) = self.role_system_prompt(role);
+            told.push_str(&role_extra);
+            for name in role_disabled {
+                if !disabled_tools.contains(&name) {
+                    disabled_tools.push(name);
+                }
+            }
+        }
         let start = Start {
             folders,
             agent_session,
@@ -1375,6 +1395,7 @@ impl Sessions {
             told,
             before,
             guardian: self.setup.guardian(),
+            read_only,
             env,
             disabled_tools,
         };
@@ -2425,6 +2446,7 @@ mod exit_tests {
                 on: "Mac".into(),
                 hops: 1,
             }),
+            role: None,
         }
     }
 

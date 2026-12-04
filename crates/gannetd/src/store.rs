@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
     Asker, Changes, Chosen, Ci, CiState, Claim, Device, DeviceId, Event, Handed, HandedFile, Held, HostId, Item, Point,
-    Project, ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
+    Project, ProjectId, Request, Seq, SessionId, SessionRole, SessionState, SessionSummary, Task,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     agents TEXT,
     asked_by TEXT,
     -- The turns it had when it last settled: it settles again only once a later turn leaves work.
-    settled_turns INTEGER
+    settled_turns INTEGER,
+    -- JSON-encoded SessionRole when this session is a bound @role sidecar of another session.
+    role_meta TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -128,6 +130,12 @@ CREATE TABLE IF NOT EXISTS session_children (
     child_session TEXT NOT NULL,
     PRIMARY KEY (parent_session_id, child_host, child_session)
 );
+CREATE TABLE IF NOT EXISTS session_roles (
+    parent_session_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    child_session_id INTEGER NOT NULL,
+    PRIMARY KEY (parent_session_id, role)
+);
 CREATE TABLE IF NOT EXISTS session_github_links (
     session_id INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
     title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL, head_sha TEXT,
@@ -173,6 +181,7 @@ DROP TABLE IF EXISTS turns;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS session_projects;
 DROP TABLE IF EXISTS session_children;
+DROP TABLE IF EXISTS session_roles;
 DROP TABLE IF EXISTS works;
 DROP TABLE IF EXISTS work_projects;";
 
@@ -213,6 +222,22 @@ pub(crate) struct Store {
 pub(crate) struct Begun {
     pub turn: u64,
     pub said: u64,
+}
+
+/// What a new session opens with, besides its places.
+struct Opening<'a> {
+    title: &'a str,
+    says: &'a str,
+    taken: Taken<'a>,
+    asked: bool,
+    asked_by: Option<String>,
+    role: Option<String>,
+}
+
+/// The places of chosen projects: a session makes its own worktree of a repository not on trunk.
+fn chosen_places(projects: &[Project]) -> Vec<(String, String, bool)> {
+    let made = |project: &Project| !project.repository || crate::files::on_trunk(Path::new(&project.path));
+    projects.iter().map(|project| (project.name.clone(), project.path.clone(), made(project))).collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -381,7 +406,7 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch, paused, agents, asked_by
+    pr_watch, paused, agents, asked_by, role_meta
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -451,6 +476,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         pr_watch: row.get::<_, Option<String>>(26)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         paused: row.get::<_, Option<String>>(27)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         from: row.get::<_, Option<String>>(29)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        role: row.get::<_, Option<String>>(30)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -664,6 +690,7 @@ impl Store {
                 ("agents", "TEXT"),
                 ("asked_by", "TEXT"),
                 ("settled_turns", "INTEGER"),
+                ("role_meta", "TEXT"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
@@ -790,22 +817,58 @@ impl Store {
         taken: Taken<'_>,
         from: Option<&Asker>,
     ) -> Result<Event> {
+        let asked_by = from.map(serde_json::to_string).transpose()?;
+        self.open_session(Opening { title, says, taken, asked: true, asked_by, role: None }, &chosen_places(projects))
+    }
+
+    /// Creates a draft parent session (`turns = 0`, resting in `done` state) when the user opens a
+    /// blank New Session directly with `@brainstormer` or another role sidecar before starting Main.
+    pub(crate) fn begin_draft(
+        &mut self,
+        title: &str,
+        says: &str,
+        projects: &[Project],
+        taken: Taken<'_>,
+    ) -> Result<Event> {
+        let opening = Opening { title, says, taken, asked: false, asked_by: None, role: None };
+        self.open_session(opening, &chosen_places(projects))
+    }
+
+    /// Creates a `@role` sidecar session working in `places`, its parent's own folders (`made = 0`,
+    /// so the parent alone clears its worktree); `host::sessions::roles` binds it to the parent.
+    pub(crate) fn begin_role(
+        &mut self,
+        title: &str,
+        says: &str,
+        places: &[Kept],
+        taken: Taken<'_>,
+        role: &SessionRole,
+    ) -> Result<Event> {
+        let shared: Vec<_> =
+            places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();
+        let role = Some(serde_json::to_string(role)?);
+        self.open_session(Opening { title, says, taken, asked: true, asked_by: None, role }, &shared)
+    }
+
+    /// A new session in `places` (name, path, and whether the session made it): asked, it starts
+    /// running its first turn; not, it rests as a draft with none.
+    fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
+        let Opening { title, says, taken, asked, asked_by, role } = opening;
         let tx = self.db.transaction()?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
         let kept_agents = (!agents.is_empty()).then(|| serde_json::to_string(&agents)).transpose()?;
-        let kept_from = from.map(serde_json::to_string).transpose()?;
+        let (state, turns) = if asked { ("running", 1) } else { ("done", 0) };
         tx.execute(
-            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by)
-             VALUES (?1, ?1, 'running', ?2, ?3, 1, ?4, ?5, ?3, ?6, ?7, ?3, ?8)",
-            params![title, says, now, taken.agent, kept_agents, taken.choice, taken.hops, kept_from],
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta)
+             VALUES (?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9)",
+            params![title, says, now, taken.agent, kept_agents, taken.choice, taken.hops, asked_by, role, asked, state, turns],
         )?;
         let id = tx.last_insert_rowid();
-        for (position, project) in projects.iter().enumerate() {
-            let made = !project.repository || crate::files::on_trunk(Path::new(&project.path));
+        for (position, (name, path, made)) in places.iter().enumerate() {
             tx.execute(
                 "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, position as i64, project.name, project.path, made],
+                params![id, position as i64, name, path, made],
             )?;
         }
         let event = changed(&tx, id)?;
@@ -1081,13 +1144,7 @@ impl Store {
                     open_prs.push((*num, sha.clone()));
                 }
             }
-            places.push(MadePlace {
-                folder,
-                branches,
-                merged_prs,
-                open_prs,
-                held_elsewhere: held_elsewhere.clone(),
-            });
+            places.push(MadePlace { folder, branches, merged_prs, open_prs, held_elsewhere: held_elsewhere.clone() });
         }
         Ok(places)
     }
@@ -1735,6 +1792,25 @@ impl Store {
                  says = CASE state WHEN 'waiting' THEN says ELSE coalesce(?2, says) END
                  WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms()],
+                seq,
+            )
+            .optional()?;
+        let Some(place) = place else { return Ok(None) };
+        let timed = put(&tx, id, place, item)?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some((timed, event)))
+    }
+
+    /// Appends a timeline item to `session` regardless of its current state (used for sidecar
+    /// `Item::Role` cards recorded while the parent session stays resting).
+    pub(crate) fn append_any(&mut self, session: &SessionId, item: &Item) -> Result<Option<(Timed, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let place = tx
+            .query_row(
+                "UPDATE sessions SET items = items + 1, updated_ms = ?2 WHERE id = ?1 RETURNING items",
+                params![id, now_ms()],
                 seq,
             )
             .optional()?;

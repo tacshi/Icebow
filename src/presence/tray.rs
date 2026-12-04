@@ -303,6 +303,7 @@ mod tests {
                 pr_watch: None,
                 paused: None,
                 from: None,
+                role: None,
             },
         )
     }

@@ -397,69 +397,25 @@ pub fn quota_details(quota: &AgentQuota, now_ms: f64) -> View {
     view().gap_2().child(view().gap_2().child(windows)).child(tickets).child(credits).child(updated)
 }
 
-/// One compact stacked `%` + 3pt bar sub-meter inside a multi-window collapsed cell.
-fn mini_window_meter(window: &QuotaWindow) -> View {
-    let is_spent = window.remaining_pct == 0;
-    let tone = QuotaTone::of_window(window.remaining_pct, is_spent);
-    let pct = SharedString::from(format!("{}%", window.remaining_pct));
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .gap_1()
-        .child(
-            view().flex_row().justify_end().child(
-                label(pct, Type::Micro)
-                    .font_weight(STRONG)
-                    .tabular_nums()
-                    .number_of_lines(1)
-                    .text_color(move || tone.text_color()),
-            ),
-        )
-        .child(quota_meter(window.remaining_pct, is_spent, None))
-}
-
-/// One collapsed glance cell inside the sidebar strip.
-/// Prefers all 5-hour windows (falling back to weekly, then binding/credits).
-fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
-    let Some(quota) = &entry.quota else { return unknown_cell(entry) };
-    let windows = quota.summary_windows();
-    if windows.len() > 1 {
-        let meters: Vec<View> = windows.iter().map(|window| mini_window_meter(window)).collect();
-        if single {
-            return view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0)))
-                .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_1p5().child(meters));
-        }
-        let weight = 1.0 + 0.8 * (windows.len() - 1) as f32;
-        return view()
-            .flex_1()
-            .flex_grow(weight)
-            .min_w(px(0.0))
-            .flex_row()
-            .items_center()
-            .gap_1p5()
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 13.0)))
-            .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_1p5().child(meters));
-    }
-
-    let (tone, pct, remaining_pct, spent) = if let Some(window) = windows.first() {
-        let is_spent = window.remaining_pct == 0;
-        (
-            QuotaTone::of_window(window.remaining_pct, is_spent),
-            SharedString::from(format!("{}%", window.remaining_pct)),
-            window.remaining_pct,
-            is_spent,
-        )
-    } else {
-        let spent = quota.is_spent();
-        (QuotaTone::of_quota(quota), SharedString::from(glance_text(quota)), if spent { 0 } else { 100 }, spent)
-    };
-
+/// One collapsed meter: a quota reading's `%` and bar, led by the agent's glyph when `glyph` is set.
+/// `single` lays it out inline (`glyph | bar | %`) for a lone agent; otherwise it stacks `glyph … %` over the bar.
+fn glance_meter(
+    glyph: Option<Icon>,
+    text: SharedString,
+    remaining_pct: u8,
+    spent: bool,
+    tone: QuotaTone,
+    single: bool,
+    meter_id: &str,
+) -> View {
+    let pct = label(text, Type::Micro)
+        .font_weight(STRONG)
+        .tabular_nums()
+        .number_of_lines(1)
+        .text_color(move || tone.text_color());
+    let bar = quota_meter(remaining_pct, spent, None).test_id(meter_id);
+    let glyph_view =
+        |size: f32| glyph.map(|g| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(g, size)));
     if single {
         return view()
             .flex_1()
@@ -467,30 +423,54 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
             .flex_row()
             .items_center()
             .gap_2()
-            .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0)))
-            .child(view().flex_1().min_w(px(28.0)).child(quota_meter(remaining_pct, spent, None)))
-            .child(
-                label(pct, Type::Micro)
-                    .font_weight(STRONG)
-                    .tabular_nums()
-                    .number_of_lines(1)
-                    .text_color(move || tone.text_color()),
-            );
+            .children(glyph_view(14.0))
+            .child(view().flex_1().min_w(px(28.0)).child(bar))
+            .child(pct);
     }
     let head = view()
         .flex_row()
         .items_center()
-        .justify_between()
+        .min_h(px(13.0))
         .gap_1()
-        .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 13.0)))
-        .child(
-            label(pct, Type::Micro)
-                .font_weight(STRONG)
-                .tabular_nums()
-                .number_of_lines(1)
-                .text_color(move || tone.text_color()),
-        );
-    view().flex_1().min_w(px(0.0)).gap_1().child(head).child(quota_meter(remaining_pct, spent, None))
+        .justify_between()
+        .child(glyph_view(13.0).unwrap_or_else(view))
+        .child(pct);
+    view().flex_1().min_w(px(0.0)).gap_1().child(head).child(bar)
+}
+
+/// The collapsed meters for one agent, one per window, each its own cell in the strip row so every bar
+/// gets the same width. Prefers all 5-hour windows (falling back to weekly, then binding/credits).
+fn glance_cells(entry: &QuotaEntry, single: bool) -> Vec<View> {
+    let Some(quota) = &entry.quota else { return vec![unknown_cell(entry)] };
+    let windows = quota.summary_windows();
+    if windows.is_empty() {
+        let spent = quota.is_spent();
+        let meter_id = format!("quota-meter-{}", entry.id);
+        let text = SharedString::from(glance_text(quota));
+        return vec![glance_meter(
+            Some(entry.glyph),
+            text,
+            if spent { 0 } else { 100 },
+            spent,
+            QuotaTone::of_quota(quota),
+            single,
+            &meter_id,
+        )];
+    }
+    let many = windows.len() > 1;
+    windows
+        .iter()
+        .enumerate()
+        .map(|(i, window)| {
+            let spent = window.remaining_pct == 0;
+            let tone = QuotaTone::of_window(window.remaining_pct, spent);
+            let text = SharedString::from(format!("{}%", window.remaining_pct));
+            let meter_id =
+                if many { format!("quota-meter-{}-{i}", entry.id) } else { format!("quota-meter-{}", entry.id) };
+            let glyph = (i == 0).then_some(entry.glyph);
+            glance_meter(glyph, text, window.remaining_pct, spent, tone, single, &meter_id)
+        })
+        .collect()
 }
 
 /// A collapsed cell for an agent with no reading: its glyph, a dash, and an empty track.
@@ -721,7 +701,8 @@ pub fn quota_strip(
                     let rows: Vec<View> = packed
                         .into_iter()
                         .map(|indices| {
-                            let cells: Vec<View> = indices.into_iter().map(|i| glance_cell(&list[i], single)).collect();
+                            let cells: Vec<View> =
+                                indices.into_iter().flat_map(|i| glance_cells(&list[i], single)).collect();
                             view().w_full().flex_row().items_center().gap_2p5().child(cells)
                         })
                         .collect();
@@ -973,6 +954,32 @@ mod tests {
         assert_eq!(app.screen().count("75%").unwrap(), 0, "collapsed strip should prefer 5h over weekly");
         assert_eq!(app.screen().count("Spent").unwrap(), 0, "should render 0% instead of Spent");
 
+        // Multi-window (Agy) meters should start from the left edge under the logo and align with single-window meters above.
+        let claude_bar = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
+        let codex_bar = app.screen().layout("id:quota-meter-codex").unwrap().unwrap().bounds;
+        let agy_bar_0 = app.screen().layout("id:quota-meter-agy-0").unwrap().unwrap().bounds;
+        let agy_bar_1 = app.screen().layout("id:quota-meter-agy-1").unwrap().unwrap().bounds;
+        assert!(
+            (agy_bar_0.origin.x.0 - claude_bar.origin.x.0).abs() < 0.5,
+            "agy first bar should start at the same x as claude bar: agy={agy_bar_0:?}, claude={claude_bar:?}"
+        );
+        assert!(
+            (agy_bar_0.size.width.0 - claude_bar.size.width.0).abs() < 0.5,
+            "agy first bar should match claude bar width: agy={agy_bar_0:?}, claude={claude_bar:?}"
+        );
+        assert!(
+            (agy_bar_1.origin.x.0 - codex_bar.origin.x.0).abs() < 0.5,
+            "agy second bar should align with codex bar: agy={agy_bar_1:?}, codex={codex_bar:?}"
+        );
+        assert!(
+            (agy_bar_1.size.width.0 - codex_bar.size.width.0).abs() < 0.5,
+            "agy second bar should match codex bar width: agy={agy_bar_1:?}, codex={codex_bar:?}"
+        );
+        assert!(
+            (agy_bar_0.origin.y.0 - agy_bar_1.origin.y.0).abs() < 0.5,
+            "agy bars should share the same vertical baseline: bar0={agy_bar_0:?}, bar1={agy_bar_1:?}"
+        );
+
         // Expand and verify 0% is also used in the expanded breakdown.
         app.press("id:quota-toggle").unwrap();
         app.wait_for("Claude/GPT \u{00b7} 5-hour").unwrap();
@@ -1030,6 +1037,12 @@ mod tests {
         app.wait_for("81%").unwrap();
         app.wait_for("100%").unwrap();
         assert_eq!(app.screen().count("Antigravity").unwrap(), 0, "collapsed strip should not show provider name");
+
+        // A lone multi-window agent uses the lone single-window layout: inline bars side by side, equally wide.
+        let bar_0 = app.screen().layout("id:quota-meter-agy-0").unwrap().unwrap().bounds;
+        let bar_1 = app.screen().layout("id:quota-meter-agy-1").unwrap().unwrap().bounds;
+        assert!((bar_0.origin.y.0 - bar_1.origin.y.0).abs() < 0.5, "bars should share a row: {bar_0:?} {bar_1:?}");
+        assert!(bar_0.origin.x.0 + bar_0.size.width.0 < bar_1.origin.x.0, "second bar should follow the first");
 
         app.press("id:quota-toggle").unwrap();
         app.wait_for("Antigravity").unwrap();
@@ -1159,10 +1172,7 @@ mod tests {
             pack_strip_rows(&[single("a"), single("b"), single("c"), single("d"), single("e"), single("f")]),
             vec![vec![0, 1, 2], vec![3, 4, 5]]
         );
-        assert_eq!(
-            pack_strip_rows(&[single("a"), single("b"), dual_window]),
-            vec![vec![0, 1], vec![2]]
-        );
+        assert_eq!(pack_strip_rows(&[single("a"), single("b"), dual_window]), vec![vec![0, 1], vec![2]]);
     }
 
     #[test]

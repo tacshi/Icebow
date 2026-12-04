@@ -7,7 +7,7 @@ use super::{
     button::{
         Size, TILE, Variant, button, focus_ring, glyph_tile, icon_button, small_icon_button, system_menu, tile_row,
     },
-    icons::{Icon, icon},
+    icons::{Icon, icon, icon_of},
     layout::quiet_search,
     motion,
     status::project_mark,
@@ -98,9 +98,7 @@ pub fn grouped_page<M>(content: impl IntoChild<M>) -> impl IntoElement {
         .style_with(|s| {
             let edges = safe_area();
             let bottom = if keyboard_height().0 > 0.0 { 0.0 } else { edges.bottom.0 };
-            s.pl(px(tokens::inset() + edges.left.0))
-                .pr(px(tokens::inset() + edges.right.0))
-                .pb(px(32.0 + bottom))
+            s.pl(px(tokens::inset() + edges.left.0)).pr(px(tokens::inset() + edges.right.0)).pb(px(32.0 + bottom))
         })
         .child(content);
     view().flex_1().min_h(px(0.0)).pb_keyboard().child(
@@ -468,14 +466,15 @@ pub fn note(says: impl IntoReactive<SharedString>) -> Text {
 
 /// An inline toggle switch styled with Gannet's semantic tokens.
 pub fn toggle(
-    name: &'static str,
+    name: impl Into<SharedString>,
     checked: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(bool) + Copy + 'static,
 ) -> impl IntoElement {
+    let name: SharedString = name.into();
     switch()
         .checked(checked)
         .on_change(move |value: &bool| on_change(*value))
-        .accessibility_label(name)
+        .accessibility_label(move || Some(name.clone()))
         .rounded_full()
         .focus_visible(focus_ring)
         .track_style(move |s| {
@@ -1033,6 +1032,17 @@ pub fn kept_words(
     invites: &'static str,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
+    kept_words_with(name, kept, gannets, invites, on_keep, None::<View>)
+}
+
+fn kept_words_with<E>(
+    name: SharedString,
+    kept: impl Fn() -> SharedString + Copy + 'static,
+    gannets: impl Fn() -> SharedString + Copy + 'static,
+    invites: &'static str,
+    on_keep: impl Fn(String) + Copy + 'static,
+    leading: impl IntoChild<E>,
+) -> View {
     let typing = Typing::new(kept, on_keep);
     let field = input()
         .multiline(true)
@@ -1059,102 +1069,368 @@ pub fn kept_words(
     let cancel = when(move || typing.differs(), move || row_button("Cancel").on_press(move || typing.let_go()));
     let save =
         button(Variant::Default, Size::Sm, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
-    let acts = view().flex_row().flex_wrap().items_center().justify_end().gap_2().child(back).child(cancel).child(save);
+    let acts = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(leading)
+        .child(view().flex_1())
+        .child(back)
+        .child(cancel)
+        .child(save);
     view().gap_2().child(field).child(acts)
 }
 
-/// The pieces of what Gannet tells agents that the person may change, each with its words in a
-/// field: `on_keep` keeps the words they give for the piece of that id, and `on_switch` turns it
-/// off (`true`) or back on.
+/// Scope and word count shown on the compact second line of an instruction row.
+fn piece_meta(piece: &Instruction) -> SharedString {
+    let words = piece.yours.as_deref().unwrap_or(&piece.gannets).split_whitespace().count();
+    let count = if words == 1 { "1 word".to_owned() } else { format!("{words} words") };
+    if piece.goes_to.is_empty() {
+        SharedString::from(count)
+    } else {
+        SharedString::from(format!("{} \u{b7} {count}", piece.goes_to))
+    }
+}
+
+/// The pieces of what Gannet tells agents that the person may change, as a compact foldable list:
+/// each row toggles with a switch (matching Agents) and unfolds to edit or remove the template.
+/// Removed templates can be restored from a menu below the list.
 pub fn habits(
     all: impl Fn() -> Vec<Instruction> + Copy + 'static,
     on_keep: impl Fn(&str, String) + Copy + 'static,
     on_switch: impl Fn(&str, bool) + Copy + 'static,
+    on_delete: impl Fn(&str) + Copy + 'static,
+    on_restore: impl Fn(&str) + Copy + 'static,
 ) -> View {
+    let open: Signal<Option<String>> = signal(None);
+    let active = move || all().into_iter().filter(|piece| !piece.deleted).collect::<Vec<_>>();
+    let removed = move || all().into_iter().filter(|piece| piece.deleted).collect::<Vec<_>>();
     let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
-        view().child(when(move || at.get() > 0, rule)).child(habit(piece, on_keep, on_switch))
+        view().child(when(move || at.get() > 0, rule)).child(habit(piece, open, on_keep, on_switch, on_delete))
     };
-    view().child(each(all, |piece: &Instruction| piece.id.clone(), row))
+    let empty = when(
+        move || active().is_empty(),
+        || view().py_3().child(note("All templates removed. Restore any of them below.")),
+    );
+    let restore = when(
+        move || !removed().is_empty(),
+        move || {
+            view()
+                .child(when(move || !active().is_empty(), rule))
+                .child(view().py_2p5().flex_row().items_center().child(restore_templates(removed, on_restore)))
+        },
+    );
+    view().child(each(active, |piece: &Instruction| piece.id.clone(), row)).child(empty).child(restore)
 }
 
-/// A piece the person may change: its name, marked once they changed it or turned it off, a
-/// button that turns it off or on, the sessions it is told to, a word when Gannet's words changed
-/// under theirs, and its words while it is on.
+/// A compact foldable instruction row: chevron, title, status pills, scope/word count, and a
+/// switch consistent with Agents. Unfolds to show the editor, reset, and Delete.
 fn habit(
     piece: ReadSignal<Instruction>,
+    open: Signal<Option<String>>,
     on_keep: impl Fn(&str, String) + Copy + 'static,
     on_switch: impl Fn(&str, bool) + Copy + 'static,
+    on_delete: impl Fn(&str) + Copy + 'static,
 ) -> View {
     let id = stored(piece.with_untracked(|piece| piece.id.clone()));
     let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
     let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));
     let off = move || piece.with(|piece| piece.off);
-    let switch = row_button(move || SharedString::from(if off() { "Turn on" } else { "Turn off" }))
-        .on_press(move || on_switch(&id.get(), !off()));
+    let opened = computed(move || open.with(|open| open.as_deref() == Some(id.get().as_str())));
+    let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
+    let spoken = {
+        let name = name.clone();
+        move || {
+            let state = if opened.get() { "Hide details" } else { "Show details" };
+            Some(SharedString::from(format!("{name}. {state}")))
+        }
+    };
+    let title = view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_1p5()
+        .child(
+            label(name.clone(), Type::Body)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .style_when(off, |s| s.text_color(|| theme().muted_foreground)),
+        )
+        .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours")))
+        .child(when(move || !off() && piece.with(|piece| piece.moved), || pill("Updated")))
+        .child(when(off, || quiet_pill("Off")));
+    let meta =
+        label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
+    let fold = nsh_base::button()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .py_2p5()
+        .pr_2()
+        .focus_visible(focus_ring)
+        .accessibility_label(spoken)
+        .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) }))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
+        .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(title).child(meta));
+    let switch = view().flex_shrink_0().pl_2().child(toggle(
+        format!("Use {}", name),
+        move || !off(),
+        move |on| {
+            if !on && opened.get_untracked() {
+                open.set(None);
+            }
+            on_switch(&id.get(), !on);
+        },
+    ));
     let head = view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .child(label(name.clone(), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
-        .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours")))
-        .child(when(off, || pill("Off")))
-        .child(view().flex_1())
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+        .child(fold)
         .child(switch);
-    let moved = when(
-        move || !off() && piece.with(|piece| piece.moved),
+    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.gannets.clone()));
+    let details = when(
+        move || opened.get(),
         move || {
-            let mine = move || piece.with(|piece| piece.yours.clone().unwrap_or_default());
-            view()
-                .gap_1p5()
-                .p_3()
-                .rounded(|| tokens::corner(Corner::Medium))
-                .bg(|| tokens::ink(Ink::AttentionWash))
-                .child(label(
-                    "Gannet\u{2019}s own words for this changed since you put yours in their place. They now say:",
-                    Type::Step,
-                ))
-                .child(
-                    label(text(|piece| piece.gannets.clone()), Type::Step)
+            let moved = when(
+                move || !off() && piece.with(|piece| piece.moved),
+                move || {
+                    let mine = move || piece.with(|piece| piece.yours.clone().unwrap_or_default());
+                    view()
+                        .gap_1p5()
+                        .p_3()
+                        .rounded(|| tokens::corner(Corner::Medium))
+                        .bg(|| tokens::ink(Ink::AttentionWash))
+                        .child(label(
+                            "Gannet\u{2019}s own words for this changed since you put yours in their place. They now say:",
+                            Type::Step,
+                        ))
+                        .child(
+                            label(text(|piece| piece.gannets.clone()), Type::Step)
+                                .text_pretty()
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            view().flex_row().child(row_button("Keep mine").on_press(move || on_keep(&id.get(), mine()))),
+                        )
+                },
+            );
+            let gannets = text(|piece| piece.gannets.clone());
+            let delete = danger_row_button("Delete").on_press(move || {
+                open.set(None);
+                on_delete(&id.get());
+            });
+            let words = kept_words_with(
+                name.clone(),
+                kept,
+                gannets,
+                "Empty turns it off.",
+                move |words| on_keep(&id.get(), words),
+                delete,
+            );
+            view().pl(px(24.0)).pb_3().pt_0p5().gap_2().child(moved).child(words)
+        },
+    );
+    let at = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
+    view()
+        .test_id(&at)
+        .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
+        .child(head)
+        .child(details)
+}
+
+/// A menu for restoring removed template instructions individually or all at once.
+fn restore_templates(
+    removed: impl Fn() -> Vec<Instruction> + Copy + 'static,
+    on_restore: impl Fn(&str) + Copy + 'static,
+) -> AnyElement {
+    let listed = signal(false);
+    let trigger_text = move || {
+        let count = removed().len();
+        SharedString::from(format!("Restore removed ({count})"))
+    };
+    let spoken = trigger_text;
+    let trigger = nsh_base::button()
+        .h(px(Size::Sm.height()))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pl_2p5()
+        .pr_2()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .selected(move || listed.get())
+        .style_when(move || listed.get(), |s| s.bg(|| theme().muted))
+        .accessibility_label(move || Some(spoken()))
+        .child(label(trigger_text, Type::Step).number_of_lines(1))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+    if !is_desktop() {
+        let items = move || {
+            let list = removed();
+            let many = list.len() > 1;
+            let mut entries: Vec<MenuButtonItem> =
+                list.into_iter().map(|piece| MenuButtonItem::new(piece.id, piece.name)).collect();
+            if many {
+                entries.push(MenuButtonItem::new("*", "Restore all"));
+            }
+            entries
+        };
+        return system_menu(spoken, items, move |id: &str| on_restore(id), trigger).into_element();
+    }
+    let list = move || {
+        let item_row = move |piece: ReadSignal<Instruction>, _| {
+            let id = stored(piece.with_untracked(|p| p.id.clone()));
+            let name = move || SharedString::from(piece.with(|p| p.name.clone()));
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || Some(SharedString::from(format!("Restore {}", name()))))
+                .on_press(move || {
+                    listed.set(false);
+                    on_restore(&id.get());
+                })
+                .child(label(name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        };
+        let restore_all = when(
+            move || removed().len() > 1,
+            move || {
+                view().child(view().my_1().child(rule())).child(
+                    nsh_base::button()
+                        .flex_row()
+                        .items_center()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(|| tokens::corner(Corner::Small))
+                        .transition_all()
+                        .duration(motion::INSTANT)
+                        .ease_out()
+                        .hover(|s| s.bg(|| theme().muted))
+                        .focus_visible(focus_ring)
+                        .accessibility_label("Restore all")
+                        .on_press(move || {
+                            listed.set(false);
+                            on_restore("*");
+                        })
+                        .child(label("Restore all", Type::Step).font_weight(FontWeight::MEDIUM)),
+                )
+            },
+        );
+        let choices = view()
+            .p_1p5()
+            .gap_0p5()
+            .child(each(removed, |piece: &Instruction| piece.id.clone(), item_row))
+            .child(restore_all);
+        view()
+            .w(px(tokens::floating(240.0)))
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(scroll().max_h(px(PICK_LIST)).child(choices))
+    };
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::Start)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(trigger)
+            .child(dynamic(list)),
+        Placement::Bottom,
+        Align::Start,
+    )
+    .into_element()
+}
+
+/// The pieces of what Gannet tells agents that say how Gannet works, in Gannet's words, folded
+/// until opened.
+pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
+    let open: Signal<Option<String>> = signal(None);
+    let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
+        let id = stored(piece.with_untracked(|piece| piece.id.clone()));
+        let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
+        let opened = computed(move || open.with(|open| open.as_deref() == Some(id.get().as_str())));
+        let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
+        let spoken = {
+            let name = name.clone();
+            move || {
+                let state = if opened.get() { "Hide details" } else { "Show details" };
+                Some(SharedString::from(format!("{name}. {state}")))
+            }
+        };
+        let meta = label(move || piece.with(piece_meta), Type::Meta)
+            .number_of_lines(1)
+            .text_color(|| theme().muted_foreground);
+        let fold = nsh_base::button()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2p5()
+            .py_2p5()
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) }))
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap_0p5()
+                    .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+                    .child(meta),
+            );
+        let words = when(
+            move || opened.get(),
+            move || {
+                view().pl(px(24.0)).pb_3().pt_0p5().child(
+                    label(move || SharedString::from(piece.with(|piece| piece.gannets.clone())), Type::Step)
                         .text_pretty()
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(view().flex_row().child(row_button("Keep mine").on_press(move || on_keep(&id.get(), mine()))))
-        },
-    );
-    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.gannets.clone()));
-    let words = move || {
-        let gannets = text(|piece| piece.gannets.clone());
-        kept_words(name.clone(), kept, gannets, "Empty turns it off.", move |words| on_keep(&id.get(), words))
-    };
-    let at = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
-    view().py_3().gap_2().test_id(&at).child(head).child(goes_to(piece)).child(moved).child(when(move || !off(), words))
-}
-
-/// The sessions a piece is told to, when not every one.
-fn goes_to(piece: ReadSignal<Instruction>) -> impl IntoElement {
-    when(
-        move || piece.with(|piece| !piece.goes_to.is_empty()),
-        move || {
-            label(move || SharedString::from(piece.with(|piece| piece.goes_to.clone())), Type::Meta)
-                .text_color(|| theme().muted_foreground)
-        },
-    )
-}
-
-/// The pieces of what Gannet tells agents that say how Gannet works, in Gannet's words.
-pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
-    let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
-        let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));
-        let words = label(text(|piece| piece.gannets.clone()), Type::Step)
-            .text_pretty()
-            .text_color(|| theme().muted_foreground);
-        let piece = view()
-            .py_3()
-            .gap_1()
-            .child(label(text(|piece| piece.name.clone()), Type::Body).font_weight(FontWeight::MEDIUM))
-            .child(goes_to(piece))
+            },
+        );
+        let at_id = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
+        let item = view()
+            .test_id(&at_id)
+            .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
+            .child(fold)
             .child(words);
-        view().child(when(move || at.get() > 0, rule)).child(piece)
+        view().child(when(move || at.get() > 0, rule)).child(item)
     };
     view().child(each(all, |piece: &Instruction| piece.id.clone(), row))
 }

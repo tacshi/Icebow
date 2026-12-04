@@ -103,6 +103,34 @@ pub enum Call {
     Watch { session: SessionId, cursor: Option<Seq> },
     #[serde(rename = "sessions.send")]
     Send(Saying),
+    /// Invokes a configured `@role` sidecar bound to an existing session, or starts a new draft
+    /// session with the role sidecar active when `session` is `None`.
+    #[serde(rename = "sessions.invokeRole")]
+    InvokeRole(InvokeRole),
+    /// Unbinds and archives the active sidecar for `(session, role)` so the next invocation starts fresh.
+    #[serde(rename = "sessions.resetRole")]
+    ResetRole { session: SessionId, role: String },
+    /// Lists bound roles and their current status for `session` (also used by Gannet MCP tools).
+    #[serde(rename = "sessions.listRoles")]
+    ListRoles { session: SessionId },
+    /// Reads the latest output (and optional history) of a bound `@role` sidecar for `session`.
+    #[serde(rename = "sessions.readRole")]
+    ReadRoleResult {
+        session: SessionId,
+        role: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_history: bool,
+    },
+    /// Saves or deletes (`role: None`) a `@role` in `<GANNET_HOME>/roles.json`.
+    #[serde(rename = "roles.save")]
+    SaveRole {
+        handle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<crate::RoleSpec>,
+    },
+    /// Restores built-in role templates into `<GANNET_HOME>/roles.json` (adding any missing defaults).
+    #[serde(rename = "roles.restoreDefaults")]
+    RestoreDefaultRoles {},
     #[serde(rename = "sessions.option")]
     Prefer { session: SessionId, option: String, value: String },
     /// Goes on with another of the host's agents in a session that is not working: it is told
@@ -743,6 +771,9 @@ pub struct Saying {
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<SessionId>,
+    /// Bound `@role` handles referenced inline in this message (their latest outputs are injected).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<Brought>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -763,6 +794,36 @@ pub struct Saying {
     /// GitHub PRs or issues linked to a new session on creation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<GitHubLink>,
+}
+
+/// Request payload for `sessions.invokeRole`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvokeRole {
+    /// Existing parent session, or `None` when invoked from a blank New Session composer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Role handle (e.g. `"reviewer"`, `"brainstormer"`).
+    pub role: String,
+    /// Prompt text after the leading `@role` (empty falls back to the role's `default_ask`).
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Optional one-off agent override when invoking an unconfigured role (or alongside saving).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Target projects when `session` is `None` (blank New Session).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<ProjectId>,
+    /// Explicit folders when `session` is `None`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// Worktree/branching choice when `session` is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branching: Option<Branching>,
+    /// Chosen main agent for the newly created draft session when `session` is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -851,6 +912,16 @@ pub enum Item {
         title: String,
         #[serde(default)]
         rev: u64,
+    },
+    /// Compact inline card linking to a bound `@role` sidecar session in the Right Stage.
+    Role {
+        handle: String,
+        label: String,
+        #[serde(default)]
+        agent: String,
+        child: SessionId,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        asked: String,
     },
     Picture {
         file: HandedFile,
