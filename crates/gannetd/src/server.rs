@@ -451,6 +451,18 @@ impl Connection {
                 | Call::JobStatus { .. }
                 | Call::StopJob { .. }
                 | Call::Attach { .. }
+                | Call::GitHubList { .. }
+                | Call::GitHubDetail { .. }
+                | Call::GitHubLink { .. }
+                | Call::GitHubMerge { .. }
+                | Call::GitHubDeleteBranch { .. }
+                | Call::GitHubRevert { .. }
+                | Call::GitHubComment { .. }
+                | Call::GitHubCheckLog { .. }
+                | Call::GitHubPullFiles { .. }
+                | Call::GitHubReview { .. }
+                | Call::GitHubCiLogs { .. }
+                | Call::GitHubRequestApproval { .. }
         )
     }
 

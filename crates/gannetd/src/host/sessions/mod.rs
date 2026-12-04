@@ -1054,7 +1054,7 @@ impl Sessions {
                     if !relevant {
                         continue;
                     }
-                    if let Ok((_, Some(merged))) = files::github::pull(&place.folder, *number).await
+                    if let Ok(Some(merged)) = files::github::merged_branch(&place.folder, *number).await
                         && !merged.fork
                     {
                         let mut remote_gone = !merged.there;
@@ -1110,10 +1110,7 @@ impl Sessions {
             }
         }
 
-        for folder in &sync_folders {
-            files::sync_trunk(folder, None, host.busy_paths()).await;
-        }
-
+        let bg_host = host.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if host.live().contains_key(&session) {
@@ -1148,6 +1145,14 @@ impl Sessions {
             }
         })
         .await;
+
+        if !sync_folders.is_empty() {
+            tokio::spawn(async move {
+                for folder in &sync_folders {
+                    files::sync_trunk(folder, None, bg_host.busy_paths()).await;
+                }
+            });
+        }
     }
 
     pub(super) fn archive(self: &Arc<Self>, session: &SessionId, archived: bool) -> Result<()> {

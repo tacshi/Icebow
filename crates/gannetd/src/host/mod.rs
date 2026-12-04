@@ -313,7 +313,11 @@ impl Host {
                 if !to_settle.is_empty() {
                     sessions.settle_and_tidy(&to_settle).await;
                 } else {
-                    crate::files::sync_trunk(&folder, None, sessions.busy_paths()).await;
+                    let sync_folder = folder.clone();
+                    let busy = sessions.busy_paths();
+                    tokio::spawn(async move {
+                        crate::files::sync_trunk(&sync_folder, None, busy).await;
+                    });
                 }
                 self.in_front();
                 let merged = self.github.after(&project, number, &format!("PR #{number} is merged")).await?;

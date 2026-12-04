@@ -304,6 +304,10 @@ fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
 pub(crate) struct GitHubCache {
     pub list: Option<GitHubList>,
     pub detail: Option<GitHubDetail>,
+    /// Cached PR/issue details keyed by `(repo_slug_lowercase, kind, number)` for instant switching.
+    pub details: HashMap<(String, gannet_proto::GitHubKind, u64), GitHubDetail>,
+    /// The item currently targeted by the detail pane, used to ignore stale responses.
+    pub detail_target: Option<(String, gannet_proto::GitHubKind, u64)>,
     /// The list is on its way; what was listed before stays until it comes.
     pub list_loading: bool,
     /// The pull request or issue opened is on its way.
@@ -323,6 +327,33 @@ pub(crate) struct GitHubCache {
     pub pull_files_errors: HashMap<(String, u64, String), String>,
     /// The PR whose changed files are currently being fetched.
     pub pull_files_loading: Option<(String, u64, String)>,
+}
+
+impl GitHubCache {
+    pub(crate) fn detail_key(detail: &GitHubDetail) -> (String, gannet_proto::GitHubKind, u64) {
+        match detail {
+            GitHubDetail::Pull(p) => (p.summary.repo.to_lowercase(), gannet_proto::GitHubKind::PullRequest, p.summary.number),
+            GitHubDetail::Issue(i) => (i.summary.repo.to_lowercase(), gannet_proto::GitHubKind::Issue, i.summary.number),
+        }
+    }
+
+    pub(crate) fn target_matches(&self, key: &(String, gannet_proto::GitHubKind, u64)) -> bool {
+        match &self.detail_target {
+            None => true,
+            Some((repo, kind, number)) => {
+                *kind == key.1 && *number == key.2 && (repo.is_empty() || key.0.is_empty() || *repo == key.0)
+            }
+        }
+    }
+
+    pub(crate) fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, gannet_proto::GitHubKind, u64) {
+        let key = Self::detail_key(detail);
+        if self.details.len() >= 32 && !self.details.contains_key(&key) {
+            self.details.clear();
+        }
+        self.details.insert(key.clone(), detail.clone());
+        key
+    }
 }
 
 /// What the GitHub view asks GitHub to do with the pull request or issue it shows.
@@ -739,8 +770,11 @@ impl Host {
                 if let Some(list) = &mut g.list {
                     list.freshen(&detail);
                 }
-                g.detail = Some(*detail);
-                g.detail_loading = false;
+                let key = g.remember_detail(&detail);
+                if g.target_matches(&key) {
+                    g.detail = Some(*detail);
+                    g.detail_loading = false;
+                }
             }),
             Update::GitHubActed(detail) => {
                 if self.github.with_untracked(|g| g.asked.is_some()) {
@@ -748,7 +782,10 @@ impl Host {
                         if let Some(list) = &mut g.list {
                             list.freshen(&detail);
                         }
+                        let key = g.remember_detail(&detail);
+                        g.detail_target = Some(key);
                         g.detail = Some(*detail);
+                        g.detail_loading = false;
                         g.asked = None;
                     });
                 }
