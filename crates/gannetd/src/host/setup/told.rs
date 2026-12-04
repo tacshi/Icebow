@@ -106,7 +106,10 @@ const PIECES: [Piece; 9] = [
         "Gannet's own tools (its gannet MCP server) each say how to use them: list_computers, start_session and \
          message_session to work on the person's other computers and sessions; list_terminals and read_terminal to \
          inspect open terminals and read their recent output; claim and release_claim to take \
-         turns with other sessions here on the screen, a simulator, a shared build folder or a push; draw to show \
+         turns with other sessions here on the screen, a simulator, a shared build folder or a push — keep claims \
+         brief and granular: never claim a resource (such as \"the screen\" or \"iOS simulator\") while compiling, \
+         building, or preparing, only claim immediately before using it, and call release_claim as soon as that \
+         short step finishes; draw to show \
          a diagram; list_roles and read_role_result to read right-side @role sidecars such as @reviewer or \
          @brainstormer; link_github_item, watch_pull_request and read_ci_logs to follow GitHub work in Gannet.",
         Goes::Tools,

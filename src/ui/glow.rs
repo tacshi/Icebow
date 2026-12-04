@@ -1,17 +1,11 @@
-//! Perimeter window glow and compact status pill when an agent or remote device is driving
-//! the computer's screen or an `agent-browser` instance.
+//! Compact status pill when an agent or remote device is driving the computer's screen
+//! or an `agent-browser` instance.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::path::PathBuf;
 
 use gannet_proto::{HostActivity, SessionId};
 use nsh_base::theme;
-use nsh_core::{
-    desktop::WindowMode,
-    element::desktop::current_window,
-    platform::Os,
-    prelude::*,
-    shader::Shader,
-};
+use nsh_core::prelude::*;
 
 use super::{
     icons::{Icon, icon_of},
@@ -54,7 +48,7 @@ impl GlowKind {
     }
 }
 
-/// Resolved glow state across connected hosts for the app window border and status pill.
+/// Resolved activity indicator state across connected hosts for the compact status pill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActiveGlow {
     pub kind: GlowKind,
@@ -62,7 +56,7 @@ pub(crate) struct ActiveGlow {
     pub target: Option<(PathBuf, SessionId)>,
 }
 
-/// Snapshot of one host's live activity used to resolve the app-wide border glow.
+/// Snapshot of one host's live activity used to resolve the status pill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostGlowInput {
     pub home: PathBuf,
@@ -108,79 +102,8 @@ pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<
     None
 }
 
-const EDGE_GLOW_WGSL: &str = r#"
-struct Uniforms {
-    color: vec4f,
-    radius: f32,
-};
-
-fn shade(uv: vec2f) -> vec4f {
-    let size = max(nsh.size, vec2f(1.0, 1.0));
-    let pos = uv * size;
-    let half_size = size * 0.5;
-    let rad = clamp(uniforms.radius, 0.0, min(half_size.x, half_size.y));
-    let p = abs(pos - half_size) - (half_size - vec2f(rad, rad));
-    let sdf = length(max(p, vec2f(0.0, 0.0))) + min(max(p.x, p.y), 0.0) - rad;
-    let d_edge = max(-sdf, 0.0);
-
-    let centered = uv - vec2f(0.5, 0.5);
-    let angle = atan2(centered.y, centered.x);
-    let phase = nsh.time * 2.2439948;
-    let wave = 0.72 + 0.28 * (0.5 + 0.5 * sin(angle * 2.0 - phase));
-
-    let rim = (1.0 - smoothstep(1.2, 2.6, d_edge)) * 0.85;
-    let bloom = exp(-d_edge * 0.22) * 0.34;
-    let alpha = clamp((rim + bloom) * wave, 0.0, 1.0);
-    return vec4f(uniforms.color.rgb, uniforms.color.a * alpha);
-}
-"#;
-
-fn edge_glow_shader() -> Option<Shader> {
-    static SHADER: OnceLock<Option<Shader>> = OnceLock::new();
-    SHADER.get_or_init(|| Shader::compile(EDGE_GLOW_WGSL).ok()).clone()
-}
-
-/// Corner radius (in points) of a standard macOS window frame on this OS release.
-///
-/// macOS 26 (Tahoe) increased standard window corners from 10pt to ~16pt continuous;
-/// 15.5pt matches the continuous curve within ~0.3pt all around the corner so the
-/// perimeter rim hugs the rounded edge without a dark gap or corner bulge.
-fn macos_window_corner_radius() -> f32 {
-    #[cfg(target_os = "macos")]
-    {
-        static RADIUS: OnceLock<f32> = OnceLock::new();
-        *RADIUS.get_or_init(|| {
-            let major = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
-            if major >= 26 { 15.5 } else { 10.0 }
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        15.5
-    }
-}
-
-/// Effective window corner radius (in points) so the border glow follows the window's
-/// rounded corners rather than getting clipped off by them.
-fn window_corner_radius(platform: Os, mode: Option<WindowMode>) -> f32 {
-    if mode == Some(WindowMode::FullScreen) {
-        return 0.0;
-    }
-    match platform {
-        Os::MacOs => macos_window_corner_radius(),
-        Os::Windows => {
-            if mode == Some(WindowMode::Maximized) {
-                0.0
-            } else {
-                8.0
-            }
-        }
-        _ => 0.0,
-    }
-}
-
-/// Full-window click-through perimeter glow plus a compact status pill when an agent or remote
-/// device is driving the computer's screen or an `agent-browser` instance.
+/// Compact top status pill when an agent or remote device is driving the computer's screen
+/// or an `agent-browser` instance.
 pub(crate) fn border_glow(
     active: impl Fn() -> Option<ActiveGlow> + Copy + 'static,
     on_open: impl Fn(PathBuf, SessionId) + Copy + 'static,
@@ -204,41 +127,6 @@ pub(crate) fn border_glow(
         move || current.with(Option::is_some),
         move || {
             let kind = move || current.with(|g| g.as_ref().map_or(GlowKind::Browser, |g| g.kind));
-            let win = is_desktop().then(current_window);
-            let corner_radius = move || {
-                let mode = win.as_ref().and_then(|w| w.state()).map(|s| s.mode);
-                window_corner_radius(os(), mode)
-            };
-            let rim = if !reduce_motion()
-                && shaders_available()
-                && let Some(program) = edge_glow_shader()
-            {
-                view()
-                    .absolute()
-                    .inset_0()
-                    .pointer_events(PointerEvents::None)
-                    .accessibility_elements_hidden(true)
-                    .child(
-                        shader()
-                            .absolute()
-                            .inset_0()
-                            .source(program)
-                            .uniform("color", move || color(tokens::ink(kind().ink())))
-                            .uniform("radius", corner_radius)
-                            .pointer_events(PointerEvents::None)
-                            .accessibility_elements_hidden(true),
-                    )
-            } else {
-                view()
-                    .absolute()
-                    .inset_0()
-                    .rounded(move || px(corner_radius()))
-                    .border_2()
-                    .border_color(move || tokens::ink(kind().ink()))
-                    .opacity(0.75)
-                    .pointer_events(PointerEvents::None)
-                    .accessibility_elements_hidden(true)
-            };
 
             let pill = move || {
                 let pill_content = view()
@@ -291,7 +179,6 @@ pub(crate) fn border_glow(
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::BoxNone)
-                .child(rim)
                 .child(
                     view()
                         .absolute()
@@ -355,25 +242,5 @@ mod tests {
         let glow = resolve_glow(&multi, false).unwrap();
         assert_eq!(glow.kind, GlowKind::Browser);
         assert_eq!(glow.text, "Using browser \u{b7} 2 sessions");
-    }
-
-    #[test]
-    fn edge_glow_shader_compiles_with_corner_radius_uniform() {
-        let compiled = Shader::compile(EDGE_GLOW_WGSL);
-        assert!(compiled.is_ok(), "EDGE_GLOW_WGSL failed to compile: {compiled:?}");
-    }
-
-    #[test]
-    fn window_corner_radius_matches_platform_and_window_mode() {
-        assert!(window_corner_radius(Os::MacOs, Some(WindowMode::Normal)) > 0.0);
-        assert!(window_corner_radius(Os::MacOs, Some(WindowMode::Maximized)) > 0.0);
-        assert_eq!(window_corner_radius(Os::MacOs, Some(WindowMode::FullScreen)), 0.0);
-
-        assert_eq!(window_corner_radius(Os::Windows, Some(WindowMode::Normal)), 8.0);
-        assert_eq!(window_corner_radius(Os::Windows, Some(WindowMode::Maximized)), 0.0);
-        assert_eq!(window_corner_radius(Os::Windows, Some(WindowMode::FullScreen)), 0.0);
-
-        assert_eq!(window_corner_radius(Os::Linux, Some(WindowMode::Normal)), 0.0);
-        assert_eq!(window_corner_radius(Os::Ios, None), 0.0);
     }
 }

@@ -216,12 +216,16 @@ fn tools() -> Value {
         },
         {
             "name": CLAIM,
-            "description": "Claims something only one session on this computer should use at a time, before you \
-                            use it: driving the simulator or the screen, a build that shares a target folder, \
-                            pushing a branch. Other sessions may be working here at the same time. If another \
-                            session holds it, this waits for it to be let go, and returns after `seconds` saying \
-                            who holds it and why. Once yours, it stays yours until your turn ends or you release \
-                            it with release_claim; the answer also says what other sessions hold.",
+            "description": "Claims something only one session on this computer should use at a time, immediately \
+                            before you use it: driving the simulator or the screen, a build that shares a target \
+                            folder, pushing a branch. Other sessions may be working here at the same time. Keep \
+                            claims at small time granularity: never claim a resource (such as \"the screen\" or \
+                            \"iOS simulator\") while compiling, building, or preparing — only claim immediately \
+                            before actually using the resource, and call release_claim as soon as that short step \
+                            finishes. If another session holds it, this waits for it to be let go, and returns \
+                            after `seconds` saying who holds it and why. Once yours, it stays yours until your \
+                            turn ends or you release it with release_claim; the answer also says what other \
+                            sessions hold.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -243,8 +247,10 @@ fn tools() -> Value {
         },
         {
             "name": RELEASE,
-            "description": "Lets go of something you claimed, as soon as you are done with it, so that a session \
-                            waiting for it goes on. What you hold is let go anyway when your turn ends.",
+            "description": "Lets go of something you claimed, immediately as soon as the short step that needed \
+                            it finishes, so that a session waiting for it goes on. What you hold is let go anyway \
+                            when your turn ends, but never hold a claim through unrelated work, compiling, or \
+                            building.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
