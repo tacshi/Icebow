@@ -1,6 +1,6 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
-use nsh_base::{DiffLayout, LinkElement, diff_view, input, tab, tabs, theme};
+use nsh_base::{DiffLayout, DiffViewEvent, LinkElement, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
@@ -658,6 +658,14 @@ pub fn gh_check_log_row(
     view().w_full().child(head).child(drawer)
 }
 
+const GH_DIFF_LINE_HEIGHT: f32 = 20.0;
+const GH_DIFF_MAX_HEIGHT: f32 = 520.0;
+
+fn estimate_diff_height(patch: &str) -> f32 {
+    let rows = patch.lines().filter(|line| !line.starts_with("--- ") && !line.starts_with("+++ ")).count().max(1);
+    (rows as f32 * GH_DIFF_LINE_HEIGHT).clamp(GH_DIFF_LINE_HEIGHT, GH_DIFF_MAX_HEIGHT)
+}
+
 /// Expandable changed-file card inside the PR Files tab: shows file status, path, diff stats,
 /// inline diff via `diff_view`, and any review threads anchored to that file.
 #[allow(clippy::too_many_arguments)]
@@ -745,10 +753,25 @@ pub fn gh_file_diff_card(
                 )
                 .into_element()
         } else {
+            let initial = patch_stored.with(|p| estimate_diff_height(p));
+            let height = signal(initial);
             diff_view()
+                .w_full()
+                .h(move || px(height.get()))
+                .test_id("gh-file-diff")
                 .patch(move || Some(patch_stored.get()))
                 .layout(DiffLayout::Unified)
                 .soft_wrap(true)
+                .on_scroll(move |event: &DiffViewEvent| {
+                    if let DiffViewEvent::Scroll(_, content, _) = event
+                        && content.height.0 > 0.0
+                    {
+                        let target = content.height.0.clamp(GH_DIFF_LINE_HEIGHT, GH_DIFF_MAX_HEIGHT);
+                        if (height.get_untracked() - target).abs() > 0.5 {
+                            height.set(target);
+                        }
+                    }
+                })
                 .into_element()
         };
         let thread_views = threads();
@@ -1060,5 +1083,37 @@ mod tests {
         app.press("label:src/lib.rs, +3 -1. Expand diff").unwrap();
         app.wait_for("label:src/lib.rs, +3 -1. Collapse diff").unwrap();
         app.wait_for("text:/Diff not available/").unwrap();
+    }
+
+    #[component]
+    fn FileDiffPatchBench() -> impl IntoElement {
+        let expanded = signal(false);
+        let patch = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,4 @@\n fn a() {}\n-let old = 1;\n+let new = 2;\n+let extra = 3;\n fn b() {}".to_owned();
+        let content = move || {
+            view().w_full().child(gh_file_diff_card(
+                "src/lib.rs".into(),
+                "modified".into(),
+                2,
+                1,
+                patch.clone(),
+                0,
+                move || expanded.get(),
+                move || expanded.update(|o| *o = !*o),
+                Vec::new,
+            ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn file_diff_card_expands_non_empty_patch_with_visible_height() {
+        let mut config = EngineConfig::new(Root::of::<FileDiffPatchBench>());
+        config.environment.os = Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:src/lib.rs, +2 -1. Expand diff").unwrap();
+        app.press("label:src/lib.rs, +2 -1. Expand diff").unwrap();
+        app.wait_for("id:gh-file-diff").unwrap();
+        let bounds = app.screen().layout("id:gh-file-diff").unwrap().expect("diff_view laid out").bounds;
+        assert!(bounds.size.height.0 >= 40.0, "expanded diff_view should have non-zero height: {:?}", bounds);
     }
 }

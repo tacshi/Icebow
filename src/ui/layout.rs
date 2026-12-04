@@ -1352,7 +1352,15 @@ pub fn filling<C, B>(
     on_back: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim));
-    let corner = view().absolute().top_2().right_2().flex_row().items_center().gap_2().child(corner);
+    let corner = view()
+        .absolute()
+        .top(move || px(8.0 + safe_area().top.0))
+        .right(move || px(8.0 + safe_area().right.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .test_id("filling-corner")
+        .child(corner);
     let front = overlay()
         .inset_0()
         .pt_safe_area()
@@ -1364,6 +1372,9 @@ pub fn filling<C, B>(
         .label(name)
         .animation(ModalAnimation::Fade)
         .presentation(ModalPresentation::FullScreen)
+        .supported_orientations([Orientation::Portrait, Orientation::Landscape])
+        .status_bar_translucent(true)
+        .status_bar(|| StatusBarSetting::default().foreground(StatusBarStyle::Light))
         .on_cancel(on_back)
         .child(ground)
         .child(front)
@@ -1840,6 +1851,40 @@ mod tests {
         // Close button fires on_back.
         app.press("label:Close")?;
         assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_filling_corner_clears_status_bar_safe_area() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn FillingBench() -> impl IntoElement {
+            let corner = view().w(px(88.0)).h(px(40.0));
+            let body = view().flex_1();
+            filling("The computer\u{2019}s screen", corner, body, || {})
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FillingBench>());
+        config.environment.os = nsh_core::platform::Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(844.0));
+        config.environment.safe_area =
+            nsh_core::Edges { top: Points(59.0), right: Points(12.0), bottom: Points(34.0), left: Points(12.0) };
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:filling-corner")?;
+        let bounds =
+            app.screen().layout("id:filling-corner")?.ok_or_else(|| "filling-corner not laid out".to_owned())?.bounds;
+        assert!(
+            bounds.origin.y.0 >= 59.0 + 7.5,
+            "corner controls must sit below top safe area (status bar): {:?}",
+            bounds
+        );
+        assert!(
+            bounds.origin.x.0 + bounds.size.width.0 <= 390.0 - 12.0 - 7.5,
+            "corner controls must stay inside right safe area: {:?}",
+            bounds
+        );
         Ok(())
     }
 }
