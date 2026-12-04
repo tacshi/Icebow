@@ -174,7 +174,8 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.press("label:Use in Gannet")?;
     app.wait_for("text:/^New sessions on this computer start with it/")?;
     app.wait_for("label:/^Quill, .*new sessions start with it\\. Selected$/")?;
-    app.press("label:/^Another agent, /")?;
+    assert_eq!(app.screen().count("label:/^Another agent, /")?, 0);
+    app.press("label:Add another agent")?;
     app.wait_for("label:Agent command")?;
     app.wait_for("text:/^Give the command that starts it/")?;
     assert_eq!(app.screen().count("text:/^Make default$/")?, 0, "with no command there is nothing to start");
