@@ -240,6 +240,22 @@ fn is_read_only_gh(command: &[String]) -> bool {
     )
 }
 
+/// Evaluates a workspace file tool (`read`, `search`, `edit`, `write`) for ACP modes that
+/// auto-accept edits (`auto`, `accept-edits`, `acceptEdits`) when Guardian is otherwise off.
+/// Returns `Some(summary)` only for `Classification::Safe`, never auto-approving shell commands,
+/// sensitive paths, or paths outside `allowed_roots` (and their linked git worktrees).
+pub(super) fn review_auto_file_tool(params: &Value, allowed_roots: &[PathBuf]) -> Option<String> {
+    let call = &params["toolCall"];
+    let kind = call["kind"].as_str().unwrap_or("");
+    if !matches!(kind, "read" | "search" | "edit" | "write") {
+        return None;
+    }
+    match classify_file_tool(call, kind, allowed_roots) {
+        Classification::Safe(summary) => Some(summary),
+        Classification::HardGate | Classification::Ambiguous => None,
+    }
+}
+
 /// Evaluates an ACP permission request using the layered Guardian policy.
 pub(super) async fn review(params: &Value, allowed_roots: &[PathBuf]) -> Verdict {
     let reviewer = std::env::var(CLASSIFIER_ENV).ok().filter(|cmd| !cmd.trim().is_empty());
@@ -330,10 +346,7 @@ fn touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> boo
     if !inspects_paths {
         return false;
     }
-    let roots: Vec<PathBuf> = allowed_roots
-        .iter()
-        .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| normalize_lexical(root)))
-        .collect();
+    let roots = expanded_roots(allowed_roots);
     for arg in command.iter().skip(1) {
         let candidate = if let Some((_, rhs)) = arg.split_once('=') {
             if arg.starts_with('-') { rhs } else { arg.as_str() }
@@ -379,10 +392,7 @@ fn classify_file_tool(call: &Value, kind: &str, allowed_roots: &[PathBuf]) -> Cl
             Classification::Ambiguous
         };
     }
-    let roots: Vec<PathBuf> = allowed_roots
-        .iter()
-        .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| normalize_lexical(root)))
-        .collect();
+    let roots = expanded_roots(allowed_roots);
     if roots.is_empty() {
         return Classification::Ambiguous;
     }
@@ -419,13 +429,59 @@ fn extract_paths(call: &Value) -> Vec<String> {
     found
 }
 
+/// Expands `allowed_roots` with canonicalized paths and any linked git worktrees registered under
+/// `<root>/.git/worktrees/*/gitdir`.
+fn expanded_roots(allowed_roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(allowed_roots.len());
+    let mut push_root = |path: &Path| {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| normalize_lexical(path));
+        if !roots.contains(&canon) {
+            roots.push(canon);
+        }
+    };
+    for root in allowed_roots {
+        push_root(root);
+        let worktrees_dir = root.join(".git").join("worktrees");
+        let Ok(entries) = std::fs::read_dir(&worktrees_dir) else { continue };
+        for entry in entries.flatten() {
+            let entry_dir = entry.path();
+            let Ok(raw) = std::fs::read_to_string(entry_dir.join("gitdir")) else { continue };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let gitdir = Path::new(trimmed);
+            let resolved_gitdir = if gitdir.is_absolute() { gitdir.to_path_buf() } else { entry_dir.join(gitdir) };
+            if resolved_gitdir.file_name().and_then(|n| n.to_str()) != Some(".git") {
+                continue;
+            }
+            if let Some(worktree_root) = resolved_gitdir.parent()
+                && worktree_root.is_dir()
+            {
+                push_root(worktree_root);
+            }
+        }
+    }
+    roots
+}
+
 fn resolve_target_path(raw: &str, base_root: &Path) -> Option<PathBuf> {
+    resolve_target_path_with_home(raw, base_root, crate::projects::home_dir().as_deref())
+}
+
+fn resolve_target_path_with_home(raw: &str, base_root: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('~') {
+    if trimmed.is_empty() {
         return None;
     }
-    let path = Path::new(trimmed);
-    let joined = if path.is_absolute() { path.to_path_buf() } else { base_root.join(path) };
+    let joined = if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        home?.join(rest)
+    } else if trimmed.starts_with('~') {
+        return None;
+    } else {
+        let path = Path::new(trimmed);
+        if path.is_absolute() { path.to_path_buf() } else { base_root.join(path) }
+    };
     // Canonicalize existing ancestor to defeat symlinks escaping the workspace.
     if let Ok(canon) = std::fs::canonicalize(&joined) {
         return Some(canon);
@@ -1016,5 +1072,90 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn linked_git_worktrees_are_included_in_allowed_roots_while_unrelated_worktrees_stay_blocked() {
+        let tmp = std::env::temp_dir().join(format!("gannet-guardian-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        let linked = tmp.join("worktrees/w1142-hooks");
+        let rel_linked = tmp.join("worktrees/rel-wt");
+        let unrelated = tmp.join("worktrees/other-repo");
+
+        std::fs::create_dir_all(repo.join(".git/worktrees/w1142-hooks")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/worktrees/rel-wt")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/worktrees/bogus")).unwrap();
+        std::fs::create_dir_all(linked.join("src")).unwrap();
+        std::fs::create_dir_all(linked.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(rel_linked.join("src")).unwrap();
+        std::fs::create_dir_all(unrelated.join("src")).unwrap();
+
+        std::fs::write(repo.join(".git/worktrees/w1142-hooks/gitdir"), format!("{}\n", linked.join(".git").display()))
+            .unwrap();
+        std::fs::write(repo.join(".git/worktrees/rel-wt/gitdir"), "../../../../worktrees/rel-wt/.git\n").unwrap();
+        // A malformed gitdir that does not end in `.git` must be ignored.
+        std::fs::write(repo.join(".git/worktrees/bogus/gitdir"), format!("{}\n", tmp.display())).unwrap();
+
+        let linked_file = linked.join("src/role_hooks.rs");
+        let rel_file = rel_linked.join("src/lib.rs");
+        let unrelated_file = unrelated.join("src/secret.rs");
+        std::fs::write(&linked_file, "pub fn hook() {}\n").unwrap();
+        std::fs::write(&rel_file, "pub fn rel() {}\n").unwrap();
+        std::fs::write(&unrelated_file, "pub fn other() {}\n").unwrap();
+
+        let roots = vec![repo.clone()];
+        assert!(matches!(classify(&file_req("edit", linked_file.to_str().unwrap()), &roots), Classification::Safe(_)));
+        assert!(matches!(
+            classify(&file_req("write", linked.join("src/new.rs").to_str().unwrap()), &roots),
+            Classification::Safe(_)
+        ));
+        assert!(matches!(classify(&file_req("read", rel_file.to_str().unwrap()), &roots), Classification::Safe(_)));
+        assert!(matches!(
+            classify(&exec_req(&format!("cat {}", linked_file.display())), &roots),
+            Classification::Safe(_)
+        ));
+        assert_eq!(classify(&file_req("edit", unrelated_file.to_str().unwrap()), &roots), Classification::HardGate);
+        assert_eq!(
+            classify(&file_req("write", linked.join(".git/hooks/pre-commit").to_str().unwrap()), &roots),
+            Classification::HardGate
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tilde_paths_expand_safely_in_resolve_target_path() {
+        let tmp = std::env::temp_dir().join(format!("gannet-guardian-tilde-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let wt = home.join(".gannet/worktrees/w1142-hooks");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        let existing = wt.join("src/lib.rs");
+        std::fs::write(&existing, "pub fn ok() {}\n").unwrap();
+
+        let canon_home = std::fs::canonicalize(&home).unwrap();
+        let resolved = resolve_target_path_with_home("~/.gannet/worktrees/w1142-hooks/src/lib.rs", &wt, Some(&home))
+            .expect("leading ~/ should expand against home");
+        assert_eq!(resolved, canon_home.join(".gannet/worktrees/w1142-hooks/src/lib.rs"));
+
+        let resolved_new =
+            resolve_target_path_with_home("~/.gannet/worktrees/w1142-hooks/src/new/mod.rs", &wt, Some(&home))
+                .expect("non-existent tail under ~/ should still resolve");
+        assert_eq!(resolved_new, canon_home.join(".gannet/worktrees/w1142-hooks/src/new/mod.rs"));
+
+        // `~user/...` and bare `~` must fail closed.
+        assert!(resolve_target_path_with_home("~root/.ssh/id_rsa", &wt, Some(&home)).is_none());
+        assert!(resolve_target_path_with_home("~", &wt, Some(&home)).is_none());
+        assert!(resolve_target_path_with_home("~/anything", &wt, None).is_none());
+
+        // Traversal out of the worktree via `~/...` resolves outside `wt`.
+        let escaped =
+            resolve_target_path_with_home("~/.gannet/worktrees/w1142-hooks/../../../outside.txt", &wt, Some(&home))
+                .expect("lexical traversal resolves to canonical target");
+        let canon_wt = std::fs::canonicalize(&wt).unwrap();
+        assert!(!escaped.starts_with(&canon_wt));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
