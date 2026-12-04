@@ -8,7 +8,7 @@ use nsh_core::{
 };
 
 use super::{
-    button::{BarButton, focus_ring, icon_button, icon_button_of, small_icon_button},
+    button::{BarButton, focus_ring, hint_on, icon_button, icon_button_of, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::{self, Tone},
@@ -1550,13 +1550,10 @@ fn following_with<M>(
             let arrives = motion().entering(motion::line_arrives());
             nsh_base::button()
                 .bind_motion(&arrives)
-                .h(px(30.0))
-                .pl_2()
-                .pr_3()
-                .flex_row()
+                .size(px(32.0))
                 .items_center()
-                .gap_1()
-                .rounded(|| tokens::corner(Corner::Medium))
+                .justify_center()
+                .rounded_full()
                 .border_1()
                 .border_color(|| theme().border)
                 .bg(|| theme().card)
@@ -1568,9 +1565,9 @@ fn following_with<M>(
                     pinned.set(true);
                     list.scroll_to_end(!reduce_motion());
                 })
+                .child(hint_on("Scroll to the latest", Placement::Top))
                 .child(when(live, || to_the_end(true)))
                 .child(when(move || !live(), || to_the_end(false)))
-                .child(label("Latest", Type::Meta).font_weight(STRONG))
         },
     );
     let over = view()
@@ -1592,16 +1589,16 @@ fn to_the_end(flowing: bool) -> View {
     }
     view()
         .relative()
-        .size(px(14.0))
+        .size(px(16.0))
         .child(
             view()
                 .absolute()
                 .inset_0()
                 .bind_motion(&faint)
                 .text_color(|| theme().muted_foreground)
-                .child(icon(Icon::ChevronHigh, 14.0)),
+                .child(icon(Icon::ChevronHigh, 16.0)),
         )
-        .child(view().absolute().inset_0().child(icon(Icon::ChevronLow, 14.0)))
+        .child(view().absolute().inset_0().child(icon(Icon::ChevronLow, 16.0)))
 }
 
 /// The bar the system draws over a page of a stack on a phone: its title, a
