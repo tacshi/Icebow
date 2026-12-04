@@ -388,6 +388,7 @@ pub(crate) struct Desk {
     starting: Signal<Starting>,
     prefs: Prefs,
     stage: Stage,
+    beside: Signal<Option<(Host, SessionId)>>,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
     open_settings: Signal<Option<Option<&'static str>>>,
@@ -437,6 +438,7 @@ impl Desk {
             starting: signal(Starting::Idle),
             prefs,
             stage,
+            beside: signal(None),
             asked: signal(None),
             offered: signal(0),
             open_settings: signal(None),
@@ -525,6 +527,70 @@ impl Desk {
 
     pub(crate) fn stage(&self) -> Stage {
         self.stage
+    }
+
+    /// The companion session currently shown in the Right Stage, if any.
+    pub(crate) fn beside(&self) -> Option<(Host, SessionId)> {
+        self.beside.get()
+    }
+
+    /// Whether `(host, session)` is currently visible as the companion session in the Right Stage.
+    pub(crate) fn is_beside(&self, host: &Host, session: &SessionId) -> bool {
+        self.stage.is_surface_open(&crate::stage::SurfaceId::session())
+            && self.beside.with(|b| b.as_ref().is_some_and(|(h, id)| h == host && id == session))
+    }
+
+    /// Opens `session` on `host` beside the main conversation in the Right Stage.
+    pub(crate) fn open_beside(&self, host: &Host, session: &SessionId) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            if untracked(|| self.current() == *host && host.is_open(session)) {
+                return;
+            }
+            host.follow(session);
+            self.beside.set(Some((*host, session.clone())));
+            self.stage.open(crate::stage::SurfaceId::session());
+        });
+    }
+
+    /// Clears the companion session target without touching Stage (called when Stage closes the
+    /// Session surface on its own).
+    pub(crate) fn clear_beside(&self) {
+        if self.beside.with_untracked(Option::is_some) {
+            self.beside.set(None);
+        }
+    }
+
+    /// Closes the companion session in the Right Stage.
+    pub(crate) fn close_beside(&self) {
+        batch(|| {
+            self.beside.set(None);
+            self.stage.close_surface(&crate::stage::SurfaceId::session());
+        });
+    }
+
+    /// Swaps the main open session and the Right Stage companion session. If no main session is
+    /// open, promotes the companion session to main and closes the Session surface.
+    pub(crate) fn swap_beside(&self) {
+        let Some((right_host, right_id)) = self.beside.get_untracked() else {
+            return;
+        };
+        let left = untracked(|| {
+            let current = self.current();
+            current.open_session().map(|s| (current, s.id))
+        });
+        batch(|| {
+            self.open_on(&right_host, &right_id);
+            if let Some((left_host, left_id)) = left {
+                if left_host != right_host || left_id != right_id {
+                    left_host.follow(&left_id);
+                    self.beside.set(Some((left_host, left_id)));
+                    self.stage.open(crate::stage::SurfaceId::session());
+                }
+            }
+        });
     }
 
     pub(crate) fn first(&self) -> Host {
@@ -935,6 +1001,9 @@ impl Desk {
                 if other != *host {
                     other.close_session();
                 }
+            }
+            if self.beside.with_untracked(|b| b.as_ref().is_some_and(|(h, id)| h == host && id == session)) {
+                self.close_beside();
             }
             self.show(host);
             host.open(session);

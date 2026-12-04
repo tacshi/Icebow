@@ -56,6 +56,8 @@ pub struct Face {
     pub holds: SharedString,
     /// Muted: notifications and badge increments are suppressed for this session.
     pub muted: bool,
+    /// Currently open as the companion session in the Right Stage.
+    pub beside: bool,
 }
 
 /// How much of a receding row shows.
@@ -76,7 +78,8 @@ fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
     let muted = if face.muted { "muted" } else { "" };
-    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), muted];
+    let beside = if face.beside { "open beside" } else { "" };
+    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), beside, muted];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
@@ -93,7 +96,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
     ) -> View {
         let face = computed(self.0);
         let settles = move || face.with(|face| face.settles);
-        let recedes = move || face.with(|face| face.recedes) && !open();
+        let beside = move || face.with(|face| face.beside);
+        let recedes = move || face.with(|face| face.recedes) && !open() && !beside();
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
@@ -116,6 +120,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .ease_out()
             .group_hover(|s| s.bg(|| theme().muted.opacity(0.6)))
             .style_when(open, |s| s.bg(|| theme().muted))
+            .style_when(move || beside() && !open(), |s| s.bg(|| theme().muted.opacity(0.45)))
             .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
             .focus_visible(|s| focus_ring(s).opacity(1.0))
             .test_id(key)
@@ -166,6 +171,10 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
                 .text_color(|| theme().muted_foreground.opacity(0.7))
         },
     );
+    let beside_mark = when(
+        move || face.with(|face| face.beside),
+        move || view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0)),
+    );
     let moved = move || face.with(|face| face.when.clone());
     let time = when(
         move || !moved().is_empty(),
@@ -194,6 +203,7 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .text_color(|| theme().muted_foreground)
         .child(glyph)
         .child(named)
+        .child(beside_mark)
         .child(muted_icon)
         .child(time)
 }
@@ -537,6 +547,7 @@ mod tests {
             recedes: false,
             holds: SharedString::default(),
             muted: false,
+            beside: false,
         };
 
         let spawned = face(
@@ -550,6 +561,12 @@ mod tests {
             "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running"
         );
         assert_eq!(row_name(&direct), "Onboarding experience design, Gannet w114, Running");
+        let mut beside_row = spawned.clone();
+        beside_row.beside = true;
+        assert_eq!(
+            row_name(&beside_row),
+            "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running, open beside"
+        );
 
         #[component]
         fn RowHarness() -> impl IntoElement {
@@ -566,6 +583,7 @@ mod tests {
                 recedes: false,
                 holds: SharedString::default(),
                 muted: false,
+                beside: false,
             };
             let direct_face = move || Face {
                 state: SessionState::Running,
@@ -580,6 +598,7 @@ mod tests {
                 recedes: false,
                 holds: SharedString::default(),
                 muted: false,
+                beside: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()

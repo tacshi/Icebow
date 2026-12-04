@@ -372,6 +372,9 @@ pub(crate) struct Host {
     trouble: Signal<Option<SharedString>>,
     sending: Signal<bool>,
     outgoing: Stored<HashMap<Said, Outgoing>>,
+    /// Sessions messaged directly via [`Host::send_to`] (e.g., from the Right Stage) whose
+    /// `Update::Started` response must not hijack the main open session.
+    quiet_sends: Stored<Vec<SessionId>>,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
     changes_full_screen: Signal<bool>,
@@ -458,6 +461,7 @@ impl Host {
             trouble: shared.trouble,
             sending: shared.sending,
             outgoing: stored(HashMap::new()),
+            quiet_sends: stored(Vec::new()),
             side_by_side: shared.side_by_side,
             wrap_lines: shared.wrap_lines,
             changes_full_screen: shared.changes_full_screen,
@@ -709,8 +713,13 @@ impl Host {
                 }
             }),
             Update::Started(session) => {
-                self.open_as(Some(session));
-                self.drafts.fork_opened();
+                let quiet = self
+                    .quiet_sends
+                    .with(|all| all.iter().position(|id| id == &session).map(|at| all.remove(at)).is_some());
+                if !quiet {
+                    self.open_as(Some(session));
+                    self.drafts.fork_opened();
+                }
             }
             Update::Sent { .. } | Update::Delivery { .. } => {}
             Update::Taken(said) => drop(self.outgoing.with(|all| all.remove(&said))),
@@ -2282,6 +2291,27 @@ impl Host {
         if !self.ask(Call::Stop { session: session.clone() }) {
             self.say("The host did not hear that.");
         }
+    }
+
+    /// Sends a plain follow-up message directly to `session` without disturbing the main open
+    /// session or its Line draft (used by the Right Stage companion Session surface).
+    pub(crate) fn send_to(&self, session: &SessionId, text: String) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let saying = Saying { text: trimmed.to_owned(), session: Some(session.clone()), ..Saying::default() };
+        self.quiet_sends.with(|all| all.push(session.clone()));
+        if !self.ask(Call::Send(saying)) {
+            self.quiet_sends.with(|all| {
+                if let Some(at) = all.iter().rposition(|id| id == session) {
+                    all.remove(at);
+                }
+            });
+            self.say("The host did not hear that.");
+            return false;
+        }
+        true
     }
 
     pub(crate) fn settle(&self, session: &SessionId) {

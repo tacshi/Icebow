@@ -40,6 +40,7 @@ pub(crate) struct SurfaceId(pub SharedString);
 impl SurfaceId {
     pub(crate) const TERMINAL: &'static str = "terminal";
     pub(crate) const SIMULATOR: &'static str = "simulator";
+    pub(crate) const SESSION: &'static str = "session";
 
     pub(crate) fn terminal() -> Self {
         Self(SharedString::from(Self::TERMINAL))
@@ -47,6 +48,10 @@ impl SurfaceId {
 
     pub(crate) fn simulator() -> Self {
         Self(SharedString::from(Self::SIMULATOR))
+    }
+
+    pub(crate) fn session() -> Self {
+        Self(SharedString::from(Self::SESSION))
     }
 
     #[allow(dead_code)]
@@ -796,5 +801,30 @@ mod tests {
         // Toggling the sole open surface closes the Stage.
         assert!(!s.toggle(term.clone()));
         assert!(!s.is_open());
+    }
+
+    #[test]
+    fn session_surface_splits_cleanly_above_terminal() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let session = SurfaceId::session();
+        let term = SurfaceId::terminal();
+
+        s.open(term.clone());
+        s.open(session.clone());
+        assert_eq!(s.primary, Some(session.clone()));
+        assert_eq!(s.open_order, vec![term.clone(), session.clone()]);
+
+        // Pin Terminal below Session.
+        s.split_below(term.clone());
+        assert_eq!(s.primary, Some(session.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+        assert_eq!(s.presentation_of(&session, true, true), Presentation::SplitTop);
+        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
+
+        // Closing Session keeps Terminal open as primary.
+        s.close_surface(&session);
+        assert_eq!(s.primary, Some(term));
+        assert_eq!(s.split_bottom, None);
+        assert!(s.is_open());
     }
 }

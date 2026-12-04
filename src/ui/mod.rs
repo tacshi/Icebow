@@ -32,8 +32,8 @@ pub(crate) use glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold, following,
-    for_form, frame, group, home, home_around_line, leave_room_underneath, list_head, listing_some, notice,
-    overlay_presence, panes, pictures, result_frame, result_frame_expandable, result_frame_with, room_above,
+    following_in_stage, for_form, frame, group, home, home_around_line, leave_room_underneath, list_head, listing_some,
+    notice, overlay_presence, panes, pictures, result_frame, result_frame_expandable, result_frame_with, room_above,
     room_below, row, search_field, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{

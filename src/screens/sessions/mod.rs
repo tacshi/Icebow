@@ -8,6 +8,7 @@ use gannet_proto::{
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
+mod beside;
 mod changes;
 mod diff_comment;
 mod glance;
@@ -34,11 +35,12 @@ use crate::{
         Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place,
         QuotaEntry, Quoting, Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting,
         WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact, feed, file_size,
-        fingers, following, foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath,
-        list_head, listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line,
+        fingers, following, following_in_stage, foot_icon_button, for_form, frame, history, home, home_around_line,
+        leave_room_underneath, list_head, listed as named_row, listing_some, note, notice, offer_card, offer_list,
+        pairing, panes, path_line,
         picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
         resolve_glow, result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack,
-        stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
+        stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting,
         waiting_list, way_button, where_chip, worktree_check,
     },
     voice,
@@ -143,7 +145,7 @@ impl Ways {
             || self.gh.with(Option::is_some)
             || self.quota.get()
             || self.palette.with(Option::is_some);
-        self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
+        self.open.with(Option::is_some) || over || host.pictures().is_some() || looking::active_host(self.desk).is_some()
     }
 
     fn can(&self, go: Go) -> bool {
@@ -185,7 +187,7 @@ impl Ways {
             host.close_file();
             host.close_files();
             host.close_background();
-            host.stop_looking();
+            looking::stop_all(self.desk);
         });
     }
 
@@ -286,15 +288,7 @@ fn top(
         );
         view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field, ways.composing)).child(search)
     });
-    let screen = when(
-        move || shows_screen(host()),
-        move || {
-            let name = move || screen_name(host());
-            waiting_icon_button(Icon::Screen, name, move || host().asking())
-                .test_id("look-at-screen")
-                .on_press(move || host().look_at_screen())
-        },
-    );
+    let screen = looking::toolbar_button(desk);
     let gear = (!panes()).then(|| {
         view()
             .flex_row()
@@ -369,14 +363,6 @@ fn new_button(desk: Desk, field: LineField, composing: Signal<bool>) -> impl Int
                 .on_press(move || new_session(desk, field, composing))
         },
     )
-}
-
-fn shows_screen(host: Host) -> bool {
-    host.elsewhere() && host.connected() && host.shows_screen()
-}
-
-fn screen_name(host: Host) -> SharedString {
-    SharedString::from(if host.asking() { "Screen: its system is asking" } else { "Screen" })
 }
 
 fn away(desk: Desk) -> SharedString {
@@ -757,7 +743,12 @@ impl Mentions for Known {
 
     fn open(&self, id: &str, on: Option<&str>) {
         if let Some(host) = self.on(on) {
-            self.desk.open(host.place().home(), &SessionId(id.to_owned()));
+            let target = SessionId(id.to_owned());
+            if panes() && untracked(|| self.desk.current().open_session().is_some()) {
+                self.desk.open_beside(&host, &target);
+            } else {
+                self.desk.open(host.place().home(), &target);
+            }
         }
     }
 
@@ -777,6 +768,17 @@ impl Mentions for Known {
 }
 
 fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::Open) -> impl IntoElement {
+    opened_feed(desk, host, id, field, gh, false)
+}
+
+pub(super) fn opened_feed(
+    desk: Desk,
+    host: Host,
+    id: SessionId,
+    field: LineField,
+    gh: github::Open,
+    in_stage: bool,
+) -> AnyElement {
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
@@ -911,8 +913,12 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
         .child(pr_offer)
         .child(pr_watch_offer)
         .child(queued(host, id, live));
-    let hide_latest = move || quoting.active() || desk.quotes().with(|quotes| !quotes.is_empty());
-    following(unfolded(detail), sent, live, hide_latest)
+    let hide_latest = move || quoting.active() || (!in_stage && desk.quotes().with(|quotes| !quotes.is_empty()));
+    if in_stage {
+        following_in_stage(unfolded(detail), sent, live, hide_latest).into_element()
+    } else {
+        following(unfolded(detail), sent, live, hide_latest).into_element()
+    }
 }
 
 fn queued(
@@ -1984,6 +1990,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         quote_from_terminal,
     ));
     right_stage.register(simulator::SimulatorSurface::new(desk));
+    right_stage.register(beside::SessionSurface::new(desk, ways.gh));
     provide_context(right_stage);
     stage::controller(desk);
     canvas::sync_canvases(desk);
@@ -2187,7 +2194,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             untracked(|| looked_at(host, field).into_element())
         }))
         .child((!panes()).then(|| stage::sheet(desk, field)))
-        .child(over(|host| looking::screen(host).into_element()))
+        .child(looking::screen(desk))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, open))
         .child(palette::screen(

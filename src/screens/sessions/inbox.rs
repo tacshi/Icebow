@@ -130,6 +130,7 @@ pub(super) fn acted_on(
     let act = move |key: &'static str| {
         let session = id();
         match key {
+            BESIDE => desk.open_beside(&host, &session),
             SETTLE => host.settle(&session),
             ARCHIVE => host.archive(&session, true),
             RESTORE => host.archive(&session, false),
@@ -142,7 +143,10 @@ pub(super) fn acted_on(
         move || {
             let session = of();
             let muted = desk.is_muted(&host, &session.id);
-            acts(&session, muted)
+            let can_beside = crate::ui::panes()
+                && !(desk.current() == host && host.is_open(&session.id))
+                && !desk.is_beside(&host, &session.id);
+            acts(&session, muted, can_beside)
         },
         act,
     )
@@ -159,21 +163,26 @@ fn row_key(host: Host, id: &SessionId) -> String {
     format!("session-{}-on-{}", id.0, words.join("-"))
 }
 
+const BESIDE: &str = "beside";
 const SETTLE: &str = "settle";
 const ARCHIVE: &str = "archive";
 const RESTORE: &str = "restore";
 const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
 
-fn acts(session: &SessionSummary, muted: bool) -> Vec<Act> {
+fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     let act = |key, name, symbol| Act { key, name, symbol };
     let archive = act(ARCHIVE, "Archive", "archivebox");
-    let mut items = match (session.archived, ended(session), session.settled) {
-        (true, ..) => vec![act(RESTORE, "Bring back", "arrow.uturn.backward")],
-        (false, true, false) => vec![act(SETTLE, "Settle", "checkmark.circle"), archive],
-        (false, true, true) => vec![archive],
-        (false, false, _) => Vec::new(),
-    };
+    let mut items = Vec::new();
+    if can_beside && !session.archived {
+        items.push(act(BESIDE, "Open beside", "rectangle.split.2x1"));
+    }
+    match (session.archived, ended(session), session.settled) {
+        (true, ..) => items.push(act(RESTORE, "Bring back", "arrow.uturn.backward")),
+        (false, true, false) => items.extend([act(SETTLE, "Settle", "checkmark.circle"), archive]),
+        (false, true, true) => items.push(archive),
+        (false, false, _) => {}
+    }
     if !session.archived {
         items.push(if muted { act(UNMUTE, "Unmute", "bell") } else { act(MUTE, "Mute", "bell.slash") });
     }
@@ -221,10 +230,11 @@ pub(super) fn face(
             computer,
             agents: session_agents(&session),
             when: when_line(&session, host.now_ms()),
-            settles: acts(&session, muted).iter().any(|act| act.key == SETTLE),
+            settles: acts(&session, muted, false).iter().any(|act| act.key == SETTLE),
             recedes: resting(&session) && (session.settled || session.archived),
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
             muted,
+            beside: desk.is_beside(&host, &session.id),
         }
     }
 }
@@ -390,11 +400,13 @@ mod tests {
     #[test]
     fn non_archived_sessions_offer_mute_actions() {
         let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
-        let keys = |muted| acts(&done, muted).into_iter().map(|act| act.key).collect::<Vec<_>>();
-        assert_eq!(keys(false), vec![SETTLE, ARCHIVE, MUTE]);
-        assert_eq!(keys(true), vec![SETTLE, ARCHIVE, UNMUTE]);
+        let keys =
+            |muted, can_beside| acts(&done, muted, can_beside).into_iter().map(|act| act.key).collect::<Vec<_>>();
+        assert_eq!(keys(false, false), vec![SETTLE, ARCHIVE, MUTE]);
+        assert_eq!(keys(true, false), vec![SETTLE, ARCHIVE, UNMUTE]);
+        assert_eq!(keys(false, true), vec![BESIDE, SETTLE, ARCHIVE, MUTE]);
         let archived = SessionSummary { archived: true, ..done };
-        let archived_keys: Vec<_> = acts(&archived, false).into_iter().map(|act| act.key).collect();
+        let archived_keys: Vec<_> = acts(&archived, false, true).into_iter().map(|act| act.key).collect();
         assert_eq!(archived_keys, vec![RESTORE]);
     }
 }
