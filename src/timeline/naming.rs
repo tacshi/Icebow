@@ -9,15 +9,18 @@ use std::ops::Range;
 use nsh_core::prelude::SharedString;
 use regex::Regex;
 
-/// What a session and a file named are read as: custom nodes of Markdown, nodes of the Line.
+/// What a session, a file, and a role named are read as: custom nodes of Markdown, nodes of the Line.
 pub const SESSION: &str = "session";
 pub const FILE: &str = "file";
+pub const ROLE: &str = "role";
 /// A session's id (`w4`) and the computer it was named with.
 pub const ID: &str = "id";
 pub const ON: &str = "on";
 /// A file's path, as the words give it, and its name.
 pub const PATH: &str = "path";
 pub const NAME: &str = "name";
+/// A role's handle (`reviewer`, `brainstormer`).
+pub const HANDLE: &str = "handle";
 /// What joins an id to the name around it: a slash before it, a slash or a web address's dot after.
 pub const BEFORE: &str = "before";
 pub const AFTER: &str = "after";
@@ -138,6 +141,83 @@ pub fn file_linked(words: &str, goes: &str) -> Option<(String, String)> {
     path.then(|| (name.to_owned(), goes.to_owned()))
 }
 
+/// How words name a role handle (`@reviewer`).
+pub fn role_written(handle: &str) -> String {
+    format!("@{handle}")
+}
+
+fn is_role_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+}
+
+/// If `text` begins with `@<handle>` for one of `known` role handles (followed by end-of-string,
+/// whitespace, or `:` / `,`), returns `(canonical_handle, remainder_trimmed)`.
+pub fn leading_role<'a, 'b>(text: &'a str, known: &[&'b str]) -> Option<(&'b str, &'a str)> {
+    let trimmed = text.trim_start();
+    let rest = trimmed.strip_prefix('@')?;
+    let end = rest.bytes().position(|b| !is_role_char(b)).unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    let token = &rest[..end];
+    let after = &rest[end..];
+    if let Some(next) = after.chars().next()
+        && !next.is_whitespace()
+        && !matches!(next, ':' | ',')
+    {
+        return None;
+    }
+    let matched = known.iter().copied().find(|k| k.eq_ignore_ascii_case(token))?;
+    let body = after.trim_start_matches([':', ',']).trim();
+    Some((matched, body))
+}
+
+/// Returns deduplicated canonical role handles mentioned anywhere in `text` (outside inline code
+/// spans and not inside email addresses like `user@domain.com`).
+pub fn inline_roles(text: &str, known: &[&str]) -> Vec<String> {
+    if known.is_empty() || !text.contains('@') {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut in_code = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if !in_code && bytes[i] == b'@' {
+            let preceded_by_word = i > 0 && is_role_char(bytes[i - 1]);
+            if !preceded_by_word {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() && is_role_char(bytes[end]) {
+                    end += 1;
+                }
+                if end > start {
+                    let token = &text[start..end];
+                    let followed_by_dot_word =
+                        bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(|b| b.is_ascii_alphanumeric());
+                    if !followed_by_dot_word
+                        && let Some(matched) = known.iter().copied().find(|k| k.eq_ignore_ascii_case(token))
+                    {
+                        let handle = matched.to_ascii_lowercase();
+                        if !found.contains(&handle) {
+                            found.push(handle);
+                        }
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +275,25 @@ mod tests {
     fn a_computer_is_named_as_it_is_written() {
         assert_eq!(escaped("Rocky's Mac (2)"), r"Rocky's Mac \(2\)");
         assert!(pattern(&["A.B".into()]).ends_with(r"(?: on (?P<on>(?i:A\.B\b)))?"));
+    }
+
+    #[test]
+    fn parses_leading_and_inline_roles_cleanly() {
+        let known = ["reviewer", "brainstormer"];
+        assert_eq!(leading_role("@reviewer", &known), Some(("reviewer", "")));
+        assert_eq!(leading_role("  @Reviewer check edge cases ", &known), Some(("reviewer", "check edge cases")));
+        assert_eq!(
+            leading_role("@reviewer: focus on lock ordering", &known),
+            Some(("reviewer", "focus on lock ordering"))
+        );
+        assert_eq!(leading_role("@unknown hi", &known), None);
+        assert_eq!(leading_role("Fix @reviewer blockers", &known), None);
+
+        assert_eq!(
+            inline_roles("Fix @reviewer blockers using @brainstormer plan", &known),
+            vec!["reviewer", "brainstormer"]
+        );
+        assert_eq!(inline_roles("mail reviewer@example.com or `@reviewer`", &known), Vec::<String>::new());
+        assert_eq!(inline_roles("Check @reviewer and @REVIEWER again", &known), vec!["reviewer"]);
     }
 }

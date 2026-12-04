@@ -502,11 +502,8 @@ fn pull_request(session: &SessionSummary) -> Option<GitHubLink> {
 
 fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRequestChipStatus, String) {
     let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
-    let ci_state = session
-        .ci
-        .as_ref()
-        .filter(|ci| ci.pr.as_ref().is_some_and(|p| p.number == pr.number))
-        .map(|ci| ci.state);
+    let ci_state =
+        session.ci.as_ref().filter(|ci| ci.pr.as_ref().is_some_and(|p| p.number == pr.number)).map(|ci| ci.state);
     if pr.state.eq_ignore_ascii_case("merged") || ci_state == Some(CiState::Merged) {
         (PullRequestChipStatus::Merged, format!("PR #{} \u{b7} Merged", pr.number))
     } else if pr.state.eq_ignore_ascii_case("closed") {
@@ -635,6 +632,7 @@ mod tests {
             pr_watch: None,
             paused: None,
             from: None,
+            role: None,
         }
     }
 
@@ -793,7 +791,10 @@ mod tests {
         assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Open, "PR #153".into()));
 
         pr.draft = true;
-        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Draft, "PR #153 \u{b7} Draft".into()));
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Draft, "PR #153 \u{b7} Draft".into())
+        );
         pr.draft = false;
 
         session.pr_watch = Some(PrWatchState { number: 153, mergeable: Mergeability::Mergeable, ..Default::default() });
@@ -806,7 +807,10 @@ mod tests {
         );
 
         session.pr_watch.as_mut().unwrap().ready_to_merge = true;
-        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Clear, "PR #153 \u{b7} Ready".into()));
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Clear, "PR #153 \u{b7} Ready".into())
+        );
 
         session.pr_watch.as_mut().unwrap().awaiting_approval = vec!["ci".into()];
         assert_eq!(

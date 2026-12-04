@@ -21,6 +21,14 @@ pub struct CanvasRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleRef {
+    pub handle: String,
+    pub label: String,
+    pub agent: String,
+    pub child: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: String,
     pub by: By,
@@ -28,6 +36,7 @@ pub struct Step {
     pub from: Option<String>,
     pub drawn: Option<String>,
     pub canvas: Option<CanvasRef>,
+    pub role: Option<RoleRef>,
     pub files: Vec<HandedFile>,
     pub mentions: Vec<gannet_proto::Mention>,
     pub todos: Vec<gannet_proto::Todo>,
@@ -50,6 +59,7 @@ pub enum By {
     Answer,
     Visual,
     Canvas,
+    Role,
 }
 
 /// What the person said, given to the host with `Client::say`. What becomes of it is heard with
@@ -191,6 +201,11 @@ pub enum Update {
         scope: CanvasScope,
         producer: String,
         id: String,
+    },
+    RoleInvoked {
+        parent: SessionId,
+        child: SessionId,
+        role: String,
     },
 }
 

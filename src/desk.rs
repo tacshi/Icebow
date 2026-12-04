@@ -8,7 +8,9 @@ use std::{
 };
 
 use gannet_client::Link;
-use gannet_proto::{AgentCommand, Computer, FoundFile, HostId, Project, ProjectId, Quote, SessionId, SessionSummary};
+use gannet_proto::{
+    AgentCommand, Computer, FoundFile, HostId, Project, ProjectId, Quote, RoleOffer, SessionId, SessionSummary,
+};
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
 use nsh_core::{file_dialog::OpenDialog, platform::Appearance, prelude::*};
@@ -245,8 +247,17 @@ fn most_recent_first<T>(mut all: Vec<(T, Project, u64)>) -> Vec<(T, Project, u64
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Offered {
+    Role(RoleOffer),
     Session(Box<Listed>),
     File(FoundFile),
+}
+
+/// A `@role` invocation waiting for the person to choose which agent should power that role.
+#[derive(Clone, PartialEq)]
+pub(crate) struct PendingRoleSetup {
+    pub host: Host,
+    pub role: RoleOffer,
+    pub body: String,
 }
 
 /// A file attached to go along with what is sent next.
@@ -388,6 +399,7 @@ pub(crate) struct Desk {
     prefs: Prefs,
     stage: Stage,
     beside: Signal<Option<(Host, SessionId)>>,
+    pending_role: Signal<Option<PendingRoleSetup>>,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
     open_settings: Signal<Option<Option<&'static str>>>,
@@ -438,6 +450,7 @@ impl Desk {
             prefs,
             stage,
             beside: signal(None),
+            pending_role: signal(None),
             asked: signal(None),
             offered: signal(0),
             open_settings: signal(None),
@@ -454,6 +467,32 @@ impl Desk {
             if let Some(asked) = asked {
                 untracked(|| desk.current().find(&asked));
             }
+        });
+        let seen_roles = stored(HashMap::<PathBuf, u64>::new());
+        effect(move || {
+            let hosts = desk.hosts();
+            let updates: Vec<(Host, PathBuf, Option<(SessionId, SessionId, String, u64)>)> =
+                hosts.into_iter().map(|h| (h, h.place().home().clone(), h.role_invoked())).collect();
+            untracked(|| {
+                for (host, home, invoked) in updates {
+                    let Some((parent, child, _, tick)) = invoked else { continue };
+                    let fresh = seen_roles.with(|map| {
+                        let prev = map.get(&home).copied().unwrap_or(0);
+                        if tick > prev {
+                            map.insert(home, tick);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if fresh {
+                        if !host.is_open(&parent) {
+                            desk.open_on(&host, &parent);
+                        }
+                        desk.open_beside(&host, &child);
+                    }
+                }
+            });
         });
         let pasted = home.join(PASTED);
         drop(spawn(async move { off_thread(move || clear_pasted(&pasted)).await }));
@@ -705,12 +744,55 @@ impl Desk {
         pointed
     }
 
-    /// Sends what the Line says to the computer it speaks to, with what the sessions it names are
-    /// about.
+    /// Sends what the Line says to the computer it speaks to, routing leading `@role` directly to
+    /// its Right Stage sidecar (or guiding the user to pick an agent when unconfigured) and
+    /// injecting inline `@role` references into Main.
     pub(crate) fn send(&self, text: String) {
         let host = self.current();
+        let roles = untracked(|| host.roles());
+        let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
+        if let Some((handle, body)) = naming::leading_role(&text, &handles)
+            && let Some(offer) = roles.iter().find(|r| r.handle == handle).cloned()
+        {
+            if !offer.ready {
+                self.pending_role.set(Some(PendingRoleSetup { host, role: offer, body: body.to_owned() }));
+                return;
+            }
+            self.pending_role.set(None);
+            host.invoke_role(&offer.handle, body.to_owned(), None);
+            return;
+        }
+        let inline = naming::inline_roles(&text, &handles);
         let pointed = untracked(|| self.pointed_in(&text, host));
-        host.send(text, pointed);
+        host.send(text, pointed, inline);
+    }
+
+    pub(crate) fn pending_role(&self) -> Option<PendingRoleSetup> {
+        self.pending_role.get()
+    }
+
+    pub(crate) fn cancel_pending_role(&self) {
+        self.pending_role.set(None);
+    }
+
+    pub(crate) fn complete_pending_role(&self, agent_id: &str, remember: bool) {
+        let Some(pending) = self.pending_role.get_untracked() else { return };
+        self.pending_role.set(None);
+        if remember {
+            let mut spec = pending.role.to_spec();
+            spec.agent = Some(agent_id.to_owned());
+            pending.host.save_role(&pending.role.handle, Some(spec));
+        }
+        pending.host.invoke_role(&pending.role.handle, pending.body, Some(agent_id.to_owned()));
+    }
+
+    /// Leading `@role` currently typed in the draft (used to display the direct-routing pill).
+    pub(crate) fn leading_role_in_draft(&self) -> Option<RoleOffer> {
+        let draft = self.draft().get();
+        let roles = self.current().roles();
+        let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
+        let handle = naming::leading_role(&draft, &handles)?.0.to_owned();
+        roles.into_iter().find(|r| r.handle == handle)
     }
 
     pub(crate) fn several(&self) -> bool {
@@ -871,11 +953,23 @@ impl Desk {
         let Some(typed) = self.asked.get() else { return Vec::new() };
         let draft = self.draft().get();
         let asked = typed.to_lowercase();
+        let roles: Vec<Offered> = self
+            .current()
+            .roles()
+            .into_iter()
+            .filter(|role| {
+                asked.is_empty()
+                    || role.handle.to_lowercase().contains(&asked)
+                    || role.label.to_lowercase().contains(&asked)
+            })
+            .map(Offered::Role)
+            .collect();
         let pointed = self.pointed_in(&draft, self.current());
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
-            let shown = !listed.session.archived && !listed.host.is_open(&listed.session.id);
+            let shown =
+                !listed.session.archived && listed.session.role.is_none() && !listed.host.is_open(&listed.session.id);
             let title = listed.session.title.to_lowercase();
             let rank = if title.starts_with(&asked) { 0 } else { 1 };
             (!taken && shown && title.contains(&asked)).then_some(rank)
@@ -885,21 +979,24 @@ impl Desk {
         sessions.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
         let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
         let files = self.current().found(&typed).into_iter();
+        let room = OFFERED.saturating_sub(roles.len());
         if asked.is_empty() {
-            let files: Vec<Offered> = files.take(OFFERED / 2).map(Offered::File).collect();
-            let sessions = sessions.take(OFFERED - files.len()).map(|(_, listed)| Offered::Session(Box::new(listed)));
-            return sessions.chain(files).collect();
+            let files: Vec<Offered> = files.take(room / 2).map(Offered::File).collect();
+            let sessions =
+                sessions.take(room.saturating_sub(files.len())).map(|(_, listed)| Offered::Session(Box::new(listed)));
+            return roles.into_iter().chain(sessions).chain(files).collect();
         }
         let mut all: Vec<(u8, Offered)> = sessions
             .map(|(rank, listed)| (rank, Offered::Session(Box::new(listed))))
             .chain(files.map(|file| (file.rank, Offered::File(file))))
             .collect();
         all.sort_by_key(|(rank, _)| *rank);
-        all.into_iter().map(|(_, offered)| offered).take(OFFERED).collect()
+        roles.into_iter().chain(all.into_iter().map(|(_, offered)| offered).take(room)).collect()
     }
 
     pub(crate) fn take(&self, offered: &Offered) {
         match offered {
+            Offered::Role(role) => self.write_in(&naming::role_written(&role.handle)),
             Offered::Session(listed) => self.point_at(listed),
             Offered::File(file) => self.write_in(&naming::file_written(&file.name, &file.path)),
         }
@@ -1475,6 +1572,7 @@ mod tests {
             pr_watch: None,
             paused: None,
             from: None,
+            role: None,
         };
         let sessions = [session(&["tides"], 500), session(&["tides", "harbour"], 900), session(&[], 950)];
         assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");

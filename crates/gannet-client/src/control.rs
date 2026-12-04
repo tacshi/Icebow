@@ -129,6 +129,7 @@ pub fn start_session(host: &Host, options: RunOptions) -> Result<RunResult, Stri
                     about: Vec::new(),
                     files: Vec::new(),
                     mentions: Vec::new(),
+                    roles: Vec::new(),
                     brought: Vec::new(),
                     chosen: Vec::new(),
                     agent: options.agent.clone(),
@@ -187,6 +188,7 @@ pub fn send_to_session(
                     about: Vec::new(),
                     files: Vec::new(),
                     mentions: Vec::new(),
+                    roles: Vec::new(),
                     brought: Vec::new(),
                     chosen: Vec::new(),
                     agent: None,
@@ -372,6 +374,7 @@ fn step_to_entry(step: Step) -> Option<LogEntry> {
         By::Moment => "moment",
         By::Visual => "visual",
         By::Canvas => "canvas",
+        By::Role => "role",
         By::Picture => "picture",
         By::Mentions | By::Todos => return None,
     };

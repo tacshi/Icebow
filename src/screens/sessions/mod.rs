@@ -2,9 +2,10 @@ use std::rc::Rc;
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, ProjectId, Quote, SessionId, SessionState,
-    SessionSummary,
+    AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, ProjectId, Quote, RoleAccess, SessionId,
+    SessionState, SessionSummary,
 };
+use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
@@ -33,11 +34,11 @@ use crate::{
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
         Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place,
-        QuotaEntry, Quoting, Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting,
-        WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact, feed, file_size,
-        fingers, following, following_in_stage, foot_icon_button, for_form, frame, history, home, home_around_line,
-        leave_room_underneath, list_head, listed as named_row, listing_some, note, notice, offer_card, offer_list,
-        pairing, panes, path_line,
+        QuotaEntry, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, Type,
+        Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow,
+        button, column_list, compact, corner, feed, file_size, fingers, following, following_in_stage, foot_icon_button,
+        for_form, frame, history, home, home_around_line, icon, label, leave_room_underneath, list_head,
+        listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line, Corner,
         picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
         resolve_glow, result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack,
         stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting,
@@ -886,13 +887,42 @@ pub(super) fn opened_feed(
     let quoting = Quoting::new();
     provide_context(quoting);
     provide_context(Unfolded(host.unfolded(&id())));
+    provide_context(RoleCards {
+        status: Rc::new(move |child: &SessionId| {
+            let summary = host.session(child)?;
+            Some(RoleCardStatus {
+                state: shown_state(&summary),
+                says: SharedString::from(summary.says),
+                viewing: desk.is_beside(&host, child),
+                read_only: summary.role.as_ref().is_none_or(|role| role.access == gannet_proto::RoleAccess::ReadOnly),
+            })
+        }),
+        open: Rc::new(move |child: &SessionId| desk.open_beside(&host, child)),
+    });
+    let draft_hint = when(
+        move || {
+            let s = of();
+            s.turns == 0 && s.role.is_none()
+        },
+        move || {
+            note(move || {
+                SharedString::from(
+                    "Brainstorming in the right pane \u{2014} reply there, or click Send to Main when you\u{2019}re \
+                     ready to start.",
+                )
+            })
+            .test_id("draft-role-hint")
+        },
+    );
     let detail = view()
         .gap_4()
+        .child(draft_hint)
         .child(history(
             move || blocks.get(),
             Some(Rc::new(Known { desk, said_in: Some((host, id())) })),
             move |quote| {
-                host.ask_about(&id(), quote);
+                let target = untracked(of).role.map(|r| r.parent).unwrap_or_else(id);
+                host.ask_about(&target, quote);
                 field.focus();
             },
             move |all, first| host.show_pictures(all, first, Some(id())),
@@ -1631,6 +1661,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         desk.current().show_pictures(all, first, None);
     };
     let known = |offered: &Offered| match offered {
+        Offered::Role(role) => format!("role {}", role.handle),
         Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
         Offered::File(file) => format!("file {}", file.path),
     };
@@ -1639,6 +1670,22 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         let offer = |offered: Offered| {
             let key = known(&offered).into();
             match offered {
+                Offered::Role(role) => {
+                    let who = if role.ready && !role.agent_name.is_empty() {
+                        role.agent_name
+                    } else if role.agent.is_some() {
+                        format!("{} (unavailable)", role.agent_name)
+                    } else {
+                        "Choose agent".to_owned()
+                    };
+                    let access = if role.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
+                    Offer {
+                        key,
+                        glyph: Icon::At,
+                        title: format!("@{}", role.handle).into(),
+                        under: format!("{} \u{00b7} {who} \u{00b7} {access}", role.label).into(),
+                    }
+                }
                 Offered::Session(listed) => {
                     let when = when_line(&listed.session, listed.host.now_ms());
                     let under =
@@ -1923,6 +1970,7 @@ fn dock(desk: Desk) -> impl IntoElement {
 
 fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     let inserted = match offered {
+        Offered::Role(role) => field.insert_role(&role.handle),
         Offered::Session(listed) => {
             let on = desk.session_on(listed);
             field.insert_session(&listed.session.id.0, on.as_deref())
@@ -1932,6 +1980,158 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     if !inserted {
         desk.take(offered);
     }
+}
+
+/// Subtle routing pill shown above the Line when the draft begins with `@role`, clarifying that
+/// pressing Send invokes the right-side role without waking the main session.
+fn role_route_pill(desk: Desk) -> impl IntoElement {
+    let leading = computed(move || desk.leading_role_in_draft());
+    when(
+        move || leading.with(Option::is_some) && desk.pending_role().is_none(),
+        move || {
+            let text = move || {
+                let Some(role) = leading.get() else { return SharedString::default() };
+                if role.ready && !role.agent_name.is_empty() {
+                    SharedString::from(format!(
+                        "\u{2192} Sending to @{} ({} \u{00b7} right pane)",
+                        role.handle, role.agent_name
+                    ))
+                } else {
+                    SharedString::from(format!(
+                        "\u{2192} @{} \u{00b7} choose an agent on send",
+                        role.handle
+                    ))
+                }
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_2p5()
+                .py_1()
+                .self_start()
+                .rounded(|| corner(Corner::Small))
+                .bg(|| theme().muted)
+                .test_id("role-route-pill")
+                .child(view().text_color(|| theme().primary).child(icon(Icon::At, 12.0)))
+                .child(label(text, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
+        },
+    )
+}
+
+/// Guided inline picker shown above the Line when the user invokes a `@role` that has no agent
+/// configured yet.
+fn role_setup_card(desk: Desk) -> impl IntoElement {
+    let pending = computed(move || desk.pending_role());
+    when(
+        move || pending.with(Option::is_some),
+        move || {
+            let remember = signal(true);
+            let Some(setup) = pending.get_untracked() else {
+                return view().into_element();
+            };
+            let handle = setup.role.handle.clone();
+            let host = setup.host;
+            let main_agent = host.open_session().map(|s| s.agent).unwrap_or_default();
+            let mut candidates: Vec<gannet_proto::AgentOffer> =
+                host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
+            // Put agents different from the main session first so cross-provider reviews are one click.
+            candidates.sort_by_key(|a| usize::from(!main_agent.is_empty() && a.name.eq_ignore_ascii_case(&main_agent)));
+            let title = SharedString::from(format!("Choose an agent for @{handle}"));
+            let subtitle = SharedString::from(format!(
+                "Pick which provider powers @{handle} in the right pane."
+            ));
+            let choices: Vec<AnyElement> = candidates
+                .into_iter()
+                .enumerate()
+                .map(|(index, agent)| {
+                    let diff = !main_agent.is_empty() && !agent.name.eq_ignore_ascii_case(&main_agent);
+                    let caption = if diff {
+                        format!("{} (different provider)", agent.name)
+                    } else {
+                        agent.name.clone()
+                    };
+                    let variant = if index == 0 { Variant::Primary } else { Variant::Default };
+                    let id = agent.id.clone();
+                    button(variant, Size::Sm, caption)
+                        .test_id(&format!("role-setup-agent-{}", agent.id))
+                        .on_press(move || desk.complete_pending_role(&id, remember.get_untracked()))
+                        .into_element()
+                })
+                .collect();
+            let body = if choices.is_empty() {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        label("No installed agents are enabled on this host.", Type::Meta)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(button(Variant::Default, Size::Sm, "Open Settings").on_press(move || {
+                        desk.cancel_pending_role();
+                        host.look_settings();
+                    }))
+                    .into_element()
+            } else {
+                view().flex_row().flex_wrap().gap_2().children(choices).into_element()
+            };
+            let remember_label = SharedString::from(format!("Remember for @{handle}"));
+            let toggle = nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .py_0p5()
+                .self_start()
+                .test_id("role-setup-remember")
+                .on_press(move || remember.update(|r| *r = !*r))
+                .child(
+                    view()
+                        .size(px(14.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(|| corner(Corner::Small))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(move || if remember.get() { theme().primary } else { theme().card })
+                        .child(when(
+                            move || remember.get(),
+                            move || view().text_color(|| theme().primary_foreground).child(icon(Icon::Check, 10.0)),
+                        )),
+                )
+                .child(label(remember_label, Type::Micro).text_color(|| theme().muted_foreground));
+            view()
+                .gap_2()
+                .p_3()
+                .rounded(|| corner(Corner::Large))
+                .bg(|| theme().card)
+                .border_1()
+                .border_color(|| theme().border)
+                .test_id("role-setup-card")
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            view()
+                                .gap_0p5()
+                                .flex_1()
+                                .min_w_0()
+                                .child(label(title, Type::Step).font_weight(STRONG))
+                                .child(label(subtitle, Type::Micro).text_color(|| theme().muted_foreground)),
+                        )
+                        .child(
+                            small_icon_button(Icon::Close, || SharedString::from("Cancel"))
+                                .on_press(move || desk.cancel_pending_role()),
+                        ),
+                )
+                .child(body)
+                .child(toggle)
+                .into_element()
+        },
+    )
 }
 
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
@@ -2144,7 +2344,15 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                     }
                 }),
             }),
-            over: Some(view().gap_1().child(editing(desk)).child(goes_along(desk, field)).into_element()),
+            over: Some(
+                view()
+                    .gap_1()
+                    .child(role_setup_card(desk))
+                    .child(role_route_pill(desk))
+                    .child(editing(desk))
+                    .child(goes_along(desk, field))
+                    .into_element(),
+            ),
             has_files: Some(Box::new(move || desk.has_along())),
             on_files: Some(Box::new(move |given: Given| {
                 desk.attach(given.found);

@@ -21,7 +21,7 @@ pub use canvas::{
     MAX_CANVAS_STATE, merge_json_state, valid_canvas_slug,
 };
 pub use control::{
-    Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
+    Answer, Asker, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
 pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
 pub use files::{
@@ -42,12 +42,13 @@ pub use session::notice;
 pub use session::{
     Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, FileChangeKind, Handed, Held, Numeric,
     Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer,
-    Request, SessionState, SessionSummary, Task, TaskState,
+    Request, SessionRole, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, Bringing, Fetched, HostSettings,
     Instruction, KeepAwake, KeptBy, KeptFolder, OptionChoice, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets,
-    SignIn,
+    RoleAccess, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, SignIn,
+    built_in_role_templates, valid_role_handle,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

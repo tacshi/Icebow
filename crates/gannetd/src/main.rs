@@ -493,6 +493,105 @@ fn profile_cmd(args: &[String]) -> Result<String, String> {
     }
 }
 
+fn parse_role_set(args: &[String]) -> Result<(String, gannet_proto::RoleSpec), String> {
+    let Some(handle) = args.first() else {
+        return Err("usage: gannetd role set <handle> [--label <name>] [--agent <id>] [--access read_only|workspace] \
+             [--context diff_and_goal|repo_only|recent_summary] [--prompt <text>] [--default-ask <text>]"
+            .into());
+    };
+    let handle = handle.trim().to_ascii_lowercase();
+    if !gannet_proto::valid_role_handle(&handle) {
+        return Err(format!("invalid role handle `{handle}`"));
+    }
+    let home = gannet_link::home();
+    let mut spec =
+        gannetd::roles::load(&home).ok().and_then(|file| file.roles.get(&handle).cloned()).unwrap_or_default();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--label" => {
+                spec.label = args.get(i + 1).ok_or("missing label after --label")?.clone();
+                i += 2;
+            }
+            "--agent" => {
+                let val = args.get(i + 1).ok_or("missing agent id after --agent")?;
+                spec.agent = (!val.trim().is_empty() && val != "none").then(|| val.clone());
+                i += 2;
+            }
+            "--access" => {
+                let val = args.get(i + 1).ok_or("missing access after --access")?;
+                spec.access = gannet_proto::RoleAccess::parse(val)
+                    .ok_or_else(|| format!("invalid access `{val}` (expected read_only or workspace)"))?;
+                i += 2;
+            }
+            "--context" => {
+                let val = args.get(i + 1).ok_or("missing context mode after --context")?;
+                spec.context_mode = gannet_proto::RoleContextMode::parse(val).ok_or_else(|| {
+                    format!("invalid context `{val}` (expected diff_and_goal, repo_only, or recent_summary)")
+                })?;
+                i += 2;
+            }
+            "--prompt" => {
+                spec.system_prompt = args.get(i + 1).ok_or("missing prompt after --prompt")?.clone();
+                i += 2;
+            }
+            "--default-ask" => {
+                spec.default_ask = args.get(i + 1).ok_or("missing text after --default-ask")?.clone();
+                i += 2;
+            }
+            other => return Err(format!("unknown role set flag: {other}")),
+        }
+    }
+    Ok((handle, spec))
+}
+
+fn role_cmd(args: &[String]) -> Result<String, String> {
+    let home = gannet_link::home();
+    match args {
+        [sub] | [sub, _] if sub == "ls" => {
+            let json = args.get(1).is_some_and(|f| f == "--json");
+            if args.len() == 2 && !json {
+                return Err("usage: gannetd role ls [--json]".into());
+            }
+            let file = gannetd::roles::load(&home).map_err(|e| format!("{e:#}"))?;
+            if json {
+                return serde_json::to_string_pretty(&file.roles).map_err(|e| e.to_string());
+            }
+            if file.roles.is_empty() {
+                return Ok(format!("No roles in {}.", gannetd::roles::path(&home).display()));
+            }
+            let lines: Vec<String> = file
+                .roles
+                .iter()
+                .map(|(handle, r)| {
+                    let agent = r.agent.as_deref().unwrap_or("(unconfigured)");
+                    format!(
+                        "@{handle:<18} {:<16} agent={agent:<18} access={} context={}",
+                        r.label,
+                        r.access.as_str(),
+                        r.context_mode.as_str()
+                    )
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }
+        [sub, rest @ ..] if sub == "set" => {
+            let (handle, spec) = parse_role_set(rest)?;
+            gannetd::roles::upsert(&home, &handle, spec).map_err(|e| format!("{e:#}"))?;
+            Ok(format!("Saved role `@{handle}` in {}.", gannetd::roles::path(&home).display()))
+        }
+        [sub, handle] if sub == "rm" => {
+            gannetd::roles::remove(&home, handle).map_err(|e| format!("{e:#}"))?;
+            Ok(format!("Removed role `@{handle}`."))
+        }
+        [sub] if sub == "restore" => {
+            gannetd::roles::restore_defaults(&home).map_err(|e| format!("{e:#}"))?;
+            Ok(format!("Restored built-in roles in {}.", gannetd::roles::path(&home).display()))
+        }
+        _ => Err("usage: gannetd role <ls [--json] | set <handle> ... | rm <handle> | restore>".into()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     gannetd::keep_own_bundle();
@@ -511,6 +610,7 @@ async fn main() -> std::process::ExitCode {
         [command, rest @ ..] if command == "logs" => Some(logs_cmd(rest)),
         [command, state] if command == "guardian" => Some(guardian_cmd(state)),
         [command, rest @ ..] if command == "profile" => Some(profile_cmd(rest)),
+        [command, rest @ ..] if command == "role" => Some(role_cmd(rest)),
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {

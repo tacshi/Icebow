@@ -138,3 +138,21 @@ pub fn file_chip(name: &str, path: &str, fill: Fill, open: Option<Rc<dyn Fn()>>)
                 .text_color(|| theme().foreground),
         )
 }
+
+/// Role `@handle` as an inline chip inside the Line or conversation.
+pub fn role_chip(handle: &str, fill: Fill) -> View {
+    let written = SharedString::from(format!("@{handle}"));
+    let spoken = SharedString::from(format!("Role {handle}"));
+    chip(fill, move || spoken.clone(), None)
+        .copy_text(written.clone())
+        .child(view().text_color(|| theme().primary).child(icon(Icon::At, GLYPH)))
+        .child(
+            label(SharedString::from(handle.to_owned()), Type::Step)
+                .font_weight(STRONG)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(px(TITLE))
+                .number_of_lines(1_u32)
+                .text_color(|| theme().foreground),
+        )
+}

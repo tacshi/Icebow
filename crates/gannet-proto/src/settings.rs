@@ -359,6 +359,9 @@ pub struct HostSettings {
     /// How far bringing sessions in from the agents' own apps has come, while it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bringing: Option<Bringing>,
+    /// Configured `@role` sidecars advertised by this host (seeded with Reviewer and Brainstormer).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<RoleOffer>,
 }
 
 /// How far bringing sessions in has come: `done` of `of`.
@@ -697,5 +700,271 @@ mod tests {
         let odd = antigravity(vec![window("day", "", &[], 70, 1_440), window("month", "", &[], 20, 43_200)]);
         assert_eq!(glanced(&odd, None), Some("month"));
         assert_eq!(glanced(&AgentQuota::default(), None), None);
+    }
+}
+
+// `@role` sidecars: what each role is, as the host keeps and offers it.
+
+/// Permission level enforced for a role sidecar session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleAccess {
+    /// Deterministic read-only mode: file reads, search, and read-only git commands are allowed;
+    /// edits, file writes, and mutating commands are denied.
+    #[default]
+    ReadOnly,
+    /// Full workspace permissions matching a normal session.
+    Workspace,
+}
+
+impl RoleAccess {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "read_only" | "read-only" | "readonly" | "ro" => Some(Self::ReadOnly),
+            "workspace" | "rw" | "write" => Some(Self::Workspace),
+            _ => None,
+        }
+    }
+}
+
+/// Curated context packed for a role sidecar when invoked from a parent session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleContextMode {
+    /// Parent's opening/latest goal plus current git status and diff.
+    #[default]
+    DiffAndGoal,
+    /// Project/worktree folders and the user's prompt only (ideal for pre-start brainstorming).
+    RepoOnly,
+    /// Bounded recent transcript summary from the parent session.
+    RecentSummary,
+}
+
+impl RoleContextMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DiffAndGoal => "diff_and_goal",
+            Self::RepoOnly => "repo_only",
+            Self::RecentSummary => "recent_summary",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "diff_and_goal" | "diff-and-goal" | "diff" => Some(Self::DiffAndGoal),
+            "repo_only" | "repo-only" | "repo" => Some(Self::RepoOnly),
+            "recent_summary" | "recent-summary" | "summary" => Some(Self::RecentSummary),
+            _ => None,
+        }
+    }
+}
+
+/// Session lifecycle events that may trigger a role hook (Phase 1.5 execution; reserved in schema now).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleHookEvent {
+    AfterTurnWithChanges,
+    OnPlanProposal,
+    OnCiFail,
+}
+
+/// How a role hook reacts when its event fires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleHookMode {
+    #[default]
+    Off,
+    Offer,
+    Auto,
+}
+
+/// Hook configuration reserved on a role definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleHook {
+    pub event: RoleHookEvent,
+    #[serde(default)]
+    pub mode: RoleHookMode,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub min_changed_lines: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Persisted configuration for one `@role` stored in `<GANNET_HOME>/roles.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoleSpec {
+    /// Human-readable name (e.g. `"Reviewer"`, `"Brainstormer"`).
+    #[serde(default)]
+    pub label: String,
+    /// Built-in agent ID or Agent Profile ID (e.g. `"codex-acp"`). `None` guides the user to pick one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Permission boundary enforced by Gannet's ACP guard.
+    #[serde(default)]
+    pub access: RoleAccess,
+    /// Context automatically packed from the parent session when invoked.
+    #[serde(default)]
+    pub context_mode: RoleContextMode,
+    /// Role-specific instructions appended to Gannet's system prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub system_prompt: String,
+    /// Default prompt used when the user submits a bare `@role` with no extra text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_ask: String,
+    /// Extra Gannet MCP tool names hidden for this role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tools: Vec<String>,
+    /// Optional lifecycle hook triggers (schema reserved in Phase 1; executed in Phase 1.5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<RoleHook>,
+}
+
+/// One resolved `@role` advertised to clients inside `HostSettings.roles`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoleOffer {
+    pub handle: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Resolved display name of `agent`, empty if unconfigured or unavailable.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_name: String,
+    /// Whether `agent` is configured, installed, and enabled on this host.
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub access: RoleAccess,
+    #[serde(default)]
+    pub context_mode: RoleContextMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub system_prompt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_ask: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<RoleHook>,
+}
+
+impl RoleOffer {
+    pub fn to_spec(&self) -> RoleSpec {
+        RoleSpec {
+            label: self.label.clone(),
+            agent: self.agent.clone(),
+            access: self.access,
+            context_mode: self.context_mode,
+            system_prompt: self.system_prompt.clone(),
+            default_ask: self.default_ask.clone(),
+            disabled_tools: self.disabled_tools.clone(),
+            hooks: self.hooks.clone(),
+        }
+    }
+}
+
+/// Validates a `@role` handle: 1–32 lowercase ASCII chars starting with a letter, avoiding
+/// session-id collisions (`w12`) and reserved handles.
+pub fn valid_role_handle(handle: &str) -> bool {
+    if handle.is_empty() || handle.len() > 32 {
+        return false;
+    }
+    let bytes = handle.as_bytes();
+    if !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    if !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')) {
+        return false;
+    }
+    if matches!(handle, "all" | "here" | "main" | "auto" | "custom") {
+        return false;
+    }
+    if let Some(rest) = handle.strip_prefix('w')
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    true
+}
+
+/// Seed templates offered on first run and in Settings ("Add from template" / "Restore defaults").
+pub fn built_in_role_templates() -> Vec<(String, RoleSpec)> {
+    vec![
+        (
+            "reviewer".to_owned(),
+            RoleSpec {
+                label: "Reviewer".to_owned(),
+                agent: None,
+                access: RoleAccess::ReadOnly,
+                context_mode: RoleContextMode::DiffAndGoal,
+                system_prompt: "You are an independent code reviewer inspecting changes in this workspace alongside \
+                                the main builder session. Stay read-only: never attempt to edit files or commit. \
+                                Focus on correctness bugs, race conditions, security or data-loss risks, edge cases, \
+                                and regressions. Group findings clearly by severity (Blockers, Suggestions, Nits) \
+                                with exact file paths and line numbers, and keep feedback concise and actionable."
+                    .to_owned(),
+                default_ask: "Review the current changes for bugs, edge cases, and regressions.".to_owned(),
+                disabled_tools: Vec::new(),
+                hooks: Vec::new(),
+            },
+        ),
+        (
+            "brainstormer".to_owned(),
+            RoleSpec {
+                label: "Brainstormer".to_owned(),
+                agent: None,
+                access: RoleAccess::ReadOnly,
+                context_mode: RoleContextMode::RepoOnly,
+                system_prompt: "You are a collaborative design and architecture partner brainstorming alongside the \
+                                main session. Stay read-only: inspect the codebase to ground your ideas, never edit \
+                                files. Surface 2–3 concrete options with trade-offs, key risks, and open questions, \
+                                and end with a crisp, copy-ready recommendation the main session can implement."
+                    .to_owned(),
+                default_ask: "Brainstorm approaches, trade-offs, and open questions before implementation.".to_owned(),
+                disabled_tools: Vec::new(),
+                hooks: Vec::new(),
+            },
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    #[test]
+    fn validates_role_handles_and_rejects_session_id_collisions() {
+        assert!(valid_role_handle("reviewer"));
+        assert!(valid_role_handle("brainstormer"));
+        assert!(valid_role_handle("sec_audit-2"));
+        assert!(!valid_role_handle(""));
+        assert!(!valid_role_handle("Reviewer"));
+        assert!(!valid_role_handle("1rev"));
+        assert!(!valid_role_handle("w1"));
+        assert!(!valid_role_handle("w420"));
+        assert!(!valid_role_handle("main"));
+        assert!(!valid_role_handle("all"));
+        assert!(valid_role_handle("worker"));
+    }
+
+    #[test]
+    fn built_in_templates_are_valid_and_read_only() {
+        let templates = built_in_role_templates();
+        assert_eq!(templates.len(), 2);
+        for (handle, spec) in templates {
+            assert!(valid_role_handle(&handle));
+            assert_eq!(spec.access, RoleAccess::ReadOnly);
+            assert!(spec.agent.is_none());
+            assert!(!spec.system_prompt.is_empty());
+            assert!(!spec.default_ask.is_empty());
+        }
     }
 }

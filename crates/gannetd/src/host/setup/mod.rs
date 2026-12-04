@@ -13,9 +13,10 @@ use tokio::sync::Notify;
 use anyhow::{Result, bail};
 use gannet_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, Event, HostId, HostSettings, KeepAwake,
-    SessionId, SessionState, Shell, THIS_COMPUTER, TaskState,
+    RoleOffer, RoleSpec, SessionId, SessionState, Shell, THIS_COMPUTER, TaskState,
 };
 
+pub mod roles;
 mod told;
 
 pub(super) use told::Has;
@@ -191,6 +192,65 @@ impl Setup {
 
     pub(super) fn profile_for(&self, session: &SessionId) -> Option<agent::profiles::ResolvedProfile> {
         self.profile(&self.choice_for(session))
+    }
+
+    pub(super) fn role(&self, handle: &str) -> Result<Option<(String, RoleSpec)>> {
+        let key = handle.trim().to_ascii_lowercase();
+        let file = roles::load(self.shared.home())?;
+        Ok(file.roles.get(&key).cloned().map(|spec| (key, spec)))
+    }
+
+    pub(super) fn save_role(&self, handle: &str, role: Option<RoleSpec>) -> Result<()> {
+        match role {
+            Some(spec) => {
+                roles::upsert(self.shared.home(), handle, spec)?;
+            }
+            None => {
+                roles::remove(self.shared.home(), handle)?;
+            }
+        }
+        self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(super) fn restore_default_roles(&self) -> Result<()> {
+        roles::restore_defaults(self.shared.home())?;
+        self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    fn role_offers(&self, all_agents: &[AgentOffer]) -> Vec<RoleOffer> {
+        let Ok(file) = roles::load(self.shared.home()) else { return Vec::new() };
+        file.roles
+            .into_iter()
+            .map(|(handle, spec)| {
+                let (agent_name, ready) = match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                    Some(choice) => {
+                        let matched = all_agents
+                            .iter()
+                            .find(|offer| offer.id == choice || offer.name.eq_ignore_ascii_case(choice));
+                        match matched {
+                            Some(offer) => (offer.name.clone(), offer.found && !offer.disabled),
+                            None => (choice.to_owned(), false),
+                        }
+                    }
+                    None => (String::new(), false),
+                };
+                RoleOffer {
+                    handle,
+                    label: spec.label,
+                    agent: spec.agent,
+                    agent_name,
+                    ready,
+                    access: spec.access,
+                    context_mode: spec.context_mode,
+                    system_prompt: spec.system_prompt,
+                    default_ask: spec.default_ask,
+                    disabled_tools: spec.disabled_tools,
+                    hooks: spec.hooks,
+                }
+            })
+            .collect()
     }
 
     fn profile_offers(&self) -> Vec<AgentOffer> {
@@ -459,6 +519,7 @@ impl Setup {
         let taking = self.taking().map(|(name, _)| name);
         let mut all_agents: Vec<AgentOffer> = agents.collect();
         all_agents.extend(self.profile_offers());
+        let roles = self.role_offers(&all_agents);
         HostSettings {
             name: self.shared.name().unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
@@ -490,6 +551,7 @@ impl Setup {
             failover_order: self.failover_order(),
             bring_in_new: self.bring_in_new(),
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            roles,
         }
     }
 

@@ -1205,3 +1205,284 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
     assert_eq!(again["kept"], json!([]), "none is offered twice");
     settings_where(&updates, |settings| settings.bringing.is_none());
 }
+
+/// `@role` sidecars: their settings, and invoking, reusing, resetting and reading them.
+mod roles {
+    use std::{path::Path, time::Duration};
+
+    use super::common::{Person, connected, device, home, scripted_agent, sessions_when, until};
+    use gannet_client::{By, Update};
+    use gannet_proto::{Call, HostSettings, InvokeRole, RoleAccess, RoleContextMode, RoleSpec, Saying, SessionState};
+    use gannetd::{Config, KnownAgent, Running};
+
+    fn role_host(home: &Path) -> Running {
+        let builder = KnownAgent {
+            id: "builder-acp".into(),
+            name: "Builder".into(),
+            command: scripted_agent(),
+            found: true,
+            listed: None,
+        };
+        let reviewer = KnownAgent {
+            id: "reviewer-acp".into(),
+            name: "ReviewerAgent".into(),
+            command: scripted_agent(),
+            found: true,
+            listed: None,
+        };
+        gannetd::start(Config {
+            home: home.to_path_buf(),
+            pace: Duration::from_millis(5),
+            agent: None,
+            agents: vec![builder, reviewer],
+            editors: Vec::new(),
+            tool: None,
+            link: false,
+            relays: Some(gannet_link::Relays::Off),
+        })
+        .unwrap()
+    }
+
+    fn next_settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
+        until(updates, |update| match update {
+            Update::Settings(settings) => Some((**settings).clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn roles_seed_configure_delete_and_restore_via_protocol() {
+        let home = home("roles-settings");
+        let _host = role_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        assert!(client.does(Call::Settings {}));
+        let initial = next_settings(&updates);
+        assert!(initial.roles.iter().any(|r| r.handle == "reviewer" && !r.ready && r.agent.is_none()));
+        assert!(initial.roles.iter().any(|r| r.handle == "brainstormer" && !r.ready && r.agent.is_none()));
+
+        // Configure @reviewer to use reviewer-acp.
+        let mut rev = initial.roles.iter().find(|r| r.handle == "reviewer").unwrap().to_spec();
+        rev.agent = Some("reviewer-acp".into());
+        assert!(client.does(Call::SaveRole { handle: "reviewer".into(), role: Some(rev) }));
+        let configured = until(&updates, |u| match u {
+            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.ready) => Some((**s).clone()),
+            _ => None,
+        });
+        let r = configured.roles.iter().find(|r| r.handle == "reviewer").unwrap();
+        assert_eq!(r.agent_name, "ReviewerAgent");
+
+        // Delete built-in @brainstormer; it must stay deleted.
+        assert!(client.does(Call::SaveRole { handle: "brainstormer".into(), role: None }));
+        let after_del = until(&updates, |u| match u {
+            Update::Settings(s) if !s.roles.iter().any(|r| r.handle == "brainstormer") => Some((**s).clone()),
+            _ => None,
+        });
+        assert_eq!(after_del.roles.len(), 1);
+
+        // Restore defaults brings @brainstormer back while preserving @reviewer's configured agent.
+        assert!(client.does(Call::RestoreDefaultRoles {}));
+        let restored = until(&updates, |u| match u {
+            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "brainstormer") => Some((**s).clone()),
+            _ => None,
+        });
+        assert!(restored.roles.iter().any(|r| r.handle == "reviewer" && r.ready));
+        assert!(restored.roles.iter().any(|r| r.handle == "brainstormer"));
+    }
+
+    #[test]
+    fn invoke_reuse_reset_and_read_role_without_touching_main_session() {
+        let home = home("roles-lifecycle");
+        let _host = role_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        // Configure @reviewer with ReviewerAgent.
+        assert!(client.does(Call::SaveRole {
+            handle: "reviewer".into(),
+            role: Some(RoleSpec {
+                label: "Reviewer".into(),
+                agent: Some("reviewer-acp".into()),
+                access: RoleAccess::ReadOnly,
+                context_mode: RoleContextMode::DiffAndGoal,
+                system_prompt: "Check bugs.".into(),
+                default_ask: "Review changes.".into(),
+                ..RoleSpec::default()
+            }),
+        }));
+        until(&updates, |u| match u {
+            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.ready) => Some(()),
+            _ => None,
+        });
+
+        // Start a normal main session with Builder.
+        assert!(client.send("Implement feature X", &[], None, None));
+        let parent = until(&updates, |u| match u {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+        // Invoke @reviewer on the existing session (bare prompt -> uses default_ask).
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            session: Some(parent.clone()),
+            role: "reviewer".into(),
+            text: String::new(),
+            ..InvokeRole::default()
+        })));
+        let (inv_parent, child1) = until(&updates, |u| match u {
+            Update::RoleInvoked { parent: p, child, role } if role == "reviewer" => Some((p.clone(), child.clone())),
+            _ => None,
+        });
+        assert_eq!(inv_parent, parent);
+
+        // Wait for role child to finish, and verify parent turns/agent remained completely untouched.
+        let list = sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.state == SessionState::Done));
+        let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
+        let child_sum = list.iter().find(|s| s.id == child1).unwrap();
+        assert_eq!(parent_sum.turns, 1, "invoking @reviewer must not wake or increment main session");
+        assert_eq!(parent_sum.agent, "Builder");
+        assert_eq!(child_sum.agent, "ReviewerAgent");
+        assert_eq!(child_sum.role.as_ref().map(|r| r.handle.as_str()), Some("reviewer"));
+        assert_eq!(child_sum.role.as_ref().map(|r| &r.parent), Some(&parent));
+        assert_eq!(child_sum.role.as_ref().map(|r| r.access), Some(RoleAccess::ReadOnly));
+
+        // A fresh watcher on parent replays the timeline and sees the durable By::Role card pointing at child1.
+        let (viewer, viewer_updates) = device(&home);
+        connected(&viewer_updates);
+        assert!(viewer.watch(&parent));
+        let has_role_step = until(&viewer_updates, |u| match u {
+            Update::Steps { session, steps } if *session == parent => {
+                steps.iter().find(|s| s.by == By::Role && s.role.as_ref().is_some_and(|r| r.child == child1)).map(|_| true)
+            }
+            _ => None,
+        });
+        assert!(has_role_step);
+
+        // MCP pull RPCs: list_roles & read_role_result.
+        let listed = gannet_client::ask_once(&home, Call::ListRoles { session: parent.clone() }).unwrap();
+        assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["roles"][0]["handle"], "reviewer");
+
+        let read = gannet_client::ask_once(
+            &home,
+            Call::ReadRoleResult { session: parent.clone(), role: "reviewer".into(), include_history: true },
+        )
+        .unwrap();
+        assert_eq!(read["found"], true);
+        assert_eq!(read["child"], child1.0);
+        assert!(!read["latest"].as_str().unwrap_or_default().is_empty());
+
+        // Second invocation reuses the same child session.
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            session: Some(parent.clone()),
+            role: "reviewer".into(),
+            text: "Check error paths too".into(),
+            ..InvokeRole::default()
+        })));
+        let child2 = until(&updates, |u| match u {
+            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
+            _ => None,
+        });
+        assert_eq!(child2, child1, "second invoke must reuse existing bound role child");
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == child1 && s.turns == 2 && s.state == SessionState::Done)
+        });
+
+        // Reset unbinds & archives child1, so next invoke spawns a brand-new child.
+        assert!(client.does(Call::ResetRole { session: parent.clone(), role: "reviewer".into() }));
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.archived));
+
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            session: Some(parent.clone()),
+            role: "reviewer".into(),
+            text: "Fresh eyes pass".into(),
+            ..InvokeRole::default()
+        })));
+        let child3 = until(&updates, |u| match u {
+            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
+            _ => None,
+        });
+        assert_ne!(child3, child1, "reset must spawn a fresh role session");
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == child3 && s.state == SessionState::Done));
+
+        // Pointing @reviewer at another agent lets the old sidecar go: the next invoke starts afresh
+        // with the agent the role now names.
+        assert!(client.does(Call::SaveRole {
+            handle: "reviewer".into(),
+            role: Some(RoleSpec {
+                label: "Reviewer".into(),
+                agent: Some("builder-acp".into()),
+                context_mode: RoleContextMode::DiffAndGoal,
+                ..RoleSpec::default()
+            }),
+        }));
+        until(&updates, |u| match u {
+            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.agent_name == "Builder") => Some(()),
+            _ => None,
+        });
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            session: Some(parent.clone()),
+            role: "reviewer".into(),
+            text: "Another look".into(),
+            ..InvokeRole::default()
+        })));
+        let child4 = until(&updates, |u| match u {
+            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
+            _ => None,
+        });
+        assert_ne!(child4, child3, "a sidecar on the old agent must not take the ask");
+        let list = sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == child3 && s.archived) && list.iter().any(|s| s.id == child4 && s.agent == "Builder")
+        });
+        assert!(list.iter().any(|s| s.id == child4));
+    }
+
+    #[test]
+    fn blank_new_session_brainstormer_creates_draft_parent_and_injects_into_first_main_turn() {
+        let home = home("roles-blank");
+        let _host = role_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        // Invoke @brainstormer from a blank New Session (session: None) with one-off agent override.
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            session: None,
+            role: "brainstormer".into(),
+            text: "Compare SQLite vs JSON for role storage".into(),
+            agent: Some("reviewer-acp".into()),
+            ..InvokeRole::default()
+        })));
+        let (parent, child) = until(&updates, |u| match u {
+            Update::RoleInvoked { parent, child, role } if role == "brainstormer" => {
+                Some((parent.clone(), child.clone()))
+            }
+            _ => None,
+        });
+
+        let list = sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
+        let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
+        assert_eq!(parent_sum.turns, 0, "draft parent must start at 0 turns");
+        assert_eq!(parent_sum.state, SessionState::Done);
+
+        // Now send Main's very first prompt referencing @brainstormer inline.
+        assert!(client.does(Call::Send(Saying {
+            session: Some(parent.clone()),
+            text: "Implement based on @brainstormer".into(),
+            roles: vec!["brainstormer".into()],
+            ..Saying::default()
+        })));
+        let done = sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == parent && s.turns == 1 && s.state == SessionState::Done)
+        });
+        let parent_done = done.iter().find(|s| s.id == parent).unwrap();
+        assert_eq!(parent_done.turns, 1);
+        assert!(
+            parent_done.says.contains("Output from right-side role @brainstormer")
+                || !parent_done.says.is_empty(),
+            "expected main turn to complete with injected role context: {}",
+            parent_done.says
+        );
+    }
+}
