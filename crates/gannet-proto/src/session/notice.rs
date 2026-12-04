@@ -2,11 +2,15 @@
 //! the computer it runs on, and a host pushes the same ones to phones, where Gannet sleeps between
 //! looks; what a pushed notice opens travels with it ([`Opens`]).
 
-use std::{collections::HashMap, hash::Hash};
+use std::{collections::HashMap, hash::Hash, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChoiceKind, CiState, HostId, PrOffer, Request, SessionId, SessionState, SessionSummary};
+use crate::{ChoiceKind, CiState, GitHubKind, HostId, PrOffer, Request, SessionId, SessionState, SessionSummary};
+
+/// How long a `Done` notice waits when a session has an active or opening pull request, so an
+/// immediate PR Watch auto-wake (e.g. for merge conflicts) cancels it instead of pinging twice.
+pub const DONE_HOLD: Duration = Duration::from_secs(10);
 
 /// The category of a notice whose buttons answer its session's request, "Allow once" and "Deny".
 pub const ANSWERED_HERE: &str = "app.capyvibe.gannet.asks";
@@ -49,6 +53,25 @@ impl<K: Eq + Hash> Seen<K> {
     }
 }
 
+/// Whether a `Done` notice for `session` should wait briefly before sending, because PR Watch may
+/// immediately auto-wake it (for example, to resolve merge conflicts on a newly pushed PR).
+pub fn should_hold_done(session: &SessionSummary) -> bool {
+    session.pr_watch.is_some()
+        || session.links.iter().any(|link| link.kind == GitHubKind::PullRequest)
+        || session
+            .ci
+            .as_ref()
+            .is_some_and(|ci| ci.pr.is_some() || matches!(ci.state, CiState::PrOpening | CiState::Running))
+}
+
+/// Whether a held `Done` notice for `session` should be cancelled: the session woke back up,
+/// needs the person, was archived, or PR Watch already found conflicts or an offer to show.
+pub fn cancel_held_done(session: &SessionSummary) -> bool {
+    session.archived
+        || session.state != SessionState::Done
+        || session.pr_watch.as_ref().is_some_and(|watch| watch.conflicts || watch.pending_offer.is_some())
+}
+
 /// How a session stands, as far as news goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stands {
@@ -56,13 +79,22 @@ struct Stands {
     state: SessionState,
     ci_failed: bool,
     offered: bool,
+    pr_conflicts: bool,
 }
 
 impl Stands {
     fn of(session: &SessionSummary) -> Self {
-        let ci_failed = session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
+        let pr_auto_wake = session.pr_watch.as_ref().is_some_and(|watch| watch.auto_wake);
+        let ci_failed = !pr_auto_wake && session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
         let offered = session.pr_watch.as_ref().is_some_and(|watch| watch.pending_offer.is_some());
-        Stands { request: session.request.as_ref().map(|r| r.id.clone()), state: session.state, ci_failed, offered }
+        let pr_conflicts = session.pr_watch.as_ref().is_some_and(|watch| watch.conflicts);
+        Stands {
+            request: session.request.as_ref().map(|r| r.id.clone()),
+            state: session.state,
+            ci_failed,
+            offered,
+            pr_conflicts,
+        }
     }
 
     /// The news in a session that stood as `self` and stands as `now`.
@@ -74,7 +106,9 @@ impl Stands {
                 Some(News::NeedsYou)
             }
             (SessionState::Running, SessionState::Waiting) => Some(News::NeedsYou),
-            (SessionState::Running | SessionState::Waiting, SessionState::Done) => Some(News::Done),
+            (SessionState::Running | SessionState::Waiting, SessionState::Done) if !now.pr_conflicts => {
+                Some(News::Done)
+            }
             _ => None,
         };
         turned
@@ -189,7 +223,7 @@ mod tests {
     use super::*;
 
     fn stands(state: SessionState, ci_failed: bool) -> Stands {
-        Stands { request: None, state, ci_failed, offered: false }
+        Stands { request: None, state, ci_failed, offered: false, pr_conflicts: false }
     }
 
     fn session(wire: serde_json::Value) -> SessionSummary {
@@ -259,6 +293,48 @@ mod tests {
         let failed =
             session(json!({"ci": {"state": "failed", "branch": "w1", "commit": "abc", "failed": ["test", "lint"]}}));
         assert_eq!(notice(News::CiFailed, &failed).body, "CI failed \u{00b7} test, lint");
+    }
+
+    #[test]
+    fn auto_handled_pr_conflicts_and_auto_wake_ci_failures_do_not_notify() {
+        let mut seen = Seen::default();
+        let running = session(json!({"state": "running", "pr_watch": {"number": 161, "conflicts": true}}));
+        let done_conflicting = session(json!({"state": "done", "pr_watch": {"number": 161, "conflicts": true}}));
+        assert_eq!(seen.heard("w1", &running), None);
+        assert_eq!(seen.heard("w1", &done_conflicting), None, "PR Watch will auto-wake for conflicts");
+
+        let mut seen = Seen::default();
+        let auto_watch = session(json!({"state": "done", "pr_watch": {"number": 161, "auto_wake": true}}));
+        let auto_ci_failed = session(json!({
+            "state": "done",
+            "pr_watch": {"number": 161, "auto_wake": true},
+            "ci": {"state": "failed", "branch": "w1", "commit": "abc", "failed": ["test"]}
+        }));
+        assert_eq!(seen.heard("w2", &auto_watch), None);
+        assert_eq!(seen.heard("w2", &auto_ci_failed), None, "auto_wake handles CI failure without a false alert");
+
+        let with_offer = session(json!({
+            "state": "done",
+            "pr_watch": {"number": 161, "auto_wake": true, "pending_offer": {"kind": "ready_to_merge", "pr": 161}}
+        }));
+        assert_eq!(seen.heard("w2", &with_offer).map(|v| v.0), Some(News::Offered));
+    }
+
+    #[test]
+    fn done_hold_applies_to_pr_sessions_and_cancels_when_state_changes() {
+        assert!(!should_hold_done(&session(json!({"state": "done"}))));
+        assert!(should_hold_done(&session(json!({"state": "done", "pr_watch": {"number": 161}}))));
+        assert!(should_hold_done(&session(json!({
+            "state": "done",
+            "links": [{"kind": "pull_request", "number": 161, "title": "Fix", "url": "https://example.com/161"}]
+        }))));
+        assert!(!cancel_held_done(&session(json!({"state": "done", "pr_watch": {"number": 161}}))));
+        assert!(cancel_held_done(&session(json!({"state": "running", "pr_watch": {"number": 161}}))));
+        assert!(cancel_held_done(&session(json!({"state": "done", "pr_watch": {"number": 161, "conflicts": true}}))));
+        assert!(cancel_held_done(&session(json!({
+            "state": "done",
+            "pr_watch": {"number": 161, "pending_offer": {"kind": "ready_to_merge", "pr": 161}}
+        }))));
     }
 
     #[test]

@@ -238,6 +238,8 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     push_here(desk);
     let seen = stored(Seen::<(PathBuf, SessionId)>::default());
     let missed = stored(0_u32);
+    let held_done = stored(HashMap::<(PathBuf, SessionId), u64>::new());
+    let next_hold = stored(0_u64);
     let prefs = desk.prefs();
     effect(move || {
         let sessions = desk.sessions();
@@ -254,9 +256,66 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
         });
         if !away {
             missed.replace(0);
+            held_done.with(|held| held.clear());
+        } else {
+            held_done.with(|held| {
+                held.retain(|key, _| {
+                    sessions.iter().find(|listed| listed.key() == *key).is_some_and(|listed| {
+                        !desk.is_muted(&listed.host, &listed.session.id)
+                            && !notice::cancel_held_done(&listed.session)
+                    })
+                });
+            });
         }
         for (news, notice, listed) in heard.into_iter().filter(|_| away) {
+            let key = listed.key();
+            held_done.with(|held| {
+                held.remove(&key);
+            });
             if desk.is_muted(&listed.host, &listed.session.id) {
+                continue;
+            }
+            if news == News::Done && notice::should_hold_done(&listed.session) {
+                let token = next_hold.with(|n| {
+                    *n = n.wrapping_add(1);
+                    *n
+                });
+                held_done.with(|held| {
+                    held.insert(key.clone(), token);
+                });
+                let notification = shown(notice, listed);
+                let host = listed.host;
+                let session_id = listed.session.id.clone();
+                spawn(async move {
+                    timer(notice::DONE_HOLD).await;
+                    let still_held = held_done.with(|held| {
+                        if held.get(&key).copied() == Some(token) {
+                            held.remove(&key);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !still_held || untracked(|| lifecycle() == Lifecycle::Active) {
+                        return;
+                    }
+                    if untracked(|| desk.is_muted(&host, &session_id)) {
+                        return;
+                    }
+                    missed.with(|m| *m += 1);
+                    let needing = untracked(|| {
+                        desk.sessions()
+                            .iter()
+                            .filter(|l| {
+                                !desk.is_muted(&l.host, &l.session.id) && l.session.state == SessionState::Waiting
+                            })
+                            .count() as u32
+                    });
+                    set_badge(needing + missed.get());
+                    if untracked(|| prefs.notifications() && !host.pushes()) {
+                        show(notification, None);
+                    }
+                });
                 continue;
             }
             if news != News::NeedsYou {
