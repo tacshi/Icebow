@@ -2482,6 +2482,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             on_choose_files: Some(Box::new(move || desk.choose_files())),
             takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
             naming: Some(Rc::new(Known { desk, said_in: None })),
+            spell_check: Some(Rc::new(move || desk.prefs().spell_check())),
             picture_at: Some(Rc::new(move |address: &str| {
                 if HandedFile::from_words(address).is_some() {
                     let host = host();

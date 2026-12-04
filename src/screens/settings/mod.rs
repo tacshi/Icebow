@@ -542,12 +542,28 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         )
     });
 
+    let writing = (os() == Os::MacOs).then(|| {
+        group_of(
+            "Writing",
+            setting(
+                "Check spelling and grammar",
+                "Underline spelling and grammar issues while typing in the composer.",
+                toggle(
+                    "Check spelling and grammar",
+                    move || prefs.spell_check(),
+                    move |on| prefs.set_spell_check(on),
+                ),
+            ),
+        )
+    });
+
     let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::host::downloads())));
     view()
         .child(local_host)
         .child(host_groups)
         .child(remote_tools)
         .child(tray)
+        .child(writing)
         .child(group_of("Files", setting("Saved to Downloads", "", downloads)))
 }
 

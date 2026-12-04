@@ -21,6 +21,7 @@ const PREVIEW_TUNNELS: &str = "preview_tunnels";
 const MUTED: &str = "muted";
 const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
+const SPELL_CHECK: &str = "spell_check";
 const WELCOMED: &str = "welcomed";
 /// The steps of setting Gannet up that someone who used it before they came had done already:
 /// all but bringing in sessions from the agents' own apps.
@@ -461,6 +462,7 @@ struct Chosen {
     muted: Vec<String>,
     notifications: bool,
     quota_strip: bool,
+    spell_check: bool,
     /// The steps of setting Gannet up done or passed by.
     welcomed: Vec<String>,
 }
@@ -483,6 +485,7 @@ impl Default for Chosen {
             muted: Vec::new(),
             notifications: true,
             quota_strip: true,
+            spell_check: true,
             welcomed: Vec::new(),
         }
     }
@@ -550,6 +553,8 @@ impl Chosen {
                 (NOTIFICATIONS, "on" | "true" | "1") => chosen.notifications = true,
                 (QUOTA_STRIP, "off" | "false" | "0") => chosen.quota_strip = false,
                 (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
+                (SPELL_CHECK, "off" | "false" | "0") => chosen.spell_check = false,
+                (SPELL_CHECK, "on" | "true" | "1") => chosen.spell_check = true,
                 (WELCOMED, steps) => {
                     chosen.welcomed =
                         steps.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
@@ -603,6 +608,9 @@ impl Chosen {
         }
         if !self.quota_strip {
             out.push_str(&format!("{QUOTA_STRIP}=off\n"));
+        }
+        if !self.spell_check {
+            out.push_str(&format!("{SPELL_CHECK}=off\n"));
         }
         out.push_str(&format!("{WELCOMED}={}\n", self.welcomed.join(",")));
         for key in &self.muted {
@@ -725,6 +733,14 @@ impl Prefs {
 
     pub(crate) fn set_tray_icon(&self, shown: bool) {
         self.keep(|chosen| chosen.tray_icon = shown);
+    }
+
+    pub(crate) fn spell_check(&self) -> bool {
+        self.chosen.with(|chosen| chosen.spell_check)
+    }
+
+    pub(crate) fn set_spell_check(&self, on: bool) {
+        self.keep(|chosen| chosen.spell_check = on);
     }
 
     pub(crate) fn local_host(&self) -> LocalHost {
@@ -956,6 +972,7 @@ mod tests {
                     muted: vec!["local\tw9".to_owned()],
                     notifications: false,
                     quota_strip: false,
+                    spell_check: false,
                     welcomed: vec!["agents".to_owned()],
                 };
                 entry.write(&folder);
@@ -981,6 +998,7 @@ mod tests {
                 muted: Vec::new(),
                 notifications: true,
                 quota_strip: true,
+                spell_check: true,
                 // Someone who used Gannet before setting up had steps did all but the new one.
                 welcomed: WELCOMED_BEFORE.iter().map(|step| (*step).to_owned()).collect(),
             }
