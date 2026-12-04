@@ -7,7 +7,7 @@ use nsh_core::{color::rgb, platform::Os, prelude::*};
 /// what failed or destroys; and iOS's own font. The Mac keeps Gannet's theme,
 /// and a project's mark wears the same hue on every device. Values as iOS
 /// draws them, light then dark.
-const IOS: [(&str, u32, u32); 35] = [
+const IOS: [(&str, u32, u32); 36] = [
     ("background", 0xF9F9FB, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
     ("card", 0xFFFFFF, 0x1C1C1E),
@@ -26,6 +26,7 @@ const IOS: [(&str, u32, u32); 35] = [
     ("accent", 0xEEEEF0, 0x2C2C2E),
     ("accent-foreground", 0x000000, 0xFFFFFF),
     ("destructive", 0xFF3B30, 0xFF453A),
+    ("del-wash", 0xFDECEC, 0x3D1C1C),
     ("border", 0xE5E5EA, 0x38383A),
     ("input", 0xE5E5EA, 0x38383A),
     ("ring", 0x8A8A8E, 0x8D8D93),
@@ -88,6 +89,7 @@ pub enum Ink {
     Attention,
     AttentionText,
     AttentionWash,
+    DangerWash,
     Live,
     LiveWash,
     Success,
@@ -109,6 +111,7 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::Attention => role("attention", theme().primary),
         Ink::AttentionText => role("attention-ink", theme().foreground),
         Ink::AttentionWash => role("attention-wash", theme().accent),
+        Ink::DangerWash => role("del-wash", theme().destructive.opacity(0.12)),
         Ink::Live => role("live", theme().ring),
         Ink::LiveWash => role("live-wash", theme().muted),
         Ink::Success => role("success", theme().ring),

@@ -1788,14 +1788,13 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
 
 /// A list under its `name`, showing only some of what there is: its head offers the rest, `more`
 /// naming them, while `cut` holds.
-pub fn listing_some<M>(
-    name: &'static str,
+pub fn listing_with<H: IntoElement, M>(
+    head_lead: H,
     more: impl Fn() -> SharedString + Copy + 'static,
     cut: impl Fn() -> bool + 'static,
     on_more: impl Fn() + Copy + 'static,
     rows: impl IntoChild<M>,
 ) -> View {
-    let title = label(name, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
     let rest = when(cut, move || {
         nsh_base::button()
             .flex_row()
@@ -1815,7 +1814,7 @@ pub fn listing_some<M>(
             .child(label(more, Type::Meta))
             .child(icon(Icon::ChevronRight, 12.0))
     });
-    let head = view().flex_row().items_center().justify_between().px_1p5().min_h(px(24.0)).child(title).child(rest);
+    let head = view().flex_row().items_center().justify_between().px_1p5().min_h(px(24.0)).child(head_lead).child(rest);
     view().gap_1().child(head).child(view().gap_0p5().child(rows))
 }
 

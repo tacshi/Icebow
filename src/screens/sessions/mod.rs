@@ -34,15 +34,15 @@ use crate::{
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
         Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place,
-        QuotaEntry, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, Type,
-        Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow,
-        button, column_list, compact, corner, feed, file_size, fingers, following, following_in_stage, foot_icon_button,
-        for_form, frame, history, home, home_around_line, icon, label, leave_room_underneath, list_head,
-        listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line, Corner,
-        picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
-        resolve_glow, result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack,
-        stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting,
-        waiting_list, way_button, where_chip, worktree_check,
+        Corner, QuotaEntry, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top,
+        Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
+        border_glow, button, clear_where_chip, column_list, compact, corner, feed, file_size, fingers, following,
+        following_in_stage, foot_icon_button, for_form, frame, glyph_tile, history, home, home_around_line, icon,
+        label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice, offer_card,
+        offer_list, pairing, panes, path_line, picked_tile_row, picture, pictures, place_mark, project_mark,
+        quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button, search_field,
+        segmented_words, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
+        todos_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, worktree_check,
     },
     voice,
 };
@@ -1226,9 +1226,9 @@ fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key: impl Fn(&
 
 fn shortcut_hint() -> &'static str {
     if os() == nsh_core::platform::Os::MacOs {
-        "\u{2318}1 to \u{2318}5 picks a project"
+        "\u{2318}0 for Just chat \u{00b7} \u{2318}1 to \u{2318}5 picks a project"
     } else {
-        "Ctrl+1 to Ctrl+5 picks a project"
+        "Ctrl+0 for Just chat \u{00b7} Ctrl+1 to Ctrl+5 picks a project"
     }
 }
 
@@ -1248,8 +1248,30 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         let shown = keep_order(&mut kept.borrow_mut(), ranked, |(host, project, _)| (host.key(), project.id.clone()));
         shown.into_iter().take(RECENT).collect::<Vec<_>>()
     });
+    let last_project: Signal<Option<(Host, ProjectId)>> = signal(None);
     let pick = move |there: Host, project: &ProjectId| {
+        last_project.set(Some((there, project.clone())));
         desk.start_in(&there, project);
+        field.focus();
+    };
+    let choose_chat = move || {
+        let here = desk.current();
+        if !here.chose_none()
+            && let Some((project, _)) = here.projects().into_iter().find(|(_, ticked)| *ticked)
+        {
+            last_project.set(Some((here, project.id)));
+        }
+        here.work_in_no_folder();
+        field.focus();
+    };
+    let choose_projects = move || {
+        if desk.current().chose_none() {
+            if let Some((there, id)) = last_project.get_untracked() {
+                desk.start_in(&there, &id);
+            } else if let Some((there, project, _)) = recent.get_untracked().first() {
+                desk.start_in(there, &project.id);
+            }
+        }
         field.focus();
     };
     let looked = std::cell::Cell::new(false);
@@ -1263,12 +1285,16 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         }
         if let Some((_, latest, _)) = recent.get().into_iter().find(|(there, ..)| *there == here) {
             looked.set(true);
-            untracked(|| here.work_in(&latest.id));
+            untracked(|| {
+                last_project.set(Some((here, latest.id.clone())));
+                here.work_in(&latest.id);
+            });
         }
     });
     let desktop = is_desktop();
     if desktop {
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
+        on_key_with("mod+0", first, move |_| choose_chat());
         for at in 0..RECENT {
             on_key_with(&format!("mod+{}", at + 1), first, move |_| {
                 if let Some((there, project, _)) = recent.get_untracked().get(at) {
@@ -1303,9 +1329,25 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             listed.set(true);
         }
     };
+    let folderless = move || desk.current().chose_none();
+    let mode_key = move || if folderless() { "chat" } else { "projects" };
+    let on_mode = move |which: &'static str| match which {
+        "chat" => choose_chat(),
+        _ => choose_projects(),
+    };
     let listed = move || {
-        let rows = each(move || recent.get(), key, project);
-        let listed = listing_some("Recent projects", more, move || all() > RECENT, open_all, rows);
+        let switcher = segmented_words("Start in", vec![("projects", "Projects"), ("chat", "Chat")], mode_key, on_mode);
+        let rows = dynamic(move || {
+            if folderless() {
+                let under = note("No folder \u{00b7} general assistant").number_of_lines(1);
+                return picked_tile_row(glyph_tile(Icon::Chat), "Just chat", under, view(), folderless)
+                    .accessibility_label("Just chat, no folder")
+                    .on_press(choose_chat)
+                    .into_element();
+            }
+            each(move || recent.get(), key, project).into_element()
+        });
+        let listed = listing_with(switcher, more, move || !folderless() && all() > RECENT, open_all, rows);
         let hint = desktop.then(|| note(shortcut_hint()).text_center().px_2p5());
         view().gap_3().child(listed).child(hint)
     };
@@ -1420,7 +1462,18 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         move || desk.current().chosen_names(),
         move || (!desk.current().chooses_branches()).then(|| desk.current().chosen_branch()).flatten(),
     );
-    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(picker.build(chip))
+    let clear = when(
+        move || !desk.current().chose_none(),
+        move || clear_where_chip().on_press(move || desk.current().work_in_no_folder()),
+    );
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .child(picker.build(chip))
+        .child(clear)
 }
 
 const CHIP_GAP: f32 = 4.0;
