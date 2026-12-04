@@ -142,6 +142,17 @@ fn fake_graphql(asked: &[&str]) -> Value {
         "reviewThreads": { "nodes": [] },
         "comments": { "nodes": [] }
     });
+    if query.contains("pullRequests(headRefName:") {
+        let nodes = if state == "MERGED" { json!([pr]) } else { json!([]) };
+        return json!({
+            "data": {
+                "repository": {
+                    "defaultBranchRef": { "name": "main" },
+                    "pullRequests": { "nodes": nodes }
+                }
+            }
+        });
+    }
     in_repository(pr)
 }
 
@@ -204,6 +215,15 @@ fn main() {
             return;
         }
         ["pr", "merge", num, ..] => {
+            if let Some(pos) = asked.iter().position(|a| *a == "--match-head-commit")
+                && let Some(want) = asked.get(pos + 1)
+            {
+                let live = git(&["rev-parse", "HEAD"]);
+                if !live.is_empty() && *want != live {
+                    eprintln!("Head branch was modified. Expected {want}, got {live}.");
+                    std::process::exit(1);
+                }
+            }
             let dir = common_dir();
             let _ = std::fs::write(dir.join("fake-pr"), "MERGED");
             let _ = std::fs::write(dir.join("fake-merged"), format!("{num} {}", args.join(" ")));

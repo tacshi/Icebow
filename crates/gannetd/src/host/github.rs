@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    Choice, ChoiceKind, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList, MergeMethod, Mergeability,
-    ProjectId, Request, ReviewVerdict, SessionId,
+    Choice, ChoiceKind, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList, MergeMethod, ProjectId,
+    Request, ReviewVerdict, SessionId,
 };
 
 use super::{
@@ -25,9 +25,6 @@ use super::{
 use crate::files;
 
 static APPROVALS: AtomicU64 = AtomicU64::new(1);
-/// How long GitHub is given to work out whether an open pull request conflicts with its base,
-/// which it starts on when first asked, before it is asked again.
-const CONFLICTS_KNOWN_IN: Duration = Duration::from_secs(2);
 const DEFAULT_APPROVAL_WAIT: u64 = 50;
 const MAX_APPROVAL_WAIT: u64 = 600;
 
@@ -78,25 +75,16 @@ impl GitHub {
         let Some(first) = wanted.first() else {
             return Ok(GitHubList::default());
         };
-        let quota = files::github::check_quota(self.shared.home(), Path::new(&first.path)).await;
-        let (rate_limited, reset_minutes, mut note) = match quota {
-            Some(ref q) if q.starved() => {
-                let mins = q.reset_minutes();
-                let note = match mins {
-                    Some(m) => format!("GitHub quota is low (resets in {m}m). Background polling is paused."),
-                    None => "GitHub quota is low. Background polling is paused.".to_owned(),
-                };
-                (true, mins, note)
-            }
-            _ => (false, None, String::new()),
-        };
+        let quota_home = self.shared.home().to_path_buf();
+        let quota_folder = PathBuf::from(&first.path);
+        let quota_task = tokio::spawn(async move { files::github::check_quota(&quota_home, &quota_folder).await });
         let mut asked = tokio::task::JoinSet::new();
         for (at, p) in wanted.iter().enumerate() {
             let (shared, id, folder) = (self.shared.clone(), p.id.clone(), PathBuf::from(&p.path));
             let (state, query) = (state.to_owned(), query.to_owned());
             asked.spawn(async move { (at, list_in(&shared, &id, &folder, kind, &state, &query).await) });
         }
-        let mut list = GitHubList { rate_limited, reset_minutes, ..GitHubList::default() };
+        let mut list = GitHubList::default();
         let mut failed = Vec::new();
         let mut why = None;
         while let Some(done) = asked.join_next().await {
@@ -112,6 +100,20 @@ impl GitHub {
                 }
             }
         }
+        let quota = quota_task.await.ok().flatten();
+        let (rate_limited, reset_minutes, mut note) = match quota {
+            Some(ref q) if q.starved() => {
+                let mins = q.reset_minutes();
+                let note = match mins {
+                    Some(m) => format!("GitHub quota is low (resets in {m}m). Background polling is paused."),
+                    None => "GitHub quota is low. Background polling is paused.".to_owned(),
+                };
+                (true, mins, note)
+            }
+            _ => (false, None, String::new()),
+        };
+        list.rate_limited = rate_limited;
+        list.reset_minutes = reset_minutes;
         if let Some(why) = why {
             if failed.len() == wanted.len() {
                 return Err(why);
@@ -140,13 +142,7 @@ impl GitHub {
                 Ok(GitHubDetail::Issue(Box::new(detail)))
             }
             _ => {
-                let (mut detail, mut merged) = files::github::pull(&folder, number).await?;
-                if detail.summary.state == "open" && detail.summary.mergeable == Mergeability::Unknown {
-                    tokio::time::sleep(CONFLICTS_KNOWN_IN).await;
-                    if let Ok(again) = files::github::pull(&folder, number).await {
-                        (detail, merged) = again;
-                    }
-                }
+                let (mut detail, merged) = files::github::pull(&folder, number).await?;
                 if let Some(merged) = merged {
                     let folder = folder.clone();
                     let left = tokio::task::spawn_blocking(move || files::left_of(&folder, &merged));
@@ -253,7 +249,7 @@ impl GitHub {
     /// Deletes the branch merged PR `number` of `project` left, on GitHub and here.
     pub(super) async fn delete_branch(&self, project: &ProjectId, number: u64) -> Result<()> {
         let folder = self.project_folder(project)?;
-        let (_, merged) = files::github::pull(&folder, number).await?;
+        let merged = files::github::merged_branch(&folder, number).await?;
         let merged = merged.with_context(|| {
             format!("PR #{number} is not merged from a branch of its own, so no branch is deleted.")
         })?;
@@ -445,7 +441,11 @@ impl GitHub {
                     ci.landed(s);
                     let _ = sessions.settle_seen(s);
                 }
-                files::sync_trunk(&folder, None, sessions.busy_paths()).await;
+                let sync_folder = folder.clone();
+                let busy = sessions.busy_paths();
+                tokio::spawn(async move {
+                    files::sync_trunk(&sync_folder, None, busy).await;
+                });
                 sessions.in_front();
                 Ok(format!("Merged PR #{number} via {}.", method.label()))
             }

@@ -10,8 +10,8 @@ use std::{
 use common::*;
 use gannet_client::{Client, Update};
 use gannet_proto::{
-    Call, CiState, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, MergeMethod, Project, Saying, SessionId,
-    SessionState, SessionSummary,
+    Branching, Call, CiState, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, MergeMethod, Project, Saying,
+    SessionId, SessionState, SessionSummary,
 };
 
 fn git(folder: &Path, args: &[&str]) {
@@ -65,7 +65,12 @@ fn begun(device: &Client, updates: &Receiver<Update>, folder: &Path) -> SessionI
         Update::Projects(projects) => projects.first().cloned(),
         _ => None,
     });
-    assert!(device.send("Look around", std::slice::from_ref(&project.id), None, None));
+    assert!(device.does(Call::Send(Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(Branching::Here),
+        ..Saying::default()
+    })));
     let session = until(updates, |update| match update {
         Update::Started(session) => Some(session.clone()),
         _ => None,
@@ -452,7 +457,12 @@ fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_de
         Update::Projects(projects) => projects.first().cloned(),
         _ => None,
     });
-    assert!(device.send("Look around", std::slice::from_ref(&project.id), None, None));
+    assert!(device.does(Call::Send(Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(Branching::Here),
+        ..Saying::default()
+    })));
     let session = until(&updates, |update| match update {
         Update::Started(id) => Some(id.clone()),
         _ => None,
@@ -489,16 +499,20 @@ fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_de
         method: MergeMethod::Squash,
         session: None,
     }));
-    let detail = until(&updates, |update| match update {
-        Update::GitHubActed(detail) => Some(detail.clone()),
-        _ => None,
+    let mut acted = None;
+    let mut settled = false;
+    until_within(&updates, Duration::from_secs(20), |update| {
+        match update {
+            Update::GitHubActed(detail) => acted = Some(detail.clone()),
+            Update::Sessions(sessions) if of(sessions, &session).is_some_and(|s| s.settled) => settled = true,
+            _ => {}
+        }
+        (acted.is_some() && settled).then_some(())
     });
-    let GitHubDetail::Pull(pull) = *detail else { panic!("expected pull detail") };
+    let GitHubDetail::Pull(pull) = *acted.unwrap() else { panic!("expected pull detail") };
     assert_eq!(pull.branch, gannet_proto::BranchLeft::Deleted, "session-made branch is deleted on merge");
     assert!(folder.join(".git/fake-branch-deleted").exists(), "deleted on GitHub too");
-
-    let settled = when(&updates, &session, |s| s.settled);
-    assert!(settled.settled);
+    assert!(settled);
     let current = Command::new("git").arg("-C").arg(&folder).args(["branch", "--show-current"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&current.stdout).trim(), "main", "repository returns to main");
     let left = Command::new("git").arg("-C").arg(&folder).args(["branch", "--list", "tide-fix"]).output().unwrap();

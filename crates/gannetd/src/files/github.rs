@@ -170,13 +170,9 @@ impl BranchPr {
     /// Deletes the remote branch of a merged pull request opened from `branch`, when it is still
     /// on GitHub and the viewer can delete it. Returns whether it is now gone on GitHub.
     pub(crate) async fn delete_merged_ref(folder: &Path, branch: &str) -> bool {
-        let told =
-            ask(folder, &["pr", "list", "--head", branch, "--state", "merged", "--limit", "1", "--json", "number"])
-                .await;
-        let Some(number) = told.as_ref().and_then(|v| v.as_array()?.first()?["number"].as_u64()) else {
+        let Some(merged) = merged_branch_by_head(folder, branch).await else {
             return false;
         };
-        let Ok((_, Some(merged))) = pull(folder, number).await else { return false };
         if merged.fork {
             return false;
         }
@@ -396,6 +392,30 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 const DELETE_REF_GRAPHQL: &str = "mutation($id: ID!) { deleteRef(input: {refId: $id}) { clientMutationId } }";
 
+const PR_MERGED_BRANCH_GRAPHQL: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      state isCrossRepository headRefName headRefOid viewerCanDeleteHeadRef headRef { id }
+    }
+  }
+}
+"#;
+
+const MERGED_BRANCH_BY_HEAD_GRAPHQL: &str = r#"
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequests(headRefName: $branch, states: [MERGED], last: 1) {
+      nodes {
+        state isCrossRepository headRefName headRefOid viewerCanDeleteHeadRef headRef { id }
+      }
+    }
+  }
+}
+"#;
+
 const REVERT_GRAPHQL: &str = r#"
 mutation($id: ID!, $title: String!, $body: String!) {
   revertPullRequest(input: {pullRequestId: $id, title: $title, body: $body}) {
@@ -502,6 +522,60 @@ pub(crate) async fn pr_head_sha(folder: &Path, number: u64) -> Result<String> {
     Ok(sha.to_owned())
 }
 
+/// Lightweight lookup of the merged branch metadata for PR `number` (avoids fetching checks/comments).
+pub(crate) async fn merged_branch(folder: &Path, number: u64) -> Result<Option<MergedBranch>> {
+    let slug = repo_slug(folder).context("This repository is not on GitHub.")?;
+    let (owner, name) = slug.split_once('/').context("This repository is not on GitHub.")?;
+    let owner_arg = format!("owner={owner}");
+    let name_arg = format!("name={name}");
+    let num_arg = format!("number={number}");
+    let told = ask_json(
+        folder,
+        &[
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={PR_MERGED_BRANCH_GRAPHQL}"),
+            "-f",
+            &owner_arg,
+            "-f",
+            &name_arg,
+            "-F",
+            &num_arg,
+        ],
+    )
+    .await?;
+    Ok(MergedBranch::of(&told["data"]["repository"]))
+}
+
+async fn merged_branch_by_head(folder: &Path, branch: &str) -> Option<MergedBranch> {
+    let slug = repo_slug(folder)?;
+    let (owner, name) = slug.split_once('/')?;
+    let owner_arg = format!("owner={owner}");
+    let name_arg = format!("name={name}");
+    let branch_arg = format!("branch={branch}");
+    let told = ask(
+        folder,
+        &[
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={MERGED_BRANCH_BY_HEAD_GRAPHQL}"),
+            "-f",
+            &owner_arg,
+            "-f",
+            &name_arg,
+            "-f",
+            &branch_arg,
+        ],
+    )
+    .await?;
+    let repo = &told["data"]["repository"];
+    let pr = repo["pullRequests"]["nodes"].as_array()?.first()?;
+    let default_branch = repo["defaultBranchRef"]["name"].as_str();
+    MergedBranch::from_pr(pr, default_branch)
+}
+
 /// Safely merges PR `number` only if its head commit still matches `expected_head_sha`, returning
 /// the full head SHA that merged.
 pub(crate) async fn merge_pr(
@@ -514,17 +588,37 @@ pub(crate) async fn merge_pr(
     if expected.is_empty() {
         bail!("Merging a pull request requires expected_head_sha.");
     }
-    let live = pr_head_sha(folder, number).await?;
-    if !sha_matches(&live, expected) {
-        bail!(
-            "PR #{number} moved to {} (expected {}). Review the new commits before merging.",
-            short_sha(&live),
-            short_sha(expected)
-        );
-    }
+    let is_full_sha = expected.len() == 40 && expected.bytes().all(|b| b.is_ascii_hexdigit());
+    let live = if is_full_sha {
+        expected.to_owned()
+    } else {
+        let live = pr_head_sha(folder, number).await?;
+        if !sha_matches(&live, expected) {
+            bail!(
+                "PR #{number} moved to {} (expected {}). Review the new commits before merging.",
+                short_sha(&live),
+                short_sha(expected)
+            );
+        }
+        live
+    };
     let num = number.to_string();
-    run_gh(folder, &["pr", "merge", &num, method.gh_flag(), "--match-head-commit", &live], MUTATES_FOR).await?;
-    Ok(live)
+    match run_gh(folder, &["pr", "merge", &num, method.gh_flag(), "--match-head-commit", &live], MUTATES_FOR).await {
+        Ok(_) => Ok(live),
+        Err(err) if is_full_sha => {
+            if let Ok(actual) = pr_head_sha(folder, number).await
+                && !sha_matches(&actual, expected)
+            {
+                bail!(
+                    "PR #{number} moved to {} (expected {}). Review the new commits before merging.",
+                    short_sha(&actual),
+                    short_sha(expected)
+                );
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Deletes ref `id` on GitHub: a branch, as a merged pull request's ref names it.
@@ -578,13 +672,16 @@ impl MergedBranch {
     /// The branch the pull request in `repository`, part of a GraphQL answer, merged from; none
     /// when it is not merged, or was opened from the repository's default branch.
     fn of(repository: &Value) -> Option<MergedBranch> {
-        let pr = &repository["pullRequest"];
+        Self::from_pr(&repository["pullRequest"], repository["defaultBranchRef"]["name"].as_str())
+    }
+
+    fn from_pr(pr: &Value, default_branch: Option<&str>) -> Option<MergedBranch> {
         if pr["state"].as_str() != Some("MERGED") {
             return None;
         }
         let name = pr["headRefName"].as_str().filter(|name| !name.is_empty())?.to_owned();
         let fork = pr["isCrossRepository"].as_bool().unwrap_or(false);
-        if !fork && repository["defaultBranchRef"]["name"].as_str() == Some(name.as_str()) {
+        if !fork && default_branch == Some(name.as_str()) {
             return None;
         }
         let there = pr["headRef"].is_object();

@@ -74,7 +74,12 @@ pub(super) fn open_default(host: Host, open: Open) {
         return;
     }
     let project = (projects.len() == 1).then(|| projects[0].id.clone());
-    host.github().set(GitHubCache::default());
+    host.github().update(|g| {
+        g.detail = None;
+        g.detail_target = None;
+        g.detail_loading = false;
+        g.asked = None;
+    });
     browse(host, open, Browse::of(project, GitHubKind::PullRequest));
 }
 
@@ -126,9 +131,32 @@ fn pick(host: Host, open: Open, picked: Option<Picked>) {
     let Some(mut now) = untracked(browsed(open)) else { return };
     now.picked = picked.clone();
     open.set(Some(GitHubPage::Browse(now)));
-    let Some(Picked { project, kind, number }) = picked else { return };
+    let Some(Picked { project, kind, number }) = picked else {
+        host.github().update(|g| {
+            g.detail = None;
+            g.detail_target = None;
+            g.detail_loading = false;
+            g.asked = None;
+        });
+        return;
+    };
+    let repo = untracked(|| host.projects())
+        .into_iter()
+        .find(|(p, _)| p.id == project)
+        .and_then(|(p, _)| p.github_repo)
+        .unwrap_or_default()
+        .to_lowercase();
     host.github().update(|g| {
-        g.detail = None;
+        let key = (repo.clone(), kind, number);
+        let cached = g.details.get(&key).cloned().or_else(|| {
+            if repo.is_empty() {
+                g.details.iter().find(|((_, k, n), _)| *k == kind && *n == number).map(|(_, d)| d.clone())
+            } else {
+                None
+            }
+        });
+        g.detail_target = Some(key);
+        g.detail = cached;
         g.detail_loading = true;
         g.asked = None;
     });
@@ -139,7 +167,6 @@ fn pick(host: Host, open: Open, picked: Option<Picked>) {
 
 /// Opens the GitHub view on one pull request or issue, beside the list of its project.
 fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHubKind, number: u64) {
-    host.github().set(GitHubCache::default());
     browse(host, open, Browse::of(Some(project.clone()), kind));
     pick(host, open, Some(Picked { project, kind, number }));
 }
@@ -1802,7 +1829,7 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
     let loading = computed(move || host.github().with(|g| g.detail_loading));
     dynamic(move || {
         let Some((picked, kind)) = picked.get() else { return quiet("") };
-        let Some(Picked { project, .. }) = picked else {
+        let Some(Picked { project, kind: picked_kind, number }) = picked else {
             let says = if kind == GitHubKind::Issue {
                 "Pick an issue to see it here."
             } else {
@@ -1813,7 +1840,7 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
         match detail.get() {
             Some(GitHubDetail::Pull(p)) => untracked(|| pull_detail_view(host, open, project, *p)).into_element(),
             Some(GitHubDetail::Issue(i)) => untracked(|| issue_detail_view(host, open, project, *i)).into_element(),
-            None => untracked(|| awaited(loading)).into_element(),
+            None => untracked(|| awaited_item(host, &project, picked_kind, number, loading)).into_element(),
         }
     })
 }
@@ -1848,6 +1875,37 @@ fn no_repositories() -> View {
         .text_pretty()
         .text_color(|| theme().muted_foreground),
     )
+}
+
+/// A pull request or an issue on its way, or that could not be loaded. When the list already
+/// carries a summary for it, shows its header right away above the loading line.
+fn awaited_item(host: Host, project: &ProjectId, kind: GitHubKind, number: u64, loading: Memo<bool>) -> View {
+    let head = host.github().with_untracked(|g| {
+        let list = g.list.as_ref()?;
+        match kind {
+            GitHubKind::Issue => {
+                let s = list
+                    .issues
+                    .iter()
+                    .find(|i| i.number == number && i.project.as_ref().is_none_or(|p| p == project))?;
+                let title = format!("#{} {}", s.number, s.title).into();
+                Some(gh_detail_head(Icon::Issue, issue_tone(&s.state), title, item_of(host, project, &s.author), s.url.clone()))
+            }
+            _ => {
+                let s = list
+                    .pulls
+                    .iter()
+                    .find(|p| p.number == number && p.project.as_ref().is_none_or(|id| id == project))?;
+                let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
+                let title = format!("#{} {}", s.number, s.title).into();
+                Some(gh_detail_head(glyph, tone, title, item_of(host, project, &s.author), s.url.clone()))
+            }
+        }
+    });
+    match head {
+        Some(head) => view().flex_1().min_h(px(0.0)).child(head).child(awaited(loading)),
+        None => awaited(loading),
+    }
 }
 
 /// A pull request or an issue on its way, or that could not be loaded.
