@@ -954,6 +954,7 @@ impl Sessions {
                     let refs = refs_of(&p.folder);
                     p.branches.iter().any(|b| refs.has_branch(b))
                         || p.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha))
+                        || p.open_prs.iter().any(|(_, sha)| refs.has_sha(sha))
                 });
                 if wt_needs || place_needs {
                     needed.push(session);
@@ -1044,19 +1045,31 @@ impl Sessions {
             let folder = place.folder.clone();
             let refs = tokio::task::spawn_blocking(move || files::RepoRefs::of(&folder)).await.unwrap_or_default();
             let any_branch = place.branches.iter().any(|b| refs.has_branch(b));
-            let any_sha = place.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha));
+            let any_sha = place.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha))
+                || place.open_prs.iter().any(|(_, sha)| refs.has_sha(sha));
             if !any_branch && !any_sha {
                 continue;
             }
+            let mut branches = place.branches;
+            for (_, sha) in &place.open_prs {
+                for branch in refs.local_branches_at(sha) {
+                    if !place.held_elsewhere.contains(&branch) && !branches.contains(&branch) {
+                        branches.push(branch);
+                    }
+                }
+            }
             if ask_github {
-                for (number, sha) in &place.merged_prs {
-                    let relevant = refs.has_sha(sha) || place.branches.iter().any(|b| refs.remotes.contains_key(b));
+                for (number, sha) in place.merged_prs.iter().chain(&place.open_prs) {
+                    let relevant = refs.has_sha(sha) || branches.iter().any(|b| refs.remotes.contains_key(b));
                     if !relevant {
                         continue;
                     }
                     if let Ok(Some(merged)) = files::github::merged_branch(&place.folder, *number).await
                         && !merged.fork
                     {
+                        if place.held_elsewhere.contains(&merged.name) {
+                            continue;
+                        }
                         let mut remote_gone = !merged.there;
                         if let Some(id) = &merged.deletable_there
                             && files::github::delete_ref(&place.folder, id).await.is_ok()
@@ -1072,7 +1085,7 @@ impl Sessions {
                     }
                 }
             }
-            for branch in &place.branches {
+            for branch in &branches {
                 if !refs.has_branch(branch) || landed_made.iter().any(|(f, n, _, _)| *f == place.folder && n == branch)
                 {
                     continue;
@@ -1122,10 +1135,10 @@ impl Sessions {
                 if host.live().contains_key(&session) {
                     return;
                 }
-                if !worktree.remove() {
+                let landed_branch = landed.get(&worktree.at);
+                if !worktree.remove_settled(landed_branch.is_some()) {
                     continue;
                 }
-                let landed_branch = landed.get(&worktree.at);
                 let gone = worktree.forget_branch(landed_branch);
                 if landed_branch.is_some() {
                     files::fast_forward_trunk(&worktree.origin, Some(&worktree.branch), &busy);

@@ -82,6 +82,18 @@ impl RepoRefs {
         self.heads.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
             || self.remotes.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
     }
+
+    /// Non-trunk local branch names currently pointing at `head_sha`.
+    pub(crate) fn local_branches_at(&self, head_sha: &str) -> Vec<String> {
+        if head_sha.is_empty() {
+            return Vec::new();
+        }
+        self.heads
+            .iter()
+            .filter(|(name, sha)| self.trunk.as_deref() != Some(name.as_str()) && sha.as_str() == head_sha)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
 }
 
 /// Whether `folder` is on its trunk (or detached / with no trunk yet), rather than on a branch of
@@ -245,7 +257,7 @@ pub(super) fn succeeds(git: &mut Command) -> bool {
     git.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|done| done.success())
 }
 
-fn is_clean(folder: &Path) -> bool {
+pub(super) fn is_clean(folder: &Path) -> bool {
     out(git(folder).args(["status", "--porcelain", "--untracked-files=no"])).is_ok_and(|s| s.trim_ascii().is_empty())
 }
 
@@ -712,6 +724,25 @@ mod tests {
         assert!(tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "clean extra worktree and branch go");
         assert!(!extra.exists(), "extra worktree directory is removed");
         assert!(!succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/heads/fix-offer"])));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn repo_refs_matches_non_trunk_local_branches_by_head_sha() {
+        let (home, repo) = repository("refs-by-sha");
+        let run = |args: &[&str]| {
+            let done = git(&repo).args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]).args(args).output();
+            assert!(done.unwrap().status.success(), "git {args:?}");
+        };
+        let main_sha = word(git(&repo).args(["rev-parse", "main"])).unwrap();
+        run(&["switch", "--quiet", "-c", "feat/multi-host"]);
+        run(&["commit", "--quiet", "--allow-empty", "-m", "multi-host"]);
+        let feat_sha = word(git(&repo).args(["rev-parse", "HEAD"])).unwrap();
+        run(&["switch", "--quiet", "main"]);
+
+        let refs = RepoRefs::of(&repo);
+        assert!(refs.local_branches_at(&main_sha).is_empty(), "trunk is excluded");
+        assert_eq!(refs.local_branches_at(&feat_sha), vec!["feat/multi-host".to_owned()]);
         let _ = std::fs::remove_dir_all(home);
     }
 }
