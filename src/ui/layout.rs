@@ -843,25 +843,21 @@ fn search_frame() -> View {
 }
 
 /// What is typed to search a list, asking for it as `asks` and `named` so for screen readers;
-/// Escape ends the search.
+/// `on_key` hears the keys pressed in it.
 fn search_input(
     at: ElementRef,
     asks: &'static str,
     named: &'static str,
     typed: impl Fn() -> String + 'static,
     on_type: impl Fn(String) + 'static,
-    on_end: impl Fn() + Copy + 'static,
+    on_key: impl Fn(&str) + 'static,
 ) -> Input {
     input()
         .element_ref(&at)
         .test_id("search")
         .value(typed)
         .on_change(move |text: &str| on_type(text.to_owned()))
-        .on_key_press(move |key: &str| {
-            if key == "Escape" {
-                on_end();
-            }
-        })
+        .on_key_press(move |key: &str| on_key(key))
         .placeholder(asks)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
@@ -872,6 +868,15 @@ fn search_input(
         .min_w(px(0.0))
         .h_full()
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+}
+
+/// Escape ends the search.
+fn escape_ends(on_end: impl Fn() + 'static) -> impl Fn(&str) {
+    move |key| {
+        if key == "Escape" {
+            on_end();
+        }
+    }
 }
 
 fn stop_searching(on_end: impl Fn() + 'static) -> ButtonElement {
@@ -890,7 +895,7 @@ pub fn search_field(
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .focus_within(|s| s.border_color(|| theme().ring))
-        .child(search_input(at, SEARCHES, SEARCHES, typed, on_type, on_end).auto_focus(true))
+        .child(search_input(at, SEARCHES, SEARCHES, typed, on_type, escape_ends(on_end)).auto_focus(true))
         .child(stop_searching(on_end))
 }
 
@@ -913,11 +918,29 @@ pub fn quiet_search(
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
 ) -> View {
+    keyed_search(at, named, typed, on_type, on_end, escape_ends(on_end), false)
+}
+
+/// [`quiet_search`] whose keys go to `on_key`, Enter among them, keeping the keyboard after it;
+/// it takes the keyboard as it comes when `takes`.
+pub fn keyed_search(
+    at: ElementRef,
+    named: &'static str,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+    on_key: impl Fn(&str) + 'static,
+    takes: bool,
+) -> View {
     search_frame()
         .border_color(|| theme().border.opacity(0.0))
         .hover(|s| s.bg(|| theme().muted))
         .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
-        .child(search_input(at, "Search", named, typed, on_type, on_end))
+        .child(
+            search_input(at, "Search", named, typed, on_type, on_key)
+                .auto_focus(takes)
+                .submit_behavior(SubmitBehavior::Submit),
+        )
         .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
 }
 
