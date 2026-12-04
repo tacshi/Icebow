@@ -901,6 +901,18 @@ impl RoleSpec {
             None => self.hooks.push(RoleHook { event, mode, min_changed_lines: 0 }),
         }
     }
+
+    /// Minimum changed lines required before `event` fires (0 means any change).
+    pub fn hook_min_changed_lines(&self, event: RoleHookEvent) -> u32 {
+        self.hooks.iter().find(|hook| hook.event == event).map_or(0, |hook| hook.min_changed_lines)
+    }
+
+    /// Updates `min_changed_lines` on an active hook for `event`.
+    pub fn set_hook_min_changed_lines(&mut self, event: RoleHookEvent, lines: u32) {
+        if let Some(hook) = self.hooks.iter_mut().find(|hook| hook.event == event) {
+            hook.min_changed_lines = lines;
+        }
+    }
 }
 
 impl RoleOffer {
@@ -984,6 +996,33 @@ pub fn built_in_role_templates() -> Vec<(String, RoleSpec)> {
     ]
 }
 
+/// Extra curated templates offered in Settings ("Add from template") without seeding every host
+/// by default.
+pub fn optional_role_templates() -> Vec<(String, RoleSpec)> {
+    vec![(
+        "debugger".to_owned(),
+        RoleSpec {
+            label: "Debugger".to_owned(),
+            agent: None,
+            access: RoleAccess::ReadOnly,
+            context_mode: RoleContextMode::DiffAndGoal,
+            system_prompt: "You are a read-only root-cause debugger investigating failing CI checks, test failures, \
+                            and regressions alongside the main builder session. Never attempt to edit files or run \
+                            mutating commands. Pinpoint the exact failing assertion or error, trace it to the \
+                            responsible code path with file paths and line numbers, and end with a concise fix \
+                            hypothesis the main session can apply."
+                .to_owned(),
+            default_ask: "Diagnose the failing check or bug and identify the root cause.".to_owned(),
+            disabled_tools: Vec::new(),
+            hooks: vec![RoleHook {
+                event: RoleHookEvent::OnCiFail,
+                mode: RoleHookMode::Offer,
+                min_changed_lines: 0,
+            }],
+        },
+    )]
+}
+
 #[cfg(test)]
 mod role_tests {
     use super::*;
@@ -1007,7 +1046,7 @@ mod role_tests {
     fn built_in_templates_are_valid_and_read_only() {
         let templates = built_in_role_templates();
         assert_eq!(templates.len(), 2);
-        for (handle, spec) in templates {
+        for (handle, spec) in templates.into_iter().chain(optional_role_templates()) {
             assert!(valid_role_handle(&handle));
             assert_eq!(spec.access, RoleAccess::ReadOnly);
             assert!(spec.agent.is_none());

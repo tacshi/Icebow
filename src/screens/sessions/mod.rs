@@ -915,6 +915,27 @@ pub(super) fn opened_feed(
                 None => host.say(format!("@{handle} is no longer a role on this computer.")),
             }
         }),
+        send_to_main: untracked(of).role.map(|role| {
+            let parent = role.parent;
+            let handle = role.handle;
+            Rc::new(move |words: &str| {
+                host.ask_about(&parent, gannet_proto::Quote::from(words.trim()));
+                let draft = desk.draft();
+                if draft.get_untracked().trim().is_empty() {
+                    let lead = match handle.as_str() {
+                        "reviewer" => format!("Address @{handle}'s findings:"),
+                        "brainstormer" => format!("Implement based on @{handle}:"),
+                        "debugger" => format!("Fix based on @{handle}'s diagnosis:"),
+                        _ => format!("Use @{handle}:"),
+                    };
+                    draft.set(lead);
+                }
+                field.focus();
+                if !panes() {
+                    desk.stage().close();
+                }
+            }) as Rc<dyn Fn(&str)>
+        }),
     });
     let draft_hint = when(
         move || {
@@ -1402,7 +1423,37 @@ fn runs(desk: Desk) -> impl IntoElement {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    place_mark(names, move || desk.current().open_branch())
+    let paused = when(
+        move || desk.current().open_session().is_some_and(|s| s.role.is_none() && s.role_hooks_muted),
+        move || {
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(22.0))
+                .px_2()
+                .rounded(|| corner(Corner::Small))
+                .bg(|| theme().muted)
+                .text_color(|| theme().muted_foreground)
+                .hover(|s| s.bg(|| theme().border).text_color(|| theme().foreground))
+                .test_id("role-hooks-paused-chip")
+                .accessibility_label(|| Some(SharedString::from("Role hooks paused. Press to resume.")))
+                .on_press(move || {
+                    let host = desk.current();
+                    if let Some(session) = host.open_session() {
+                        host.mute_role_hooks(&session.id, false);
+                    }
+                })
+                .child(label("Hooks paused", Type::Micro).font_weight(STRONG))
+        },
+    );
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(place_mark(names, move || desk.current().open_branch()))
+        .child(paused)
 }
 
 fn where_to_work(desk: Desk) -> impl IntoElement {

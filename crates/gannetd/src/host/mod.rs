@@ -138,6 +138,7 @@ impl Host {
         self.sessions.watch_kept();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
+        let ci_fail_sessions = Arc::downgrade(&self.sessions);
         self.ci.watch(
             move |session, prompt| {
                 if let Some(sessions) = wake_sessions.upgrade() {
@@ -148,6 +149,18 @@ impl Host {
             move |session| {
                 if let Some(sessions) = settle_sessions.upgrade() {
                     let _ = sessions.settle_seen(&session);
+                }
+            },
+            move |failure| {
+                if let Some(sessions) = ci_fail_sessions.upgrade() {
+                    sessions.role_hooks_ci_failed(
+                        failure.session,
+                        failure.pr,
+                        failure.failed,
+                        failure.url,
+                        failure.head_sha,
+                        failure.folder,
+                    );
                 }
             },
         );

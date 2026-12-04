@@ -55,6 +55,64 @@ impl Sessions {
         });
     }
 
+    /// When PR Watch sees CI checks fail on the session's PR: the roles hooked to `OnCiFail`.
+    pub(in crate::host) fn role_hooks_ci_failed(
+        self: &Arc<Self>,
+        session: SessionId,
+        pr: u64,
+        failed: Vec<String>,
+        url: String,
+        head_sha: String,
+        folder: PathBuf,
+    ) {
+        let host = Arc::clone(self);
+        tokio::spawn(async move {
+            let hooked = host.hooked(&session, RoleHookEvent::OnCiFail).unwrap_or_default();
+            if hooked.is_empty() {
+                return;
+            }
+            let mut hasher = DefaultHasher::new();
+            pr.hash(&mut hasher);
+            head_sha.hash(&mut hasher);
+            failed.hash(&mut hasher);
+            let fp = hasher.finish();
+            let pending: Vec<_> = hooked
+                .into_iter()
+                .filter(|(handle, _, _)| {
+                    kept::new_diff(host.shared.home(), &session, &format!("{handle}:ci"), fp).unwrap_or(false)
+                })
+                .collect();
+            if pending.is_empty() {
+                return;
+            }
+            let log_tail = if !head_sha.is_empty() && !folder.as_os_str().is_empty() {
+                files::github::ci_logs(&folder, &head_sha, failed.first().map(String::as_str), Some(120))
+                    .await
+                    .ok()
+                    .map(|log| cap_tail(&log, 6_000))
+            } else {
+                None
+            };
+            let why = if failed.is_empty() {
+                format!("CI failed on PR #{pr}")
+            } else {
+                format!("CI failed on PR #{pr}: {}", failed.join(", "))
+            };
+            tokio::task::spawn_blocking(move || {
+                for (handle, spec, mode) in pending {
+                    let asked = spec.default_ask.trim();
+                    let asked = if asked.is_empty() {
+                        "Diagnose the failing CI check and identify the root cause."
+                    } else {
+                        asked
+                    };
+                    let ask = format_ci_failure_prompt(asked, pr, &failed, &url, log_tail.as_deref());
+                    host.set_going(&session, RoleHookEvent::OnCiFail, (&handle, &spec, mode), &why, ask);
+                }
+            });
+        });
+    }
+
     /// Pauses or resumes every role hook in `session`.
     pub(in crate::host) fn mute_role_hooks(&self, session: &SessionId, muted: bool) -> Result<()> {
         kept::mute(self.shared.home(), session, muted)?;
@@ -158,6 +216,38 @@ impl Sessions {
     }
 }
 
+fn cap_tail(text: &str, max_bytes: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_owned();
+    }
+    let mut start = trimmed.len().saturating_sub(max_bytes);
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…\n{}", &trimmed[start..])
+}
+
+fn format_ci_failure_prompt(
+    asked: &str,
+    pr: u64,
+    failed: &[String],
+    url: &str,
+    log_tail: Option<&str>,
+) -> String {
+    let mut out = format!("{asked}\n\nPR #{pr}");
+    if !url.is_empty() {
+        out.push_str(&format!(" ({url})"));
+    }
+    if !failed.is_empty() {
+        out.push_str(&format!("\nFailed checks: {}", failed.join(", ")));
+    }
+    if let Some(logs) = log_tail.filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("\n\nFailing log tail:\n```\n{}\n```", logs.trim()));
+    }
+    out
+}
+
 /// The working trees' changes, as a role hook weighs them: a fingerprint to tell a diff already
 /// shown from a new one, and how many lines changed (new files counted whole).
 struct Diff {
@@ -245,7 +335,26 @@ mod kept {
 mod tests {
     use std::process::Command;
 
-    use super::Diff;
+    use super::{Diff, cap_tail, format_ci_failure_prompt};
+
+    #[test]
+    fn ci_failure_prompt_includes_pr_checks_and_capped_log_tail() {
+        let prompt = format_ci_failure_prompt(
+            "Diagnose the failure.",
+            170,
+            &["cargo-test".into(), "clippy".into()],
+            "https://github.com/tacshi/Gannet/pull/170",
+            Some("assertion failed at line 42"),
+        );
+        assert!(prompt.contains("Diagnose the failure."));
+        assert!(prompt.contains("PR #170 (https://github.com/tacshi/Gannet/pull/170)"));
+        assert!(prompt.contains("Failed checks: cargo-test, clippy"));
+        assert!(prompt.contains("assertion failed at line 42"));
+
+        let capped = cap_tail("αβγδεζηθικ", 6);
+        assert!(capped.starts_with('…'));
+        assert!(capped.ends_with("ικ"));
+    }
 
     #[test]
     fn a_diff_counts_changed_and_new_lines_and_tells_a_new_diff_from_one_seen() {

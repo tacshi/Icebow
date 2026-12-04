@@ -1,6 +1,6 @@
 use gannet_proto::{
     AgentOffer, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, built_in_role_templates,
-    valid_role_handle,
+    optional_role_templates, valid_role_handle,
 };
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -53,6 +53,7 @@ fn roles_on(host: Host) -> impl IntoElement {
         let template_prompt = stored(
             built_in_role_templates()
                 .into_iter()
+                .chain(optional_role_templates())
                 .find(|(h, _)| *h == handle)
                 .map(|(_, spec)| SharedString::from(spec.system_prompt))
                 .unwrap_or_default(),
@@ -175,6 +176,38 @@ fn roles_on(host: Host) -> impl IntoElement {
             };
             let after_changes = hook_control(RoleHookEvent::AfterTurnWithChanges, "After a turn changes files");
             let on_plan = hook_control(RoleHookEvent::OnPlanProposal, "When the agent puts forward a plan");
+            let on_ci_fail = hook_control(RoleHookEvent::OnCiFail, "When CI fails on the session's PR");
+            let min_diff = when(
+                move || role.with(|r| r.to_spec().hook_mode(RoleHookEvent::AfterTurnWithChanges) != RoleHookMode::Off),
+                move || {
+                    let control = segmented_words(
+                        "Minimum changed lines",
+                        vec![("0", "Any"), ("10", "10+ lines"), ("50", "50+ lines")],
+                        move || {
+                            let n = role.with(|r| r.to_spec().hook_min_changed_lines(RoleHookEvent::AfterTurnWithChanges));
+                            if n >= 50 {
+                                "50"
+                            } else if n >= 10 {
+                                "10"
+                            } else {
+                                "0"
+                            }
+                        },
+                        move |choice| {
+                            if let Ok(lines) = choice.parse::<u32>() {
+                                save_role_with(host, role, |s| {
+                                    s.set_hook_min_changed_lines(RoleHookEvent::AfterTurnWithChanges, lines)
+                                });
+                            }
+                        },
+                    );
+                    setting(
+                        "Minimum diff",
+                        "Skip tiny edits so the role only triggers on meaningful changes.",
+                        control,
+                    )
+                },
+            );
 
             let prompt_field = kept_words(
                 "Role instructions".into(),
@@ -210,10 +243,16 @@ fn roles_on(host: Host) -> impl IntoElement {
                     "When a turn of the session changes files: offer a one-tap run, or run it at once.",
                     after_changes,
                 ))
+                .child(min_diff)
                 .child(setting(
                     "On a plan",
                     "When the session's agent puts forward a plan, before you approve it.",
                     on_plan,
+                ))
+                .child(setting(
+                    "On CI fail",
+                    "When PR Watch sees a check fail on the session's pull request.",
+                    on_ci_fail,
                 ))
                 .child(
                     view().gap_1p5().child(label("Default prompt", Type::Meta).font_weight(STRONG)).child(default_ask),
@@ -229,7 +268,11 @@ fn roles_on(host: Host) -> impl IntoElement {
 
     let missing_templates = move || {
         let existing: Vec<String> = roles().into_iter().map(|r| r.handle).collect();
-        built_in_role_templates().into_iter().filter(|(h, _)| !existing.contains(h)).collect::<Vec<_>>()
+        built_in_role_templates()
+            .into_iter()
+            .chain(optional_role_templates())
+            .filter(|(h, _)| !existing.contains(h))
+            .collect::<Vec<_>>()
     };
 
     let add_role_form = {
