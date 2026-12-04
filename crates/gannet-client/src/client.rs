@@ -566,6 +566,7 @@ impl Keeper {
                 Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
                 Frame::Reach { reach } => self.moved(&reach),
                 Frame::Asking { asking } => (self.hear)(Update::Asking(asking)),
+                Frame::Activity(activity) => (self.hear)(Update::Activity(activity)),
                 Frame::Output { terminal, data, fresh } => {
                     (self.hear)(Update::Output { terminal, data: data.0, fresh })
                 }

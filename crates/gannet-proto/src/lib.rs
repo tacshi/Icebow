@@ -32,7 +32,7 @@ pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use job::{JobId, JobShell, JobState, JobStatus, JobSync, RemoteJob};
 pub use permission::{Permission, Permissions};
-pub use screen::{Area, Display, Key, Picture, Prompt};
+pub use screen::{Area, Display, HostActivity, Key, Picture, Prompt};
 pub use session::notice;
 pub use session::{
     Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, FileChangeKind, Handed, Held, Numeric,

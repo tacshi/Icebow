@@ -2,6 +2,7 @@
 //! settings and agents, and what its sessions leave to look at. A device's call comes in through
 //! `answer`, which hands it to the part that owns it.
 
+mod activity;
 mod asking;
 mod branches;
 mod ci_watch;
@@ -29,13 +30,14 @@ use std::{
 
 use anyhow::{Result, bail};
 use gannet_proto::{
-    Call, Cells, Computer, DeviceId, Event, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
+    Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
     SessionSummary, Shell, Simulator,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 use self::{
+    activity::Activity,
     ci_watch::CiWatch,
     claims::Claims,
     github::GitHub,
@@ -69,6 +71,7 @@ pub(crate) struct Host {
     github: Arc<GitHub>,
     simulators: Arc<Simulators>,
     claims: Arc<Claims>,
+    activity: Arc<Activity>,
     pushes: Arc<Pushes>,
     asking: AtomicBool,
 }
@@ -101,6 +104,7 @@ impl Host {
         let sessions =
             Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
         let claims = Claims::new(shared.clone(), sessions.clone());
+        let activity = Activity::new(shared.clone());
         let pushes = Pushes::new(shared.clone(), pushes::service());
         let asking = AtomicBool::new(false);
         Ok(Arc::new(Self {
@@ -114,6 +118,7 @@ impl Host {
             github,
             simulators,
             claims,
+            activity,
             pushes,
             asking,
         }))
@@ -147,6 +152,15 @@ impl Host {
         );
         branches::watch(&self.shared);
         self.simulators.watch();
+        self.activity.watch();
+    }
+
+    pub(crate) fn activity(&self) -> HostActivity {
+        self.activity.current()
+    }
+
+    pub(crate) fn note_screen(&self) {
+        self.activity.note_screen();
     }
 
     fn watch_wake(self: &Arc<Self>) {

@@ -4,9 +4,9 @@ use gannet_client::{Client, Link, Printed, Said, Step, Update};
 use gannet_link::{Given, Invitation};
 use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Chosen, Computer, Device,
-    DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostId, HostSettings, Key, Opener,
-    Patched, Permissions, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, ShownFile,
+    DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId,
+    HostSettings, Key, Opener, Patched, Permissions, Project, ProjectId, QuestionAnswer, Quote, Request, Saying,
+    SessionId, SessionState, SessionSummary, ShownFile,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -388,6 +388,7 @@ pub(crate) struct Host {
     permissions: Signal<Option<Permissions>>,
     looking: Signal<Option<Looking>>,
     asking: Signal<bool>,
+    activity: Signal<HostActivity>,
     /// Whether the host pushes its news to this device itself, from the push token it was given.
     pushes: Signal<bool>,
     host_name: Signal<Option<SharedString>>,
@@ -466,6 +467,7 @@ impl Host {
             permissions: signal(None),
             looking: signal(None),
             asking: signal(false),
+            activity: signal(HostActivity::default()),
             pushes: signal(false),
             host_name: signal(None),
             home: signal(None),
@@ -571,6 +573,7 @@ impl Host {
             self.permissions.set(None);
             self.looking.set(None);
             self.asking.set(false);
+            self.activity.set(HostActivity::default());
             self.pushes.set(false);
             self.host_name.set(None);
             self.home.set(None);
@@ -596,6 +599,7 @@ impl Host {
                 if !back {
                     // Whatever the computer's system was asking may be answered before the link is back.
                     self.asking.set(false);
+                    self.activity.set(HostActivity::default());
                 }
                 self.link.set(link);
                 if let_go {
@@ -798,6 +802,7 @@ impl Host {
                 }
             }
             Update::Asking(asking) => self.asking.set(asking),
+            Update::Activity(activity) => self.activity.set(activity),
             Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => {
                 self.shells.hear(update)
             }
@@ -1626,6 +1631,10 @@ impl Host {
 
     pub(crate) fn asking(&self) -> bool {
         self.asking.get()
+    }
+
+    pub(crate) fn activity(&self) -> HostActivity {
+        self.activity.get()
     }
 
     pub(crate) fn shows_screen(&self) -> bool {

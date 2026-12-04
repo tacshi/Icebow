@@ -316,6 +316,7 @@ impl Connection {
         if device.is_some() {
             self.send(&Frame::Asking { asking: host.asking() }).await?;
         }
+        self.send(&Frame::Activity(host.activity())).await?;
         self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
         let (tell, mut told) = tokio::sync::oneshot::channel();
         let mut telling = false;
@@ -510,10 +511,22 @@ impl Connection {
                 let asking = errands_only()?.asking(&session);
                 Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
             }
-            Call::Look { display, view, width } => on_screen(Act::Look { display, view, width }).await,
-            Call::Click { display, x, y } => on_screen(Act::Click { display, x, y }).await,
-            Call::Type { text } => on_screen(Act::Type(text)).await,
-            Call::Press { key } => on_screen(Act::Press(key)).await,
+            Call::Look { display, view, width } => {
+                host.note_screen();
+                on_screen(Act::Look { display, view, width }).await
+            }
+            Call::Click { display, x, y } => {
+                host.note_screen();
+                on_screen(Act::Click { display, x, y }).await
+            }
+            Call::Type { text } => {
+                host.note_screen();
+                on_screen(Act::Type(text)).await
+            }
+            Call::Press { key } => {
+                host.note_screen();
+                on_screen(Act::Press(key)).await
+            }
             call => host.answer(call, device.as_ref()).await,
         }
     }
@@ -653,6 +666,9 @@ impl Connection {
                     self.send(&Frame::Asking { asking }).await?;
                 }
             }
+            Change::Activity => {
+                self.send(&Frame::Activity(self.host.activity())).await?;
+            }
             Change::Simulators => {
                 let simulators = self.host.simulators();
                 self.send(&Frame::Simulators { simulators }).await?;
@@ -685,6 +701,7 @@ impl Connection {
         if self.device.is_some() {
             self.send(&Frame::Asking { asking: self.host.asking() }).await?;
         }
+        self.send(&Frame::Activity(self.host.activity())).await?;
         for (session, heard) in self.watching.clone() {
             let last = self.replay(&session, Some(heard)).await?;
             self.watching.insert(session, last);

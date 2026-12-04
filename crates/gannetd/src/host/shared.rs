@@ -29,6 +29,7 @@ pub(crate) enum Change {
     Saying { session: SessionId, text: String },
     Busy { session: SessionId, text: Option<String> },
     Asking(bool),
+    Activity,
     Simulators,
 }
 
