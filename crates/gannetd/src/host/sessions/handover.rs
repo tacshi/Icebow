@@ -25,6 +25,8 @@ const MOST_SAID: usize = 4_000;
 const MOST_ASKED: usize = 8_000;
 /// The most prior attached files carried along with the handover prompt, the latest kept.
 const MOST_FILES: usize = 8;
+/// What the new agent is told when the person taps one-tap continue from a paused session.
+const HANDOVER_GO_ON: &str = "Continue where the previous agent stopped, carrying out the person's last request.";
 
 /// The session's first request, kept on the session row rather than in `items`.
 pub(super) struct Opening {
@@ -133,8 +135,19 @@ pub(super) fn told(
 impl Sessions {
     /// Goes on with the host's agent `asked`, by its id or name, in a session that is not working.
     /// The agent before it is let go, and the earlier messages, which only it could go back to, can
-    /// no longer be gone back to or forked from.
-    pub(crate) fn switch_agent(self: &Arc<Self>, session: &SessionId, asked: &str) -> Result<()> {
+    /// no longer be gone back to or forked from. When `resume` is true, starts a turn on the new
+    /// agent immediately so the session continues where the previous agent stopped.
+    pub(crate) fn switch_agent(self: &Arc<Self>, session: &SessionId, asked: &str, resume: bool) -> Result<()> {
+        self.switch_agent_with_moment(session, asked, resume, None)
+    }
+
+    pub(super) fn switch_agent_with_moment(
+        self: &Arc<Self>,
+        session: &SessionId,
+        asked: &str,
+        resume: bool,
+        moment: Option<String>,
+    ) -> Result<()> {
         let choice = self.setup.pin(Some(asked))?;
         let Some((name, _)) = self.setup.taking_by(&choice) else { bail!("That agent would not start on this host.") };
         let before = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
@@ -180,10 +193,18 @@ impl Sessions {
                 self.tell(Change::Shell(event));
             }
         }
-        self.moment(session, &format!("Went on with {name}, told what came before"));
         let event = self.store().session_changed(session)?;
         self.tell(Change::Shell(event));
-        Ok(())
+        if resume {
+            let text = moment.unwrap_or_else(|| format!("Continued with {name}, told what came before"));
+            let said = Item::Step { text, moment: true };
+            self.again(session, said, 0, None)?;
+            self.ask(session, HANDOVER_GO_ON, Vec::new(), None)
+        } else {
+            let text = moment.unwrap_or_else(|| format!("Went on with {name}, told what came before"));
+            self.moment(session, &text);
+            Ok(())
+        }
     }
 }
 
@@ -349,7 +370,7 @@ mod tests {
         let switching = sessions.clone();
         let target = id.clone();
         std::thread::spawn(move || {
-            let outcome = switching.switch_agent(&target, "Ink");
+            let outcome = switching.switch_agent(&target, "Ink", false);
             let _ = done.send(outcome);
         });
         let outcome = heard
@@ -364,7 +385,7 @@ mod tests {
         assert!(shared.store().preferred(&id).unwrap().is_empty());
 
         // Switching back before Ink runs a turn leaves no ghost entry for Ink.
-        sessions.switch_agent(&id, "Quill").unwrap();
+        sessions.switch_agent(&id, "Quill", false).unwrap();
         let summary = shared.store().summary(&id).unwrap().unwrap();
         assert_eq!(summary.agent, "Quill");
         assert_eq!(summary.agents, vec!["Quill"]);

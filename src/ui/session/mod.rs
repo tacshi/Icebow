@@ -432,8 +432,10 @@ pub fn offer_card<M>(
 ) -> View {
     let title = label(title, Type::Body).font_weight(STRONG).pr(px(tokens::small()));
     let ignore = small_icon_button(Icon::Close, || "Ignore".into()).absolute().top_2().right_2().on_press(on_ignore);
-    let command = code_tile(command).bg(|| theme().card);
-    card(title, command, place, choices, Vec::new()).relative().child(ignore)
+    let command = command.into_reactive();
+    let has_command = command.clone();
+    let what = when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(|| theme().card));
+    card(title, what, place, choices, Vec::new()).relative().child(ignore)
 }
 
 fn card<W, M>(

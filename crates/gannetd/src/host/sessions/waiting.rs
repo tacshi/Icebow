@@ -23,6 +23,9 @@ use crate::{
 const TRY_EVERY: Duration = Duration::from_secs(10 * 60);
 /// How long after a limit resets its agent is tried, so that the reset has passed.
 const AFTER_RESET: Duration = Duration::from_secs(30);
+/// If a rate-limit reset is at most this far away, wait for the same agent instead of handing over
+/// so we keep its full context and prompt cache.
+const SHORT_RESET_MS: u64 = 5 * 60 * 1000;
 
 /// What the agent of a session that waited is told as it goes on.
 const GO_ON: &str = "This is Gannet: your last turn stopped because you could not work then. You can work again \
@@ -69,24 +72,45 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
+/// Whether `out` warrants automatic failover (assuming the user opted in): short rate-limit resets
+/// (<= 5 minutes) wait for the same agent rather than paying a lossy handover.
+fn should_auto_failover(out: Out, now: u64) -> bool {
+    match out {
+        Out::Spent { until_ms } if until_ms > now && until_ms.saturating_sub(now) <= SHORT_RESET_MS => false,
+        Out::Spent { .. } | Out::Refused => true,
+    }
+}
+
 impl Sessions {
     fn waiting(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
         self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Ends the session's turn because its agent could not work, saying why, and waits for the
-    /// agent to work again.
+    pub(super) fn clear_failover_tried(&self, session: &SessionId) {
+        self.failover_tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
+    }
+
+    fn record_failover_tried(&self, session: &SessionId, choice: &str, name: &str) -> std::collections::HashSet<String> {
+        let mut guard = self.failover_tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tried = guard.entry(session.clone()).or_default();
+        if !choice.is_empty() {
+            tried.insert(choice.to_owned());
+        }
+        if !name.is_empty() {
+            tried.insert(name.to_owned());
+        }
+        tried.clone()
+    }
+
+    /// Ends the session's turn because its agent could not work, saying why, and either hands over
+    /// automatically when `auto_failover` is enabled and a healthy fallback exists, or waits for
+    /// the agent to work again.
     pub(super) fn out(self: &Arc<Self>, session: &SessionId, out: Out, said: String) {
         let choice = self.setup.choice_for(session);
         let live = self.live().get(session).map(|live| live.name.clone()).filter(|name| !name.is_empty());
         let name = live.or_else(|| self.setup.taking_by(&choice).map(|(name, _)| name)).unwrap_or_default();
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
-            let account = match out {
-                Out::Refused => host.setup.account(&choice).await,
-                Out::Spent { .. } => None,
-            };
-            let why = worded(out, &said, &name, account.as_ref());
             let until_ms = match out {
                 Out::Spent { until_ms } => {
                     host.setup.mark_agent_spent(&choice, until_ms);
@@ -94,8 +118,34 @@ impl Sessions {
                 }
                 Out::Refused => 0,
             };
+            let now = now_ms();
+            if host.setup.auto_failover() && should_auto_failover(out, now) {
+                let tried = host.record_failover_tried(&session, &choice, &name);
+                if let Some((next_id, next_name)) = host.setup.next_failover_agent(&choice, &name, &tried) {
+                    let moment = match out {
+                        Out::Spent { .. } => format!(
+                            "{name} hit its limit; automatically continued with {next_name}, told what came before"
+                        ),
+                        Out::Refused => format!(
+                            "{name} could not work; automatically continued with {next_name}, told what came before"
+                        ),
+                    };
+                    let _ = host.asking.end(&session, SessionState::Stopped, &moment);
+                    match host.switch_agent_with_moment(&session, &next_id, true, Some(moment)) {
+                        Ok(()) => return,
+                        Err(why) => {
+                            crate::host_log!("{} auto-failover to {next_name} failed: {why:#}", session.0);
+                        }
+                    }
+                }
+            }
+            let account = match out {
+                Out::Refused => host.setup.account(&choice).await,
+                Out::Spent { .. } => None,
+            };
+            let why = worded(out, &said, &name, account.as_ref());
             let paused =
-                Paused { agent: choice.clone(), name: name.clone(), why: why.clone(), since_ms: now_ms(), until_ms };
+                Paused { agent: choice.clone(), name: name.clone(), why: why.clone(), since_ms: now, until_ms };
             if let Err(why) = host.keep_paused(&session, Some(&paused)) {
                 crate::host_log!("{} was not kept as waiting for its agent: {why:#}", session.0);
             }
@@ -235,5 +285,15 @@ mod tests {
         assert!(spent.ends_with(
             "This goes on by itself once Claude Code can work again, or go on with another agent from the agent menu."
         ));
+    }
+
+    #[test]
+    fn auto_failover_waits_on_short_resets_and_triggers_on_long_resets_or_refusal() {
+        let now = 1_000_000_000;
+        assert!(!should_auto_failover(Out::Spent { until_ms: now + 2 * 60 * 1000 }, now));
+        assert!(!should_auto_failover(Out::Spent { until_ms: now + SHORT_RESET_MS }, now));
+        assert!(should_auto_failover(Out::Spent { until_ms: now + SHORT_RESET_MS + 1 }, now));
+        assert!(should_auto_failover(Out::Spent { until_ms: 0 }, now));
+        assert!(should_auto_failover(Out::Refused, now));
     }
 }

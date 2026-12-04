@@ -830,6 +830,57 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
         move || why().is_some_and(|why| !why.is_empty()),
         move || note(move || SharedString::from(why().unwrap_or_default())).test_id("stopped"),
     );
+    let dismissed_pause: Signal<Option<(SessionId, u64)>> = signal(None);
+    let paused_failover = computed(move || {
+        let session = of();
+        if session.state != SessionState::Stopped {
+            return None;
+        }
+        let paused = session.paused?;
+        if dismissed_pause.get().is_some_and(|(sid, since)| sid == session.id && since == paused.since_ms) {
+            return None;
+        }
+        let order = host.settings().map(|s| s.failover_order).unwrap_or_default();
+        let candidates = fallback_agents(&host.agents(), &session.agent, &paused.agent, &order);
+        if candidates.is_empty() {
+            return None;
+        }
+        Some((session.id, paused, candidates))
+    });
+    let failover_offer = when(
+        move || paused_failover.with(Option::is_some),
+        move || {
+            let Some((sid, paused, candidates)) = paused_failover.get_untracked() else {
+                return view().into_element();
+            };
+            let primary_name = candidates[0].name.clone();
+            let what = paused_failover_note(&paused, host.now_ms(), &primary_name, candidates.len());
+            let title = if candidates.len() == 1 {
+                format!("Continue with {primary_name}?")
+            } else {
+                "Continue with another agent?".to_owned()
+            };
+            let buttons: Vec<AnyElement> = candidates
+                .into_iter()
+                .enumerate()
+                .map(|(index, agent)| {
+                    let variant = if index == 0 { Variant::Primary } else { Variant::Default };
+                    let sid = sid.clone();
+                    let agent_id = agent.id.clone();
+                    button(variant, Size::Sm, format!("Continue with {}", agent.name))
+                        .on_press(move || host.continue_with_agent(&sid, &agent_id))
+                        .into_element()
+                })
+                .collect();
+            let dismiss_sid = sid.clone();
+            let dismiss_since = paused.since_ms;
+            offer_card(title, "", what, buttons, move || {
+                dismissed_pause.set(Some((dismiss_sid.clone(), dismiss_since)));
+            })
+            .test_id("failover-offer")
+            .into_element()
+        },
+    );
     let quoting = Quoting::new();
     provide_context(quoting);
     provide_context(Unfolded(host.unfolded(&id())));
@@ -854,6 +905,7 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
             move |plan| host.read_plan(&id(), plan),
         ))
         .child(stopped)
+        .child(failover_offer)
         .child(request())
         .child(ci_offer)
         .child(pr_offer)
@@ -1584,6 +1636,62 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         .child(offer_list("Use", commands, Choosing { at, by, field }, using))
         .child(offer_list("Point at", offers, Choosing { at, by, field }, pick))
         .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
+}
+
+/// Healthy installed agents that can take over a paused session, ranked best-first:
+/// configured `failover_order` first (when set), then healthy/unlimited quota over low quota,
+/// confirmed signed-in over unknown, higher remaining % first, preserving the host's order on ties.
+fn fallback_agents(
+    agents: &[gannet_proto::AgentOffer],
+    current_name: &str,
+    paused_agent: &str,
+    failover_order: &[String],
+) -> Vec<gannet_proto::AgentOffer> {
+    let mut ranked: Vec<(usize, gannet_proto::AgentOffer)> = agents
+        .iter()
+        .enumerate()
+        .filter(|(_, agent)| {
+            agent.found
+                && !agent.disabled
+                && agent.name != current_name
+                && agent.id != paused_agent
+                && agent.signed_in != Some(false)
+                && agent.quota.as_ref().is_none_or(|quota| !quota.is_spent())
+        })
+        .map(|(index, agent)| (index, agent.clone()))
+        .collect();
+    ranked.sort_by_key(|(index, agent)| {
+        let order_rank = failover_order.iter().position(|id| id == &agent.id).unwrap_or(usize::MAX);
+        let low = agent
+            .quota
+            .as_ref()
+            .is_some_and(|quota| crate::ui::QuotaTone::of_quota(quota) == crate::ui::QuotaTone::Low);
+        let signed_in_rank = if agent.signed_in == Some(true) { 0u8 } else { 1u8 };
+        let remaining_desc = agent
+            .quota
+            .as_ref()
+            .and_then(|quota| quota.binding_window())
+            .map(|window| u8::MAX.saturating_sub(window.remaining_pct))
+            .unwrap_or(0);
+        (order_rank, low, signed_in_rank, remaining_desc, *index)
+    });
+    ranked.into_iter().map(|(_, agent)| agent).collect()
+}
+
+fn paused_failover_note(paused: &gannet_proto::Paused, now_ms: f64, primary_name: &str, count: usize) -> String {
+    let reset = (paused.until_ms > 0)
+        .then(|| timeline::resets_in(now_ms, paused.until_ms))
+        .filter(|left| !left.is_empty());
+    let head = match reset {
+        Some(left) => format!("{} resets in {left}.", paused.name),
+        None => format!("{} cannot work right now.", paused.name),
+    };
+    let tail = if count == 1 {
+        format!("{primary_name} picks up from what came before.")
+    } else {
+        "The next agent picks up from what came before.".to_owned()
+    };
+    format!("{head} {tail}")
 }
 
 fn model_picks(options: &[gannet_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
@@ -2346,5 +2454,69 @@ mod tests {
         assert_eq!(parse_localhost_url("https://localhost:3000"), None);
         assert_eq!(parse_localhost_url("http://localhost:80"), None);
         assert_eq!(parse_localhost_url("http://example.com:3000"), None);
+    }
+
+    #[test]
+    fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
+        let with_pct = |pct: u8, spent: bool| gannet_proto::AgentQuota {
+            spent,
+            windows: vec![gannet_proto::QuotaWindow {
+                id: "5h".into(),
+                label: "5h".into(),
+                remaining_pct: pct,
+                window_mins: 300,
+                resets_at_ms: 0,
+            }],
+            ..gannet_proto::AgentQuota::default()
+        };
+        let agent = |id: &str, name: &str, found: bool, disabled: bool, signed_in: Option<bool>, quota| {
+            gannet_proto::AgentOffer {
+                id: id.into(),
+                name: name.into(),
+                found,
+                disabled,
+                signed_in,
+                quota,
+                ..gannet_proto::AgentOffer::default()
+            }
+        };
+        let agents = vec![
+            agent("claude", "Claude Code", true, false, Some(true), Some(with_pct(0, true))),
+            agent("uninstalled", "Missing", false, false, Some(true), None),
+            agent("off", "Disabled", true, true, Some(true), None),
+            agent("out", "Signed Out", true, false, Some(false), None),
+            agent("spent", "Spent Agent", true, false, Some(true), Some(with_pct(0, true))),
+            agent("low", "Low Quota", true, false, Some(true), Some(with_pct(15, false))),
+            agent("unknown-login", "Unknown Login", true, false, None, Some(with_pct(90, false))),
+            agent("codex", "Codex", true, false, Some(true), Some(with_pct(55, false))),
+            agent("agy", "Antigravity", true, false, Some(true), Some(with_pct(85, false))),
+        ];
+        let picks: Vec<String> =
+            fallback_agents(&agents, "Claude Code", "claude", &[]).into_iter().map(|a| a.id).collect();
+        assert_eq!(picks, vec!["agy", "codex", "unknown-login", "low"]);
+
+        let ordered: Vec<String> =
+            fallback_agents(&agents, "Claude Code", "claude", &["low".into(), "codex".into()])
+                .into_iter()
+                .map(|a| a.id)
+                .collect();
+        assert_eq!(ordered, vec!["low", "codex", "agy", "unknown-login"]);
+    }
+
+    #[test]
+    fn paused_failover_note_includes_reset_countdown_when_known() {
+        let paused = gannet_proto::Paused {
+            agent: "claude".into(),
+            name: "Claude Code".into(),
+            why: String::new(),
+            since_ms: 1_000,
+            until_ms: 1_000 + 45 * 60 * 1_000,
+        };
+        let with_reset = paused_failover_note(&paused, 1_000.0, "Codex", 1);
+        assert_eq!(with_reset, "Claude Code resets in 45m. Codex picks up from what came before.");
+
+        let no_reset = gannet_proto::Paused { until_ms: 0, ..paused };
+        let multi = paused_failover_note(&no_reset, 1_000.0, "Codex", 2);
+        assert_eq!(multi, "Claude Code cannot work right now. The next agent picks up from what came before.");
     }
 }
