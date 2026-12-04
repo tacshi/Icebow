@@ -21,8 +21,8 @@ enum Goes {
     Tools,
     /// Those working in a git repository.
     Git,
-    /// Those with Gannet's tools, working in a git repository.
-    ToolsInGit,
+    /// Those with Gannet's tools, working in a GitHub repository with GitHub integration enabled.
+    ToolsInGitHub,
     /// Those with browsers of their own.
     Browser,
 }
@@ -111,7 +111,7 @@ const PIECES: [Piece; 9] = [
          building, or preparing, only claim immediately before using it, and call release_claim as soon as that \
          short step finishes; draw to show \
          a diagram; list_roles and read_role_result to read right-side @role sidecars such as @reviewer or \
-         @brainstormer; link_github_item, watch_pull_request and read_ci_logs to follow GitHub work in Gannet.",
+         @brainstormer.",
         Goes::Tools,
     ),
     theirs(
@@ -125,10 +125,11 @@ const PIECES: [Piece; 9] = [
     theirs(
         "github-habits",
         "GitHub habits",
-        "Never run gh pr merge or gh pr review --approve yourself: use request_github_approval with \
-         expected_head_sha so the person approves with one tap. Prefer plain gh commands to per-item gh api loops, \
-         which use up their shared GitHub quota.",
-        Goes::ToolsInGit,
+        "Use link_github_item, watch_pull_request and read_ci_logs to follow GitHub work in Gannet. Never run \
+         gh pr merge or gh pr review --approve yourself: use request_github_approval with expected_head_sha so \
+         the person approves with one tap. Prefer plain gh commands to per-item gh api loops, which use up \
+         their shared GitHub quota.",
+        Goes::ToolsInGitHub,
     ),
     theirs(
         "browsing",
@@ -326,6 +327,7 @@ pub(in crate::host) struct Has<'a> {
     pub tools: bool,
     pub browser: bool,
     pub git: bool,
+    pub github: bool,
     pub handed: &'a Path,
     pub received: &'a Path,
 }
@@ -336,7 +338,7 @@ impl Goes {
             Goes::Every => true,
             Goes::Tools => has.tools,
             Goes::Git => has.git,
-            Goes::ToolsInGit => has.tools && has.git,
+            Goes::ToolsInGitHub => has.tools && has.github,
             Goes::Browser => has.browser,
         }
     }
@@ -347,7 +349,7 @@ impl Goes {
             Goes::Every => "",
             Goes::Tools => "To sessions with Gannet\u{2019}s tools",
             Goes::Git => "To sessions in a git repository",
-            Goes::ToolsInGit => "To sessions with Gannet\u{2019}s tools, in a git repository",
+            Goes::ToolsInGitHub => "To sessions with Gannet\u{2019}s tools, in a GitHub repository",
             Goes::Browser => "To sessions with browsers of their own",
         }
     }
@@ -357,8 +359,15 @@ impl Goes {
 mod tests {
     use super::*;
 
-    fn has(tools: bool, browser: bool, git: bool) -> Has<'static> {
-        Has { tools, browser, git, handed: Path::new("/gannet/handed/w8"), received: Path::new("/gannet/received/w8") }
+    fn has(tools: bool, browser: bool, git: bool, github: bool) -> Has<'static> {
+        Has {
+            tools,
+            browser,
+            git,
+            github,
+            handed: Path::new("/gannet/handed/w8"),
+            received: Path::new("/gannet/received/w8"),
+        }
     }
 
     fn words(id: &str) -> &'static str {
@@ -375,23 +384,30 @@ mod tests {
     #[test]
     fn an_agent_hears_of_its_browser_and_its_repository_only_when_its_session_has_them() {
         let theirs = Theirs::default();
-        let bare = theirs.told(&has(true, false, false));
+        let bare = theirs.told(&has(true, false, false, false));
         assert!(!bare.contains("agent-browser") && !bare.contains(words("tidying")), "{bare}");
-        assert!(!bare.contains(words("github-habits")), "{bare}");
-        assert_eq!(theirs.told(&has(true, true, false)), format!("{bare} {}", words("browsing")));
-        let in_git = theirs.told(&has(true, false, true));
-        assert!(in_git.contains(words("tidying")) && in_git.contains(words("github-habits")), "{in_git}");
-        let without_tools = theirs.told(&has(false, false, true));
+        assert!(!bare.contains(words("github-habits")) && !bare.contains("link_github_item"), "{bare}");
+        assert_eq!(theirs.told(&has(true, true, false, false)), format!("{bare} {}", words("browsing")));
+        let in_non_github_git = theirs.told(&has(true, false, true, false));
+        assert!(
+            in_non_github_git.contains(words("tidying"))
+                && !in_non_github_git.contains(words("github-habits"))
+                && !in_non_github_git.contains("link_github_item"),
+            "{in_non_github_git}"
+        );
+        let in_github = theirs.told(&has(true, false, true, true));
+        assert!(in_github.contains(words("tidying")) && in_github.contains(words("github-habits")), "{in_github}");
+        let without_tools = theirs.told(&has(false, false, true, true));
         assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("github-habits")));
     }
 
     #[test]
     fn an_agent_is_told_where_to_hand_files_and_with_gannets_tools_where_they_come_back() {
         let theirs = Theirs::default();
-        let told_with = theirs.told(&has(true, false, false));
+        let told_with = theirs.told(&has(true, false, false, false));
         assert!(told_with.contains(&format!("{} /gannet/handed/w8 ", words("handing"))), "{told_with}");
         assert!(told_with.contains(&format!("{} /gannet/received/w8 ", words("others"))), "{told_with}");
-        let told_without = theirs.told(&has(false, false, false));
+        let told_without = theirs.told(&has(false, false, false, false));
         assert!(told_without.contains(&format!("{} /gannet/handed/w8 ", words("handing"))), "{told_without}");
         assert!(!told_without.contains("claim"), "{told_without}");
     }
@@ -405,7 +421,7 @@ mod tests {
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
-        let told = theirs.told(&has(true, true, true));
+        let told = theirs.told(&has(true, true, true, true));
         assert!(told.contains(" Leave every branch as it is. "), "{told}");
         assert!(!told.contains(words("tidying")) && !told.contains("The person's time is precious"), "{told}");
         assert!(!told.contains("agent-browser"), "a removed template is not told: {told}");

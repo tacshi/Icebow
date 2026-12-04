@@ -2641,6 +2641,17 @@ impl Host {
         self.github
     }
 
+    /// Whether GitHub integration is enabled on this host (on by default).
+    pub(crate) fn github_enabled(&self) -> bool {
+        !self.settings().is_some_and(|settings| settings.github_disabled)
+    }
+
+    /// Whether the GitHub browser entry point should be shown for this host: enabled and at least
+    /// one project has a GitHub remote.
+    pub(crate) fn github_shown(&self) -> bool {
+        self.has_host() && self.github_enabled() && self.projects().into_iter().any(|(project, _)| project.github)
+    }
+
     pub(crate) fn withdraw(&self, session: &SessionId, held: &str) {
         if !self.ask(Call::Withdraw { session: session.clone(), held: held.to_owned() }) {
             self.say("The host did not hear that.");

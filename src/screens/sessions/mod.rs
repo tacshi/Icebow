@@ -300,11 +300,14 @@ fn top(
                     .test_id("open-settings")
                     .on_press(move || open.set(Some(settings::first(desk)))),
             )
-            .child(
-                small_icon_button(Icon::PullRequest, || "GitHub".into())
-                    .test_id("open-github")
-                    .on_press(move || github::open_default(desk.current(), ways.gh)),
-            )
+            .child(when(
+                move || desk.current().github_shown(),
+                move || {
+                    small_icon_button(Icon::PullRequest, || "GitHub".into())
+                        .test_id("open-github")
+                        .on_press(move || github::open_default(desk.current(), ways.gh))
+                },
+            ))
     });
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || away_mark(away));
@@ -401,9 +404,14 @@ fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
 }
 
 fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
-    foot_icon_button(Icon::PullRequest, || "GitHub".into())
-        .test_id("open-github")
-        .on_press(move || github::open_default(desk.current(), gh))
+    when(
+        move || desk.current().github_shown(),
+        move || {
+            foot_icon_button(Icon::PullRequest, || "GitHub".into())
+                .test_id("open-github")
+                .on_press(move || github::open_default(desk.current(), gh))
+        },
+    )
 }
 
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {

@@ -362,6 +362,10 @@ pub struct HostSettings {
     /// Configured `@role` sidecars advertised by this host (seeded with Reviewer and Brainstormer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<RoleOffer>,
+    /// Whether GitHub integration (sidebar entry, PR/CI chips, background polling, and GitHub agent prompts)
+    /// is turned off on this host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_disabled: bool,
 }
 
 /// How far bringing sessions in has come: `done` of `of`.

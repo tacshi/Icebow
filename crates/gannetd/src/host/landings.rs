@@ -81,13 +81,14 @@ impl Landings {
                     settle(&session);
                 }
                 watched.retain(|session, _| waiting.iter().any(|known| known.session == *session));
+                let github_allowed = super::setup::github_enabled(&shared.store());
                 for item in waiting {
                     let now = Instant::now();
                     let Some(github) = watched.get(&item.session).map_or(Some(true), |known| known.due(now, looked))
                     else {
                         continue;
                     };
-                    match look(&shared, &item.left, &item.open_pulls, &item.folders, github).await {
+                    match look(&shared, &item.left, &item.open_pulls, &item.folders, github && github_allowed).await {
                         Looked::Landed => {
                             watched.remove(&item.session);
                             settle(&item.session);
@@ -98,8 +99,9 @@ impl Landings {
                     }
                 }
                 let now = Instant::now();
-                let github_tidy =
-                    last_github_tidy.is_none_or(|at| now >= at + GITHUB_EVERY || (looked && now >= at + LOOKED_EVERY));
+                let github_tidy = github_allowed
+                    && last_github_tidy
+                        .is_none_or(|at| now >= at + GITHUB_EVERY || (looked && now >= at + LOOKED_EVERY));
                 let local_tidy = github_tidy || last_local_tidy.is_none_or(|at| now >= at + HERE_EVERY);
                 if local_tidy {
                     last_local_tidy = Some(now);

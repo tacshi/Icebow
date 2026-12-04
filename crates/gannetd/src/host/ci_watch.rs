@@ -343,6 +343,9 @@ impl CiWatch {
     /// request open for its branch; with none, the checks of the pull request its agent was asked
     /// to open.
     pub(super) fn turn_ended(self: &Arc<Self>, session: &SessionId, pushes: Vec<(PathBuf, files::Pushed)>) {
+        if !super::setup::github_enabled(&self.store()) {
+            return;
+        }
         self.nudge_pr_watch();
         if pushes.is_empty() {
             return self.opened(session);
@@ -598,7 +601,11 @@ impl CiWatch {
             let mut unknown_polls: HashMap<SessionId, (String, u8)> = HashMap::new();
             loop {
                 let Some(watch) = host.upgrade() else { return };
-                let active = github_db::active_pr_watches(&watch.shared).unwrap_or_default();
+                let active = if super::setup::github_enabled(&watch.store()) {
+                    github_db::active_pr_watches(&watch.shared).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let mut starved = false;
                 let mut any_fresh = false;
                 let mut any_unknown = false;

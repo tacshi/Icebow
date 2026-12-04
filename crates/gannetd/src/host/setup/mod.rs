@@ -44,6 +44,12 @@ const ALLOW_TUNNELS: &str = "allow_tunnels";
 const AUTO_FAILOVER: &str = "auto_failover";
 const FAILOVER_ORDER: &str = "failover_order";
 const BRING_IN_NEW: &str = "bring_in_new";
+pub(super) const GITHUB: &str = "github";
+
+/// Whether GitHub integration is enabled on this host (on by default).
+pub(super) fn github_enabled(store: &Store) -> bool {
+    store.setting(GITHUB).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off")
+}
 /// The person's words in place of a piece of what Gannet tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
 /// A piece of what Gannet tells agents that the person turned off, by its id.
@@ -552,7 +558,12 @@ impl Setup {
             bring_in_new: self.bring_in_new(),
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             roles,
+            github_disabled: !self.github(),
         }
+    }
+
+    pub(super) fn github(&self) -> bool {
+        github_enabled(&self.store())
     }
 
     pub(super) fn bring_in_new(&self) -> bool {
@@ -866,6 +877,15 @@ impl Setup {
                 other => bail!("Auto failover must be on or off, not {other}."),
             };
         }
+        if key == GITHUB {
+            match value {
+                "true" | "1" | "on" => self.store().unset(GITHUB)?,
+                "false" | "0" | "off" | "" => self.store().set(GITHUB, "false")?,
+                other => bail!("GitHub integration must be on or off, not {other}."),
+            }
+            self.tell(Change::Settings);
+            return Ok(());
+        }
         if key == FAILOVER_ORDER {
             let mut ids = Vec::new();
             for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
@@ -965,6 +985,32 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("choice_for deadlocked while falling back to host choice");
         assert_eq!(chosen, "quill-acp");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn github_setting_defaults_on_and_toggles_from_any_screen() {
+        let home = std::env::temp_dir().join(format!("mf-setup-github-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let pairing = Pairing::new(shared.clone());
+        let agents = Agents::open(&home, Vec::new());
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+        assert!(setup.github());
+        assert!(!setup.settings().github_disabled);
+
+        setup.set(GITHUB, "false", Screen::Elsewhere).unwrap();
+        assert!(!setup.github());
+        assert!(setup.settings().github_disabled);
+
+        setup.set(GITHUB, "true", Screen::Own).unwrap();
+        assert!(setup.github());
+        assert!(!setup.settings().github_disabled);
+
+        assert!(setup.set(GITHUB, "maybe", Screen::Own).is_err());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

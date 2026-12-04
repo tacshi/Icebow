@@ -165,7 +165,7 @@ impl Bars {
                 github::open_default(desk.current(), gh);
             },
         )
-        .shown_when(move || desk.current().has_host())
+        .shown_when(move || desk.current().github_shown())
     }
 
     fn quota(self) -> BarButton {

@@ -548,8 +548,12 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 .on_press(move || host.open_background(&id.get()))
         },
     );
-    let ci = computed(move || of().and_then(|session| session.ci).filter(|ci| ci.state == CiState::Running));
-    let pr = computed(move || of().as_ref().and_then(pull_request));
+    let ci = computed(move || {
+        host.github_enabled()
+            .then(|| of().and_then(|session| session.ci).filter(|ci| ci.state == CiState::Running))
+            .flatten()
+    });
+    let pr = computed(move || host.github_enabled().then(|| of().as_ref().and_then(pull_request)).flatten());
     let open_pr = move || {
         if let Some(link) = pr.get_untracked() {
             github::open_link(host, gh, &link);
