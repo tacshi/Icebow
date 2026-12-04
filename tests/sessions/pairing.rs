@@ -75,6 +75,7 @@ fn a_device_with_no_host_pairs_with_a_code_and_sees_the_hosts_sessions() -> Resu
     let screens = app.screen().count("text:/^Screen/")?;
     assert_eq!(screens, usize::from(cfg!(target_os = "macos")), "only a Mac shows its screen");
     app.press_key("Escape")?;
+    app.wait_for_gone("text:/^Terminal$/", GONE)?;
     let named = gannet_link::machine_name().expect("this machine has a name");
     app.press("label:Settings")?;
     app.press("text:/^Computers$/")?;
