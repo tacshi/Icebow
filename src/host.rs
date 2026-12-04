@@ -378,9 +378,26 @@ struct PendingStart {
     /// Set once the host answers with `Update::Started(id)`, until `Update::Sessions` includes `id`.
     session: Option<SessionId>,
     summary: SessionSummary,
-    /// False once the person left it before the host answered: it is no longer drawn, but another
-    /// session still cannot start until it is answered.
+    /// False once the person left it before the host answered: it is no longer drawn, another
+    /// session still cannot start until it is answered, and once answered it does not pull them
+    /// back to it.
     shown: bool,
+}
+
+/// Applies `Update::Started(session)` to any pending optimistic start, returning whether the UI
+/// should open `session`.
+///
+/// When the person already left the starting session (`shown == false`), the pending start is
+/// cleared without pulling them back to `session`.
+fn resolve_started(starting: &mut Option<PendingStart>, session: &SessionId, known: bool) -> bool {
+    let follow = starting.as_ref().is_none_or(|pending| pending.shown);
+    if !follow || known {
+        *starting = None;
+    } else if let Some(pending) = starting {
+        pending.session = Some(session.clone());
+        pending.summary.id = session.clone();
+    }
+    follow
 }
 
 #[derive(Clone, Copy)]
@@ -418,8 +435,9 @@ pub(crate) struct Host {
     trouble: Signal<Option<SharedString>>,
     sending: Signal<bool>,
     outgoing: Stored<HashMap<Said, Outgoing>>,
-    /// Sessions messaged directly via [`Host::send_to`] (e.g., from the Right Stage) whose
-    /// `Update::Started` response must not hijack the main open session.
+    /// Sessions messaged directly via [`Host::send_to`] (e.g., from the Right Stage) or follow-up
+    /// sends to an existing session via [`Host::send`] whose `Update::Started` response must not
+    /// hijack the main open session.
     quiet_sends: Stored<Vec<SessionId>>,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
@@ -775,23 +793,27 @@ impl Host {
                 if !quiet {
                     batch(|| {
                         let known = self.sessions.with_untracked(|all| all.iter().any(|s| s.id == session));
-                        if known {
-                            self.starting.set(None);
-                        } else {
+                        let mut follow = true;
+                        if self.starting.with_untracked(Option::is_some) {
                             self.starting.update(|starting| {
-                                if let Some(pending) = starting {
-                                    pending.session = Some(session.clone());
-                                    pending.summary.id = session.clone();
-                                }
+                                follow = resolve_started(starting, &session, known);
                             });
                         }
-                        self.open_as(Some(session));
-                        self.drafts.fork_opened();
+                        if follow {
+                            self.open_as(Some(session));
+                            self.drafts.fork_opened();
+                        }
                     });
                 }
             }
             Update::Sent { .. } | Update::Delivery { .. } => {}
-            Update::Taken(said) => drop(self.outgoing.with(|all| all.remove(&said))),
+            Update::Taken(said) => {
+                if let Some(outgoing) = self.outgoing.with(|all| all.remove(&said))
+                    && let Some(session) = outgoing.line.1
+                {
+                    self.quiet_sends.with(|all| all.push(session));
+                }
+            }
             Update::Unsent { said, why } => {
                 if let Some(outgoing) = self.outgoing.with(|all| all.remove(&said)) {
                     self.put_back(outgoing, why);
@@ -2847,5 +2869,78 @@ mod tests {
         assert_eq!(picture_file_name("Architecture: Mobile / Sketch", "png"), "Architecture- Mobile - Sketch.png");
         assert_eq!(picture_file_name("diagram.svg", "png"), "diagram.png");
         assert_eq!(picture_file_name("", "png"), "Picture.png");
+    }
+
+    fn pending_start(shown: bool) -> PendingStart {
+        PendingStart {
+            session: None,
+            summary: SessionSummary {
+                id: SessionId(STARTING_ID.to_owned()),
+                title: "New chat".to_owned(),
+                asked: Some("New chat".to_owned()),
+                projects: Vec::new(),
+                state: SessionState::Running,
+                says: "Starting".to_owned(),
+                updated_ms: 0,
+                settled: false,
+                next: None,
+                request: None,
+                changes: None,
+                handed: None,
+                attached: None,
+                chosen: Vec::new(),
+                held: Vec::new(),
+                agent: String::new(),
+                agents: Vec::new(),
+                since_ms: 0,
+                turns: 1,
+                archived: false,
+                created_ms: 0,
+                tasks: Vec::new(),
+                ci: None,
+                forks: false,
+                worktree_branch: None,
+                claims: Vec::new(),
+                links: Vec::new(),
+                pr_watch: None,
+                paused: None,
+                from: None,
+            },
+            shown,
+        }
+    }
+
+    #[test]
+    fn switching_away_from_a_starting_session_prevents_jumping_back_when_it_starts() {
+        let w136 = SessionId("w136".to_owned());
+
+        // Still viewing the optimistic starting session (not yet in sessions list): follow and keep
+        // the optimistic summary keyed by the real id until `Update::Sessions` arrives.
+        let mut starting = Some(pending_start(true));
+        assert!(resolve_started(&mut starting, &w136, false));
+        let pending = starting.as_ref().expect("pending summary kept until sessions list includes it");
+        assert_eq!(pending.session.as_ref(), Some(&w136));
+        assert_eq!(pending.summary.id, w136);
+
+        // Still viewing the optimistic starting session, and `Update::Sessions` already included it:
+        // follow and clear `starting`.
+        let mut starting = Some(pending_start(true));
+        assert!(resolve_started(&mut starting, &w136, true));
+        assert!(starting.is_none());
+
+        // Already switched away (`shown == false`) before the host answered: do not jump back, and
+        // clear `starting` immediately whether or not `Update::Sessions` has arrived yet.
+        let mut starting = Some(pending_start(false));
+        assert!(!resolve_started(&mut starting, &w136, false));
+        assert!(starting.is_none());
+
+        let mut starting = Some(pending_start(false));
+        assert!(!resolve_started(&mut starting, &w136, true));
+        assert!(starting.is_none());
+
+        // No pending optimistic start (e.g., fork or GitHub start): follow the started session.
+        let mut starting = None;
+        assert!(resolve_started(&mut starting, &w136, false));
+        assert!(starting.is_none());
     }
 }
