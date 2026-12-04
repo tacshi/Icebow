@@ -2,7 +2,7 @@ use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
-    button::focus_ring,
+    button::{focus_ring, hint_on},
     github::GitHubTone,
     icons::{Icon, icon, icon_of},
     motion,
@@ -78,8 +78,30 @@ pub fn where_chip(
         let (folders, branch, on) = (chosen(&names()), spoken_branch(branch()), spoken_on(computer()));
         format!("Where: {folders}{branch}{on}").into()
     };
-    backed(menu_chip(Some(icon(Icon::Folder, 14.0)), place_named(computer, names, branch), spoken))
-        .max_w(px(WHERE_MOST))
+    let lead = icon_of(move || if names().is_empty() { Icon::Chat } else { Icon::Folder }, 14.0);
+    backed(menu_chip(Some(lead), place_named(computer, names, branch), spoken)).max_w(px(WHERE_MOST))
+}
+
+/// Clears the chosen folders beside `where_chip` in one tap so the next session runs folderless.
+pub fn clear_where_chip() -> ButtonElement {
+    backed(
+        nsh_base::button()
+            .size(px(tokens::small()))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .active(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .focus_visible(focus_ring)
+            .accessibility_label("Work in no folder")
+            .child(hint_on("No folder", Placement::Bottom))
+            .child(icon(Icon::Close, 12.0)),
+    )
 }
 
 /// Where the next session's work goes, beside the folders it goes in: a branch, and whether it is
@@ -364,7 +386,7 @@ pub fn place_mark(
         .text_color(|| theme().muted_foreground)
         .accessible(true)
         .label(says)
-        .child(icon(Icon::Folder, 14.0))
+        .child(icon_of(move || if names().is_empty() { Icon::Chat } else { Icon::Folder }, 14.0))
         .child(place_named(|| None, names, branch))
 }
 
@@ -481,5 +503,12 @@ mod tests {
         assert!(PullRequestChipStatus::Failed.tinted());
         assert!(!PullRequestChipStatus::Clear.tinted());
         assert!(!PullRequestChipStatus::Open.tinted());
+    }
+
+    #[test]
+    fn where_chip_says_no_folder_when_empty_and_names_folders_otherwise() {
+        assert_eq!(chosen(&[]), "No folder");
+        assert_eq!(chosen(&["Gannet".into()]), "Gannet");
+        assert_eq!(chosen(&["Gannet".into(), "aSnap".into()]), "Gannet +1");
     }
 }
