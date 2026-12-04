@@ -1,9 +1,9 @@
-use gannet_proto::{GitHubKind, SessionId, SessionState, SessionSummary};
+use gannet_proto::{GitHubKind, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::{
-    desk::{Desk, Listed},
+    desk::Desk,
     host::Host,
     screens::{github, settings},
     stage::SurfaceId,
@@ -54,9 +54,33 @@ enum CommandId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKind {
+    Project { host_idx: usize, id: ProjectId },
     Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool },
     CreateSession(String),
     Command(CommandId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectEntry {
+    host_idx: usize,
+    id: ProjectId,
+    name: String,
+    path: String,
+    computer: String,
+}
+
+/// A session as the palette searches and shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionRow {
+    host_idx: usize,
+    id: SessionId,
+    title: String,
+    folder: Option<String>,
+    computer: String,
+    state: SessionState,
+    archived: bool,
+    updated_ms: u64,
+    muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +269,8 @@ fn build_commands(has_open: bool, is_muted: bool, results: &SessionResults) -> V
 fn build_entries(
     mode: Mode,
     query: &str,
-    sessions: &[(usize, &Listed, bool)],
+    projects: &[ProjectEntry],
+    sessions: &[SessionRow],
     has_open: bool,
     open_muted: bool,
     results: &SessionResults,
@@ -253,23 +278,45 @@ fn build_entries(
     let trimmed = query.trim();
     let mut entries = Vec::new();
 
+    // Repos to start a new session in, by name or computer (most recent first), once something is typed.
+    let mut repos = Vec::new();
+    if !trimmed.is_empty() {
+        for project in projects.iter().filter(|project| matches_query(trimmed, &[&project.name, &project.computer])).take(6) {
+            let subtitle = if project.path.is_empty() {
+                project.computer.clone()
+            } else {
+                format!("{} · {}", project.computer, project.path)
+            };
+            repos.push(Entry {
+                key: format!("project:{}:{}", project.host_idx, project.id.0),
+                title: format!("New session in {}", project.name),
+                subtitle,
+                shortcut: "",
+                glyph: Icon::Folder,
+                kind: EntryKind::Project { host_idx: project.host_idx, id: project.id.clone() },
+            });
+        }
+    }
+
     // 1. Sessions (ranked: Needs you -> Working -> Recent -> Archived)
-    let mut ranked: Vec<(u8, usize, &Listed, bool)> = sessions
+    let mut ranked: Vec<&SessionRow> = sessions
         .iter()
-        .filter(|(_, listed, _)| {
-            let folder = listed.session.projects.first().map(String::as_str).unwrap_or("");
-            let computer = listed.host.computer_name();
-            matches_query(trimmed, &[&listed.session.title, &listed.session.id.0, folder, computer.as_str()])
+        .filter(|row| {
+            let folder = row.folder.as_deref().unwrap_or("");
+            matches_query(trimmed, &[&row.title, &row.id.0, folder, &row.computer])
         })
-        .map(|&(idx, listed, muted)| (session_rank(listed.session.state, listed.session.archived), idx, listed, muted))
         .collect();
-    ranked.sort_by_key(|(rank, _, listed, _)| (*rank, std::cmp::Reverse(listed.session.updated_ms)));
+    ranked.sort_by_key(|row| (session_rank(row.state, row.archived), std::cmp::Reverse(row.updated_ms)));
+    // A query naming a session by its title looks for that session; otherwise for a repo.
+    let titled = !trimmed.is_empty() && ranked.iter().any(|row| matches_query(trimmed, &[&row.title]));
+    if !titled {
+        entries.append(&mut repos);
+    }
 
     let session_limit = if mode == Mode::Sessions || !trimmed.is_empty() { 14 } else { 6 };
-    for (pos, (_, host_idx, listed, muted)) in ranked.into_iter().take(session_limit).enumerate() {
-        let folder = listed.session.projects.first().map(String::as_str).unwrap_or("No folder");
-        let computer = listed.host.computer_name();
-        let subtitle = format!("{folder} · {} · {computer}", listed.session.id.0);
+    for (pos, row) in ranked.into_iter().take(session_limit).enumerate() {
+        let folder = row.folder.as_deref().unwrap_or("No folder");
+        let subtitle = format!("{folder} · {} · {}", row.id.0, row.computer);
         let shortcut = if mode == Mode::Sessions && trimmed.is_empty() {
             match pos {
                 0 => "⌘1",
@@ -287,23 +334,15 @@ fn build_entries(
             ""
         };
         entries.push(Entry {
-            key: format!("session:{}:{}", host_idx, listed.session.id.0),
-            title: if listed.session.title.is_empty() {
-                listed.session.id.0.clone()
-            } else {
-                listed.session.title.clone()
-            },
+            key: format!("session:{}:{}", row.host_idx, row.id.0),
+            title: if row.title.is_empty() { row.id.0.clone() } else { row.title.clone() },
             subtitle,
             shortcut,
             glyph: Icon::Chat,
-            kind: EntryKind::Session {
-                host_idx,
-                id: listed.session.id.clone(),
-                state: listed.session.state,
-                muted,
-            },
+            kind: EntryKind::Session { host_idx: row.host_idx, id: row.id.clone(), state: row.state, muted: row.muted },
         });
     }
+    entries.append(&mut repos);
 
     // 2. Commands (in Mode::All)
     if mode == Mode::All {
@@ -329,9 +368,30 @@ fn build_entries(
     entries
 }
 
+/// Readies the Line for a new session, in `there`'s repo or on the current computer: Glance ends, the
+/// open session closes, and the Line takes the keys.
+fn fresh_line(desk: Desk, composing: Signal<bool>, field: LineField, there: Option<(Host, &ProjectId)>) {
+    batch(|| {
+        desk.end_glance();
+        if !crate::ui::panes() && !is_desktop() {
+            composing.set(true);
+        }
+        match there {
+            Some((host, project)) => desk.start_in(&host, project),
+            None => desk.current().close_session(),
+        }
+    });
+    field.focus();
+}
+
 fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
     let Actions { desk, field, settings: settings_open, gh, composing, terminal_host } = actions;
     match &entry.kind {
+        EntryKind::Project { host_idx, id } => {
+            if let Some(host) = hosts.get(*host_idx).copied() {
+                fresh_line(desk, composing, field, Some((host, id)));
+            }
+        }
         EntryKind::Session { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx) {
                 desk.open_on(host, id);
@@ -345,16 +405,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             desk.send(prompt.clone());
         }
         EntryKind::Command(cmd) => match cmd {
-            CommandId::NewSession => {
-                batch(|| {
-                    desk.end_glance();
-                    if !crate::ui::panes() && !is_desktop() {
-                        composing.set(true);
-                    }
-                    desk.current().close_session();
-                });
-                field.focus();
-            }
+            CommandId::NewSession => fresh_line(desk, composing, field, None),
             CommandId::ToggleTerminal => {
                 if !desk.stage().toggle(SurfaceId::terminal()) && is_desktop() {
                     field.focus();
@@ -443,23 +494,47 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
             let snapshot = computed(move || {
                 let listed = actions.desk.sessions();
+                let recent_projects = actions.desk.recent_projects();
                 let mut hosts: Vec<Host> = Vec::new();
-                let mut rows: Vec<(usize, Listed, bool)> = Vec::with_capacity(listed.len());
-                for item in listed {
-                    let host_idx = hosts.iter().position(|h| *h == item.host).unwrap_or_else(|| {
-                        hosts.push(item.host);
+                let mut host_index = |host: Host| {
+                    hosts.iter().position(|h| *h == host).unwrap_or_else(|| {
+                        hosts.push(host);
                         hosts.len() - 1
-                    });
-                    let muted = actions.desk.is_muted(&item.host, &item.session.id);
-                    rows.push((host_idx, item, muted));
-                }
+                    })
+                };
+                let projects: Vec<ProjectEntry> = recent_projects
+                    .into_iter()
+                    .map(|(host, project, _)| {
+                        let host_idx = host_index(host);
+                        ProjectEntry {
+                            host_idx,
+                            id: project.id,
+                            name: project.name,
+                            path: host.written(&project.path).to_string(),
+                            computer: host.computer_name().to_string(),
+                        }
+                    })
+                    .collect();
+                let rows: Vec<SessionRow> = listed
+                    .into_iter()
+                    .map(|item| SessionRow {
+                        host_idx: host_index(item.host),
+                        muted: actions.desk.is_muted(&item.host, &item.session.id),
+                        computer: item.host.computer_name().to_string(),
+                        folder: item.session.projects.into_iter().next(),
+                        id: item.session.id,
+                        title: item.session.title,
+                        state: item.session.state,
+                        archived: item.session.archived,
+                        updated_ms: item.session.updated_ms,
+                    })
+                    .collect();
                 let current = actions.desk.current();
                 let open_session = current.open_session();
                 let has_open = open_session.is_some();
                 let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
                 let results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
-                let refs: Vec<(usize, &Listed, bool)> = rows.iter().map(|(idx, item, m)| (*idx, item, *m)).collect();
-                let entries = build_entries(mode(), &query.get(), &refs, has_open, open_muted, &results);
+                let entries = build_entries(mode(), &query.get(), &projects, &rows, has_open, open_muted, &results);
                 (entries, hosts)
             });
 
@@ -473,8 +548,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
             let placeholder = move || -> String {
                 match mode() {
-                    Mode::All => "Search commands and sessions\u{2026}".to_owned(),
-                    Mode::Sessions => "Filter or create session\u{2026}".to_owned(),
+                    Mode::All => "Search sessions, repos, and commands\u{2026}".to_owned(),
+                    Mode::Sessions => "Search sessions or repos\u{2026}".to_owned(),
                 }
             };
 
@@ -710,13 +785,100 @@ mod tests {
     #[test]
     fn palette_filters_commands_and_offers_session_creation_for_freeform_queries() {
         let none = SessionResults::default();
-        let entries = build_entries(Mode::All, "diagnostics", &[], false, false, &none);
+        let entries = build_entries(Mode::All, "diagnostics", &[], &[], false, false, &none);
         assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(entries.iter().any(|e| matches!(&e.kind, EntryKind::CreateSession(q) if q == "diagnostics")));
 
-        let session_only = build_entries(Mode::Sessions, "fix build", &[], false, false, &none);
+        let session_only = build_entries(Mode::Sessions, "fix build", &[], &[], false, false, &none);
         assert_eq!(session_only.len(), 1);
         assert!(matches!(&session_only[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
+    }
+
+    #[test]
+    fn palette_searches_repos_only_when_query_is_non_empty() {
+        let none = SessionResults::default();
+        let projects = vec![
+            ProjectEntry {
+                host_idx: 0,
+                id: ProjectId("p1".into()),
+                name: "Gannet".into(),
+                path: "~/code/Gannet".into(),
+                computer: "This Mac".into(),
+            },
+            ProjectEntry {
+                host_idx: 1,
+                id: ProjectId("p2".into()),
+                name: "Gannet".into(),
+                path: r"C:\dev\Gannet".into(),
+                computer: "ROCKYPC".into(),
+            },
+            ProjectEntry {
+                host_idx: 0,
+                id: ProjectId("p3".into()),
+                name: "Scratch".into(),
+                path: String::new(),
+                computer: "This Mac".into(),
+            },
+        ];
+
+        // Hidden when query is empty
+        let empty = build_entries(Mode::All, "", &projects, &[], false, false, &none);
+        assert!(!empty.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
+
+        // Matches repo name and appears first with computer + path subtitle
+        let by_name = build_entries(Mode::All, "gannet", &projects, &[], false, false, &none);
+        assert_eq!(by_name[0].title, "New session in Gannet");
+        assert_eq!(by_name[0].subtitle, "This Mac · ~/code/Gannet");
+        assert_eq!(by_name[1].title, "New session in Gannet");
+        assert_eq!(by_name[1].subtitle, r"ROCKYPC · C:\dev\Gannet");
+
+        // A path alone does not find a repo
+        let by_path = build_entries(Mode::All, "code", &projects, &[], false, false, &none);
+        assert!(!by_path.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
+
+        // Matches repo + computer in Sessions mode too
+        let by_host = build_entries(Mode::Sessions, "gannet rockypc", &projects, &[], false, false, &none);
+        assert!(matches!(&by_host[0].kind, EntryKind::Project { host_idx: 1, id } if id.0 == "p2"));
+
+        // Empty path falls back to computer name only
+        let no_path = build_entries(Mode::Sessions, "scratch", &projects, &[], false, false, &none);
+        assert_eq!(no_path[0].subtitle, "This Mac");
+    }
+
+    #[test]
+    fn palette_puts_repos_after_sessions_whose_title_matches() {
+        let none = SessionResults::default();
+        let projects = vec![ProjectEntry {
+            host_idx: 0,
+            id: ProjectId("p1".into()),
+            name: "Gannet".into(),
+            path: "~/code/Gannet".into(),
+            computer: "This Mac".into(),
+        }];
+        let session = |id: &str, title: &str| SessionRow {
+            host_idx: 0,
+            id: SessionId(id.into()),
+            title: title.into(),
+            folder: Some("Gannet".into()),
+            computer: "This Mac".into(),
+            state: SessionState::Done,
+            archived: false,
+            updated_ms: 1,
+            muted: false,
+        };
+        let sessions = vec![session("w1", "Bump nsh"), session("w2", "Gannet icon refresh")];
+        let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
+
+        // Only the folder names the repo: the repo comes first, then sessions in it
+        let by_folder = build_entries(Mode::All, "gannet", &projects, &sessions[..1], false, false, &none);
+        assert!(is_repo(&by_folder[0]));
+        assert!(matches!(&by_folder[1].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
+
+        // A session's title matches too: the session comes first, the repo after the sessions
+        let by_title = build_entries(Mode::All, "gannet", &projects, &sessions, false, false, &none);
+        assert!(!is_repo(&by_title[0]));
+        let repo_at = by_title.iter().position(is_repo).unwrap();
+        assert_eq!(repo_at, 2);
     }
 
     #[test]
