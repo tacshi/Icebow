@@ -7,6 +7,7 @@ mod asking;
 mod drawing;
 mod glance;
 mod mention;
+mod notice;
 mod pictures;
 mod tile;
 pub(super) mod todos;
@@ -545,10 +546,7 @@ mod tests {
             Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
         );
         let direct = face("w114", "Onboarding experience design", None);
-        assert_eq!(
-            row_name(&spawned),
-            "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running"
-        );
+        assert_eq!(row_name(&spawned), "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running");
         assert_eq!(row_name(&direct), "Onboarding experience design, Gannet w114, Running");
 
         #[component]

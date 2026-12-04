@@ -13,6 +13,7 @@ use nsh_core::{
 use super::{
     asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
+    notice::{automated_card, parse_automated},
     pictures, words,
 };
 use crate::{
@@ -694,14 +695,25 @@ fn work(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Shape {
     Said,
+    Automated,
     Work,
     Answer,
     Visual,
     Canvas,
 }
 
+fn is_automated(said: &Said) -> bool {
+    said.from.is_none()
+        && said.about.is_empty()
+        && said.files.is_empty()
+        && said.pictures.is_empty()
+        && said.mentions.is_empty()
+        && parse_automated(&said.text).is_some()
+}
+
 fn shape(block: &Block) -> Shape {
     match block {
+        Block::Said(said) if is_automated(said) => Shape::Automated,
         Block::Said(_) => Shape::Said,
         Block::Work(_) => Shape::Work,
         Block::Answer(_) => Shape::Answer,
@@ -775,6 +787,23 @@ pub fn history(
                 let shown = signal(false);
                 let acts = said_acts(move || of().text, move || of().at, move || of().back, now, shown, on_go);
                 said(of, on_ask, on_look, acts, shown).into_element()
+            }
+            Shape::Automated => {
+                let of = move || said_of().unwrap_or_default();
+                let notice = move || {
+                    let text = of().text;
+                    parse_automated(&text).unwrap_or_else(|| super::notice::AutomatedNotice {
+                        source: SharedString::from("Gannet"),
+                        subject: None,
+                        badge: None,
+                        summary: text.clone(),
+                        prompt: text,
+                        tone: super::notice::Tone::Live,
+                    })
+                };
+                let shown = signal(false);
+                let acts = said_acts(move || notice().prompt, move || of().at, move || of().back, now, shown, on_go);
+                automated_card(notice, on_ask, acts, shown).into_element()
             }
             Shape::Answer => {
                 let answer_of = move || {
@@ -967,7 +996,7 @@ fn pointed_at(session: &Mention) -> Along {
 const BUBBLE: f32 = 0.8;
 const FENCES: [&str; 2] = ["```", "~~~"];
 
-fn kept_lines(words: &str) -> String {
+pub(super) fn kept_lines(words: &str) -> String {
     let mut fenced = None;
     let mut kept = String::with_capacity(words.len() + 16);
     let mut lines = words.split('\n').peekable();
@@ -1149,7 +1178,7 @@ fn answer(
     quotable(told(words, on_run).gap_2p5(), on_ask)
 }
 
-fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
+pub(super) fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
     let held = use_context::<Held>().map(|held| held.0);
     let held = move || held.is_some_and(|held| held.get());
     let marked = signal(None::<Marked>);
