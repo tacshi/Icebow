@@ -15,7 +15,6 @@ const LOCAL_HOST: &str = "local_host";
 const REMOTE_EDITOR: &str = "remote_editor";
 const SSH_HOST: &str = "ssh_host";
 const PREVIEW_TUNNELS: &str = "preview_tunnels";
-const UNREAD: &str = "unread";
 const MUTED: &str = "muted";
 const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
@@ -142,7 +141,6 @@ struct Chosen {
     remote_editor: RemoteEditor,
     ssh_hosts: HashMap<String, String>,
     preview_tunnels: bool,
-    unread: Vec<String>,
     muted: Vec<String>,
     notifications: bool,
     quota_strip: bool,
@@ -161,7 +159,6 @@ impl Default for Chosen {
             remote_editor: RemoteEditor::default(),
             ssh_hosts: HashMap::new(),
             preview_tunnels: true,
-            unread: Vec::new(),
             muted: Vec::new(),
             notifications: true,
             quota_strip: true,
@@ -224,9 +221,6 @@ impl Chosen {
                 (NOTIFICATIONS, "on" | "true" | "1") => chosen.notifications = true,
                 (QUOTA_STRIP, "off" | "false" | "0") => chosen.quota_strip = false,
                 (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
-                (UNREAD, key) if !key.is_empty() && !chosen.unread.iter().any(|existing| existing == key) => {
-                    chosen.unread.push(key.to_owned());
-                }
                 (MUTED, key) if !key.is_empty() && !chosen.muted.iter().any(|existing| existing == key) => {
                     chosen.muted.push(key.to_owned());
                 }
@@ -270,9 +264,6 @@ impl Chosen {
         }
         if !self.quota_strip {
             out.push_str(&format!("{QUOTA_STRIP}=off\n"));
-        }
-        for key in &self.unread {
-            out.push_str(&format!("{UNREAD}={key}\n"));
         }
         for key in &self.muted {
             out.push_str(&format!("{MUTED}={key}\n"));
@@ -459,30 +450,6 @@ impl Prefs {
         self.keep(|chosen| chosen.quota_strip = shown);
     }
 
-    pub(crate) fn is_unread(&self, key: &str) -> bool {
-        self.chosen.with(|chosen| chosen.unread.iter().any(|entry| entry == key))
-    }
-
-    pub(crate) fn set_unread(&self, key: &str, unread: bool) {
-        if key.is_empty() {
-            return;
-        }
-        let has = self.chosen.with_untracked(|chosen| chosen.unread.iter().any(|entry| entry == key));
-        if has == unread {
-            return;
-        }
-        let key = key.to_owned();
-        self.keep(|chosen| {
-            if unread {
-                if !chosen.unread.iter().any(|entry| entry == &key) {
-                    chosen.unread.push(key);
-                }
-            } else {
-                chosen.unread.retain(|entry| entry != &key);
-            }
-        });
-    }
-
     pub(crate) fn is_muted(&self, key: &str) -> bool {
         self.chosen.with(|chosen| chosen.muted.iter().any(|entry| entry == key))
     }
@@ -571,7 +538,6 @@ mod tests {
                     remote_editor: RemoteEditor::Zed,
                     ssh_hosts,
                     preview_tunnels: false,
-                    unread: vec!["local\tw4".to_owned()],
                     muted: vec!["local\tw9".to_owned()],
                     notifications: false,
                     quota_strip: false,
@@ -594,7 +560,6 @@ mod tests {
                 remote_editor: RemoteEditor::Cursor,
                 ssh_hosts: HashMap::new(),
                 preview_tunnels: true,
-                unread: Vec::new(),
                 muted: Vec::new(),
                 notifications: true,
                 quota_strip: true,
