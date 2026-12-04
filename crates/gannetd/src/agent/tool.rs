@@ -33,10 +33,12 @@ const CI_LOGS: &str = "read_ci_logs";
 const GH_APPROVAL: &str = "request_github_approval";
 const LIST_TERMINALS: &str = "list_terminals";
 const READ_TERMINAL: &str = "read_terminal";
+const LIST_ROLES: &str = "list_roles";
+const READ_ROLE_RESULT: &str = "read_role_result";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 21] = [
+const BUSY: [(&str, &str); 23] = [
     (LIST, "Looking at your computers\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
@@ -58,6 +60,8 @@ const BUSY: [(&str, &str); 21] = [
     (GH_APPROVAL, "Asking for GitHub approval\u{2026}"),
     (LIST_TERMINALS, "Looking at your terminals\u{2026}"),
     (READ_TERMINAL, "Reading terminal output\u{2026}"),
+    (LIST_ROLES, "Checking right-side roles\u{2026}"),
+    (READ_ROLE_RESULT, "Reading role result\u{2026}"),
 ];
 
 fn busy(tool: &str) -> Option<&'static str> {
@@ -532,6 +536,32 @@ fn tools() -> Value {
                     }
                 }
             }
+        },
+        {
+            "name": LIST_ROLES,
+            "description": "Lists the @role sidecar sessions (such as @reviewer or @brainstormer) currently bound \
+                            to this session in Gannet's Right Stage, with their provider, status, and output preview.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": READ_ROLE_RESULT,
+            "description": "Reads the latest result (and optional conversation history) from a right-side @role \
+                            sidecar bound to this session (e.g. 'reviewer' or 'brainstormer'). Use this when the \
+                            person refers to feedback, a review, or brainstorm results on the right side.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "role": {
+                        "type": "string",
+                        "description": "The @role handle without '@' (e.g. 'reviewer', 'brainstormer')."
+                    },
+                    "include_history": {
+                        "type": "boolean",
+                        "description": "Include the full back-and-forth history of the role thread (default false)."
+                    }
+                },
+                "required": ["role"]
+            }
         }
     ])
 }
@@ -832,6 +862,19 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let answer = gannet_client::ask_once(home, read)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
+        LIST_ROLES => {
+            let answer = gannet_client::ask_once(home, Call::ListRoles { session: session.clone() })?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        READ_ROLE_RESULT => {
+            let role = text("role")?.trim().trim_start_matches('@').to_ascii_lowercase();
+            let include_history = given["include_history"].as_bool().unwrap_or(false);
+            let answer = gannet_client::ask_once(
+                home,
+                Call::ReadRoleResult { session: session.clone(), role, include_history },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
         LINK_GITHUB => {
             let kind = match text("kind")?.as_str() {
                 "pull_request" => GitHubKind::PullRequest,
@@ -1108,6 +1151,8 @@ mod tests {
                 STOP_JOB,
                 LIST_TERMINALS,
                 READ_TERMINAL,
+                LIST_ROLES,
+                READ_ROLE_RESULT,
             ]
         );
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
@@ -1288,6 +1333,7 @@ mod tests {
             pr_watch: None,
             paused: None,
             from: None,
+            role: None,
         };
         let mac = Described {
             name: "The Mac".into(),

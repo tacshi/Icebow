@@ -5,8 +5,8 @@ use gannet_link::{Given, Invitation};
 use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
     Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
-    HostActivity, HostId, HostSettings, KeptFolder, Key, Opener, Patched, Permissions, Project, ProjectId,
-    QuestionAnswer, Quote, Request, Saying, SessionId, SessionState, SessionSummary, ShownFile,
+    HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Key, Opener, Patched, Permissions, Project, ProjectId,
+    QuestionAnswer, Quote, Request, RoleOffer, RoleSpec, Saying, SessionId, SessionState, SessionSummary, ShownFile,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -332,8 +332,12 @@ pub(crate) struct GitHubCache {
 impl GitHubCache {
     pub(crate) fn detail_key(detail: &GitHubDetail) -> (String, gannet_proto::GitHubKind, u64) {
         match detail {
-            GitHubDetail::Pull(p) => (p.summary.repo.to_lowercase(), gannet_proto::GitHubKind::PullRequest, p.summary.number),
-            GitHubDetail::Issue(i) => (i.summary.repo.to_lowercase(), gannet_proto::GitHubKind::Issue, i.summary.number),
+            GitHubDetail::Pull(p) => {
+                (p.summary.repo.to_lowercase(), gannet_proto::GitHubKind::PullRequest, p.summary.number)
+            }
+            GitHubDetail::Issue(i) => {
+                (i.summary.repo.to_lowercase(), gannet_proto::GitHubKind::Issue, i.summary.number)
+            }
         }
     }
 
@@ -458,6 +462,7 @@ pub(crate) struct Host {
     simulators: Simulators,
     canvases: Signal<Vec<Canvas>>,
     canvas_arrived: Signal<Option<(CanvasScope, String, String, CanvasFocus, u64)>>,
+    role_invoked: Signal<Option<(SessionId, SessionId, String, u64)>>,
     ended: Signal<bool>,
     owner: Owner,
 }
@@ -481,6 +486,7 @@ impl Host {
             simulators: Simulators::new(client),
             canvases: signal(Vec::new()),
             canvas_arrived: signal(None),
+            role_invoked: signal(None),
             link: signal(Link::Connecting),
             sessions: signal(Vec::new()),
             projects: signal(Vec::new()),
@@ -928,6 +934,10 @@ impl Host {
                     list.retain(|c| !(c.scope == scope && c.producer == producer && c.id == id));
                 });
             }
+            Update::RoleInvoked { parent, child, role } => {
+                let next = self.role_invoked.with_untracked(|cur| cur.as_ref().map_or(1, |(_, _, _, t)| t + 1));
+                self.role_invoked.set(Some((parent, child, role, next)));
+            }
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -1270,6 +1280,88 @@ impl Host {
 
     pub(crate) fn canvas_arrived(&self) -> Option<(CanvasScope, String, String, CanvasFocus, u64)> {
         self.canvas_arrived.get()
+    }
+
+    pub(crate) fn role_invoked(&self) -> Option<(SessionId, SessionId, String, u64)> {
+        self.role_invoked.get()
+    }
+
+    pub(crate) fn roles(&self) -> Vec<RoleOffer> {
+        self.settings.with(|settings| settings.as_ref().map(|s| s.roles.clone()).unwrap_or_default())
+    }
+
+    pub(crate) fn reset_role(&self, parent: &SessionId, role: &str) {
+        self.client.with(|client| {
+            client.ask(Call::ResetRole { session: parent.clone(), role: role.to_owned() });
+        });
+    }
+
+    pub(crate) fn save_role(&self, handle: &str, role: Option<RoleSpec>) {
+        self.client.with(|client| {
+            client.ask(Call::SaveRole { handle: handle.to_owned(), role });
+        });
+    }
+
+    pub(crate) fn restore_default_roles(&self) {
+        self.client.with(|client| {
+            client.ask(Call::RestoreDefaultRoles {});
+        });
+    }
+
+    /// Invokes a `@role` sidecar bound to the open session, or creates a new draft session with the
+    /// role sidecar when called from the blank New Session composer.
+    pub(crate) fn invoke_role(&self, handle: &str, body: String, agent_override: Option<String>) {
+        let open = self.open.get_untracked();
+        let starts = open.is_none();
+        let branching = untracked(|| self.can_branch().then(|| self.branching()));
+        let taken = batch(|| {
+            let taken = self.drafts.take(body);
+            if starts {
+                self.branching.set(None);
+            }
+            taken
+        });
+        let Unsent { draft: text, attached: files, .. } = taken;
+        let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
+        let main_agent = if starts { self.agent.get_untracked() } else { None };
+        let role = handle.to_owned();
+        let make_call = move |files: Vec<String>| {
+            Call::InvokeRole(InvokeRole {
+                session: open.clone(),
+                role,
+                text,
+                files,
+                agent: agent_override,
+                projects,
+                folders: Vec::new(),
+                branching,
+                main_agent,
+            })
+        };
+        let crosses = self.elsewhere && !files.is_empty();
+        if !crosses {
+            let call = make_call(where_they_are(&files));
+            if !self.client.with(|client| client.ask(call)) {
+                self.say("The host did not hear that.");
+            }
+            return;
+        }
+        let address = self.place().host();
+        self.sending.set(true);
+        let host = *self;
+        self.task(async move {
+            let uploaded = off_thread(move || gannet_client::attach(&address, &files)).await;
+            host.sending.set(false);
+            match uploaded {
+                Some(Ok(files)) => {
+                    if !host.client.with(|client| client.ask(make_call(files))) {
+                        host.say("The host did not hear that.");
+                    }
+                }
+                Some(Err(why)) => host.say(why),
+                None => host.say("That could not be sent."),
+            }
+        });
     }
 
     pub(crate) fn send_canvas_event(
@@ -1822,7 +1914,7 @@ impl Host {
     /// Sends what was said about the plan, which sends the agent back to planning with it.
     pub(crate) fn revise(&self) {
         self.reviewing.set(None);
-        self.send(self.drafts.draft().get_untracked(), Vec::new());
+        self.send(self.drafts.draft().get_untracked(), Vec::new(), Vec::new());
     }
 
     pub(crate) fn look_at_screen(&self) {
@@ -2198,7 +2290,7 @@ impl Host {
     /// Sends `text` with what goes along with it in the Line, which is left empty, and what the
     /// sessions it names (`pointed`) are about. If the host does not take it, it all goes back in
     /// the Line it was said in.
-    pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>) {
+    pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>, roles: Vec<String>) {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let starts = open.is_none();
         if starts && untracked(|| self.start_unanswered()) {
@@ -2258,6 +2350,7 @@ impl Host {
                         pr_watch: None,
                         paused: None,
                         from: None,
+                        role: None,
                     };
                     self.starting.set(Some(PendingStart { session: None, summary, shown: true }));
                 }
@@ -2281,6 +2374,7 @@ impl Host {
                 about,
                 files,
                 mentions,
+                roles,
                 brought,
                 chosen: preferred,
                 agent,

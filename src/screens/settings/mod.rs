@@ -1,3 +1,4 @@
+mod roles;
 mod welcome;
 
 use std::time::Duration;
@@ -18,11 +19,12 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
-        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_split, allowances, compact, corner,
-        danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words,
-        label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details, result_closes, result_opens,
-        row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame, settings_list,
-        small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways, workings,
+        PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_split, allowances,
+        compact, corner, danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits,
+        kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details,
+        result_closes, result_opens, row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame,
+        settings_list, small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways,
+        workings,
     },
 };
 
@@ -33,6 +35,7 @@ pub(crate) type Open = Signal<Option<&'static str>>;
 const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 const AGENT: &str = "agent";
+const ROLES: &str = "roles";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const ARCHIVED: &str = "archived";
@@ -83,6 +86,13 @@ fn parts(desk: Desk) -> Vec<Part> {
     ));
     let agents = Some("Sessions");
     parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
+    parts.push(part(
+        ROLES,
+        "Roles",
+        Icon::At,
+        agents,
+        "roles team reviewer brainstormer @role sidecar provider read only",
+    ));
     parts.push(part(
         INSTRUCTIONS,
         "Instructions",
@@ -1537,6 +1547,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, own) => general(desk, own).into_element(),
         (AGENT, _) => agent(desk, open).into_element(),
+        (ROLES, _) => roles::page(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (ARCHIVED, _) => archived(desk, open).into_element(),

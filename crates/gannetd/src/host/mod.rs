@@ -15,7 +15,7 @@ mod pairing;
 mod pushes;
 mod results;
 mod sessions;
-mod setup;
+pub(crate) mod setup;
 mod shared;
 mod simulators;
 
@@ -208,6 +208,17 @@ impl Host {
                 let sessions = sessions.clone();
                 Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
             }
+            Call::InvokeRole(req) => {
+                let sessions = sessions.clone();
+                tokio::task::spawn_blocking(move || sessions.invoke_role(&req, screen)).await?
+            }
+            Call::ResetRole { session, role } => sessions.reset_role(&session, &role).map(done),
+            Call::ListRoles { session } => sessions.list_roles(&session),
+            Call::ReadRoleResult { session, role, include_history } => {
+                sessions.read_role_result(&session, &role, include_history)
+            }
+            Call::SaveRole { handle, role } => setup.save_role(&handle, role).map(done),
+            Call::RestoreDefaultRoles {} => setup.restore_default_roles().map(done),
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
             Call::SwitchAgent { session, agent, resume } => sessions.switch_agent(&session, &agent, resume).map(done),

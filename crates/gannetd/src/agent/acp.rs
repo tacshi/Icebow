@@ -403,7 +403,9 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
     wire.apply_system_prompt(&mut place, &start.told);
     let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
     let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
-    if let Ok(mode) = std::env::var("GANNET_MODE") {
+    if let Ok(mode) = std::env::var("GANNET_MODE")
+        && !start.read_only
+    {
         let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
     }
     Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
@@ -539,8 +541,8 @@ impl Said {
             let link = json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name });
             std::iter::once(link).chain(picture(file).filter(|_| pictures))
         };
-        let text = (!self.text.is_empty() || self.files.is_empty())
-            .then(|| json!({ "type": "text", "text": self.text }));
+        let text =
+            (!self.text.is_empty() || self.files.is_empty()).then(|| json!({ "type": "text", "text": self.text }));
         text.into_iter().chain(self.files.iter().flat_map(with)).collect()
     }
 }
@@ -945,6 +947,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return;
         }
         let Some(session) = self.session.as_mut() else { return };
+        if self.start.read_only
+            && let Some((mode, asks)) = shape::asking_mode(&self.options)
+        {
+            // A read-only role stays in a mode where the agent asks before it edits or runs
+            // anything, whatever was chosen for it, so every such step meets the read-only gate.
+            self.chosen.retain(|(option, _)| *option != mode);
+            self.chosen.push_front((mode, asks));
+        }
         while let Some((option, value)) = self.chosen.pop_front() {
             if !wanted(&self.options, &option, &value) {
                 continue;
@@ -1148,6 +1158,34 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.is_other_session(params) {
             let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
             return wire(&mut self.session)?.send(cancelled).await;
+        }
+        if self.start.read_only {
+            let mut roots = self.start.folders.clone();
+            roots.push(self.start.outbox.clone());
+            roots.push(self.start.inbox.clone());
+            roots.push(self.start.attached.clone());
+            match guardian::review_read_only(params, &roots) {
+                guardian::Verdict::Allow(summary) => {
+                    if let Some(yes) = shape::allow_once(params) {
+                        (self.did)(self.last, Did::Step(format!("Read-only allowed: {summary}")));
+                        let outcome = json!({ "outcome": "selected", "optionId": yes });
+                        let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+                        return wire(&mut self.session)?.send(reply).await;
+                    }
+                }
+                guardian::Verdict::Deny(reason) => {
+                    // Without a "reject once" of its own the request is cancelled: it must never
+                    // fall through to the routines and Guardian that may allow it.
+                    (self.did)(self.last, Did::Step(format!("Read-only blocked: {reason}")));
+                    let outcome = match shape::reject_once(params) {
+                        Some(no) => json!({ "outcome": "selected", "optionId": no }),
+                        None => json!({ "outcome": "cancelled" }),
+                    };
+                    let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+                    return wire(&mut self.session)?.send(reply).await;
+                }
+                guardian::Verdict::Ask => {}
+            }
         }
         let planning = shape::planning(&self.options).is_some();
         let auto_routine = !planning

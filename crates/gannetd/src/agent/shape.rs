@@ -740,6 +740,17 @@ pub(super) fn planning(options: &[AgentOption]) -> Option<&AgentOption> {
         .find(|option| plans(&option.current) && option.choices.iter().any(|choice| choice.value == option.current))
 }
 
+/// The agent's mode option and the value of it in which the agent asks before it edits or runs
+/// anything, for a read-only role: Codex's read-only, else the agent's default mode (Claude Code's,
+/// as against accept-edits or bypass). None when the agent offers no such mode.
+pub(super) fn asking_mode(options: &[AgentOption]) -> Option<(String, String)> {
+    let flat = |value: &str| value.to_lowercase().replace(['-', '_', ' '], "");
+    let modes = options.iter().find(|option| option.id == "mode" || flat(&option.category) == "mode")?;
+    let pick = |wanted: &str| modes.choices.iter().find(|choice| flat(&choice.value) == wanted);
+    let asks = pick("readonly").or_else(|| pick("default"))?;
+    Some((modes.id.clone(), asks.value.clone()))
+}
+
 /// The choice on a plan put to the person for an agent that asks only in words: no to keep it
 /// planning.
 pub(super) const KEEP_PLANNING: &str = "keep-planning";
@@ -1441,6 +1452,23 @@ mod tests {
         assert_eq!(homely("/elsewhere/a.rs", Some(home)), "/elsewhere/a.rs");
         let bare = super::request(&json!({ "options": [] }), 4);
         assert_eq!((bare.id.as_str(), bare.title.as_str(), bare.what), ("r4", "It asks to be allowed this.", None));
+    }
+
+    #[test]
+    fn a_read_only_role_takes_the_mode_in_which_the_agent_asks() {
+        let mode = |value: &str| OptionChoice { value: value.into(), name: value.into(), about: String::new() };
+        let offered = |choices: &[&str], current: &str| AgentOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            choices: choices.iter().map(|value| mode(value)).collect(),
+            current: current.into(),
+            ..AgentOption::default()
+        };
+        let claude = offered(&["default", "acceptEdits", "plan", "bypassPermissions"], "bypassPermissions");
+        assert_eq!(asking_mode(&[claude]), Some(("mode".into(), "default".into())));
+        let codex = offered(&["read-only", "auto", "full-access"], "full-access");
+        assert_eq!(asking_mode(&[codex]), Some(("mode".into(), "read-only".into())));
+        assert_eq!(asking_mode(&[offered(&["auto", "plan"], "auto")]), None);
     }
 
     #[test]

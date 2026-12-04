@@ -94,6 +94,8 @@ pub(crate) struct Start {
     pub before: Option<Before>,
     /// Whether Guardian auto-review approves low-risk local commands and workspace edits.
     pub guardian: bool,
+    /// When true, Gannet deterministically enforces read-only mode at the ACP permission layer.
+    pub read_only: bool,
     /// Extra environment variables injected into the agent process (e.g. from an Agent Profile).
     pub env: BTreeMap<String, String>,
     /// Gannet MCP tool names hidden and blocked for this session (e.g. from an Agent Profile).

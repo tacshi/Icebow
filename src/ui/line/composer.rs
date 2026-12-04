@@ -31,10 +31,10 @@ use serde_json::Value;
 
 use super::{
     Given, PASTED_MOST,
-    mention::{Fill, Naming, file_chip, session_chip},
+    mention::{Fill, Naming, file_chip, role_chip, session_chip},
     pasted,
 };
-use crate::timeline::naming::{self as names, FILE, ID, NAME, ON, PATH, SESSION};
+use crate::timeline::naming::{self as names, FILE, HANDLE, ID, NAME, ON, PATH, ROLE, SESSION};
 
 pub(super) struct Composer {
     pub draft: Signal<String>,
@@ -116,6 +116,16 @@ impl LineField {
         ok
     }
 
+    /// Replaces the `@` query at the caret (or inserts at the caret) with a `@role` chip.
+    pub fn insert_role(&self, handle: &str) -> bool {
+        let Some(session) = self.session.get() else { return false };
+        let ok = insert_chip(&session, ROLE, &[(HANDLE, handle)]);
+        if ok {
+            self.focus();
+        }
+        ok
+    }
+
     /// Makes the bindings `bind` makes, keys the Line takes ahead of the view with the focus (Tab
     /// for its suggestion, the arrows and Tab in its lists), only while it has the keyboard: while
     /// the terminal has it, they are its shell's.
@@ -162,7 +172,7 @@ fn as_typed() -> &'static ExtensionManager {
     static KIT: OnceLock<ExtensionManager> = OnceLock::new();
     KIT.get_or_init(|| {
         let kit = kit::starter_kit_extensions().into_iter().filter(|(name, _)| *name != "typography");
-        let named = [named_node(SESSION, &[ID, ON]), named_node(FILE, &[PATH, NAME])];
+        let named = [named_node(SESSION, &[ID, ON]), named_node(FILE, &[PATH, NAME]), named_node(ROLE, &[HANDLE])];
         ExtensionManager::with_core(kit.map(|(_, extension)| extension).chain(named).collect())
             .expect("the starter kit makes an editor")
     })
@@ -193,6 +203,7 @@ fn written(node: &Node) -> Option<String> {
     match node.ty().name() {
         SESSION => Some(names::session_written(given(ID)?, given(ON))),
         FILE => Some(names::file_written(given(NAME)?, given(PATH)?)),
+        ROLE => Some(names::role_written(given(HANDLE)?)),
         _ => None,
     }
 }
@@ -211,6 +222,10 @@ impl NodeView for Chip {
             (FILE, _) => {
                 let (name, path) = (given(NAME).unwrap_or_default(), given(PATH).unwrap_or_default());
                 file_chip(&name, &path, Fill::Page, None).into_element()
+            }
+            (ROLE, _) => {
+                let handle = given(HANDLE).unwrap_or_default();
+                role_chip(&handle, Fill::Page).into_element()
             }
             _ => text(written(node).unwrap_or_default()).into_element(),
         }
@@ -526,7 +541,7 @@ fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
     plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
         .expect("the starter schema makes an editor");
-    let chips = NodeViews::new().with(SESSION, Arc::new(Chip)).with(FILE, Arc::new(Chip));
+    let chips = NodeViews::new().with(SESSION, Arc::new(Chip)).with(FILE, Arc::new(Chip)).with(ROLE, Arc::new(Chip));
     EditorSession::new(state, chips)
 }
 

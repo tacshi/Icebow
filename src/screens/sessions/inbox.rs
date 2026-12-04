@@ -25,7 +25,9 @@ fn resting(session: &SessionSummary) -> bool {
 }
 
 pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
-    let all_sessions = computed(move || desk.sessions());
+    let all_sessions = computed(move || {
+        desk.sessions().into_iter().filter(|listed| listed.session.role.is_none()).collect::<Vec<_>>()
+    });
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
     };
@@ -296,6 +298,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         pr_watch: None,
         paused: None,
         from: None,
+        role: None,
     }
 }
 

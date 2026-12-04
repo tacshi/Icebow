@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use gannet_proto::{HandedFile, Mention, Quote};
+use gannet_proto::{HandedFile, Mention, Quote, SessionId};
 use nsh_base::{
     ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinkPressEvent, TextViewLinks,
     TextViewPart, TextViewParts, TextViewSelectionEvent, input, text_view, text_view::CustomNode, theme,
@@ -13,14 +13,14 @@ use nsh_core::{
 use super::{
     asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
-    notice::{automated_card, parse_automated},
+    notice::{AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice},
     pictures, words,
 };
 use crate::{
     stage::{Stage, SurfaceId},
     timeline::{
-        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago,
-        is_video, lasted,
+        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, Reply, RoleCard, Said, Stands, Visual,
+        Work, ago, is_video, lasted,
     },
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
@@ -700,6 +700,7 @@ enum Shape {
     Answer,
     Visual,
     Canvas,
+    Role,
 }
 
 fn is_automated(said: &Said) -> bool {
@@ -719,6 +720,7 @@ fn shape(block: &Block) -> Shape {
         Block::Answer(_) => Shape::Answer,
         Block::Visual(_) => Shape::Visual,
         Block::Canvas(_) => Shape::Canvas,
+        Block::Role(_) => Shape::Role,
     }
 }
 
@@ -744,7 +746,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
-            Block::Canvas(_) => {}
+            Block::Canvas(_) | Block::Role(_) => {}
         }
     }
     all
@@ -792,18 +794,16 @@ pub fn history(
                 let of = move || said_of().unwrap_or_default();
                 let notice = move || {
                     let text = of().text;
-                    parse_automated(&text).unwrap_or_else(|| super::notice::AutomatedNotice {
+                    parse_automated(&text).unwrap_or_else(|| AutomatedNotice {
                         source: SharedString::from("Gannet"),
-                        subject: None,
-                        badge: None,
                         summary: text.clone(),
                         prompt: text,
-                        tone: super::notice::Tone::Live,
+                        ..AutomatedNotice::new(Tone::Live)
                     })
                 };
                 let shown = signal(false);
                 let acts = said_acts(move || notice().prompt, move || of().at, move || of().back, now, shown, on_go);
-                automated_card(notice, on_ask, acts, shown).into_element()
+                automated_card(notice, on_ask, acts, shown, None).into_element()
             }
             Shape::Answer => {
                 let answer_of = move || {
@@ -844,6 +844,32 @@ pub fn history(
                 };
                 let stage = use_context::<Stage>();
                 canvas_card(shown, stage).into_element()
+            }
+            Shape::Role => {
+                let shown = move || {
+                    block.with(|(_, block)| match block {
+                        Block::Role(card) => card.clone(),
+                        _ => RoleCard {
+                            handle: SharedString::default(),
+                            label: SharedString::default(),
+                            agent: SharedString::default(),
+                            child: SessionId(String::new()),
+                            asked: SharedString::default(),
+                        },
+                    })
+                };
+                let roles = use_context::<RoleCards>();
+                let kept = stored(roles.clone());
+                let notice = move || {
+                    let card = shown();
+                    let status = kept.get().and_then(|roles| (roles.status)(&card.child));
+                    role_notice(&card, status.as_ref())
+                };
+                let open = roles.map(|roles| {
+                    let open: Rc<dyn Fn()> = Rc::new(move || (roles.open)(&untracked(shown).child));
+                    open
+                });
+                automated_card(notice, on_ask, view(), signal(false), open).into_element()
             }
             Shape::Work => {
                 let shown = move || {

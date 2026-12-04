@@ -17,6 +17,7 @@ mod words;
 pub use asking::{Answers, plan_name, plan_tile, questions_form};
 pub use glance::{Spot, glance, steps_aside};
 pub use tile::{Glanced, glanced};
+pub use notice::{RoleCardStatus, RoleCards};
 
 use super::{
     button::{focus_ring, small_icon_button},

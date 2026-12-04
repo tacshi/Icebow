@@ -107,7 +107,8 @@ const PIECES: [Piece; 9] = [
          message_session to work on the person's other computers and sessions; list_terminals and read_terminal to \
          inspect open terminals and read their recent output; claim and release_claim to take \
          turns with other sessions here on the screen, a simulator, a shared build folder or a push; draw to show \
-         a diagram; link_github_item, watch_pull_request and read_ci_logs to follow GitHub work in Gannet.",
+         a diagram; list_roles and read_role_result to read right-side @role sidecars such as @reviewer or \
+         @brainstormer; link_github_item, watch_pull_request and read_ci_logs to follow GitHub work in Gannet.",
         Goes::Tools,
     ),
     theirs(

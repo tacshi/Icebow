@@ -182,6 +182,9 @@ pub struct SessionSummary {
     /// The session whose agent started this session, when created via `start_session`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<crate::Asker>,
+    /// Bound role sidecar metadata when this session runs as an `@role` child of another session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::SessionRole>,
 }
 
 /// Why a session waits for its agent, and until when if the agent said.
@@ -379,6 +382,16 @@ impl Event {
             | Event::Devices { seq, .. } => *seq,
         }
     }
+}
+
+/// Metadata attached to a bound role sidecar session on `SessionSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRole {
+    pub handle: String,
+    pub label: String,
+    pub parent: SessionId,
+    #[serde(default)]
+    pub access: crate::settings::RoleAccess,
 }
 
 #[cfg(test)]

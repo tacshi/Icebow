@@ -15,7 +15,7 @@ use gannet_proto::{
 };
 
 use crate::{
-    link::{By, CanvasRef, Link, Printed, Said, Step, Update},
+    link::{By, CanvasRef, Link, Printed, RoleRef, Said, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -504,6 +504,7 @@ impl Keeper {
                             from: None,
                             drawn: None,
                             canvas: None,
+                            role: None,
                             files: Vec::new(),
                             mentions: Vec::new(),
                             todos: Vec::new(),
@@ -540,6 +541,12 @@ impl Keeper {
                                 timeline.steps.push(Step {
                                     canvas: Some(CanvasRef { producer, id, rev }),
                                     ..step(title, By::Canvas)
+                                });
+                            }
+                            Item::Role { handle, label, agent, child, asked } => {
+                                timeline.steps.push(Step {
+                                    role: Some(RoleRef { handle, label, agent, child }),
+                                    ..step(asked, By::Role)
                                 });
                             }
                             Item::Todos { items } => {
@@ -750,6 +757,16 @@ impl Keeper {
                         number,
                         head: pull_files["head"].as_str().unwrap_or_default().to_owned(),
                         files,
+                    });
+                }
+                if let Some(invoked) = value.get("role_invoked")
+                    && let (Some(parent), Some(child), Some(role)) =
+                        (invoked["parent"].as_str(), invoked["child"].as_str(), invoked["role"].as_str())
+                {
+                    (self.hear)(Update::RoleInvoked {
+                        parent: SessionId(parent.to_owned()),
+                        child: SessionId(child.to_owned()),
+                        role: role.to_owned(),
                     });
                 }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
