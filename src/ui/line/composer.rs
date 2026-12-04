@@ -1,40 +1,49 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
-use nsh_base::rich_editor::{
-    commands::{BoxCommand, chain_commands},
-    extensions::{
-        Extension, ExtensionManager,
-        keymap::keymap,
-        kit,
-        markdown::{MarkdownOptions, markdown},
+use nsh_base::{
+    rich_editor::{
+        commands::{BoxCommand, chain_commands},
+        extensions::{
+            Extension, ExtensionManager,
+            keymap::keymap,
+            kit,
+            markdown::{MarkdownOptions, markdown},
+        },
+        formats::{DocFormat, MarkdownFormat, MarkdownNames},
+        model::{AttrSpec, Attrs, Fragment, Mark, Node, NodeSpec, Schema, TextRender},
+        state::{
+            EditorState, EditorStateConfig, KeyEvent, Plugin, PluginKey, PluginSpec, Selection,
+            TextSelection, Transaction,
+        },
+        view::{
+            EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi,
+            RichEditorClasses, RichEditorPastedFiles, SessionEventKind, rich_editor,
+        },
     },
-    formats::{DocFormat, MarkdownFormat, MarkdownNames},
-    model::{AttrSpec, Attrs, Fragment, Mark, Node, NodeSpec, Schema, TextRender},
-    state::{
-        EditorState, EditorStateConfig, KeyEvent, Plugin, PluginKey, PluginSpec, Selection, TextSelection, Transaction,
-    },
-    view::{
-        EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi, RichEditorClasses,
-        RichEditorPastedFiles, SessionEventKind, rich_editor,
-    },
+    theme,
 };
-use nsh_core::prelude::*;
+use nsh_core::{overlay::OverlayAnchor, prelude::*};
 use serde_json::Value;
 
 use super::{
     Given, PASTED_MOST,
     mention::{Fill, Naming, file_chip, role_chip, session_chip},
-    pasted,
+    menu, pasted,
+    spell::{self, IssueKind},
 };
-use crate::timeline::naming::{self as names, FILE, HANDLE, ID, NAME, ON, PATH, ROLE, SESSION};
+use crate::{
+    timeline::naming::{self as names, FILE, HANDLE, ID, NAME, ON, PATH, ROLE, SESSION},
+    ui::text::{STRONG, Type, label},
+};
 
 pub(super) struct Composer {
     pub draft: Signal<String>,
@@ -46,6 +55,8 @@ pub(super) struct Composer {
     pub on_files: Option<Rc<dyn Fn(Given)>>,
     /// What the words can name, to show the sessions they name as chips.
     pub naming: Option<Naming>,
+    /// Whether live spelling and grammar checking is enabled (default `true` when omitted).
+    pub spell_check: Option<Rc<dyn Fn() -> bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -536,7 +547,7 @@ fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
     let enters: Vec<BoxCommand> =
         kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
     let bindings = vec![("Mod-u".to_owned(), counts(chose_files)), ("Shift-Enter".to_owned(), chain_commands(enters))];
-    let mut plugins: Vec<Plugin> = vec![Arc::new(SubmitOnEnter { returned }), keymap(bindings)];
+    let mut plugins: Vec<Plugin> = vec![Arc::new(SubmitOnEnter { returned }), keymap(bindings), spell::plugin()];
     plugins.extend(markdown(MarkdownOptions::default()));
     plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
@@ -626,6 +637,15 @@ fn as_pasted(paste: &RichEditorPastedFiles) -> PasteEvent {
     event
 }
 
+#[derive(Clone, PartialEq)]
+struct SpellMenu {
+    at: Point<Points>,
+    issue: spell::Issue,
+    suggestions: Vec<String>,
+}
+
+const SPELL_DEBOUNCE: Duration = Duration::from_millis(250);
+
 impl Composer {
     pub fn build(
         self,
@@ -634,15 +654,77 @@ impl Composer {
         line: f32,
         least: f32,
     ) -> impl IntoElement {
-        let Self { draft, returned, chose_files, blank, handle, label, on_files, naming } = self;
+        let Self { draft, returned, chose_files, blank, handle, label: a11y_label, on_files, naming, spell_check } = self;
         let session = session(returned, chose_files);
+        let checker = Rc::new(spell::Checker::new());
+        let alive = Rc::new(Cell::new(true));
+        let spell_gen = Rc::new(Cell::new(0u64));
+        let spell_menu = signal(None::<SpellMenu>);
+
+        let spell_enabled = {
+            let checker = checker.clone();
+            Rc::new(move || checker.is_enabled() && spell_check.as_ref().is_none_or(|on| on()))
+        };
+
+        let run_spell_now = {
+            let session = session.clone();
+            let checker = checker.clone();
+            let alive = alive.clone();
+            let spell_enabled = spell_enabled.clone();
+            Rc::new(move || {
+                if !alive.get() || !untracked(|| spell_enabled()) {
+                    return;
+                }
+                let issues = spell::check_doc(session.state().doc(), &checker);
+                spell::apply_issues(&session, issues);
+            })
+        };
+        let schedule_spell = {
+            let run = run_spell_now.clone();
+            let alive = alive.clone();
+            let spell_gen = spell_gen.clone();
+            let spell_enabled = spell_enabled.clone();
+            Rc::new(move || {
+                if !untracked(|| spell_enabled()) {
+                    return;
+                }
+                let next = spell_gen.get().wrapping_add(1);
+                spell_gen.set(next);
+                let run = run.clone();
+                let alive = alive.clone();
+                let spell_gen = spell_gen.clone();
+                set_timeout(SPELL_DEBOUNCE, move || {
+                    if alive.get() && spell_gen.get() == next {
+                        run();
+                    }
+                });
+            })
+        };
+        {
+            let spell_enabled = spell_enabled.clone();
+            let session = session.clone();
+            let run = run_spell_now.clone();
+            let spell_gen = spell_gen.clone();
+            effect(move || {
+                if spell_enabled() {
+                    untracked(|| run());
+                } else {
+                    spell_gen.set(spell_gen.get().wrapping_add(1));
+                    spell_menu.set(None);
+                    untracked(|| spell::apply_issues(&session, Vec::new()));
+                }
+            });
+        }
+
         handle.session.with(|slot| *slot = Some(session.clone()));
         handle.mounted.set(true);
         let auto_focus = handle.wants_focus.get_untracked();
         if auto_focus {
             handle.wants_focus.set(false);
         }
+        let alive_cleanup = alive.clone();
         cleanup(move || {
+            alive_cleanup.set(false);
             let _ = handle.mounted.try_set(false);
             let _ = handle.focused.try_set(false);
             let _ = handle.session.try_with(|slot| *slot = None);
@@ -675,6 +757,7 @@ impl Composer {
         let after_put = look.clone();
         let asked_after_put = sync_asked.clone();
         let naming_put = naming.clone();
+        let spell_after_put = schedule_spell.clone();
         effect(move || {
             let text = draft.get();
             if *wanted.borrow() != text {
@@ -683,15 +766,20 @@ impl Composer {
                     put(&into, handle, &text, naming_put.as_ref());
                     asked_after_put();
                     after_put();
+                    spell_after_put();
                 });
             }
         });
         let from = session.clone();
         let after_change = look.clone();
         let asked_after_change = sync_asked.clone();
+        let spell_after_change = schedule_spell.clone();
         let changed = move |_: &_| {
             if pasted_doc.swap(false, Ordering::Relaxed) && chip_doc(&from, naming.as_ref()) {
                 return;
+            }
+            if spell_menu.get_untracked().is_some() {
+                spell_menu.set(None);
             }
             let text = markdown_of(from.state().doc());
             *written.borrow_mut() = text.clone();
@@ -700,6 +788,7 @@ impl Composer {
             }
             asked_after_change();
             after_change();
+            spell_after_change();
         };
         let classes = move || {
             let mut classes = RichEditorClasses::default();
@@ -733,7 +822,7 @@ impl Composer {
             .on_blur(move || handle.focused.set(false))
             .on_composition_change(move |_: &_| look())
             .placeholder(move || blank.get().then(|| SharedString::from(placeholder())))
-            .accessibility_label(label)
+            .accessibility_label(a11y_label)
             .input_test_id("line")
             .classes(classes)
             .on_change(changed)
@@ -742,7 +831,7 @@ impl Composer {
             .min_h(px(least))
             .max_h(px(least + line * 4.0));
         let into = session_of.clone();
-        editor.on_paste_files(move |paste: &RichEditorPastedFiles| {
+        let editor = editor.on_paste_files(move |paste: &RichEditorPastedFiles| {
             let (words, given) = pasted(&as_pasted(paste));
             if let Some(words) = words {
                 into.paste_text(&words);
@@ -750,7 +839,129 @@ impl Composer {
             if let Some(on_files) = on_files.as_ref().filter(|_| !given.is_empty()) {
                 on_files(given);
             }
-        })
+        });
+
+        let menu_session = session_of.clone();
+        let menu_checker = checker.clone();
+        let menu_enabled = spell_enabled;
+        let on_context_menu = move |event: &ContextMenuEvent| {
+            if !untracked(|| menu_enabled()) {
+                return;
+            }
+            let Some(pos) = menu_session.pos_at_page_coords(event.page_position) else {
+                spell_menu.set(None);
+                return;
+            };
+            let Some(issue) = spell::issue_at(&menu_session.state(), pos) else {
+                spell_menu.set(None);
+                return;
+            };
+            let suggestions = match issue.kind {
+                IssueKind::Spelling => {
+                    menu_checker.guesses(&issue.block_text, issue.block_start, issue.block_len)
+                }
+                IssueKind::Grammar => issue.suggestions.clone(),
+            };
+            spell_menu.set(Some(SpellMenu { at: event.page_position, issue, suggestions }));
+        };
+
+        let popup_session = session_of;
+        let popup_checker = checker;
+        let popup_recheck = run_spell_now;
+        let spell_popup = each(
+            move || spell_menu.get().into_iter().collect::<Vec<_>>(),
+            |m: &SpellMenu| (m.issue.from, m.issue.to, m.at.x.0.to_bits(), m.at.y.0.to_bits()),
+            move |current, _| {
+                let current = current.get_untracked();
+                let mut rows: Vec<AnyElement> = Vec::new();
+                if let Some(detail) = &current.issue.detail {
+                    rows.push(
+                        label(detail.clone(), Type::Micro)
+                            .text_pretty()
+                            .px_2()
+                            .py_1()
+                            .text_color(|| theme().muted_foreground)
+                            .into_element(),
+                    );
+                }
+                if current.suggestions.is_empty() {
+                    rows.push(
+                        label("No Guesses Found", Type::Step)
+                            .px_2()
+                            .py_1p5()
+                            .text_color(|| theme().muted_foreground)
+                            .into_element(),
+                    );
+                } else {
+                    for suggestion in &current.suggestions {
+                        let replacement = suggestion.clone();
+                        let issue = current.issue.clone();
+                        let session = popup_session.clone();
+                        let recheck = popup_recheck.clone();
+                        rows.push(
+                            menu::row()
+                                .on_press(move || {
+                                    spell_menu.set(None);
+                                    if spell::replace_issue(&session, &issue, &replacement) {
+                                        recheck();
+                                    }
+                                    handle.focus();
+                                })
+                                .child(label(suggestion.clone(), Type::Step).font_weight(STRONG))
+                                .into_element(),
+                        );
+                    }
+                }
+                if current.issue.kind == IssueKind::Spelling {
+                    rows.push(view().h(px(1.0)).my_1().bg(|| theme().border).into_element());
+                    let ignore_word = current.issue.word.clone();
+                    let ignore_checker = popup_checker.clone();
+                    let ignore_recheck = popup_recheck.clone();
+                    rows.push(
+                        menu::row()
+                            .on_press(move || {
+                                spell_menu.set(None);
+                                ignore_checker.ignore_word(&ignore_word);
+                                ignore_recheck();
+                                handle.focus();
+                            })
+                            .child(label("Ignore Spelling", Type::Step))
+                            .into_element(),
+                    );
+                    let learn_word = current.issue.word.clone();
+                    let learn_checker = popup_checker.clone();
+                    let learn_recheck = popup_recheck.clone();
+                    rows.push(
+                        menu::row()
+                            .on_press(move || {
+                                spell_menu.set(None);
+                                learn_checker.learn_word(&learn_word);
+                                learn_recheck();
+                                handle.focus();
+                            })
+                            .child(label("Learn Spelling", Type::Step))
+                            .into_element(),
+                    );
+                }
+                let at = current.at;
+                overlay()
+                    .anchor_to(move || OverlayAnchor::Point(at))
+                    .placement(Placement::Bottom)
+                    .align(Align::Start)
+                    .offset(px(4.0))
+                    .margin(px(8.0))
+                    .role(AccessibilityRole::Menu)
+                    .on_press_outside(move |_: &Point<Points>| spell_menu.set(None))
+                    .on_cancel(move || {
+                        spell_menu.set(None);
+                        handle.focus();
+                    })
+                    .child(menu::card(220.0).children(rows))
+                    .into_element()
+            },
+        );
+
+        view().min_w(px(0.0)).on_context_menu(on_context_menu).child(editor).child(spell_popup)
     }
 }
 

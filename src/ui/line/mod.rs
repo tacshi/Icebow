@@ -5,6 +5,7 @@ mod composer;
 mod mention;
 mod menu;
 mod picker;
+mod spell;
 
 pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, went_along};
@@ -52,6 +53,8 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub naming: Option<Naming>,
     /// Where a picture quoted in `quotes` loads from, when its address points beside the session.
     pub picture_at: Option<PictureAt>,
+    /// Whether live spelling and grammar checking is enabled (default `true` when omitted).
+    pub spell_check: Option<Rc<dyn Fn() -> bool>>,
 }
 
 pub type PictureAt = Rc<dyn Fn(&str) -> Option<SharedString>>;
@@ -263,6 +266,7 @@ where
             takes_return,
             naming,
             picture_at,
+            spell_check,
         } = self;
         if let Some(naming) = &naming {
             provide_context(naming.clone());
@@ -317,6 +321,7 @@ where
             label: "Say what you want",
             on_files: on_files.clone(),
             naming,
+            spell_check,
         }
         .build(placeholder, size, LINE, least);
         let behind = when(
@@ -660,6 +665,7 @@ mod tests {
                 takes_return: None,
                 naming: None,
                 picture_at: None,
+                spell_check: None,
             }
             .build(Some(add_menu(|| vec![Adding::Photos, Adding::Files], |_| {})), Some(agent), None::<View>)
             .test_id("the-line");
@@ -712,6 +718,7 @@ mod tests {
                 takes_return: None,
                 naming: None,
                 picture_at: None,
+                spell_check: None,
             }
             .build(None::<View>, None::<View>, None::<View>);
             view()
@@ -788,6 +795,7 @@ mod tests {
                 takes_return: None,
                 naming: None,
                 picture_at: None,
+                spell_check: None,
             }
             .build(None::<View>, None::<View>, None::<View>);
             view()
@@ -867,6 +875,7 @@ mod tests {
                     takes_return: None,
                     naming: None,
                     picture_at: None,
+                    spell_check: None,
                 }
                 .build(None::<View>, None::<View>, None::<View>);
                 view()

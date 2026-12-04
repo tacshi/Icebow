@@ -70,6 +70,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSMenuItem",
     "NSResponder",
     "NSScreen",
+    "NSSpellChecker",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
@@ -87,11 +88,16 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSError",
     "NSGeometry",
     "NSObject",
+    "NSOrthography",
     "NSProcessInfo",
+    "NSRange",
     "NSRunLoop",
     "NSSet",
+    "NSSpellServer",
     "NSString",
+    "NSTextCheckingResult",
     "NSTimer",
+    "NSValue",
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
