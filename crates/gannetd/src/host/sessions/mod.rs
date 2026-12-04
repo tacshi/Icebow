@@ -1357,7 +1357,9 @@ impl Sessions {
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
-        let has = Has { tools: tool.is_some(), browser: browser.is_some(), git, handed: &outbox, received: &inbox };
+        let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
+        let has =
+            Has { tools: tool.is_some(), browser: browser.is_some(), git, github, handed: &outbox, received: &inbox };
         let mut told = self.setup.told(&has);
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
         let read_only = role_meta.as_ref().is_some_and(|r| r.access == gannet_proto::RoleAccess::ReadOnly);
@@ -1459,10 +1461,12 @@ impl Sessions {
             return false;
         }
         let git = folders.iter().any(|folder| files::is_repository(folder));
+        let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
         let has = Has {
             tools: start.tool.is_some(),
             browser: start.browser.is_some(),
             git,
+            github,
             handed: &start.outbox,
             received: &start.inbox,
         };

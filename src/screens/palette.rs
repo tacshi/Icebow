@@ -173,7 +173,7 @@ impl SessionResults {
     }
 }
 
-fn build_commands(has_open: bool, is_muted: bool, results: &SessionResults) -> Vec<Entry> {
+fn build_commands(has_open: bool, is_muted: bool, github_shown: bool, results: &SessionResults) -> Vec<Entry> {
     let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
         key: format!("cmd:{key}"),
         title: title.to_owned(),
@@ -216,7 +216,18 @@ fn build_commands(has_open: bool, is_muted: bool, results: &SessionResults) -> V
             Icon::Glance,
             CommandId::ToggleGlance,
         ),
-        cmd("github", "Open GitHub", "Browse pull requests and issues", "", Icon::PullRequest, CommandId::OpenGitHub),
+    ];
+    if github_shown {
+        items.push(cmd(
+            "github",
+            "Open GitHub",
+            "Browse pull requests and issues",
+            "",
+            Icon::PullRequest,
+            CommandId::OpenGitHub,
+        ));
+    }
+    items.extend([
         cmd(
             "settings",
             "Open Settings",
@@ -233,7 +244,7 @@ fn build_commands(has_open: bool, is_muted: bool, results: &SessionResults) -> V
             Icon::About,
             CommandId::OpenDiagnostics,
         ),
-    ];
+    ]);
     if has_open {
         if let Some(subtitle) = &results.changes {
             items.push(cmd("changes", "Open Changes", subtitle, "", Icon::Changes, CommandId::OpenChanges));
@@ -303,6 +314,7 @@ fn build_entries(
     sessions: &[SessionRow],
     has_open: bool,
     open_muted: bool,
+    github_shown: bool,
     results: &SessionResults,
 ) -> Vec<Entry> {
     let trimmed = query.trim();
@@ -311,7 +323,7 @@ fn build_entries(
     // 1. Commands (in Mode::All), with title matches before subtitle-only matches.
     // Cap empty-query commands so recent sessions stay visible without scrolling.
     if mode == Mode::All {
-        let mut commands: Vec<Entry> = build_commands(has_open, open_muted, results)
+        let mut commands: Vec<Entry> = build_commands(has_open, open_muted, github_shown, results)
             .into_iter()
             .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
             .collect();
@@ -569,8 +581,14 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let open_session = current.open_session();
                 let has_open = open_session.is_some();
                 let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
-                let results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
-                let entries = build_entries(mode(), &query.get(), &projects, &rows, has_open, open_muted, &results);
+                let github_enabled = current.github_enabled();
+                let github_shown = current.github_shown();
+                let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
+                if !github_enabled {
+                    results.pull_request = None;
+                }
+                let entries =
+                    build_entries(mode(), &query.get(), &projects, &rows, has_open, open_muted, github_shown, &results);
                 (entries, hosts)
             });
 
@@ -843,11 +861,11 @@ mod tests {
     #[test]
     fn palette_filters_commands_and_offers_session_creation_for_freeform_queries() {
         let none = SessionResults::default();
-        let entries = build_entries(Mode::All, "diagnostics", &[], &[], false, false, &none);
+        let entries = build_entries(Mode::All, "diagnostics", &[], &[], false, false, true, &none);
         assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(entries.iter().any(|e| matches!(&e.kind, EntryKind::CreateSession(q) if q == "diagnostics")));
 
-        let session_only = build_entries(Mode::Sessions, "fix build", &[], &[], false, false, &none);
+        let session_only = build_entries(Mode::Sessions, "fix build", &[], &[], false, false, true, &none);
         assert_eq!(session_only.len(), 1);
         assert!(matches!(&session_only[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
     }
@@ -880,26 +898,26 @@ mod tests {
         ];
 
         // Hidden when query is empty
-        let empty = build_entries(Mode::All, "", &projects, &[], false, false, &none);
+        let empty = build_entries(Mode::All, "", &projects, &[], false, false, true, &none);
         assert!(!empty.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
 
         // Matches repo name and appears first with computer + path subtitle
-        let by_name = build_entries(Mode::All, "gannet", &projects, &[], false, false, &none);
+        let by_name = build_entries(Mode::All, "gannet", &projects, &[], false, false, true, &none);
         assert_eq!(by_name[0].title, "New session in Gannet");
         assert_eq!(by_name[0].subtitle, "This Mac · ~/code/Gannet");
         assert_eq!(by_name[1].title, "New session in Gannet");
         assert_eq!(by_name[1].subtitle, r"ROCKYPC · C:\dev\Gannet");
 
         // A path alone does not find a repo
-        let by_path = build_entries(Mode::All, "code", &projects, &[], false, false, &none);
+        let by_path = build_entries(Mode::All, "code", &projects, &[], false, false, true, &none);
         assert!(!by_path.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
 
         // Matches repo + computer in Sessions mode too
-        let by_host = build_entries(Mode::Sessions, "gannet rockypc", &projects, &[], false, false, &none);
+        let by_host = build_entries(Mode::Sessions, "gannet rockypc", &projects, &[], false, false, true, &none);
         assert!(matches!(&by_host[0].kind, EntryKind::Project { host_idx: 1, id } if id.0 == "p2"));
 
         // Empty path falls back to computer name only
-        let no_path = build_entries(Mode::Sessions, "scratch", &projects, &[], false, false, &none);
+        let no_path = build_entries(Mode::Sessions, "scratch", &projects, &[], false, false, true, &none);
         assert_eq!(no_path[0].subtitle, "This Mac");
     }
 
@@ -928,12 +946,12 @@ mod tests {
         let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
 
         // Only the folder names the repo: the repo comes first, then sessions in it
-        let by_folder = build_entries(Mode::All, "gannet", &projects, &sessions[..1], false, false, &none);
+        let by_folder = build_entries(Mode::All, "gannet", &projects, &sessions[..1], false, false, true, &none);
         assert!(is_repo(&by_folder[0]));
         assert!(matches!(&by_folder[1].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
 
         // A session's title matches too: the session comes first, the repo after the sessions
-        let by_title = build_entries(Mode::All, "gannet", &projects, &sessions, false, false, &none);
+        let by_title = build_entries(Mode::All, "gannet", &projects, &sessions, false, false, true, &none);
         assert!(!is_repo(&by_title[0]));
         let repo_at = by_title.iter().position(is_repo).unwrap();
         assert_eq!(repo_at, 2);
@@ -942,9 +960,10 @@ mod tests {
     #[test]
     fn open_session_commands_reflect_mute_and_results() {
         let none = SessionResults::default();
-        let cmds = build_commands(true, false, &none);
+        let cmds = build_commands(true, false, false, &none);
         assert!(cmds.iter().any(|e| e.title == "Mute session"));
         assert!(!cmds.iter().any(|e| e.title == "Open Changes"));
+        assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
 
         let with_results = SessionResults {
             changes: Some("41 changed files".into()),
@@ -952,7 +971,8 @@ mod tests {
             files: Some("2 files to save".into()),
             background: Some("1 background task".into()),
         };
-        let toggled = build_commands(true, true, &with_results);
+        let toggled = build_commands(true, true, true, &with_results);
+        assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
         assert!(toggled.iter().any(|e| e.title == "Unmute session"));
         assert!(toggled.iter().any(|e| e.title == "Open Changes"));
         assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
@@ -989,14 +1009,14 @@ mod tests {
         ];
 
         // Query matching both a command and sessions puts the command first
-        let queried = build_entries(Mode::All, "New session", &[], &sessions, false, false, &none);
+        let queried = build_entries(Mode::All, "New session", &[], &sessions, false, false, true, &none);
         assert!(matches!(queried[0].kind, EntryKind::Command(CommandId::NewSession)));
         assert!(matches!(&queried[1].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
         assert!(matches!(&queried[2].kind, EntryKind::Session { id, .. } if id.0 == "w42"));
         assert!(matches!(&queried[3].kind, EntryKind::CreateSession(q) if q == "New session"));
 
         // Empty query in All mode lists a capped set of commands before sessions
-        let empty = build_entries(Mode::All, "", &[], &sessions, false, false, &none);
+        let empty = build_entries(Mode::All, "", &[], &sessions, false, false, true, &none);
         let command_count = empty.iter().filter(|e| matches!(e.kind, EntryKind::Command(_))).count();
         assert_eq!(command_count, EMPTY_COMMAND_LIMIT);
         let last_command = empty.iter().rposition(|e| matches!(e.kind, EntryKind::Command(_))).unwrap();
@@ -1004,16 +1024,16 @@ mod tests {
         assert!(last_command < first_session);
 
         // Non-empty query searches all commands (beyond the empty-query cap)
-        let theme_cmds = build_entries(Mode::All, "appearance", &[], &[], false, false, &none);
+        let theme_cmds = build_entries(Mode::All, "appearance", &[], &[], false, false, true, &none);
         assert!(theme_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
 
         // Title matches rank ahead of subtitle-only command matches
-        let dark = build_entries(Mode::All, "dark", &[], &[], false, false, &none);
+        let dark = build_entries(Mode::All, "dark", &[], &[], false, false, true, &none);
         assert!(matches!(dark[0].kind, EntryKind::Command(CommandId::ThemeDark)));
         assert!(matches!(dark[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
 
         // Sessions mode still omits commands
-        let sessions_only = build_entries(Mode::Sessions, "New session", &[], &sessions, false, false, &none);
+        let sessions_only = build_entries(Mode::Sessions, "New session", &[], &sessions, false, false, true, &none);
         assert!(!sessions_only.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(matches!(&sessions_only[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
     }

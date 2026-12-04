@@ -120,7 +120,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "archived sessions restore bring back hidden put away",
     ));
     let workspace = Some("Workspace");
-    parts.push(part(PROJECTS, "Projects", Icon::Folder, workspace, "folders add remove repositories"));
+    parts.push(part(PROJECTS, "Projects", Icon::Folder, workspace, "folders add remove repositories github pull requests issues"));
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
     parts.push(part(PAIRED, paired, glyph, workspace, "phones computers pair pairing code relay tailnet away remove"));
     parts.push(part(
@@ -1349,7 +1349,14 @@ fn projects(desk: Desk) -> impl IntoElement {
                 on_take: move |path: SharedString| host.add_folder(path.to_string()),
             },
         };
-        group_of(move || host.computer_name(), spaced(listed.rows()))
+        let github_on = move || host.github_enabled();
+        let github_toggle = setting(
+            "GitHub integration",
+            "Show GitHub pull requests, issues, and CI status for repositories with a GitHub remote.",
+            toggle("GitHub integration", github_on, move |on| host.set("github", if on { "true" } else { "false" })),
+        );
+        let body = view().child(spaced(listed.rows())).child(rule()).child(github_toggle);
+        group_of(move || host.computer_name(), body)
     };
     view().child(each(computers, |host: &Host| host.place().home().clone(), computer))
 }
