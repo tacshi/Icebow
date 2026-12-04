@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
-use gannet_proto::{Event, SessionId};
+use gannet_proto::{Canvas, CanvasScope, Event, SessionId};
 use tokio::sync::broadcast;
 
 use crate::store::{Store, Timed};
@@ -31,6 +31,8 @@ pub(crate) enum Change {
     Asking(bool),
     Activity,
     Simulators,
+    Canvas(Box<Canvas>),
+    CanvasRemoved { scope: CanvasScope, producer: String, id: String },
 }
 
 pub(super) struct Shared {

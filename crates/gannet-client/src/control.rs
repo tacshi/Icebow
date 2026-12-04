@@ -371,6 +371,7 @@ fn step_to_entry(step: Step) -> Option<LogEntry> {
         By::Agent => "step",
         By::Moment => "moment",
         By::Visual => "visual",
+        By::Canvas => "canvas",
         By::Picture => "picture",
         By::Mentions | By::Todos => return None,
     };

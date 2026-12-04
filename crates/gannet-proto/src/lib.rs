@@ -1,4 +1,5 @@
 mod base64;
+mod canvas;
 mod control;
 mod errand;
 mod files;
@@ -15,6 +16,10 @@ mod simulator;
 mod terminal;
 
 pub use base64::Bytes;
+pub use canvas::{
+    CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch, CanvasScope, MAX_CANVAS_HTML,
+    MAX_CANVAS_STATE, merge_json_state, valid_canvas_slug,
+};
 pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };

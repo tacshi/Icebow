@@ -325,6 +325,7 @@ impl Sessions {
                 | Item::Mentions { .. }
                 | Item::Note { .. }
                 | Item::Visual { .. }
+                | Item::Canvas { .. }
                 | Item::Picture { .. }
                 | Item::Todos { .. }
                 | Item::Proposal { .. }
@@ -1860,6 +1861,181 @@ impl Sessions {
         let title = Some(title.trim()).filter(|title| !title.is_empty()).unwrap_or("A picture").to_owned();
         self.record(session, Item::Visual { title, svg: svg.to_owned() }, None)?;
         Ok(json!({ "told": "It shows in the session now, where the person reads your answer." }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn canvas_open(
+        &self,
+        session: &SessionId,
+        producer: &str,
+        id: &str,
+        title: &str,
+        html: &str,
+        state: Value,
+        focus: gannet_proto::CanvasFocus,
+    ) -> Result<Value> {
+        let producer = producer.trim();
+        let id = id.trim();
+        if !gannet_proto::valid_canvas_slug(producer) {
+            bail!("Canvas producer `{producer}` must use lowercase letters, digits, `-`, or `_`.");
+        }
+        if !gannet_proto::valid_canvas_slug(id) {
+            bail!("Canvas id `{id}` must use lowercase letters, digits, `-`, or `_`.");
+        }
+        if html.len() > gannet_proto::MAX_CANVAS_HTML {
+            bail!("Canvas HTML is too large: keep it under {} KB.", gannet_proto::MAX_CANVAS_HTML / 1024);
+        }
+        let state_text = serde_json::to_string(&state)?;
+        if state_text.len() > gannet_proto::MAX_CANVAS_STATE {
+            bail!("Canvas state is too large: keep it under {} KB.", gannet_proto::MAX_CANVAS_STATE / 1024);
+        }
+        let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(id).to_owned();
+        let scope = gannet_proto::CanvasScope::session(session.clone());
+        let (canvas, created) = self.store().upsert_canvas(&scope, producer, id, &title, html, &state, focus)?;
+        if created {
+            self.record(
+                session,
+                Item::Canvas {
+                    producer: canvas.producer.clone(),
+                    id: canvas.id.clone(),
+                    title: canvas.title.clone(),
+                    rev: canvas.rev,
+                },
+                None,
+            )?;
+        }
+        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
+        Ok(json!({
+            "canvas": {
+                "id": canvas.id,
+                "producer": canvas.producer,
+                "title": canvas.title,
+                "rev": canvas.rev,
+                "created": created,
+            },
+            "told": format!("Canvas `{}` (rev {}) is open in Gannet's Stage.", canvas.title, canvas.rev),
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn canvas_update(
+        &self,
+        session: &SessionId,
+        producer: &str,
+        id: &str,
+        title: Option<&str>,
+        html: Option<&str>,
+        patches: &[gannet_proto::CanvasPatch],
+        state: Option<Value>,
+    ) -> Result<Value> {
+        let producer = producer.trim();
+        let id = id.trim();
+        if !gannet_proto::valid_canvas_slug(producer) || !gannet_proto::valid_canvas_slug(id) {
+            bail!("Canvas producer and id must use lowercase letters, digits, `-`, or `_`.");
+        }
+        let scope = gannet_proto::CanvasScope::session(session.clone());
+        let canvas = self.store().update_canvas(&scope, producer, id, title, html, patches, state)?;
+        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
+        Ok(json!({
+            "canvas": {
+                "id": canvas.id,
+                "producer": canvas.producer,
+                "title": canvas.title,
+                "rev": canvas.rev,
+            },
+            "told": format!("Updated canvas `{}` to rev {}.", canvas.title, canvas.rev),
+        }))
+    }
+
+    pub(super) fn canvas_read(
+        &self,
+        session: &SessionId,
+        producer: &str,
+        id: &str,
+        include_html: bool,
+    ) -> Result<Value> {
+        let scope = gannet_proto::CanvasScope::session(session.clone());
+        let store = self.store();
+        let canvas = store
+            .canvas(&scope, producer.trim(), id.trim())?
+            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this session."))?;
+        let events = store.canvas_events(&scope, &canvas.producer, &canvas.id, 50)?;
+        let mut out = json!({
+            "id": canvas.id,
+            "producer": canvas.producer,
+            "title": canvas.title,
+            "rev": canvas.rev,
+            "state": canvas.state,
+            "events": events,
+            "updated_at": canvas.updated_at,
+        });
+        if include_html {
+            out["html"] = Value::String(canvas.html);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn canvas_set_state(
+        &self,
+        session: Option<&SessionId>,
+        producer: &str,
+        id: &str,
+        patch: Value,
+    ) -> Result<Value> {
+        let scope = match session {
+            Some(session) => gannet_proto::CanvasScope::session(session.clone()),
+            None => gannet_proto::CanvasScope::Host,
+        };
+        let canvas = self.store().update_canvas(&scope, producer.trim(), id.trim(), None, None, &[], Some(patch))?;
+        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
+        Ok(json!({ "rev": canvas.rev }))
+    }
+
+    pub(super) fn canvas_event(
+        self: &Arc<Self>,
+        session: Option<&SessionId>,
+        producer: &str,
+        id: &str,
+        action: &str,
+        payload: Value,
+        screen: Screen,
+    ) -> Result<Value> {
+        let scope = match session {
+            Some(session) => gannet_proto::CanvasScope::session(session.clone()),
+            None => gannet_proto::CanvasScope::Host,
+        };
+        let producer = producer.trim();
+        let id = id.trim();
+        let event = self.store().record_canvas_event(&scope, producer, id, action, &payload)?;
+        if producer == gannet_proto::CANVAS_PRODUCER_AGENT
+            && action == "send"
+            && let Some(session) = session
+        {
+            let text = match &payload {
+                Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
+                other => format!("[Canvas `{id}`]: {}", serde_json::to_string(other)?),
+            };
+            let _ = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen);
+        }
+        Ok(json!({ "event": event }))
+    }
+
+    pub(super) fn canvas_close(&self, session: Option<&SessionId>, producer: &str, id: &str) -> Result<Value> {
+        let scope = match session {
+            Some(session) => gannet_proto::CanvasScope::session(session.clone()),
+            None => gannet_proto::CanvasScope::Host,
+        };
+        let producer = producer.trim().to_owned();
+        let id = id.trim().to_owned();
+        let removed = self.store().delete_canvas(&scope, &producer, &id)?;
+        if removed {
+            self.shared.tell(Change::CanvasRemoved { scope, producer, id });
+        }
+        Ok(json!({ "removed": removed }))
+    }
+
+    pub(super) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<gannet_proto::Canvas>> {
+        self.store().canvases(session)
     }
 
     pub(super) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {

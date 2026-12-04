@@ -237,6 +237,22 @@ impl Host {
                 results.patched(&session, turn, all_turns, project, file).await
             }
             Call::Draw { session, title, svg } => sessions.draw(&session, &title, &svg),
+            Call::CanvasOpen { session, producer, id, title, html, state, focus } => {
+                sessions.canvas_open(&session, &producer, &id, &title, &html, state, focus)
+            }
+            Call::CanvasUpdate { session, producer, id, title, html, patches, state } => {
+                sessions.canvas_update(&session, &producer, &id, title.as_deref(), html.as_deref(), &patches, state)
+            }
+            Call::CanvasRead { session, producer, id, include_html } => {
+                sessions.canvas_read(&session, &producer, &id, include_html)
+            }
+            Call::CanvasEvent { session, producer, id, action, payload } => {
+                sessions.canvas_event(session.as_ref(), &producer, &id, &action, payload, screen)
+            }
+            Call::CanvasSetState { session, producer, id, patch } => {
+                sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
+            }
+            Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
             Call::Busy { session, text, call } => {
                 sessions.tool_busy(&session, text, call);
                 Ok(Value::Null)
@@ -594,6 +610,10 @@ impl Host {
 
     pub(crate) fn shell_folder(&self, session: Option<&SessionId>, chosen: &[ProjectId]) -> Result<PathBuf> {
         self.sessions.shell_folder(session, chosen)
+    }
+
+    pub(crate) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<gannet_proto::Canvas>> {
+        self.sessions.canvases_for(session)
     }
 
     pub(crate) async fn run(&self, session: &SessionId, command: &str, size: Cells, screen: Screen) -> Result<Shell> {

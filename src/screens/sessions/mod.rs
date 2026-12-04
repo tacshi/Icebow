@@ -17,7 +17,7 @@ use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
 
 use super::{
-    activity, background, file, github,
+    activity, background, canvas, file, github,
     history::{Go, History},
     looking, palette, requests, review,
     settings::{self, Open},
@@ -1984,7 +1984,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         quote_from_terminal,
     ));
     right_stage.register(simulator::SimulatorSurface::new(desk));
+    provide_context(right_stage);
     stage::controller(desk);
+    canvas::sync_canvases(desk);
     let composing = ways.composing;
     let quota = ways.quota;
     let (phone, bars) =
