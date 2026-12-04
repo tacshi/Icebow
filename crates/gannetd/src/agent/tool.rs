@@ -1145,6 +1145,7 @@ mod tests {
             links: Vec::new(),
             pr_watch: None,
             paused: None,
+            from: None,
         };
         let mac = Described {
             name: "The Mac".into(),

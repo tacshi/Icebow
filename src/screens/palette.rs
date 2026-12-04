@@ -8,7 +8,10 @@ use crate::{
     screens::{github, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
-    ui::{Corner, Icon, Ink, LineField, STRONG, Type, corner, icon, ink, label, mono, small_icon_button},
+    ui::{
+        Corner, Icon, Ink, LineField, STRONG, Type, corner, icon, ink, label, mono, overlay_presence, palette_closes,
+        palette_opens, small_icon_button,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +46,6 @@ enum CommandId {
     OpenPullRequest,
     OpenFiles,
     OpenBackground,
-    ToggleUnread,
     ToggleMute,
     ThemeSystem,
     ThemeLight,
@@ -52,7 +54,7 @@ enum CommandId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKind {
-    Session { host_idx: usize, id: SessionId, state: SessionState, unread: bool, muted: bool },
+    Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool },
     CreateSession(String),
     Command(CommandId),
 }
@@ -75,15 +77,14 @@ fn matches_query(query: &str, haystack: &[&str]) -> bool {
     q.split_whitespace().all(|token| haystack.iter().any(|field| field.to_lowercase().contains(token)))
 }
 
-fn session_rank(state: SessionState, unread: bool, archived: bool) -> u8 {
+fn session_rank(state: SessionState, archived: bool) -> u8 {
     if archived {
-        return 4;
+        return 3;
     }
     match state {
         SessionState::Waiting => 0,
         SessionState::Running => 1,
-        _ if unread => 2,
-        _ => 3,
+        _ => 2,
     }
 }
 
@@ -120,7 +121,7 @@ impl SessionResults {
     }
 }
 
-fn build_commands(has_open: bool, is_unread: bool, is_muted: bool, results: &SessionResults) -> Vec<Entry> {
+fn build_commands(has_open: bool, is_muted: bool, results: &SessionResults) -> Vec<Entry> {
     let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
         key: format!("cmd:{key}"),
         title: title.to_owned(),
@@ -194,25 +195,6 @@ fn build_commands(has_open: bool, is_unread: bool, is_muted: bool, results: &Ses
         if let Some(subtitle) = &results.background {
             items.push(cmd("bg", "Open Background Tasks", subtitle, "", Icon::Terminal, CommandId::OpenBackground));
         }
-        items.push(if is_unread {
-            cmd(
-                "unread",
-                "Mark session as read",
-                "Clear the unread dot on this session",
-                "",
-                Icon::Check,
-                CommandId::ToggleUnread,
-            )
-        } else {
-            cmd(
-                "unread",
-                "Mark session as unread",
-                "Highlight this session in the list and badge",
-                "",
-                Icon::Eye,
-                CommandId::ToggleUnread,
-            )
-        });
         items.push(if is_muted {
             cmd(
                 "mute",
@@ -263,31 +245,28 @@ fn build_commands(has_open: bool, is_unread: bool, is_muted: bool, results: &Ses
 fn build_entries(
     mode: Mode,
     query: &str,
-    sessions: &[(usize, &Listed, bool, bool)],
+    sessions: &[(usize, &Listed, bool)],
     has_open: bool,
-    open_unread: bool,
     open_muted: bool,
     results: &SessionResults,
 ) -> Vec<Entry> {
     let trimmed = query.trim();
     let mut entries = Vec::new();
 
-    // 1. Sessions (ranked: Needs you -> Working -> Unread -> Recent -> Archived)
-    let mut ranked: Vec<(u8, usize, &Listed, bool, bool)> = sessions
+    // 1. Sessions (ranked: Needs you -> Working -> Recent -> Archived)
+    let mut ranked: Vec<(u8, usize, &Listed, bool)> = sessions
         .iter()
-        .filter(|(_, listed, _, _)| {
+        .filter(|(_, listed, _)| {
             let folder = listed.session.projects.first().map(String::as_str).unwrap_or("");
             let computer = listed.host.computer_name();
             matches_query(trimmed, &[&listed.session.title, &listed.session.id.0, folder, computer.as_str()])
         })
-        .map(|&(idx, listed, unread, muted)| {
-            (session_rank(listed.session.state, unread, listed.session.archived), idx, listed, unread, muted)
-        })
+        .map(|&(idx, listed, muted)| (session_rank(listed.session.state, listed.session.archived), idx, listed, muted))
         .collect();
-    ranked.sort_by_key(|(rank, _, listed, _, _)| (*rank, std::cmp::Reverse(listed.session.updated_ms)));
+    ranked.sort_by_key(|(rank, _, listed, _)| (*rank, std::cmp::Reverse(listed.session.updated_ms)));
 
     let session_limit = if mode == Mode::Sessions || !trimmed.is_empty() { 14 } else { 6 };
-    for (pos, (_, host_idx, listed, unread, muted)) in ranked.into_iter().take(session_limit).enumerate() {
+    for (pos, (_, host_idx, listed, muted)) in ranked.into_iter().take(session_limit).enumerate() {
         let folder = listed.session.projects.first().map(String::as_str).unwrap_or("No folder");
         let computer = listed.host.computer_name();
         let subtitle = format!("{folder} · {} · {computer}", listed.session.id.0);
@@ -321,7 +300,6 @@ fn build_entries(
                 host_idx,
                 id: listed.session.id.clone(),
                 state: listed.session.state,
-                unread,
                 muted,
             },
         });
@@ -329,7 +307,7 @@ fn build_entries(
 
     // 2. Commands (in Mode::All)
     if mode == Mode::All {
-        for command in build_commands(has_open, open_unread, open_muted, results) {
+        for command in build_commands(has_open, open_muted, results) {
             if matches_query(trimmed, &[&command.title, &command.subtitle]) {
                 entries.push(command);
             }
@@ -424,13 +402,6 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     host.open_background(&session.id);
                 }
             }
-            CommandId::ToggleUnread => {
-                let host = desk.current();
-                if let Some(session) = host.open_session() {
-                    let unread = untracked(|| desk.is_unread(&host, &session.id));
-                    desk.set_unread(&host, &session.id, !unread);
-                }
-            }
             CommandId::ToggleMute => {
                 let host = desk.current();
                 if let Some(session) = host.open_session() {
@@ -453,37 +424,42 @@ pub(crate) fn button(open: Open) -> impl IntoElement {
 
 /// Floating Command Palette & Quick Session Switcher overlay.
 pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
+    let is_open = move || open.with(Option::is_some);
+    let last_mode = signal(Mode::All);
+    effect(move || {
+        if let Some(m) = open.get() {
+            last_mode.set(m);
+        }
+    });
+    let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, palette_opens, palette_closes);
     when(
-        move || open.with(Option::is_some),
+        on_screen,
         move || {
             let query = signal(String::new());
             let selected = signal(0_usize);
             let close = move || open.set(None);
 
-            let mode = move || open.get().unwrap_or(Mode::All);
+            let mode = move || open.get().unwrap_or_else(|| last_mode.get());
 
             let snapshot = computed(move || {
                 let listed = actions.desk.sessions();
                 let mut hosts: Vec<Host> = Vec::new();
-                let mut rows: Vec<(usize, Listed, bool, bool)> = Vec::with_capacity(listed.len());
+                let mut rows: Vec<(usize, Listed, bool)> = Vec::with_capacity(listed.len());
                 for item in listed {
                     let host_idx = hosts.iter().position(|h| *h == item.host).unwrap_or_else(|| {
                         hosts.push(item.host);
                         hosts.len() - 1
                     });
-                    let unread = actions.desk.is_unread(&item.host, &item.session.id);
                     let muted = actions.desk.is_muted(&item.host, &item.session.id);
-                    rows.push((host_idx, item, unread, muted));
+                    rows.push((host_idx, item, muted));
                 }
                 let current = actions.desk.current();
                 let open_session = current.open_session();
                 let has_open = open_session.is_some();
-                let open_unread = open_session.as_ref().is_some_and(|s| actions.desk.is_unread(&current, &s.id));
                 let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
                 let results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
-                let refs: Vec<(usize, &Listed, bool, bool)> =
-                    rows.iter().map(|(idx, item, u, m)| (*idx, item, *u, *m)).collect();
-                let entries = build_entries(mode(), &query.get(), &refs, has_open, open_unread, open_muted, &results);
+                let refs: Vec<(usize, &Listed, bool)> = rows.iter().map(|(idx, item, m)| (*idx, item, *m)).collect();
+                let entries = build_entries(mode(), &query.get(), &refs, has_open, open_muted, &results);
                 (entries, hosts)
             });
 
@@ -590,7 +566,6 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     let dot = match entry.kind {
                         EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
                         EntryKind::Session { state: SessionState::Running, .. } => Some(ink(Ink::Live)),
-                        EntryKind::Session { unread: true, .. } => Some(ink(Ink::Attention)),
                         _ => None,
                     };
                     let leading = match dot {
@@ -685,13 +660,21 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .border_color(|| theme().border)
                 .bg(|| theme().card)
                 .shadow_2xl()
+                .origin_top()
+                .bind_motion(&card_motion)
                 .test_id("command-palette")
                 .child(search_bar)
                 .child(list)
                 .child(footer);
 
-            let backdrop =
-                view().absolute().inset_0().focusable(false).bg(|| ink(Ink::Scrim).opacity(0.24)).on_press(close);
+            let backdrop = view()
+                .absolute()
+                .inset_0()
+                .focusable(false)
+                .bg(|| ink(Ink::Scrim).opacity(0.24))
+                .bind_motion(&backdrop_motion)
+                .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                .on_press(close);
 
             let room = view()
                 .absolute()
@@ -703,7 +686,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .pointer_events(PointerEvents::BoxNone)
                 .child(card);
 
-            view().absolute().inset_0().child(backdrop).child(room)
+            view()
+                .absolute()
+                .inset_0()
+                .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                .child(backdrop)
+                .child(room)
         },
     )
 }
@@ -722,20 +710,19 @@ mod tests {
     #[test]
     fn palette_filters_commands_and_offers_session_creation_for_freeform_queries() {
         let none = SessionResults::default();
-        let entries = build_entries(Mode::All, "diagnostics", &[], false, false, false, &none);
+        let entries = build_entries(Mode::All, "diagnostics", &[], false, false, &none);
         assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(entries.iter().any(|e| matches!(&e.kind, EntryKind::CreateSession(q) if q == "diagnostics")));
 
-        let session_only = build_entries(Mode::Sessions, "fix build", &[], false, false, false, &none);
+        let session_only = build_entries(Mode::Sessions, "fix build", &[], false, false, &none);
         assert_eq!(session_only.len(), 1);
         assert!(matches!(&session_only[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
     }
 
     #[test]
-    fn open_session_commands_reflect_unread_mute_and_results() {
+    fn open_session_commands_reflect_mute_and_results() {
         let none = SessionResults::default();
-        let cmds = build_commands(true, false, false, &none);
-        assert!(cmds.iter().any(|e| e.title == "Mark session as unread"));
+        let cmds = build_commands(true, false, &none);
         assert!(cmds.iter().any(|e| e.title == "Mute session"));
         assert!(!cmds.iter().any(|e| e.title == "Open Changes"));
 
@@ -745,8 +732,7 @@ mod tests {
             files: Some("2 files to save".into()),
             background: Some("1 background task".into()),
         };
-        let toggled = build_commands(true, true, true, &with_results);
-        assert!(toggled.iter().any(|e| e.title == "Mark session as read"));
+        let toggled = build_commands(true, true, &with_results);
         assert!(toggled.iter().any(|e| e.title == "Unmute session"));
         assert!(toggled.iter().any(|e| e.title == "Open Changes"));
         assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));

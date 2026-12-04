@@ -271,9 +271,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
         let needing = sessions
             .iter()
             .filter(|listed| {
-                !desk.is_muted(&listed.host, &listed.session.id)
-                    && (listed.session.state == SessionState::Waiting
-                        || desk.is_unread(&listed.host, &listed.session.id))
+                !desk.is_muted(&listed.host, &listed.session.id) && listed.session.state == SessionState::Waiting
             })
             .count() as u32;
         set_badge(needing + missed.get());

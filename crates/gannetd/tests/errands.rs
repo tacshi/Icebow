@@ -761,3 +761,137 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
     let answer = result["errand"]["answer"].as_str().unwrap();
     assert!(answer.contains("Second turn") && !answer.contains("First turn"), "{answer}");
 }
+
+#[test]
+fn settling_a_session_cascades_to_pure_helper_children_and_grandchildren_only() {
+    let (_home, _host, own, updates) = on_its_own("errand-cascade-local");
+    assert!(own.does(Call::Unasked { host: gannet_proto::HostId("here".into()), unasked: true }));
+
+    // Independent session that will only be messaged (not started) by the parent.
+    assert!(own.send("Independent work", &[], None, None));
+    let existing = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.title == "Independent work" && it.state == SessionState::Done)
+    });
+    let existing_id = existing.iter().find(|it| it.title == "Independent work").unwrap().id.clone();
+
+    // Parent starts:
+    // 1. A child that itself starts a grandchild (testing transitive cascade).
+    // 2. A second child that will later receive a human-authored follow-up (rule #3).
+    // 3. A message_session call to `existing_id` (must not be treated as a child).
+    let grandchild = serde_json::json!({ "request": "Grandchild task" });
+    let child_with_grandchild = serde_json::json!({ "request": format!("use gannet.start_session {grandchild}") });
+    let child_promoted = serde_json::json!({ "request": "Promoted child" });
+    let msg_existing = serde_json::json!({ "session": existing_id.0, "message": "Ping from parent" });
+    let parent_prompt = format!(
+        "use gannet.start_session {child_with_grandchild}\n\
+         use gannet.start_session {child_promoted}\n\
+         use gannet.message_session {msg_existing}"
+    );
+    assert!(own.send(&parent_prompt, &[], None, None));
+
+    let all_done = sessions_when(&updates, |s| s.len() == 5 && s.iter().all(|it| it.state == SessionState::Done));
+    let parent_id = all_done.iter().find(|it| it.title.starts_with("use gannet.start_session")).unwrap().id.clone();
+    let child1_id =
+        all_done.iter().find(|it| it.id != parent_id && it.title.contains("Grandchild task")).unwrap().id.clone();
+    let grandchild_id = all_done.iter().find(|it| it.title == "Grandchild task").unwrap().id.clone();
+    let child2_id = all_done.iter().find(|it| it.title == "Promoted child").unwrap().id.clone();
+
+    // Human sends a follow-up directly in `child2_id`, promoting it out of pure-helper status.
+    assert!(own.send("Human follow up", &[], Some(&child2_id), None));
+    sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == child2_id && it.state == SessionState::Done && it.turns == 2)
+    });
+
+    // Settle the parent.
+    assert!(own.does(Call::Settle { session: parent_id.clone() }));
+    let after = sessions_when(&updates, |s| {
+        find(s, &parent_id).settled && find(s, &child1_id).settled && find(s, &grandchild_id).settled
+    });
+    assert!(find(&after, &parent_id).settled);
+    assert!(find(&after, &child1_id).settled, "resting pure helper child should settle");
+    assert!(find(&after, &grandchild_id).settled, "resting pure helper grandchild should settle transitively");
+    assert!(!find(&after, &child2_id).settled, "child with a human-authored turn must not auto-settle");
+    assert!(!find(&after, &existing_id).settled, "existing session messaged via message_session must not auto-settle");
+}
+
+#[test]
+fn settling_a_session_skips_running_children() {
+    let (_home, _host, own, updates) = on_its_own("errand-cascade-running");
+    assert!(own.does(Call::Unasked { host: gannet_proto::HostId("here".into()), unasked: true }));
+
+    // Parent starts a slow child with a 1s wait (escaping 's' in JSON so the parent prompt itself
+    // does not match "slow"), so the parent finishes Done while the child is still Running.
+    assert!(own.send(
+        "use gannet.start_session {\"request\":\"A \\u0073low build\",\"seconds\":1}\nwithout waiting",
+        &[],
+        None,
+        None
+    ));
+    let ready = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.title == "A slow build" && it.state == SessionState::Running)
+            && s.iter().any(|it| it.title.starts_with("use gannet.start_session") && it.state == SessionState::Done)
+    });
+    let parent_id = ready.iter().find(|it| it.title.starts_with("use gannet.start_session")).unwrap().id.clone();
+    let child_id = ready.iter().find(|it| it.title == "A slow build").unwrap().id.clone();
+
+    assert!(own.does(Call::Settle { session: parent_id.clone() }));
+    let after = sessions_when(&updates, |s| find(s, &parent_id).settled);
+    assert!(find(&after, &parent_id).settled);
+    assert_eq!(find(&after, &child_id).state, SessionState::Running);
+    assert!(!find(&after, &child_id).settled, "running child must not be settled");
+    assert!(own.stop(&child_id));
+}
+
+#[test]
+fn settling_a_session_cascades_to_remote_pure_helpers_and_handles_offline_peers() {
+    let both = pair("errand-cascade-remote");
+    assert!(both.mac.does(Call::Computers {}));
+    let pc_id = computers(&both.mac_updates)[0].id.clone();
+    assert!(both.mac.does(Call::Unasked { host: pc_id, unasked: true }));
+
+    // Parent on The Mac starts two remote children on The studio PC.
+    let first = serde_json::json!({ "computer": "The studio PC", "request": "Remote pure helper" });
+    let second = serde_json::json!({ "computer": "The studio PC", "request": "Remote promoted helper" });
+    let prompt = format!("use gannet.start_session {first}\nuse gannet.start_session {second}");
+    assert!(both.mac.send(&prompt, &[], None, None));
+
+    let pc_done =
+        sessions_when(&both.pc_updates, |s| s.len() == 2 && s.iter().all(|it| it.state == SessionState::Done));
+    let pure_id = pc_done.iter().find(|it| it.title == "Remote pure helper").unwrap().id.clone();
+    let promoted_id = pc_done.iter().find(|it| it.title == "Remote promoted helper").unwrap().id.clone();
+    let mac_done = sessions_when(&both.mac_updates, first_is(SessionState::Done));
+    let parent_id = mac_done[0].id.clone();
+
+    // Human follows up directly in `promoted_id` on The studio PC (rule #3).
+    assert!(both._pc.send("Human takeover", &[], Some(&promoted_id), None));
+    sessions_when(&both.pc_updates, |s| {
+        s.iter().any(|it| it.id == promoted_id && it.state == SessionState::Done && it.turns == 2)
+    });
+
+    // Settling parent on The Mac cascades to `pure_id` on The studio PC, skipping `promoted_id`.
+    assert!(both.mac.does(Call::Settle { session: parent_id.clone() }));
+    let mac_after = sessions_when(&both.mac_updates, |s| find(s, &parent_id).settled);
+    assert!(find(&mac_after, &parent_id).settled);
+    let pc_after = sessions_when(&both.pc_updates, |s| find(s, &pure_id).settled);
+    assert!(find(&pc_after, &pure_id).settled, "remote pure helper should settle");
+    assert!(!find(&pc_after, &promoted_id).settled, "remote child with human turn must not auto-settle");
+
+    // Offline peer check: start another remote child, drop The studio PC, and settle the new parent.
+    assert!(both.mac.send("delegate to The studio PC: Offline peer test", &[], None, None));
+    sessions_when(&both.pc_updates, |s| {
+        s.iter().any(|it| it.title == "Offline peer test" && it.state == SessionState::Done)
+    });
+    let second_parent = sessions_when(&both.mac_updates, |s| {
+        s.iter().any(|it| it.title.contains("Offline peer test") && it.state == SessionState::Done)
+    })
+    .into_iter()
+    .find(|it| it.title.contains("Offline peer test"))
+    .unwrap()
+    .id;
+
+    let Pair { mac, mac_updates, _hosts: (_mac_host, pc_host), .. } = both;
+    drop(pc_host);
+    assert!(mac.does(Call::Settle { session: second_parent.clone() }));
+    let settled_offline = sessions_when(&mac_updates, |s| find(s, &second_parent).settled);
+    assert!(find(&settled_offline, &second_parent).settled, "parent settles cleanly even when remote peer is offline");
+}

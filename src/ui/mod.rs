@@ -30,23 +30,26 @@ pub(crate) use github::{
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold, following,
-    for_form, frame, group, home, home_around_line, leave_room_underneath, list_head, listing_some, notice, panes,
-    pictures, result_frame, result_frame_expandable, result_frame_with, room_above, room_below, row, search_field,
-    side_list, side_search, stack, stacked, toast, waiting,
+    for_form, frame, group, home, home_around_line, leave_room_underneath, list_head, listing_some, notice,
+    overlay_presence, panes, pictures, result_frame, result_frame_expandable, result_frame_with, room_above,
+    room_below, row, search_field, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
     Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
-pub(crate) use motion::{INSTANT, glides, stage_slides_in, stage_slides_out, words_rise};
+pub(crate) use motion::{
+    INSTANT, animate_popover, glides, palette_closes, palette_opens, result_closes, result_opens, stage_slides_in,
+    stage_slides_out, words_rise,
+};
 pub(crate) use open::open_in;
 pub(crate) use quota::{
     QuotaEntry, QuotaTone, quota_button_spoken, quota_details, quota_sheet, quota_strip, quota_subtitle,
     worst_quota_tone,
 };
 pub(crate) use session::{
-    Act, Answers, Face, Glanced, SessionRow, Spot, Waiting, asking_card, glance, glanced, offer_card, offering,
+    Act, Answers, Face, Glanced, Origin, SessionRow, Spot, Waiting, asking_card, glance, glanced, offer_card, offering,
     picture, plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{

@@ -209,6 +209,7 @@ impl Host {
                 tokio::task::spawn_blocking(move || sessions.attach(id.as_deref(), &name, at, &data.0)).await?
             }
             Call::Settle { session } => sessions.settle_seen(&session).map(done),
+            Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
             Call::Choose { session, request, choice } => sessions.choose(&session, &request, &choice).map(done),
             Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
@@ -544,6 +545,10 @@ impl Host {
 
     pub(crate) fn step(&self, session: &SessionId, text: &str) {
         self.sessions.step(session, text);
+    }
+
+    pub(crate) fn record_child(&self, parent: &SessionId, host: &HostId, child: &SessionId) {
+        let _ = self.shared.store().add_child(parent, host, child);
     }
 
     pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {

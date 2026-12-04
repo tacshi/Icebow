@@ -390,19 +390,23 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                         .tabular_nums()
                         .font_weight(STRONG),
                 );
-            popover()
-                .open(move || Some(open.get()))
-                .on_open_change(move |event: &PopoverEvent| {
-                    if let PopoverEvent::OpenChange(opened, _) = event {
-                        open.set(*opened);
-                    }
-                })
-                .placement(Placement::Bottom)
-                .align(Align::End)
-                .offset(px(6.0))
-                .margin(px(8.0))
-                .trigger(trigger)
-                .child(dynamic(list))
+            crate::ui::animate_popover(
+                popover()
+                    .open(move || Some(open.get()))
+                    .on_open_change(move |event: &PopoverEvent| {
+                        if let PopoverEvent::OpenChange(opened, _) = event {
+                            open.set(*opened);
+                        }
+                    })
+                    .placement(Placement::Bottom)
+                    .align(Align::End)
+                    .offset(px(6.0))
+                    .margin(px(8.0))
+                    .trigger(trigger)
+                    .child(dynamic(list)),
+                Placement::Bottom,
+                Align::End,
+            )
         },
     )
 }
@@ -559,6 +563,7 @@ mod tests {
             links: Vec::new(),
             pr_watch: None,
             paused: None,
+            from: None,
         }
     }
 

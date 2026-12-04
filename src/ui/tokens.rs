@@ -3,9 +3,10 @@ use nsh_core::{color::rgb, platform::Os, prelude::*};
 
 /// On an iPhone or an iPad Gannet takes iOS's own colours: its whites, blacks
 /// and greys, controls in the colour of the text, orange only for what
-/// waits for the person and red for what failed or destroys; and iOS's own
-/// font. The Mac keeps Gannet's theme, and a project's mark wears the same
-/// hue on every device. Values as iOS draws them, light then dark.
+/// waits for the person, green for what succeeded or was added, and red for
+/// what failed or destroys; and iOS's own font. The Mac keeps Gannet's theme,
+/// and a project's mark wears the same hue on every device. Values as iOS
+/// draws them, light then dark.
 const IOS: [(&str, u32, u32); 35] = [
     ("background", 0xF9F9FB, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
@@ -35,7 +36,7 @@ const IOS: [(&str, u32, u32); 35] = [
     ("live", 0x000000, 0xFFFFFF),
     ("live-wash", 0xEEEEF0, 0x2C2C2E),
     ("link", 0x000000, 0xFFFFFF),
-    ("success", 0x8A8A8E, 0x8D8D93),
+    ("success", 0x248A3D, 0x30D158),
     ("stage", 0xEFEFF4, 0x0B0B0A),
     ("toast-action", 0xFF9500, 0xFF9F0A),
     ("grouped-background", 0xF2F2F7, 0x000000),

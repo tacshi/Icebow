@@ -20,9 +20,9 @@ use crate::{
         AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
         PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, corner,
         danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words,
-        label, listed, mono, note, pairing, panes, pick, quota_details, row_button, rule, scope_pick, segmented,
-        segmented_words, setting, settings_frame, settings_list, small_icon_button, spaced, stack, stacked,
-        status_note, swatches, tile_row, toggle, ways, workings,
+        label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details, result_closes, result_opens,
+        row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame, settings_list,
+        small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways, workings,
     },
 };
 
@@ -1465,10 +1465,22 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
     if on_sheet() {
         return sheet(desk, open).into_element();
     }
+    let is_open = move || open.with(Option::is_some);
+    let last_part = signal(GENERAL);
+    effect(move || {
+        if let Some(part) = open.get().filter(|part| *part != LIST) {
+            last_part.set(part);
+        }
+    });
+    let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, result_opens, result_closes);
     when(
-        move || open.with(Option::is_some),
+        on_screen,
         move || {
-            let shown = move || open.get().filter(|part| *part != LIST).unwrap_or_else(|| first(desk));
+            let shown = move || {
+                open.get().filter(|part| *part != LIST).unwrap_or_else(|| {
+                    if is_open() { first(desk) } else { last_part.get() }
+                })
+            };
             let body = dynamic(move || {
                 let part = shown();
                 let _own = desk.own();
@@ -1495,6 +1507,9 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
                 move || open.set(None),
                 host_status,
                 move || open.set(Some(ABOUT)),
+                &card_motion,
+                &backdrop_motion,
+                is_open,
                 body,
             )
         },

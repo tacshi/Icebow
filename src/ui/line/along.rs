@@ -312,20 +312,24 @@ pub fn add_menu(
             system_menu(|| "Attach".into(), items, add, plus("Attach")).into_element()
         }),
         _ => untracked(|| {
-            popover()
-                .open(move || Some(listed.get()))
-                .on_open_change(move |event: &PopoverEvent| {
-                    if let PopoverEvent::OpenChange(open, _) = event {
-                        listed.set(*open);
-                    }
-                })
-                .placement(Placement::Top)
-                .align(Align::Start)
-                .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
-                .trigger(plus("Attach").selected(move || listed.get()))
-                .child(dynamic(list))
-                .into_element()
+            motion::animate_popover(
+                popover()
+                    .open(move || Some(listed.get()))
+                    .on_open_change(move |event: &PopoverEvent| {
+                        if let PopoverEvent::OpenChange(open, _) = event {
+                            listed.set(*open);
+                        }
+                    })
+                    .placement(Placement::Top)
+                    .align(Align::Start)
+                    .offset(px(8.0))
+                    .margin(px(tokens::MARGIN))
+                    .trigger(plus("Attach").selected(move || listed.get()))
+                    .child(dynamic(list)),
+                Placement::Top,
+                Align::Start,
+            )
+            .into_element()
         }),
     })
 }

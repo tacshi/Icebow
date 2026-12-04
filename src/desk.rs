@@ -913,14 +913,6 @@ impl Desk {
         }
     }
 
-    pub(crate) fn is_unread(&self, host: &Host, session: &SessionId) -> bool {
-        self.prefs.is_unread(&session_pref_key(host, session))
-    }
-
-    pub(crate) fn set_unread(&self, host: &Host, session: &SessionId, unread: bool) {
-        self.prefs.set_unread(&session_pref_key(host, session), unread);
-    }
-
     pub(crate) fn is_muted(&self, host: &Host, session: &SessionId) -> bool {
         self.prefs.is_muted(&session_pref_key(host, session))
     }
@@ -933,7 +925,6 @@ impl Desk {
     /// is already shown.
     pub(crate) fn open_on(&self, host: &Host, session: &SessionId) {
         batch(|| {
-            self.set_unread(host, session, false);
             if self.glancing.get_untracked() {
                 self.glancing.set(false);
             }
@@ -1406,6 +1397,7 @@ mod tests {
             links: Vec::new(),
             pr_watch: None,
             paused: None,
+            from: None,
         };
         let sessions = [session(&["tides"], 500), session(&["tides", "harbour"], 900), session(&[], 950)];
         assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");

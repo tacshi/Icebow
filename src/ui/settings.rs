@@ -152,6 +152,7 @@ pub struct HostStatus {
     pub online: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn settings_frame<B>(
     parts: Vec<Part>,
     shown: impl Fn() -> &'static str + Copy + 'static,
@@ -159,6 +160,9 @@ pub fn settings_frame<B>(
     on_close: impl Fn() + Copy + 'static,
     status: impl Fn() -> HostStatus + Copy + 'static,
     on_status: impl Fn() + Copy + 'static,
+    card_motion: &Motion,
+    backdrop_motion: &Motion,
+    interactive: impl Fn() -> bool + Copy + 'static,
     body: impl IntoChild<B>,
 ) -> View {
     let wide = tokens::panes();
@@ -205,7 +209,6 @@ pub fn settings_frame<B>(
         (None, Some(across(parts, shown, on_show)))
     };
     let page = view().flex_1().min_w(px(0.0)).child(head).child(across).child(held);
-    let opens = motion().entering(motion::result_opens());
     let card = view()
         .w_full()
         .h_full()
@@ -218,17 +221,17 @@ pub fn settings_frame<B>(
         .border_color(|| theme().border)
         .bg(|| theme().background)
         .shadow_2xl()
-        .bind_motion(&opens)
+        .bind_motion(card_motion)
         .test_id("settings")
         .child(side)
         .child(page);
-    let dims = motion().entering(motion::dims());
     let backdrop = view()
         .absolute()
         .inset_0()
         .focusable(false)
         .bg(|| tokens::ink(Ink::Scrim).opacity(0.3))
-        .bind_motion(&dims)
+        .bind_motion(backdrop_motion)
+        .style_when(move || !interactive(), |s| s.pointer_events(PointerEvents::None))
         .test_id("settings-backdrop")
         .on_press(on_close);
     let room = view()
@@ -239,7 +242,12 @@ pub fn settings_frame<B>(
         .p(px(if wide { AROUND } else { tokens::MARGIN }))
         .pointer_events(PointerEvents::BoxNone)
         .child(card);
-    view().absolute().inset_0().child(backdrop).child(room)
+    view()
+        .absolute()
+        .inset_0()
+        .style_when(move || !interactive(), |s| s.pointer_events(PointerEvents::None))
+        .child(backdrop)
+        .child(room)
 }
 
 /// One part of Settings to show, among the others: its glyph `marked` beside the part shown.
@@ -1452,20 +1460,24 @@ pub fn pick(
             .overflow_hidden()
             .child(scroll().max_h(px(PICK_LIST)).child(choices))
     };
-    popover()
-        .open(move || Some(listed.get()))
-        .on_open_change(move |event: &PopoverEvent| {
-            if let PopoverEvent::OpenChange(open, _) = event {
-                listed.set(*open);
-            }
-        })
-        .placement(Placement::Bottom)
-        .align(Align::End)
-        .offset(px(6.0))
-        .margin(px(tokens::MARGIN))
-        .trigger(trigger)
-        .child(dynamic(list))
-        .into_element()
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::End)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(trigger)
+            .child(dynamic(list)),
+        Placement::Bottom,
+        Align::End,
+    )
+    .into_element()
 }
 
 /// A compact picker matching [`Size::Sm`] buttons in height and surface, opening upward from a
@@ -1577,20 +1589,24 @@ pub fn pick_sm(
             .overflow_hidden()
             .child(scroll().max_h(px(PICK_LIST)).child(choices))
     };
-    popover()
-        .open(move || Some(listed.get()))
-        .on_open_change(move |event: &PopoverEvent| {
-            if let PopoverEvent::OpenChange(open, _) = event {
-                listed.set(*open && !disabled());
-            }
-        })
-        .placement(Placement::Top)
-        .align(Align::Start)
-        .offset(px(6.0))
-        .margin(px(tokens::MARGIN))
-        .trigger(trigger)
-        .child(dynamic(list))
-        .into_element()
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open && !disabled());
+                }
+            })
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(trigger)
+            .child(dynamic(list)),
+        Placement::Top,
+        Align::Start,
+    )
+    .into_element()
 }
 
 /// The choices as the system's menu shows them, one of them checked.

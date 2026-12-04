@@ -209,6 +209,9 @@ fn along(seen: Memo<Glanced>) -> View {
 fn spoken(seen: &Glanced) -> SharedString {
     let Glanced { face, glimpse, asks, pull } = seen;
     let mut said = vec![format!("{} {}", project_line(&face.folders), face.id)];
+    if let Some(from) = &face.from {
+        said.push(from.spoken.to_string());
+    }
     said.push(face.title.to_string());
     let stands = match face.state {
         SessionState::Running => {

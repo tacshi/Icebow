@@ -300,12 +300,7 @@ impl Geometry {
     pub(crate) fn caret_rect(&self, pos: usize, affinity: Affinity) -> Option<Bounds<Points>> {
         let id = self.text_at(pos)?;
         let (origin, geo) = self.text_box(id)?;
-        Some(text_caret_rect(
-            origin,
-            geo,
-            Self::text_offset(geo, pos),
-            affinity,
-        ))
+        text_caret_rect(origin, geo, Self::text_offset(geo, pos), affinity)
     }
 
     /// The box of the inline leaf at `pos` (content box): from the text
@@ -332,7 +327,7 @@ impl Geometry {
             .map
             .past_composition(pos - geo.start)
             .unwrap_or_else(|| Self::text_offset(geo, pos));
-        let b = text_caret_rect(origin, geo, t, affinity);
+        let b = text_caret_rect(origin, geo, t, affinity)?;
         let Some(line) = line_of(&geo.lines, t, affinity).map(|i| &geo.lines[i]) else {
             return Some(b);
         };
@@ -415,15 +410,17 @@ impl Geometry {
                 }
             }
         } else if through {
-            let caret = geo
+            if let Some(caret) = geo
                 .geometry
                 .as_ref()
                 .and_then(|g| g.caret_rect(TextPosition::new(b, nsh_core::Affinity::Downstream)))
-                .unwrap_or_else(|| fallback_caret_rect(geo, b, Affinity::Downstream));
-            out.push(Bounds::new(
-                caret.origin,
-                Size::new(px(4.0), caret.size.height),
-            ));
+                .or_else(|| fallback_caret_rect(geo, b, Affinity::Downstream))
+            {
+                out.push(Bounds::new(
+                    caret.origin,
+                    Size::new(px(4.0), caret.size.height),
+                ));
+            }
         }
         out
     }
@@ -546,36 +543,28 @@ impl Geometry {
 }
 
 /// The caret's box at text offset `t` of `geo`, whose text box is at
-/// `origin` in the content box.
+/// `origin` in the content box. Returns `None` before the text has laid out.
 fn text_caret_rect(
     origin: Point<Points>,
     geo: &TextGeo,
     t: u32,
     affinity: Affinity,
-) -> Bounds<Points> {
+) -> Option<Bounds<Points>> {
     let local = geo
         .geometry
         .as_ref()
         .and_then(|g| g.caret_rect(TextPosition::new(t, to_text_affinity(affinity))))
-        .unwrap_or_else(|| fallback_caret_rect(geo, t, affinity));
-    Bounds::new(origin + local.origin, local.size)
+        .or_else(|| fallback_caret_rect(geo, t, affinity))?;
+    Some(Bounds::new(origin + local.origin, local.size))
 }
 
 /// Linear fallback caret box when a textblock has lines but no `TextGeometry`.
-fn fallback_caret_rect(geo: &TextGeo, offset: u32, affinity: Affinity) -> Bounds<Points> {
-    match line_of(&geo.lines, offset, affinity) {
-        Some(i) => {
-            let line = &geo.lines[i];
-            Bounds::new(
-                Point::new(fallback_x(line, offset), line.y),
-                Size::new(px(0.0), line.height),
-            )
-        }
-        None => Bounds::new(
-            Point::default(),
-            Size::new(px(0.0), geo.frame.size.height.max(px(1.0))),
-        ),
-    }
+fn fallback_caret_rect(geo: &TextGeo, offset: u32, affinity: Affinity) -> Option<Bounds<Points>> {
+    let line = &geo.lines[line_of(&geo.lines, offset, affinity)?];
+    Some(Bounds::new(
+        Point::new(fallback_x(line, offset), line.y),
+        Size::new(px(0.0), line.height),
+    ))
 }
 
 /// Linear fallback x on `line` for content offset `o`.
@@ -826,5 +815,39 @@ mod tests {
         assert_eq!(m.to_doc(4), 2);
         assert_eq!(m.to_doc(5), 3);
         assert_eq!(m.to_doc(8), 3);
+    }
+
+    #[test]
+    fn caret_rect_waits_for_text_layout() {
+        let mut geo = Geometry::default();
+        let block_frame = Bounds::new(
+            Point::new(px(0.0), px(107.0)),
+            Size::new(px(200.0), px(20.0)),
+        );
+        geo.frames.insert(1, (Some(DOC), block_frame));
+        geo.texts.insert(
+            1,
+            TextGeo {
+                start: 1,
+                ..TextGeo::default()
+            },
+        );
+        // Block wrapper laid out, but text layout has not arrived yet.
+        assert_eq!(geo.caret_rect(1, Affinity::Downstream), None);
+        assert_eq!(geo.caret_glyph_rect(1, Affinity::Downstream), None);
+
+        // Once text lines arrive, caret_rect reports the real line height.
+        geo.texts.get_mut(&1).unwrap().lines.push(TextLine {
+            y: px(0.0),
+            height: px(20.0),
+            ..TextLine::default()
+        });
+        assert_eq!(
+            geo.caret_rect(1, Affinity::Downstream),
+            Some(Bounds::new(
+                Point::new(px(0.0), px(107.0)),
+                Size::new(px(0.0), px(20.0)),
+            ))
+        );
     }
 }

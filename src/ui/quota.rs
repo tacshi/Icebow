@@ -6,7 +6,7 @@
 
 use gannet_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{color::rgb, prelude::*};
 
 use super::{
     button::{focus_ring, small_icon_button},
@@ -24,6 +24,43 @@ const LOW_THRESHOLD: u8 = 25;
 const EXPANDED_MAX_H_COMPACT: f32 = 280.0;
 /// Maximum scrollable height for the expanded quota breakdown inside the desktop sidebar.
 const EXPANDED_MAX_H_DESKTOP: f32 = 440.0;
+/// Maximum visual slots per collapsed row in the sidebar quota strip.
+const MAX_ROW_SLOTS: usize = 3;
+/// Color stops (remaining %, (r, g, b)) for the continuous green -> red bar ramp on light themes.
+const RAMP_LIGHT: [(u8, (u8, u8, u8)); 4] = [
+    (0, (0xC4, 0x2B, 0x1E)),   // red
+    (25, (0xDF, 0x5E, 0x14)),  // orange
+    (55, (0xD9, 0x9B, 0x00)),  // amber
+    (100, (0x1E, 0x9E, 0x52)), // green
+];
+/// Color stops (remaining %, (r, g, b)) for the continuous green -> red bar ramp on dark themes.
+const RAMP_DARK: [(u8, (u8, u8, u8)); 4] = [
+    (0, (0xFF, 0x64, 0x5C)),   // red
+    (25, (0xFB, 0x92, 0x3C)),  // orange
+    (55, (0xF2, 0xC9, 0x4C)),  // amber
+    (100, (0x3E, 0xCF, 0x7A)), // green
+];
+
+fn sample_ramp(pct: u8, stops: &[(u8, (u8, u8, u8))]) -> u32 {
+    let p = pct.min(100);
+    for pair in stops.windows(2) {
+        let ((p0, c0), (p1, c1)) = (pair[0], pair[1]);
+        if p <= p1 {
+            let t = if p1 == p0 { 0.0 } else { f32::from(p - p0) / f32::from(p1 - p0) };
+            let lerp = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u32;
+            return (lerp(c0.0, c1.0) << 16) | (lerp(c0.1, c1.1) << 8) | lerp(c0.2, c1.2);
+        }
+    }
+    let (_, (r, g, b)) = stops[stops.len() - 1];
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+/// Smooth green-to-red fill color for a remaining-quota progress bar (100% green -> 0% red).
+fn progress_color(remaining_pct: u8, spent: bool) -> AdaptiveColor {
+    let pct = if spent { 0 } else { remaining_pct.min(100) };
+    AdaptiveColor::new(rgb(sample_ramp(pct, &RAMP_LIGHT)), rgb(sample_ramp(pct, &RAMP_DARK)))
+}
+
 /// Thickness of quota progress bars.
 const BAR_H: f32 = 3.0;
 
@@ -57,15 +94,6 @@ impl QuotaTone {
             return Self::Unlimited;
         }
         Self::Healthy
-    }
-
-    fn bar_color(self) -> AdaptiveColor {
-        match self {
-            Self::Healthy => tokens::ink(Ink::Live),
-            Self::Low => tokens::ink(Ink::Attention),
-            Self::Spent => theme().destructive,
-            Self::Unlimited => theme().muted_foreground,
-        }
     }
 
     fn text_color(self) -> AdaptiveColor {
@@ -171,10 +199,11 @@ pub fn quota_meter(remaining_pct: u8, spent: bool, width: Option<f32>) -> View {
         None => track.w_full(),
     };
     let fill = (share > 0.0).then(|| {
+        let color = progress_color(remaining_pct, spent);
         view()
             .h_full()
             .rounded_full()
-            .bg(move || tone.bar_color())
+            .bg(move || color)
             .transition_all()
             .duration(motion::BASE)
             .ease_out()
@@ -369,12 +398,6 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
                 .items_center()
                 .gap_2()
                 .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0)))
-                .child(
-                    label(entry.name.clone(), Type::Micro)
-                        .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(1)
-                        .flex_shrink_0(),
-                )
                 .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_1p5().child(meters));
         }
         let weight = 1.0 + 0.8 * (windows.len() - 1) as f32;
@@ -410,12 +433,6 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
             .items_center()
             .gap_2()
             .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0)))
-            .child(
-                label(entry.name.clone(), Type::Micro)
-                    .font_weight(FontWeight::MEDIUM)
-                    .number_of_lines(1)
-                    .flex_shrink_0(),
-            )
             .child(view().flex_1().min_w(px(28.0)).child(quota_meter(remaining_pct, spent, None)))
             .child(
                 label(pct, Type::Micro)
@@ -597,6 +614,45 @@ pub fn quota_sheet(
     dialog_frame_with("Quota", of, on_close, refresh, body)
 }
 
+/// How many horizontal slots one entry takes in the collapsed strip (multi-window agents take
+/// extra slots so they never crush neighboring providers).
+fn entry_slots(entry: &QuotaEntry) -> usize {
+    entry.quota.as_ref().map(|quota| quota.summary_windows().len().clamp(1, MAX_ROW_SLOTS)).unwrap_or(1)
+}
+
+/// Packs collapsed strip entries into balanced rows of at most [`MAX_ROW_SLOTS`] slots each:
+/// 1–3 slots stay on one row, 4 slots balance as 2+2, 5–6 slots wrap as 3+2 / 3+3, etc.
+fn pack_strip_rows(entries: &[QuotaEntry]) -> Vec<Vec<usize>> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    if entries.len() == 1 {
+        return vec![vec![0]];
+    }
+    let slots: Vec<usize> = entries.iter().map(entry_slots).collect();
+    let total: usize = slots.iter().sum();
+    if total <= MAX_ROW_SLOTS {
+        return vec![(0..entries.len()).collect()];
+    }
+    let target_rows = total.div_ceil(MAX_ROW_SLOTS);
+    let row_cap = total.div_ceil(target_rows).min(MAX_ROW_SLOTS);
+    let mut rows: Vec<Vec<usize>> = Vec::with_capacity(target_rows);
+    let mut current: Vec<usize> = Vec::new();
+    let mut used = 0_usize;
+    for (idx, weight) in slots.into_iter().enumerate() {
+        if !current.is_empty() && used + weight > row_cap {
+            rows.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        current.push(idx);
+        used += weight;
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    rows
+}
+
 /// Expandable at-a-glance quota strip.
 /// - `upward = true`: anchored above the sidebar footer (chevron points up when closed, down when open).
 /// - `upward = false`: anchored near the top of a narrow desktop session feed (chevron points right → down).
@@ -636,17 +692,19 @@ pub fn quota_strip(
             .accessibility_label(move || Some(strip_spoken(&entries(), open.get())))
             .on_press(toggle)
             .test_id("quota-toggle")
-            .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_2p5().child(dynamic(move || {
+            .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
                 let list = entries();
                 let single = list.len() == 1;
+                let packed = pack_strip_rows(&list);
                 untracked(move || {
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_2p5()
-                        .child(list.iter().map(|entry| glance_cell(entry, single)).collect::<Vec<_>>())
+                    let rows: Vec<View> = packed
+                        .into_iter()
+                        .map(|indices| {
+                            let cells: Vec<View> = indices.into_iter().map(|i| glance_cell(&list[i], single)).collect();
+                            view().w_full().flex_row().items_center().gap_2p5().child(cells)
+                        })
+                        .collect();
+                    view().w_full().gap_2().child(rows)
                 })
             })))
             .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
@@ -897,6 +955,59 @@ mod tests {
     }
 
     #[test]
+    fn single_provider_collapsed_strip_omits_provider_name() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SingleStripHarness() -> impl IntoElement {
+            let entries = move || {
+                vec![QuotaEntry {
+                    id: "agy".into(),
+                    name: "Antigravity".into(),
+                    glyph: Icon::Antigravity,
+                    quota: Some(AgentQuota {
+                        checked_ms: 1_000_000,
+                        windows: vec![
+                            QuotaWindow {
+                                id: "gemini-5h".into(),
+                                label: "Gemini \u{00b7} 5-hour".into(),
+                                remaining_pct: 81,
+                                window_mins: 300,
+                                resets_at_ms: 0,
+                            },
+                            QuotaWindow {
+                                id: "claude-5h".into(),
+                                label: "Claude/GPT \u{00b7} 5-hour".into(),
+                                remaining_pct: 100,
+                                window_mins: 300,
+                                resets_at_ms: 0,
+                            },
+                        ],
+                        ..AgentQuota::default()
+                    }),
+                }]
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SingleStripHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quota-toggle").unwrap();
+        app.wait_for("81%").unwrap();
+        app.wait_for("100%").unwrap();
+        assert_eq!(app.screen().count("Antigravity").unwrap(), 0, "collapsed strip should not show provider name");
+
+        app.press("id:quota-toggle").unwrap();
+        app.wait_for("Antigravity").unwrap();
+    }
+
+    #[test]
     fn phone_quota_capsule_button_opens_and_closes_sheet() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Points, Root, Size};
@@ -972,5 +1083,66 @@ mod tests {
         app.wait_for("text:refreshes:1").unwrap();
         app.press("label:Back to sessions").unwrap();
         app.wait_for_gone("id:quota-sheet", std::time::Duration::from_secs(3)).unwrap();
+    }
+
+    #[test]
+    fn pack_strip_rows_balances_more_than_three_providers_and_multi_window_agents() {
+        let single = |id: &str| QuotaEntry {
+            id: id.to_owned().into(),
+            name: id.to_owned().into(),
+            glyph: Icon::Claude,
+            quota: Some(sample_quota(80, 0, None)),
+        };
+        let dual_window = QuotaEntry {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            glyph: Icon::Antigravity,
+            quota: Some(AgentQuota {
+                checked_ms: 1_000_000,
+                windows: vec![
+                    QuotaWindow { id: "g".into(), label: "Gemini".into(), remaining_pct: 60, window_mins: 300, resets_at_ms: 0 },
+                    QuotaWindow { id: "c".into(), label: "Claude".into(), remaining_pct: 20, window_mins: 300, resets_at_ms: 0 },
+                ],
+                ..Default::default()
+            }),
+        };
+
+        assert_eq!(pack_strip_rows(&[single("a")]), vec![vec![0]]);
+        assert_eq!(pack_strip_rows(&[single("a"), single("b")]), vec![vec![0, 1]]);
+        assert_eq!(pack_strip_rows(&[single("a"), single("b"), single("c")]), vec![vec![0, 1, 2]]);
+        assert_eq!(
+            pack_strip_rows(&[single("a"), single("b"), single("c"), single("d")]),
+            vec![vec![0, 1], vec![2, 3]]
+        );
+        assert_eq!(
+            pack_strip_rows(&[single("a"), single("b"), single("c"), single("d"), single("e")]),
+            vec![vec![0, 1, 2], vec![3, 4]]
+        );
+        assert_eq!(
+            pack_strip_rows(&[single("a"), single("b"), single("c"), single("d"), single("e"), single("f")]),
+            vec![vec![0, 1, 2], vec![3, 4, 5]]
+        );
+        assert_eq!(
+            pack_strip_rows(&[single("a"), single("b"), dual_window]),
+            vec![vec![0, 1], vec![2]]
+        );
+    }
+
+    #[test]
+    fn progress_ramp_interpolates_from_green_to_red() {
+        assert_eq!(sample_ramp(100, &RAMP_LIGHT), 0x1E9E52);
+        assert_eq!(sample_ramp(55, &RAMP_LIGHT), 0xD99B00);
+        assert_eq!(sample_ramp(25, &RAMP_LIGHT), 0xDF5E14);
+        assert_eq!(sample_ramp(0, &RAMP_LIGHT), 0xC42B1E);
+
+        assert_eq!(sample_ramp(100, &RAMP_DARK), 0x3ECF7A);
+        assert_eq!(sample_ramp(55, &RAMP_DARK), 0xF2C94C);
+        assert_eq!(sample_ramp(25, &RAMP_DARK), 0xFB923C);
+        assert_eq!(sample_ramp(0, &RAMP_DARK), 0xFF645C);
+
+        let mid = sample_ramp(78, &RAMP_LIGHT);
+        assert_ne!(mid, 0x1E9E52);
+        assert_ne!(mid, 0xD99B00);
+        assert_eq!(progress_color(50, true), progress_color(0, false));
     }
 }

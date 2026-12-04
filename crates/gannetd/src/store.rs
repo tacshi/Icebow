@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    Changes, Chosen, Ci, CiState, Claim, Device, DeviceId, Event, Handed, HandedFile, Held, Item, Point, Project,
-    ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
+    Asker, Changes, Chosen, Ci, CiState, Claim, Device, DeviceId, Event, Handed, HandedFile, Held, HostId, Item, Point,
+    Project, ProjectId, Request, Seq, SessionId, SessionState, SessionSummary, Task,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     allowed TEXT,
     paused TEXT,
     agents TEXT,
+    asked_by TEXT,
     -- The turns it had when it last settled: it settles again only once a later turn leaves work.
     settled_turns INTEGER
 );
@@ -121,6 +122,12 @@ END;
 CREATE INDEX IF NOT EXISTS claims_by_session ON claims (session_id);
 CREATE INDEX IF NOT EXISTS turns_by_path ON turns (path);
 CREATE INDEX IF NOT EXISTS session_projects_by_path ON session_projects (path);
+CREATE TABLE IF NOT EXISTS session_children (
+    parent_session_id INTEGER NOT NULL,
+    child_host TEXT NOT NULL,
+    child_session TEXT NOT NULL,
+    PRIMARY KEY (parent_session_id, child_host, child_session)
+);
 CREATE TABLE IF NOT EXISTS session_github_links (
     session_id INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
     title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL, head_sha TEXT,
@@ -143,6 +150,7 @@ DROP TABLE IF EXISTS items;
 DROP TABLE IF EXISTS turns;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS session_projects;
+DROP TABLE IF EXISTS session_children;
 DROP TABLE IF EXISTS works;
 DROP TABLE IF EXISTS work_projects;";
 
@@ -349,7 +357,7 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch, paused, agents
+    pr_watch, paused, agents, asked_by
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -418,6 +426,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         links: row.get::<_, Option<String>>(25)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         pr_watch: row.get::<_, Option<String>>(26)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         paused: row.get::<_, Option<String>>(27)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        from: row.get::<_, Option<String>>(29)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -629,6 +638,7 @@ impl Store {
                 ("allowed", "TEXT"),
                 ("paused", "TEXT"),
                 ("agents", "TEXT"),
+                ("asked_by", "TEXT"),
                 ("settled_turns", "INTEGER"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
@@ -748,15 +758,23 @@ impl Store {
         Ok(Some(event))
     }
 
-    pub(crate) fn start(&mut self, title: &str, says: &str, projects: &[Project], taken: Taken<'_>) -> Result<Event> {
+    pub(crate) fn start(
+        &mut self,
+        title: &str,
+        says: &str,
+        projects: &[Project],
+        taken: Taken<'_>,
+        from: Option<&Asker>,
+    ) -> Result<Event> {
         let tx = self.db.transaction()?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
         let kept_agents = (!agents.is_empty()).then(|| serde_json::to_string(&agents)).transpose()?;
+        let kept_from = from.map(serde_json::to_string).transpose()?;
         tx.execute(
-            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms)
-             VALUES (?1, ?1, 'running', ?2, ?3, 1, ?4, ?5, ?3, ?6, ?7, ?3)",
-            params![title, says, now, taken.agent, kept_agents, taken.choice, taken.hops],
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by)
+             VALUES (?1, ?1, 'running', ?2, ?3, 1, ?4, ?5, ?3, ?6, ?7, ?3, ?8)",
+            params![title, says, now, taken.agent, kept_agents, taken.choice, taken.hops, kept_from],
         )?;
         let id = tx.last_insert_rowid();
         for (position, project) in projects.iter().enumerate() {
@@ -1950,6 +1968,36 @@ impl Store {
         Ok(Some(event))
     }
 
+    pub(crate) fn add_child(&mut self, parent: &SessionId, host: &HostId, child: &SessionId) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO session_children (parent_session_id, child_host, child_session) VALUES (?1, ?2, ?3)",
+            params![row(parent)?, host.0, child.0],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn children(&self, parent: &SessionId) -> Result<Vec<(HostId, SessionId)>> {
+        let mut of = self.db.prepare(
+            "SELECT child_host, child_session FROM session_children WHERE parent_session_id = ?1 ORDER BY child_host, child_session",
+        )?;
+        let found = of.query_map([row(parent)?], |r| Ok((HostId(r.get(0)?), SessionId(r.get(1)?))))?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn has_human_said(&self, session: &SessionId) -> Result<bool> {
+        let found: i64 = self.db.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM items
+                WHERE session_id = ?1
+                  AND json_extract(body, '$.item') = 'said'
+                  AND json_extract(body, '$.from') IS NULL
+            )",
+            [row(session)?],
+            |r| r.get(0),
+        )?;
+        Ok(found != 0)
+    }
+
     pub(crate) fn settle(&mut self, session: &SessionId, state: SessionState, says: &str) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction()?;
@@ -2160,7 +2208,7 @@ mod tests {
         }
         let mut store = Store::open(&path).unwrap();
         let Event::Session { session, .. } =
-            store.start("Now", "Starting", &[], Taken { agent: "Codex", choice: "codex-acp", hops: 0 }).unwrap()
+            store.start("Now", "Starting", &[], Taken { agent: "Codex", choice: "codex-acp", hops: 0 }, None).unwrap()
         else {
             panic!("a session that starts says so")
         };
@@ -2187,7 +2235,7 @@ mod tests {
 
     fn begun(store: &mut Store, title: &str) -> SessionSummary {
         let taken = Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 };
-        let Event::Session { session, .. } = store.start(title, "Starting", &[], taken).unwrap() else {
+        let Event::Session { session, .. } = store.start(title, "Starting", &[], taken, None).unwrap() else {
             panic!("a session that starts says so")
         };
         *session
@@ -2465,7 +2513,13 @@ mod tests {
     fn a_session_tracks_agents_that_ran_turns_in_order_and_deduplicates() {
         let (folder, mut store) = fresh("agents-history");
         let Event::Session { session, .. } = store
-            .start("Switch providers", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 })
+            .start(
+                "Switch providers",
+                "Starting",
+                &[],
+                Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 },
+                None,
+            )
             .unwrap()
         else {
             panic!("expected session");
@@ -2495,6 +2549,97 @@ mod tests {
             vec!["Antigravity", "Claude Code"],
             "returning to an earlier agent moves it to the end without duplicating"
         );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_session_started_by_another_session_keeps_its_asker_in_summary_and_snapshot() {
+        let (folder, mut store) = fresh("asked-by");
+        let asker = Asker {
+            session: SessionId("w65".into()),
+            title: "Pasted image issue".into(),
+            on: "ROCKYPC".into(),
+            hops: 1,
+        };
+        let Event::Session { session, .. } = store
+            .start(
+                "Verify caret on macOS",
+                "Starting",
+                &[],
+                Taken { agent: "Claude Code", choice: "claude-acp", hops: 1 },
+                Some(&asker),
+            )
+            .unwrap()
+        else {
+            panic!("expected session");
+        };
+        assert_eq!(session.from.as_ref(), Some(&asker));
+        assert_eq!(store.summary(&session.id).unwrap().unwrap().from.as_ref(), Some(&asker));
+        let Event::Snapshot { sessions, .. } = store.snapshot().unwrap() else { panic!("expected snapshot") };
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].from.as_ref(), Some(&asker));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn session_children_tracks_local_and_remote_children_without_duplicates() {
+        let (folder, mut store) = fresh("session-children");
+        let Event::Session { session: parent, .. } = store
+            .start("Parent", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+            .unwrap()
+        else {
+            panic!("expected session");
+        };
+        let here = HostId(gannet_proto::THIS_COMPUTER.to_owned());
+        let remote = HostId("peer-1".to_owned());
+        let c1 = SessionId("w2".into());
+        let c2 = SessionId("w9".into());
+        store.add_child(&parent.id, &here, &c1).unwrap();
+        store.add_child(&parent.id, &here, &c1).unwrap();
+        store.add_child(&parent.id, &remote, &c2).unwrap();
+        assert_eq!(store.children(&parent.id).unwrap(), vec![(here, c1), (remote, c2)]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn has_human_said_distinguishes_agent_only_helpers_from_human_turns() {
+        let (folder, mut store) = fresh("human-said");
+        let asker = Asker { session: SessionId("w1".into()), title: "Parent".into(), on: "Mac".into(), hops: 1 };
+        let Event::Session { session, .. } = store
+            .start(
+                "Helper",
+                "Starting",
+                &[],
+                Taken { agent: "Claude Code", choice: "claude-acp", hops: 1 },
+                Some(&asker),
+            )
+            .unwrap()
+        else {
+            panic!("expected session");
+        };
+        let from_agent = Item::Said {
+            delivery: None,
+            text: "Do the check".into(),
+            about: Vec::new(),
+            from: Some("Parent on Mac".into()),
+            files: Vec::new(),
+        };
+        store.steer(&session.id, &from_agent, 1).unwrap();
+        assert!(!store.has_human_said(&session.id).unwrap());
+
+        store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+        let from_human =
+            Item::Said { delivery: None, text: "Follow up".into(), about: Vec::new(), from: None, files: Vec::new() };
+        store
+            .again(
+                &session.id,
+                from_human,
+                "Starting",
+                Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 },
+                None,
+            )
+            .unwrap();
+        assert!(store.has_human_said(&session.id).unwrap());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

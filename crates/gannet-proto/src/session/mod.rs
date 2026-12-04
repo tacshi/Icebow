@@ -179,6 +179,9 @@ pub struct SessionSummary {
     /// once the agent can work again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
+    /// The session whose agent started this session, when created via `start_session`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::Asker>,
 }
 
 /// Why a session waits for its agent, and until when if the agent said.

@@ -26,12 +26,22 @@ use super::{
     tokens::{self, Corner, Ink},
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// Caller session id (e.g. `w65`), shown inline as `← w65`.
+    pub id: SharedString,
+    /// Spoken origin for screen readers (e.g. `from w65 on ROCKYPC` or `from w65`).
+    pub spoken: SharedString,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub state: SessionState,
     pub folders: Vec<SharedString>,
     /// Its id on its computer (`w4`), as agents and its worktree's branch name it.
     pub id: SharedString,
+    /// The session whose agent started this one, if created via `start_session`.
+    pub from: Option<Origin>,
     pub title: SharedString,
     /// The computer it runs on.
     pub computer: SharedString,
@@ -44,8 +54,6 @@ pub struct Face {
     pub recedes: bool,
     /// What it holds that only one session at a time uses, as its agent claimed it.
     pub holds: SharedString,
-    /// Explicitly marked as unread by the person until they open it again.
-    pub unread: bool,
     /// Muted: notifications and badge increments are suppressed for this session.
     pub muted: bool,
 }
@@ -66,9 +74,9 @@ fn project_line(folders: &[SharedString]) -> SharedString {
 /// shows them, rather than every word on it run together.
 fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
-    let unread = if face.unread { "unread" } else { "" };
+    let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
     let muted = if face.muted { "muted" } else { "" };
-    let parts = [face.title.as_str(), project.trim(), spoken(face.state), unread, muted];
+    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), muted];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
@@ -85,7 +93,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
     ) -> View {
         let face = computed(self.0);
         let settles = move || face.with(|face| face.settles);
-        let recedes = move || face.with(|face| face.recedes && !face.unread) && !open();
+        let recedes = move || face.with(|face| face.recedes) && !open();
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
@@ -147,6 +155,17 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .flex_shrink_0()
         .tabular_nums()
         .text_color(|| theme().muted_foreground.opacity(0.7));
+    let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
+    let origin = when(
+        move || from_id().is_some(),
+        move || {
+            label(move || format!("\u{2190} {}", from_id().unwrap_or_default()), small)
+                .flex_shrink_0()
+                .tabular_nums()
+                .number_of_lines(1_u32)
+                .text_color(|| theme().muted_foreground.opacity(0.7))
+        },
+    );
     let moved = move || face.with(|face| face.when.clone());
     let time = when(
         move || !moved().is_empty(),
@@ -161,11 +180,9 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
             })
         },
     );
-    let named = view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id);
-    let unread = move || face.with(|face| face.unread);
+    let named =
+        view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id).child(origin);
     let muted = move || face.with(|face| face.muted);
-    let unread_dot =
-        when(unread, || view().size(px(6.0)).rounded_full().flex_shrink_0().bg(|| tokens::ink(Ink::Attention)));
     let muted_icon = when(muted, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::BellOff, 11.0))
     });
@@ -177,7 +194,6 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .text_color(|| theme().muted_foreground)
         .child(glyph)
         .child(named)
-        .child(unread_dot)
         .child(muted_icon)
         .child(time)
 }
@@ -500,5 +516,89 @@ mod tests {
             spoken_agents(&names(&["Claude Code", "Codex", "Antigravity"])),
             Some("Antigravity (earlier Claude Code, Codex)".into())
         );
+    }
+
+    #[test]
+    fn session_row_shows_inline_origin_only_when_created_by_another_session() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        let face = |id: &'static str, title: &'static str, from: Option<Origin>| Face {
+            state: SessionState::Running,
+            folders: vec!["Gannet".into()],
+            id: id.into(),
+            from,
+            title: title.into(),
+            computer: "This Mac".into(),
+            agents: vec!["Claude Code".into()],
+            when: "2m".into(),
+            settles: false,
+            recedes: false,
+            holds: SharedString::default(),
+            muted: false,
+        };
+
+        let spawned = face(
+            "w115",
+            "Composer caret fix verification",
+            Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
+        );
+        let direct = face("w114", "Onboarding experience design", None);
+        assert_eq!(
+            row_name(&spawned),
+            "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running"
+        );
+        assert_eq!(row_name(&direct), "Onboarding experience design, Gannet w114, Running");
+
+        #[component]
+        fn RowHarness() -> impl IntoElement {
+            let spawned_face = move || Face {
+                state: SessionState::Running,
+                folders: vec!["Gannet".into()],
+                id: "w115".into(),
+                from: Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
+                title: "Composer caret fix verification".into(),
+                computer: "This Mac".into(),
+                agents: vec!["Claude Code".into()],
+                when: "2m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+            };
+            let direct_face = move || Face {
+                state: SessionState::Running,
+                folders: vec!["Gannet".into()],
+                id: "w114".into(),
+                from: None,
+                title: "Onboarding experience design".into(),
+                computer: "This Mac".into(),
+                agents: vec!["Claude Code".into()],
+                when: "4m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .w(px(280.0))
+                    .p_2()
+                    .gap_2()
+                    .child(SessionRow(spawned_face).listed("session-w115", || false, || {}, || {}))
+                    .child(SessionRow(direct_face).listed("session-w114", || false, || {}, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<RowHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:session-w115").unwrap();
+        app.wait_for("id:session-w114").unwrap();
+        app.wait_for("\u{2190} w65").unwrap();
+        assert_eq!(app.screen().count("\u{2190} w65").unwrap(), 1);
     }
 }

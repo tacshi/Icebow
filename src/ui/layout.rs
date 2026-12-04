@@ -154,6 +154,59 @@ pub fn arriving(up: impl Fn() -> bool + 'static) -> (Motion, impl Fn() -> bool +
     (lift, move || shown.get())
 }
 
+/// An overlay (card + scrim backdrop) that enters smoothly when `up` becomes true and stays
+/// mounted until its exit motion finishes when `up` becomes false, avoiding 1-frame pop-in/out flashes.
+pub fn overlay_presence(
+    up: impl Fn() -> bool + 'static,
+    card_in: fn() -> MotionSpec,
+    card_out: fn() -> MotionSpec,
+) -> (Motion, Motion, impl Fn() -> bool + Copy + 'static) {
+    let up = computed(up);
+    let card = motion();
+    let backdrop = motion();
+    let shown = signal(false);
+    effect(move || {
+        let coming = up.get();
+        untracked(|| {
+            if coming {
+                let enter_card = card_in();
+                let enter_backdrop = motion::dims();
+                if reduce_motion() {
+                    card.value(MotionChannel::Opacity).set(1.0);
+                    card.value(MotionChannel::Scale).set(1.0);
+                    card.value(MotionChannel::TranslateY).set(0.0);
+                    backdrop.value(MotionChannel::Opacity).set(1.0);
+                    shown.set(true);
+                } else {
+                    for (channel, start) in enter_card.start_values() {
+                        card.value(channel).set(start);
+                    }
+                    for (channel, start) in enter_backdrop.start_values() {
+                        backdrop.value(channel).set(start);
+                    }
+                    shown.set(true);
+                    let _ = card.play(enter_card);
+                    let _ = backdrop.play(enter_backdrop);
+                }
+            } else if shown.get() {
+                if reduce_motion() {
+                    shown.set(false);
+                    return;
+                }
+                let left_card = card.play(card_out());
+                let left_backdrop = backdrop.play(motion::undims());
+                drop(spawn(async move {
+                    let _ = left_backdrop.await;
+                    if left_card.await && !up.get_untracked() {
+                        shown.set(false);
+                    }
+                }));
+            }
+        });
+    });
+    (card, backdrop, move || shown.get())
+}
+
 fn scrolling() -> Scroll {
     scroll().flex_1().keyboard_dismiss_mode(KeyboardDismissMode::Interactive).keyboard_taps(KeyboardTaps::Handled)
 }
