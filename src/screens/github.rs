@@ -172,8 +172,7 @@ fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHubKind, numbe
 }
 
 pub(super) fn open_link(host: Host, open: Open, link: &GitHubLink) {
-    let parsed = parse_github_url(&link.url);
-    let slug = parsed.as_ref().map(|p| format!("{}/{}", p.owner, p.repo)).unwrap_or_else(|| link.repo.clone());
+    let slug = parse_github_repo_slug(&link.url).unwrap_or_else(|| link.repo.clone());
     let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
     if let Some(project) = resolve_project(&projects, &slug) {
         open_item(host, open, project, link.kind, link.number);
@@ -182,15 +181,7 @@ pub(super) fn open_link(host: Host, open: Open, link: &GitHubLink) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ParsedGitHubUrl {
-    owner: String,
-    repo: String,
-    kind: GitHubKind,
-    number: u64,
-}
-
-fn parse_github_url(url: &str) -> Option<ParsedGitHubUrl> {
+fn parse_github_repo_slug(url: &str) -> Option<String> {
     let trimmed = url.trim();
     let rest = if let Some(prefix) = trimmed.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")) {
         &trimmed[prefix.len()..]
@@ -206,34 +197,19 @@ fn parse_github_url(url: &str) -> Option<ParsedGitHubUrl> {
     let mut parts = path.split('/');
     let owner = parts.next().filter(|s| !s.is_empty())?;
     let repo = parts.next().filter(|s| !s.is_empty())?;
-    let kind = match parts.next()? {
-        "pull" => GitHubKind::PullRequest,
-        "issues" => GitHubKind::Issue,
+    match parts.next()? {
+        "pull" | "issues" => {}
         _ => return None,
-    };
-    let number = parts.next()?.parse::<u64>().ok().filter(|&n| n > 0)?;
+    }
+    let _number = parts.next()?.parse::<u64>().ok().filter(|&n| n > 0)?;
     if parts.next().is_some() {
         return None;
     }
-    Some(ParsedGitHubUrl { owner: owner.to_owned(), repo: repo.to_owned(), kind, number })
+    Some(format!("{owner}/{repo}"))
 }
 
 fn resolve_project(projects: &[Project], slug: &str) -> Option<ProjectId> {
     projects.iter().find(|p| p.github_repo.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(slug))).map(|p| p.id.clone())
-}
-
-/// Opens a GitHub pull request or issue URL in the built-in GitHub detail view when its repository
-/// matches a GitHub project on `host`. Returns `false` so callers can fall back to the browser.
-pub(super) fn open_url_in_app(host: Host, open: Open, url: &str) -> bool {
-    let Some(parsed) = parse_github_url(url) else {
-        return false;
-    };
-    let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
-    let Some(project) = resolve_project(&projects, &format!("{}/{}", parsed.owner, parsed.repo)) else {
-        return false;
-    };
-    open_item(host, open, project, parsed.kind, parsed.number);
-    true
 }
 
 pub(super) fn close(host: Host, open: Open) {
@@ -1960,32 +1936,19 @@ mod tests {
 
     #[test]
     fn parses_github_pr_and_issue_urls() {
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/pull/44").as_deref(), Some("ada/Gannet"));
         assert_eq!(
-            parse_github_url("https://github.com/ada/Gannet/pull/44"),
-            Some(ParsedGitHubUrl {
-                owner: "ada".into(),
-                repo: "Gannet".into(),
-                kind: GitHubKind::PullRequest,
-                number: 44,
-            })
+            parse_github_repo_slug("https://www.GitHub.com/ada/Gannet/pull/44/#issuecomment-99").as_deref(),
+            Some("ada/Gannet")
         );
         assert_eq!(
-            parse_github_url("https://www.GitHub.com/ada/Gannet/pull/44/#issuecomment-99"),
-            Some(ParsedGitHubUrl {
-                owner: "ada".into(),
-                repo: "Gannet".into(),
-                kind: GitHubKind::PullRequest,
-                number: 44,
-            })
+            parse_github_repo_slug("https://github.com/ada/Gannet/issues/18?w=1").as_deref(),
+            Some("ada/Gannet")
         );
-        assert_eq!(
-            parse_github_url("https://github.com/ada/Gannet/issues/18?w=1"),
-            Some(ParsedGitHubUrl { owner: "ada".into(), repo: "Gannet".into(), kind: GitHubKind::Issue, number: 18 })
-        );
-        assert_eq!(parse_github_url("https://github.com/ada/Gannet/pull/44/files"), None);
-        assert_eq!(parse_github_url("https://github.com/ada/Gannet/pull/0"), None);
-        assert_eq!(parse_github_url("https://github.com/ada/Gannet/issues/new"), None);
-        assert_eq!(parse_github_url("https://example.com/ada/Gannet/pull/44"), None);
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/pull/44/files"), None);
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/pull/0"), None);
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/issues/new"), None);
+        assert_eq!(parse_github_repo_slug("https://example.com/ada/Gannet/pull/44"), None);
     }
 
     #[test]
