@@ -318,22 +318,26 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                     .child(filter_bar)
             };
 
-            popover()
-                .open(move || Some(open.get()))
-                .on_open_change(move |event: &PopoverEvent| {
-                    if let PopoverEvent::OpenChange(now, _) = event {
-                        open.set(*now);
-                        if !*now {
-                            filter.set(String::new());
+            crate::ui::animate_popover(
+                popover()
+                    .open(move || Some(open.get()))
+                    .on_open_change(move |event: &PopoverEvent| {
+                        if let PopoverEvent::OpenChange(now, _) = event {
+                            open.set(*now);
+                            if !*now {
+                                filter.set(String::new());
+                            }
                         }
-                    }
-                })
-                .placement(Placement::Bottom)
-                .align(Align::End)
-                .offset(px(6.0))
-                .margin(px(8.0))
-                .trigger(trigger)
-                .child(dynamic(content))
+                    })
+                    .placement(Placement::Bottom)
+                    .align(Align::End)
+                    .offset(px(6.0))
+                    .margin(px(8.0))
+                    .trigger(trigger)
+                    .child(dynamic(content)),
+                Placement::Bottom,
+                Align::End,
+            )
         },
     )
 }

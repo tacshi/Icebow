@@ -8,7 +8,10 @@ use crate::{
     screens::{github, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
-    ui::{Corner, Icon, Ink, LineField, STRONG, Type, corner, icon, ink, label, mono, small_icon_button},
+    ui::{
+        Corner, Icon, Ink, LineField, STRONG, Type, corner, icon, ink, label, mono, overlay_presence, palette_closes,
+        palette_opens, small_icon_button,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,14 +456,22 @@ pub(crate) fn button(open: Open) -> impl IntoElement {
 
 /// Floating Command Palette & Quick Session Switcher overlay.
 pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
+    let is_open = move || open.with(Option::is_some);
+    let last_mode = signal(Mode::All);
+    effect(move || {
+        if let Some(m) = open.get() {
+            last_mode.set(m);
+        }
+    });
+    let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, palette_opens, palette_closes);
     when(
-        move || open.with(Option::is_some),
+        on_screen,
         move || {
             let query = signal(String::new());
             let selected = signal(0_usize);
             let close = move || open.set(None);
 
-            let mode = move || open.get().unwrap_or(Mode::All);
+            let mode = move || open.get().unwrap_or_else(|| last_mode.get());
 
             let snapshot = computed(move || {
                 let listed = actions.desk.sessions();
@@ -685,13 +696,21 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .border_color(|| theme().border)
                 .bg(|| theme().card)
                 .shadow_2xl()
+                .origin_top()
+                .bind_motion(&card_motion)
                 .test_id("command-palette")
                 .child(search_bar)
                 .child(list)
                 .child(footer);
 
-            let backdrop =
-                view().absolute().inset_0().focusable(false).bg(|| ink(Ink::Scrim).opacity(0.24)).on_press(close);
+            let backdrop = view()
+                .absolute()
+                .inset_0()
+                .focusable(false)
+                .bg(|| ink(Ink::Scrim).opacity(0.24))
+                .bind_motion(&backdrop_motion)
+                .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                .on_press(close);
 
             let room = view()
                 .absolute()
@@ -703,7 +722,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .pointer_events(PointerEvents::BoxNone)
                 .child(card);
 
-            view().absolute().inset_0().child(backdrop).child(room)
+            view()
+                .absolute()
+                .inset_0()
+                .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                .child(backdrop)
+                .child(room)
         },
     )
 }

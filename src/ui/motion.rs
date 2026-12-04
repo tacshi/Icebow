@@ -44,11 +44,84 @@ pub fn dims() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
 }
 
+/// What lies behind something over the window, clearing as it goes.
+pub fn undims() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN)).values(MotionChannel::Opacity, [1.0, 0.0])
+}
+
 pub fn result_opens() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.985, 1.0])
         .values(MotionChannel::TranslateY, [18.0, 0.0])
+}
+
+pub fn result_closes() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.985])
+        .values(MotionChannel::TranslateY, [0.0, 12.0])
+}
+
+/// The Command Palette dropping gently into view.
+pub fn palette_opens() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.97, 1.0])
+        .values(MotionChannel::TranslateY, [-8.0, 0.0])
+}
+
+/// The Command Palette receding smoothly on close.
+pub fn palette_closes() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(INSTANT).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.97])
+        .values(MotionChannel::TranslateY, [0.0, -6.0])
+}
+
+/// Applies enter and exit transitions to a [`nsh_base::PopoverElement`], anchored to the
+/// side of its trigger so it grows and settles smoothly instead of snapping in a single frame.
+pub fn animate_popover(
+    pop: nsh_base::PopoverElement,
+    placement: Placement,
+    align: Align,
+) -> nsh_base::PopoverElement {
+    let (enter_dy, exit_dy) = match placement {
+        Placement::Top => (6.0, 4.0),
+        Placement::Bottom => (-6.0, -4.0),
+        _ => (0.0, 0.0),
+    };
+    pop.popup_style(move |s| {
+        if reduce_motion() {
+            s
+        } else {
+            let s = match (placement, align) {
+                (Placement::Top, Align::Start) => s.origin_bottom_left(),
+                (Placement::Top, Align::End) => s.origin_bottom_right(),
+                (Placement::Top, Align::Center) => s.origin_bottom(),
+                (Placement::Bottom, Align::Start) => s.origin_top_left(),
+                (Placement::Bottom, Align::End) => s.origin_top_right(),
+                (Placement::Bottom, Align::Center) => s.origin_top(),
+                (Placement::Left, _) => s.origin_right(),
+                (Placement::Right, _) => s.origin_left(),
+            };
+            s.transition_all().duration(BASE).ease_out()
+        }
+    })
+    .popup_starting_style(move |s| {
+        if reduce_motion() {
+            s
+        } else {
+            s.opacity(0.0).scale(0.96).translate_y(px(enter_dy))
+        }
+    })
+    .popup_ending_style(move |s| {
+        if reduce_motion() {
+            s
+        } else {
+            s.transition_all().duration(SINK).ease_in().opacity(0.0).scale(0.97).translate_y(px(exit_dy))
+        }
+    })
 }
 
 /// A panel coming from the bar, dropping gently into place.

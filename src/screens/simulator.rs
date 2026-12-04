@@ -145,20 +145,24 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                 .child(label("Simulator", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
                 .child(each(move || simulators.running(), |simulator: &Simulator| simulator.id.0.clone(), row))
         };
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    listed.set(*open);
-                }
-            })
-            .placement(Placement::Bottom)
-            .align(Align::Start)
-            .offset(px(6.0))
-            .margin(px(8.0))
-            .trigger(trigger)
-            .child(dynamic(list))
-            .into_element()
+        crate::ui::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                    }
+                })
+                .placement(Placement::Bottom)
+                .align(Align::Start)
+                .offset(px(6.0))
+                .margin(px(8.0))
+                .trigger(trigger)
+                .child(dynamic(list)),
+            Placement::Bottom,
+            Align::Start,
+        )
+        .into_element()
     };
     dynamic(move || if several() { untracked(menu) } else { untracked(plain).into_element() })
 }

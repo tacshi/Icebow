@@ -809,20 +809,24 @@ fn bar_menu_trigger(
             .shadow_lg()
             .children(rows)
     };
-    popover()
-        .open(move || Some(listed.get()))
-        .on_open_change(move |event: &PopoverEvent| {
-            if let PopoverEvent::OpenChange(open, _) = event {
-                listed.set(*open);
-            }
-        })
-        .placement(placement)
-        .align(align)
-        .offset(px(6.0))
-        .margin(px(tokens::MARGIN))
-        .trigger(trigger.test_id(key).selected(move || listed.get()))
-        .child(dynamic(list))
-        .into_element()
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(placement)
+            .align(align)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(trigger.test_id(key).selected(move || listed.get()))
+            .child(dynamic(list)),
+        placement,
+        align,
+    )
+    .into_element()
 }
 
 fn frosted(pill: View) -> View {

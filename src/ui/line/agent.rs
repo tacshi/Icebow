@@ -1360,38 +1360,27 @@ where
                 .child(footer)
         };
 
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    if *open {
-                        on_open();
+        motion::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        if *open {
+                            on_open();
+                        }
+                        listed.set(*open);
                     }
-                    listed.set(*open);
-                }
-            })
-            .popup_style(|s| {
-                if reduce_motion() {
-                    s
-                } else {
-                    s.origin_bottom_left().transition_all().duration(motion::BASE).ease_out()
-                }
-            })
-            .popup_starting_style(|s| if reduce_motion() { s } else { s.opacity(0.0).scale(0.96).translate_y(px(6.0)) })
-            .popup_ending_style(|s| {
-                if reduce_motion() {
-                    s
-                } else {
-                    s.transition_all().duration(motion::SINK).ease_in().opacity(0.0).scale(0.97).translate_y(px(4.0))
-                }
-            })
-            .placement(Placement::Top)
-            .align(Align::Start)
-            .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
-            .trigger(chip)
-            .child(dynamic(move || untracked(content)))
-            .into_element()
+                })
+                .placement(Placement::Top)
+                .align(Align::Start)
+                .offset(px(8.0))
+                .margin(px(tokens::MARGIN))
+                .trigger(chip)
+                .child(dynamic(move || untracked(content))),
+            Placement::Top,
+            Align::Start,
+        )
+        .into_element()
     }
 }
 
