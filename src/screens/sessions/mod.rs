@@ -1013,6 +1013,7 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
             None::<View>,
         )
         .into_element(),
+        Showing::Unpaired if desk.asking_mode() => settings::role(desk).into_element(),
         Showing::Unpaired => {
             let asking = desk.asking_mode();
             let title = if asking { "How will you use Gannet here?" } else { "Pair with your computer" };
@@ -1083,11 +1084,16 @@ fn column(
     bars: Option<Bars>,
     gh: github::Open,
     composing: Signal<bool>,
+    settings_open: Open,
 ) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
+    let welcoming = computed(move || settings::welcome_step(desk));
     let list = dynamic(move || {
+        if let Some(step) = welcoming.get() {
+            return untracked(|| settings::welcome(desk, step, settings_open));
+        }
         let now = filling.get();
         if now == Showing::Sessions {
             return untracked(|| {
@@ -1258,17 +1264,26 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     }
 }
 
-fn pane(desk: Desk, field: LineField, gh: github::Open, composing: Signal<bool>) -> impl IntoElement {
+fn pane(
+    desk: Desk,
+    field: LineField,
+    gh: github::Open,
+    composing: Signal<bool>,
+    settings_open: Open,
+) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().open_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
     let offers = computed(move || desk.has_sessions() || !desk.projects().is_empty());
+    let welcoming = computed(move || settings::welcome_step(desk));
     dynamic(move || {
         let (host, open, showing, offers) = (host.get(), open.get(), showing.get(), offers.get());
-        untracked(|| match (open, showing) {
-            (Some(id), _) => opened(desk, host, id, field, gh).into_element(),
-            (None, Showing::Sessions | Showing::Nothing) if offers => start(desk, field).into_element(),
-            (None, other) => nothing(desk, host, field, composing, other),
+        let welcoming = welcoming.get();
+        untracked(|| match (open, showing, welcoming) {
+            (Some(id), _, _) => opened(desk, host, id, field, gh).into_element(),
+            (None, _, Some(step)) => settings::welcome(desk, step, settings_open),
+            (None, Showing::Sessions | Showing::Nothing, None) if offers => start(desk, field).into_element(),
+            (None, other, None) => nothing(desk, host, field, composing, other),
         })
     })
 }
@@ -1997,7 +2012,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             voice::stop();
         }
     });
-    let show_line = move || host().has_host() && (!phone || host().open_session().is_some() || composing.get());
+    let welcoming =
+        move || host().open_session().is_none() && !composing.get() && settings::welcome_step(desk).is_some();
+    let show_line =
+        move || host().has_host() && !welcoming() && (!phone || host().open_session().is_some() || composing.get());
     let line = when(show_line, move || {
         let on_talk: Option<Box<dyn Fn()>> = voice::available().then(|| {
             Box::new(move || {
@@ -2222,14 +2240,14 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             view().flex_1().gap_2().child(agents_quota(desk, true)).child(agents_update(desk)).child(bars.side_dock());
         let list = side_list(quiet_head(desk, finder), groups, folds, foot);
         let side = stacked("side", Some(bars.side()), || {}, list);
-        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, composing));
+        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, composing, open));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover)
     } else if panes() {
         let bar = top(desk, field, open, ways, finder, terminal_host);
-        let pane = glance::over(desk, pane(desk, field, ways.gh, composing));
+        let pane = glance::over(desk, pane(desk, field, ways.gh, composing, open));
         let (groups, folds) = inbox(desk);
         let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh));
         let line = steps_aside(move || desk.glancing(), line);
@@ -2239,7 +2257,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let bar = top(desk, field, open, ways, finder, terminal_host);
         frame(
             Top::Own(bar),
-            column(desk, field, finder, None, ways.gh, composing),
+            column(desk, field, finder, None, ways.gh, composing, open),
             None::<View>,
             || true,
             None::<View>,
@@ -2252,7 +2270,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let top = Top::<View>::System;
         frame(
             top,
-            column(desk, field, finder, Some(bars), ways.gh, composing),
+            column(desk, field, finder, Some(bars), ways.gh, composing, open),
             None::<View>,
             || true,
             None::<View>,

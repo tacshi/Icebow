@@ -1,6 +1,7 @@
 //! The sessions on this host: a person's or an agent's request starts or goes on with one, its
 //! agent is started and heard, and each turn is kept, settled, forked or rewound.
 
+mod brought;
 mod handover;
 mod waiting;
 
@@ -1957,7 +1958,7 @@ mod exit_tests {
             crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
                 .unwrap();
         let sessions = &host.sessions;
-        let session = sessions.begin("Cleanup race", &[], AGENT_AUTO, 0).unwrap();
+        let session = sessions.begin("Cleanup race", "Cleanup race", &[], AGENT_AUTO, 0).unwrap();
         let link =
             serde_json::from_value(json!({"kind":"pull_request","number":12,"repo":"studio/repo","state":"merged"}))
                 .unwrap();

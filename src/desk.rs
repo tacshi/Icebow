@@ -465,9 +465,10 @@ impl Desk {
             }
         });
         effect(move || {
-            if desk.prefs.local_host() == LocalHost::Ask
-                && desk.hosts.with(|all| all.iter().any(|host| host.elsewhere() && host.has_host()))
-            {
+            // Only a computer this one is paired with makes it one that looks in: the place held
+            // for pairing says it has a host while it first tries to reach one.
+            let paired = |host: &Host| host.elsewhere() && host.has_host() && gannet_link::paired(host.place().home());
+            if desk.prefs.local_host() == LocalHost::Ask && desk.hosts.with(|all| all.iter().any(paired)) {
                 untracked(|| desk.prefs.set_local_host(false));
             }
         });

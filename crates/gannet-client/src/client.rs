@@ -683,6 +683,11 @@ impl Keeper {
                 {
                     (self.hear)(Update::Folders(listing));
                 }
+                if let Some(kept) = value.get("kept")
+                    && let Ok(kept) = serde_json::from_value(kept.clone())
+                {
+                    (self.hear)(Update::Kept(kept));
+                }
                 if let Some(branches) = value.get("branches")
                     && let Ok(branches) = serde_json::from_value(branches.clone())
                 {

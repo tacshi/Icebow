@@ -4,9 +4,9 @@ use gannet_client::{Client, Link, Printed, Said, Step, Update};
 use gannet_link::{Given, Invitation};
 use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Chosen, Computer, Device,
-    DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostId, HostSettings, Key, Opener,
-    Patched, Permissions, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, ShownFile,
+    DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostId, HostSettings, KeptFolder,
+    Key, Opener, Patched, Permissions, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId,
+    SessionState, SessionSummary, ShownFile,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -353,6 +353,8 @@ pub(crate) struct Host {
     github: Signal<GitHubCache>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
+    /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
+    kept: Signal<Option<Vec<KeptFolder>>>,
     found: Signal<Option<Found>>,
     patched: Signal<Option<Patched>>,
     steps: Signal<HashMap<SessionId, Vec<Step>>>,
@@ -436,6 +438,7 @@ impl Host {
             github: signal(GitHubCache::default()),
             adding: signal(false),
             listing: signal(None),
+            kept: signal(None),
             found: signal(None),
             patched: signal(None),
             steps: signal(HashMap::new()),
@@ -709,6 +712,7 @@ impl Host {
                 }
             }
             Update::Folders(listing) => self.listing.set(Some(listing)),
+            Update::Kept(kept) => self.kept.set(Some(kept)),
             Update::Branches(branches) => self.branches.set(Some(branches)),
             Update::GitHubList(list) => self.github.update(|g| {
                 g.list = Some(*list);
@@ -1886,6 +1890,25 @@ impl Host {
     pub(crate) fn browse(&self, path: Option<String>) {
         self.listing.set(None);
         if !self.ask(Call::Folders { path }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Asks which folders the agents' own apps kept sessions in since `since_ms`.
+    pub(crate) fn look_kept(&self, since_ms: u64) {
+        self.kept.set(None);
+        if !self.ask(Call::Kept { since_ms }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn kept(&self) -> Option<Vec<KeptFolder>> {
+        self.kept.get()
+    }
+
+    /// Brings in the sessions kept since `since_ms` in `folders`, and none from `passed`.
+    pub(crate) fn bring_in(&self, since_ms: u64, folders: Vec<String>, passed: Vec<String>) {
+        if !self.ask(Call::BringIn { since_ms, folders, passed }) {
             self.say("The host did not hear that.");
         }
     }

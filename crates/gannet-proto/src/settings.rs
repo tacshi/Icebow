@@ -303,6 +303,45 @@ pub struct HostSettings {
     /// default order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failover_order: Vec<String>,
+    /// Whether sessions the person starts in an agent's own app (Claude Code or Codex, in a
+    /// terminal or their desktop apps) keep coming into Gannet once they go quiet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bring_in_new: bool,
+    /// How far bringing sessions in from the agents' own apps has come, while it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bringing: Option<Bringing>,
+}
+
+/// How far bringing sessions in has come: `done` of `of`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Bringing {
+    pub done: u32,
+    pub of: u32,
+}
+
+/// A folder where an agent's own app kept sessions Gannet does not have yet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KeptFolder {
+    pub folder: String,
+    /// When its app last wrote to the newest of them.
+    pub newest_ms: u64,
+    /// How many each agent's app kept there, the most first.
+    pub agents: Vec<KeptBy>,
+}
+
+impl KeptFolder {
+    pub fn sessions(&self) -> u32 {
+        self.agents.iter().map(|by| by.sessions).sum()
+    }
+}
+
+/// How many sessions one agent's app kept in a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KeptBy {
+    /// The id of the agent that takes them up again in Gannet, and its name.
+    pub agent: String,
+    pub name: String,
+    pub sessions: u32,
 }
 
 /// One piece of what Gannet tells each agent it starts on a host, after the agent's own system

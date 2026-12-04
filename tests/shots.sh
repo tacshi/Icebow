@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-parts="${*:-works history devices choices changes results settings agents agent ask}"
+parts="${*:-works history devices choices changes results settings agents agent ask welcome}"
 adapter="$(command -v claude-agent-acp || true)"
 
 daemon=""
@@ -10,6 +10,8 @@ home=""
 host() {
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
   export GANNET_HOME="$home"
+  # Set up already, unless a part shows setting up.
+  [ -n "${welcoming:-}" ] || printf 'welcomed=role,agents,history,permissions,phone\n' > "$home/prefs"
   GANNET_RELAY=off target/debug/gannetd serve &
   daemon=$!
   for _ in $(seq 100); do
@@ -47,6 +49,46 @@ if [[ " $parts " == *" works "* ]]; then
   nsh test --target macos tests/sessions-shots.test.tsx --filter "a host" || status=$?
   rm -r /tmp/gannet-shots
   gone
+  [ -z "${status:-}" ] || exit "$status"
+fi
+
+# Sessions an agent's own app kept in `folder`, as `app` (claude or codex) writes them, last written
+# an hour ago: `title` and what was said, a line each.
+kept() {
+  local app="$1" folder="$2" id="$3" title="$4" said="$5" reply="$6" file
+  if [ "$app" = claude ]; then
+    file="$apps/.claude/projects/$(echo "$folder" | tr '/' '-')/$id.jsonl"
+    mkdir -p "$(dirname "$file")"
+    printf '{"type":"ai-title","aiTitle":"%s"}\n{"type":"user","cwd":"%s","entrypoint":"cli","timestamp":"2026-12-03T09:00:00.000Z","message":{"role":"user","content":"%s"}}\n{"type":"assistant","timestamp":"2026-12-03T09:01:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' \
+      "$title" "$folder" "$said" "$reply" > "$file"
+  else
+    file="$apps/.codex/sessions/2026/12/02/rollout-$id.jsonl"
+    mkdir -p "$(dirname "$file")"
+    printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s","originator":"codex-tui","source":"cli","timestamp":"2026-12-02T09:00:00.000Z"}}\n{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"%s"}]}}}\n{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"text","text":"%s"}]}}}\n' \
+      "$id" "$folder" "$said" "$reply" > "$file"
+  fi
+  perl -e 'my $then = time - 3600; utime $then, $then, @ARGV' "$file"
+}
+
+if [[ " $parts " == *" welcome "* ]]; then
+  cargo build -p gannetd --examples
+  home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
+  GANNET_HOME="$home" GANNET_DAEMON="$home/no-such-program" nsh test --target macos tests/welcome-shots.test.tsx --filter "where agents work" || status=$?
+  rm -r "$home"; home=""
+  [ -z "${status:-}" ] || exit "$status"
+  apps="$(mktemp -d "${TMPDIR:-/tmp}/mf-apps.XXXXXX")"
+  for project in tide-tables harbour-site scratch; do mkdir -p "$apps/code/$project"; done
+  kept claude "$apps/code/tide-tables" t1 "Fix the flaky tide test" "Why does the tide test flake?" "A race in setup."
+  kept claude "$apps/code/tide-tables" t2 "Add Scarborough tides" "Add Scarborough to the table" "Added it."
+  kept codex "$apps/code/tide-tables" t3 "" "Print the next high water" "Done."
+  kept codex "$apps/code/harbour-site" h1 "" "Make the harbour map load faster" "It loads in half the time."
+  kept claude "$apps/code/scratch" s1 "Try a CSV parser" "Which CSV parser is smallest?" "csv-core."
+  export GANNET_AGENT_HISTORY="$apps"
+  welcoming=1 GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  nsh test --target macos tests/welcome-shots.test.tsx --filter "the steps" || status=$?
+  gone
+  unset GANNET_AGENT_HISTORY
+  rm -r "$apps"
   [ -z "${status:-}" ] || exit "$status"
 fi
 

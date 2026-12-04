@@ -79,6 +79,8 @@ pub enum Update {
     Reach { host: HostId, reach: Vec<String>, name: Option<String> },
     Joined { screen: DeviceId, name: Option<String> },
     Folders(gannet_proto::FolderListing),
+    /// The folders where the agents' own apps kept sessions the host does not have yet.
+    Kept(Vec<gannet_proto::KeptFolder>),
     Branches(gannet_proto::Branches),
     GitHubList(Box<gannet_proto::GitHubList>),
     GitHubDetail(Box<gannet_proto::GitHubDetail>),

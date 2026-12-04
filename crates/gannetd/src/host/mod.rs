@@ -130,6 +130,7 @@ impl Host {
         self.watch_prompts();
         self.sessions.watch_landings();
         self.sessions.watch_waiting();
+        self.sessions.watch_kept();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
         self.ci.watch(
@@ -225,6 +226,8 @@ impl Host {
                 sessions.tool_busy(&session, text, call);
                 Ok(Value::Null)
             }
+            Call::Kept { since_ms } => Ok(json!({ "kept": sessions.kept(since_ms).await? })),
+            Call::BringIn { since_ms, folders, passed } => sessions.bring_in(since_ms, folders, passed).map(done),
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
