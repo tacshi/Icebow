@@ -751,6 +751,16 @@ pub(super) fn asking_mode(options: &[AgentOption]) -> Option<(String, String)> {
     Some((modes.id.clone(), asks.value.clone()))
 }
 
+/// Whether the agent's mode option is currently set to a mode that auto-accepts workspace edits
+/// (`auto`, `accept-edits`, `acceptEdits`).
+pub(super) fn auto_edits_mode(options: &[AgentOption]) -> bool {
+    let flat = |value: &str| value.to_lowercase().replace(['-', '_', ' '], "");
+    let Some(modes) = options.iter().find(|option| option.id == "mode" || flat(&option.category) == "mode") else {
+        return false;
+    };
+    matches!(flat(&modes.current).as_str(), "auto" | "acceptedits")
+}
+
 /// The choice on a plan put to the person for an agent that asks only in words: no to keep it
 /// planning.
 pub(super) const KEEP_PLANNING: &str = "keep-planning";

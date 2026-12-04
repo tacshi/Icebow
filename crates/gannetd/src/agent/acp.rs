@@ -472,6 +472,23 @@ fn unasked<'a>(params: &'a Value, allowed: &Allowed, routine: bool) -> Option<&'
     shape::allow_once(params)
 }
 
+/// The agent's own "this once" to answer a safe workspace/worktree file tool when the session is
+/// in an auto-edits ACP mode (`auto`, `accept-edits`, `acceptEdits`) outside planning and
+/// read-only mode, even when Guardian is off.
+fn auto_file_allow<'a>(
+    params: &'a Value,
+    options: &[AgentOption],
+    read_only: bool,
+    planning: bool,
+    roots: &[PathBuf],
+) -> Option<&'a Value> {
+    if read_only || planning || !shape::auto_edits_mode(options) {
+        return None;
+    }
+    guardian::review_auto_file_tool(params, roots)?;
+    shape::allow_once(params)
+}
+
 /// Something the agent asked the person and waits to hear, in or after a turn.
 struct Pending {
     /// The id of the request the person sees.
@@ -1222,6 +1239,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 guardian::Verdict::Ask => {}
             }
+        } else if !self.start.read_only && !planning {
+            let mut roots = self.start.folders.clone();
+            roots.push(self.start.outbox.clone());
+            roots.push(self.start.inbox.clone());
+            roots.push(self.start.attached.clone());
+            if let Some(yes) = auto_file_allow(params, &self.options, self.start.read_only, planning, &roots) {
+                let outcome = json!({ "outcome": "selected", "optionId": yes });
+                let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+                return wire(&mut self.session)?.send(reply).await;
+            }
         }
         self.asked_for += 1;
         let mut request = shape::request(params, self.asked_for);
@@ -1728,5 +1755,85 @@ mod tests {
         assert!(prompt.contains("most likely to send you next"), "{prompt}");
         assert!(prompt.contains("Person:\nCheck cargo speed"), "{prompt}");
         assert!(prompt.contains("Agent:\nVerification passed. Open a PR?"), "{prompt}");
+    }
+
+    #[test]
+    fn auto_edits_acp_modes_approve_safe_workspace_and_worktree_file_tools_without_guardian() {
+        let tmp = std::env::temp_dir().join(format!("gannet-acp-auto-edits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        let linked = tmp.join("worktrees/w1142-hooks");
+        let unrelated = tmp.join("worktrees/other");
+        std::fs::create_dir_all(repo.join(".git/worktrees/w1142-hooks")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(linked.join("src")).unwrap();
+        std::fs::create_dir_all(unrelated.join("src")).unwrap();
+        std::fs::write(repo.join(".git/worktrees/w1142-hooks/gitdir"), format!("{}\n", linked.join(".git").display()))
+            .unwrap();
+
+        let repo_file = repo.join("src/main.rs");
+        let wt_file = linked.join("src/role_hooks.rs");
+        let unrelated_file = unrelated.join("src/other.rs");
+        std::fs::write(&repo_file, "fn main() {}\n").unwrap();
+        std::fs::write(&wt_file, "pub fn hook() {}\n").unwrap();
+        std::fs::write(&unrelated_file, "pub fn other() {}\n").unwrap();
+
+        let mode_opt = |current: &str| {
+            vec![AgentOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                category: "mode".into(),
+                current: current.into(),
+                ..AgentOption::default()
+            }]
+        };
+        let file_req = |kind: &str, path: &Path| {
+            json!({
+                "toolCall": { "kind": kind, "title": format!("{kind} {}", path.display()), "rawInput": { "Path": path.to_string_lossy() } },
+                "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+            })
+        };
+        let roots = vec![repo.clone()];
+
+        for mode in ["auto", "accept-edits", "acceptEdits"] {
+            let opts = mode_opt(mode);
+            for kind in ["read", "search", "edit", "write"] {
+                assert_eq!(
+                    auto_file_allow(&file_req(kind, &repo_file), &opts, false, false, &roots),
+                    Some(&json!("allow")),
+                    "{mode} should allow {kind} in workspace"
+                );
+                assert_eq!(
+                    auto_file_allow(&file_req(kind, &wt_file), &opts, false, false, &roots),
+                    Some(&json!("allow")),
+                    "{mode} should allow {kind} in linked worktree"
+                );
+            }
+            // Sensitive paths and unrelated worktrees stay blocked.
+            assert_eq!(
+                auto_file_allow(&file_req("edit", &unrelated_file), &opts, false, false, &roots),
+                None,
+                "{mode} must block unrelated worktree"
+            );
+            assert_eq!(
+                auto_file_allow(&file_req("write", &repo.join(".git/hooks/pre-commit")), &opts, false, false, &roots),
+                None,
+                "{mode} must block sensitive .git/hooks"
+            );
+            // Shell commands are never auto-approved by auto_file_allow.
+            let exec_req = json!({
+                "toolCall": { "kind": "execute", "rawInput": { "CommandLine": "cargo test" } },
+                "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+            });
+            assert_eq!(auto_file_allow(&exec_req, &opts, false, false, &roots), None);
+        }
+
+        // Default mode, planning, and read-only must not auto-approve.
+        assert_eq!(auto_file_allow(&file_req("edit", &wt_file), &mode_opt("default"), false, false, &roots), None);
+        assert_eq!(auto_file_allow(&file_req("edit", &wt_file), &mode_opt("auto"), false, true, &roots), None);
+        assert_eq!(auto_file_allow(&file_req("edit", &wt_file), &mode_opt("auto"), true, false, &roots), None);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
