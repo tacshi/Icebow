@@ -8,7 +8,7 @@ use std::{
 };
 
 use gannet_client::Link;
-use gannet_proto::{AgentCommand, Computer, FoundFile, HostId, Project, Quote, SessionId, SessionSummary};
+use gannet_proto::{AgentCommand, Computer, FoundFile, HostId, Project, ProjectId, Quote, SessionId, SessionSummary};
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
 use nsh_core::{file_dialog::OpenDialog, platform::Appearance, prelude::*};
@@ -737,6 +737,13 @@ impl Desk {
                 self.show(host);
             });
         }
+    }
+
+    /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
+    pub(crate) fn start_in(&self, host: &Host, project: &ProjectId) {
+        host.close_session();
+        self.work_on(host);
+        host.work_in(project);
     }
 
     /// Every computer's projects, in the order they were added, so that using one moves none.

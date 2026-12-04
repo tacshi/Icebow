@@ -1200,9 +1200,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         shown.into_iter().take(RECENT).collect::<Vec<_>>()
     });
     let pick = move |there: Host, project: &ProjectId| {
-        there.close_session();
-        desk.work_on(&there);
-        there.work_in(project);
+        desk.start_in(&there, project);
         field.focus();
     };
     let looked = std::cell::Cell::new(false);
