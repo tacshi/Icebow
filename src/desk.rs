@@ -694,6 +694,10 @@ impl Desk {
         self.drafts.attached().into_iter().map(Along).collect()
     }
 
+    pub(crate) fn has_along(&self) -> bool {
+        self.drafts.has_attached()
+    }
+
     pub(crate) fn take_off(&self, key: &str) {
         for Along(file) in self.along().into_iter().filter(|thing| thing.key() == key) {
             self.drafts.detach(&file);

@@ -2096,6 +2096,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 }),
             }),
             over: Some(view().gap_1().child(editing(desk)).child(goes_along(desk, field)).into_element()),
+            has_files: Some(Box::new(move || desk.has_along())),
             on_files: Some(Box::new(move |given: Given| {
                 desk.attach(given.found);
                 desk.paste(given.made, given.too_large);

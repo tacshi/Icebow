@@ -1817,3 +1817,38 @@ fn a_running_session_keeps_the_host_awake_until_it_stops() {
     assert!(device.does(Call::Stop { session }));
     awake(false);
 }
+
+#[test]
+fn bare_files_without_text_start_and_continue_a_session() {
+    let (home, _host, device, updates, storefront) = bench("bare-files");
+    let first_file = home.join("crash.ips");
+    std::fs::write(&first_file, "panic in main thread").unwrap();
+    let start = gannet_proto::Saying {
+        projects: vec![storefront.id.clone()],
+        files: vec![first_file.to_string_lossy().into_owned()],
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(start)), "a bare file is enough to start a session");
+    let session = started(&updates);
+    let full = answer_of(&updates, &session, "With crash.ips: panic in main thread");
+    assert!(full.contains("With crash.ips: panic in main thread"), "{full}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.title, "crash.ips");
+    assert_eq!(done.asked.as_deref(), Some(""));
+
+    let second_file = home.join("notes.txt");
+    std::fs::write(&second_file, "second file contents").unwrap();
+    let follow = gannet_proto::Saying {
+        session: Some(session.clone()),
+        files: vec![second_file.to_string_lossy().into_owned()],
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(follow)), "a bare file is enough to continue a session");
+    let steps = steps_when(&updates, |steps| {
+        steps.iter().any(|step| step.by == By::Person && step.files.iter().any(|f| f.name == "notes.txt"))
+    });
+    let said = steps.iter().find(|step| step.by == By::Person).unwrap();
+    assert_eq!(said.text, "");
+    let full = answer_of(&updates, &session, "With notes.txt: second file contents");
+    assert!(full.contains("With notes.txt: second file contents"), "{full}");
+}

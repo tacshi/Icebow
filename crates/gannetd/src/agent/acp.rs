@@ -539,7 +539,9 @@ impl Said {
             let link = json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name });
             std::iter::once(link).chain(picture(file).filter(|_| pictures))
         };
-        std::iter::once(json!({ "type": "text", "text": self.text })).chain(self.files.iter().flat_map(with)).collect()
+        let text = (!self.text.is_empty() || self.files.is_empty())
+            .then(|| json!({ "type": "text", "text": self.text }));
+        text.into_iter().chain(self.files.iter().flat_map(with)).collect()
     }
 }
 
@@ -982,7 +984,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.last_said = said.text.clone();
         if let Some(before) = self.before.take() {
-            said.text = format!("{}\n\n{}", before.text, said.text);
+            said.text = if said.text.is_empty() { before.text } else { format!("{}\n\n{}", before.text, said.text) };
             if !before.files.is_empty() {
                 let mut files = before.files;
                 for file in said.files {

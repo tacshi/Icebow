@@ -348,7 +348,8 @@ impl Sessions {
             .filter(|quote| !quote.words.is_empty())
             .collect();
         let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
-        if text.is_empty() && !replied {
+        let has_files = said.files.iter().any(|file| !file.trim().is_empty());
+        if text.is_empty() && !replied && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
         let hops = said.from.as_ref().map_or(0, |asker| asker.hops + 1);
@@ -398,6 +399,8 @@ impl Sessions {
         let files = attached::taken(self.shared.home(), &said.files, screen == Screen::Own)?;
         let kept: Vec<HandedFile> =
             files.iter().filter_map(|file| attached::listed_file(self.shared.home(), file)).collect();
+        let names: Vec<String> =
+            files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         let asker =
             said.from.as_ref().map(|asker| format!("\u{201c}{}\u{201d} on {}", asker.title.trim(), asker.on.trim()));
         let (session, of) = match (&said.session, &choice) {
@@ -416,7 +419,8 @@ impl Sessions {
                     projects.push(self.project_at(folder)?);
                 }
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
-                let session = self.begin(text, &projects, choice, hops)?;
+                let fallback = attached::listed(&names);
+                let session = self.begin(text, &fallback, &projects, choice, hops)?;
                 let branching = branching(said);
                 if branching != Branching::Here {
                     self.work_apart(&session, &branching)?;
@@ -466,8 +470,6 @@ impl Sessions {
         if let Some(event) = attached.map_err(fail_back)? {
             self.tell(Change::Shell(event));
         }
-        let names: Vec<String> =
-            files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         if !names.is_empty() {
             self.moment(&session, &format!("Attached {}", attached::listed(&names)));
         }
@@ -555,7 +557,19 @@ impl Sessions {
         let sent = json!({ "own": screen == Screen::Own, "call": sent });
         let replies = said.about.iter().map(|quote| quote.reply.trim()).filter(|reply| !reply.is_empty());
         let shown = match said.text.trim() {
-            "" => replies.collect::<Vec<_>>().join(" "),
+            "" => {
+                let replied = replies.collect::<Vec<_>>().join(" ");
+                if !replied.is_empty() {
+                    replied
+                } else {
+                    let names: Vec<String> = said
+                        .files
+                        .iter()
+                        .filter_map(|file| Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .collect();
+                    attached::listed(&names)
+                }
+            }
             text => text.to_owned(),
         };
         let Some((held, event)) = self.store().hold(session, &shown, sent)? else { return Ok(None) };
@@ -1027,7 +1041,7 @@ impl Sessions {
         found()?.context("That folder became a project, and then was not one.")
     }
 
-    fn begin(&self, text: &str, projects: &[ProjectId], choice: &str, hops: u32) -> Result<SessionId> {
+    fn begin(&self, text: &str, fallback: &str, projects: &[ProjectId], choice: &str, hops: u32) -> Result<SessionId> {
         let agent = self.setup.taking_by(choice).map(|(name, _)| name).unwrap_or_default();
         let mut store = self.store();
         let known = store.projects()?;
@@ -1045,7 +1059,7 @@ impl Sessions {
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
         // It keeps the words asked, and is called by them as a title reads them.
-        let titled = attached::titled(text);
+        let titled = if text.is_empty() { fallback.to_owned() } else { attached::titled(text) };
         let named = if titled == text { None } else { store.name(&id, &titled)? };
         drop(store);
         self.tell(Change::Shell(named.unwrap_or(started)));

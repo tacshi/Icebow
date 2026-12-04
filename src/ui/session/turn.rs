@@ -121,7 +121,8 @@ fn said_acts(
     let edit = when(rewinds, move || {
         message_act(|| Icon::Edit, "Edit", Some(EDIT)).on_press(move || on_go(Going::Edit(said(), words())))
     });
-    let row = view().child(when_said(at, now)).child(fork).child(rewind).child(edit).child(copy_act(words));
+    let copy = when(move || !words().trim().is_empty(), move || copy_act(words));
+    let row = view().child(when_said(at, now)).child(fork).child(rewind).child(edit).child(copy);
     acts(row, shown)
 }
 
@@ -815,28 +816,36 @@ fn said(
         let said = of();
         said.files.iter().map(sent_file).chain(said.mentions.iter().map(pointed_at)).collect::<Vec<_>>()
     };
-    let bubble = view()
-        .max_w(relative(BUBBLE))
-        .px_4()
-        .py_3()
-        .gap_2()
-        .rounded(|| tokens::corner(Corner::Largest))
-        .bg(|| theme().muted)
-        .on_long_press(move || shown.update(|shown| *shown = !*shown))
-        .child(each(about, |quote: &Quote| quote.words.clone(), move |quote, _| sent_quote(quote, on_look)))
-        .child(quotable(
-            words::reading(text_view(), move || kept_lines(&words()).into(), Vec::new(), Fill::Bubble)
-                .gap_1p5()
-                .text_size(px(tokens::prose()))
-                .line_height(px(tokens::prose_line()))
-                .text_color(|| theme().foreground),
-            on_ask,
-        ));
+    let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
+    let bubble = when(has_bubble, move || {
+        view()
+            .max_w(relative(BUBBLE))
+            .px_4()
+            .py_3()
+            .gap_2()
+            .rounded(|| tokens::corner(Corner::Largest))
+            .bg(|| theme().muted)
+            .child(each(about, |quote: &Quote| quote.words.clone(), move |quote, _| sent_quote(quote, on_look)))
+            .child(when(
+                move || !words().trim().is_empty(),
+                move || {
+                    quotable(
+                        words::reading(text_view(), move || kept_lines(&words()).into(), Vec::new(), Fill::Bubble)
+                            .gap_1p5()
+                            .text_size(px(tokens::prose()))
+                            .line_height(px(tokens::prose_line()))
+                            .text_color(|| theme().foreground),
+                        on_ask,
+                    )
+                },
+            ))
+    });
     view()
         .group()
         .items_end()
         .gap_1p5()
         .pt_1()
+        .on_long_press(move || shown.update(|shown| *shown = !*shown))
         .child(when(
             move || from().is_some(),
             move || {

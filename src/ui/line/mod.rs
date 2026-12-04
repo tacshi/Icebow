@@ -44,6 +44,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub voice_level: Option<Signal<f32>>,
     pub stop: Option<Stop>,
     pub over: Option<AnyElement>,
+    pub has_files: Option<Box<dyn Fn() -> bool>>,
     pub on_files: Option<Box<dyn Fn(Given)>>,
     pub on_choose_files: Option<Box<dyn Fn()>>,
     pub takes_return: Option<Box<dyn Fn() -> bool>>,
@@ -256,6 +257,7 @@ where
             voice_level,
             stop,
             over,
+            has_files,
             on_files,
             on_choose_files,
             takes_return,
@@ -268,11 +270,12 @@ where
         let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
         let fingers = tokens::fingers();
         let least = tokens::control();
+        let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
         let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
-        let empty = move || draft.with(|text| text.trim().is_empty()) && !replied();
+        let empty = move || draft.with(|text| text.trim().is_empty()) && !replied() && !attached.get();
         let send = move || {
             let text = draft.get_untracked().trim().to_owned();
-            if (!text.is_empty() || untracked(replied)) && ready() {
+            if (!text.is_empty() || untracked(replied) || untracked(|| attached.get())) && ready() {
                 draft.set(String::new());
                 on_send(text);
             }
@@ -651,6 +654,7 @@ mod tests {
                 voice_level: None,
                 stop: None,
                 over: None,
+                has_files: None,
                 on_files: None,
                 on_choose_files: None,
                 takes_return: None,
@@ -702,6 +706,7 @@ mod tests {
                 voice_level: None,
                 stop: None,
                 over: None,
+                has_files: None,
                 on_files: None,
                 on_choose_files: None,
                 takes_return: None,
@@ -777,6 +782,7 @@ mod tests {
                 voice_level: Some(voice_level),
                 stop: None,
                 over: None,
+                has_files: None,
                 on_files: None,
                 on_choose_files: None,
                 takes_return: None,
@@ -823,5 +829,78 @@ mod tests {
 
         app.press("label:Send").unwrap();
         app.wait_for("text:sent:run the tests").unwrap();
+    }
+
+    #[test]
+    fn bare_files_enable_send_without_text() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn FileLine() -> impl IntoElement {
+            let draft = signal(String::new());
+            let has_files = signal(false);
+            let sent = signal(0_u64);
+            let field = LineField::default();
+            field.focus();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let line = Line {
+                    draft,
+                    quotes: signal(Vec::new()),
+                    predicts: || None,
+                    asks: || "Say what you want\u{2026}",
+                    field,
+                    ready: || true,
+                    on_send: move |words: String| {
+                        assert!(words.is_empty());
+                        sent.update(|count| *count += 1);
+                    },
+                    on_talk: None,
+                    talking: None,
+                    voice_level: None,
+                    stop: None,
+                    over: None,
+                    has_files: Some(Box::new(move || has_files.get())),
+                    on_files: None,
+                    on_choose_files: None,
+                    takes_return: None,
+                    naming: None,
+                    picture_at: None,
+                }
+                .build(None::<View>, None::<View>, None::<View>);
+                view()
+                    .w_full()
+                    .p_4()
+                    .child(line)
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label(|| Some("Attach".into()))
+                            .on_press(move || has_files.set(true))
+                            .child(text("Attach")),
+                    )
+                    .child(text(move || format!("sent:{}", sent.get())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FileLine>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:line").unwrap();
+
+        // Without files or text, Send is disabled and pressing Enter does nothing.
+        assert!(app.press("label:Send").is_err(), "Send is disabled without text or files");
+        app.press_key("enter").unwrap();
+        app.wait_for("text:sent:0").unwrap();
+
+        // Once a file is attached, pressing Send sends with empty text.
+        app.press("label:Attach").unwrap();
+        app.press("label:Send").unwrap();
+        app.wait_for("text:sent:1").unwrap();
+
+        // Pressing Enter in the focused field also sends bare files.
+        app.press_key("enter").unwrap();
+        app.wait_for("text:sent:2").unwrap();
     }
 }
