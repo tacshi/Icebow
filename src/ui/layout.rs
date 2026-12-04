@@ -518,15 +518,12 @@ fn result_bar<L, M, T>(
     let of = of.into_reactive();
     let has_of = of.clone();
     let named = if between { view().flex_shrink_0().max_w(px(220.0)) } else { view().flex_1() };
-    let named = named
-        .min_w(px(0.0))
-        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-        .child(when(
-            move || !has_of.get().is_empty(),
-            move || {
-                label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground)
-            },
-        ));
+    let named = named.min_w(px(0.0)).child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1)).child(when(
+        move || !has_of.get().is_empty(),
+        move || {
+            label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground)
+        },
+    ));
     view()
         .flex_row()
         .flex_shrink_0()
@@ -703,12 +700,8 @@ where
         .child(head)
         .child(middle)
         .child(view().flex_1().min_h(px(0.0)).child(body));
-    let content = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .pb_keyboard()
-        .when(full_screen, |v| v.bg(|| theme().background))
-        .child(inner);
+    let content =
+        view().flex_1().min_h(px(0.0)).pb_keyboard().when(full_screen, |v| v.bg(|| theme().background)).child(inner);
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
     let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
     nsh_base::dialog()
@@ -1459,6 +1452,28 @@ pub fn following<M>(
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
+    following_with(content, sent, live, hide_latest, true, "feed")
+}
+
+/// Like [`following`], for a session feed docked inside the Right Stage (which has its own reply
+/// bar below the scroll view rather than floating the global Line over it).
+pub fn following_in_stage<M>(
+    content: impl IntoChild<M>,
+    sent: impl Fn() -> usize + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+    hide_latest: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    following_with(content, sent, live, hide_latest, false, "stage-session-feed")
+}
+
+fn following_with<M>(
+    content: impl IntoChild<M>,
+    sent: impl Fn() -> usize + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+    hide_latest: impl Fn() -> bool + Copy + 'static,
+    under_line: bool,
+    test_id: &'static str,
+) -> impl IntoElement {
     let list = element_ref();
     let pinned = signal(true);
     let seen = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
@@ -1471,7 +1486,8 @@ pub fn following<M>(
         }
     });
     let room = room_below();
-    let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + room()))).on_layout(
+    let below = move || if under_line { room() } else { 0.0 };
+    let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below()))).on_layout(
         move |_: &Bounds<Points>| {
             if pinned.get_untracked() {
                 list.scroll_to_end(false);
@@ -1480,9 +1496,11 @@ pub fn following<M>(
     );
     let touched = std::rc::Rc::new(std::cell::Cell::new(f64::MIN));
     let (wheeled, dragged) = (touched.clone(), touched.clone());
-    runs_underneath(list);
+    if under_line {
+        runs_underneath(list);
+    }
     let scroll = scrolling()
-        .test_id("feed")
+        .test_id(test_id)
         .label("Conversation")
         .element_ref(&list)
         .event_throttle(50.0)
@@ -1536,7 +1554,7 @@ pub fn following<M>(
         .absolute()
         .left_0()
         .right_0()
-        .style_with(move |s| s.bottom(px(10.0 + room())))
+        .style_with(move |s| s.bottom(px(10.0 + below())))
         .items_center()
         .pointer_events(PointerEvents::BoxNone);
     view().flex_1().min_h(px(0.0)).relative().child(scroll).child(over.child(latest))
@@ -1675,14 +1693,10 @@ const NOTICE: f32 = 320.0;
 fn said(title: impl IntoReactive<SharedString>, words: impl IntoReactive<SharedString>) -> View {
     let words = words.into_reactive();
     let has_words = words.clone();
-    view()
-        .items_center()
-        .gap_2()
-        .child(heading(title).text_center())
-        .child(when(
-            move || !has_words.get().is_empty(),
-            move || label(words.clone(), Type::Body).text_center().text_pretty().text_color(|| theme().muted_foreground),
-        ))
+    view().items_center().gap_2().child(heading(title).text_center()).child(when(
+        move || !has_words.get().is_empty(),
+        move || label(words.clone(), Type::Body).text_center().text_pretty().text_color(|| theme().muted_foreground),
+    ))
 }
 
 fn middle(content: View) -> View {
@@ -1970,8 +1984,7 @@ mod tests {
             nsh_core::Edges { top: Points(59.0), right: Points(12.0), bottom: Points(34.0), left: Points(12.0) };
         let mut app = Headless::start(config).map_err(|e| e.to_string())?;
         app.wait_for("id:sheet-foot")?;
-        let bounds =
-            app.screen().layout("id:sheet-foot")?.ok_or_else(|| "sheet-foot not laid out".to_owned())?.bounds;
+        let bounds = app.screen().layout("id:sheet-foot")?.ok_or_else(|| "sheet-foot not laid out".to_owned())?.bounds;
         assert!(
             bounds.origin.y.0 + bounds.size.height.0 <= 844.0 - 34.0 + 0.5,
             "sheet footer must sit above bottom safe area (home indicator): {:?}",

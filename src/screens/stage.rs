@@ -105,6 +105,25 @@ pub(crate) fn controller(desk: Desk) {
         untracked(|| stage.prune_unavailable(active_session.as_ref()));
     });
 
+    // Clear Desk's companion session target when the user closes the Session surface via Stage's
+    // close button (or closes Stage altogether), and close it if the session disappears.
+    let session_surface_id = SurfaceId::session();
+    let was_session_open = Cell::new(false);
+    effect(move || {
+        let open = stage.is_surface_open(&session_surface_id);
+        let prev = was_session_open.replace(open);
+        if prev && !open {
+            untracked(|| desk.clear_beside());
+        }
+    });
+    effect(move || {
+        if let Some((host, id)) = desk.beside() {
+            if host.has_sessions() && host.session(&id).is_none() {
+                untracked(|| desk.close_beside());
+            }
+        }
+    });
+
     if !is_desktop() {
         return;
     }

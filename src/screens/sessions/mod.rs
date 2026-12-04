@@ -8,6 +8,7 @@ use gannet_proto::{
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
+mod beside;
 mod changes;
 mod diff_comment;
 mod glance;
@@ -34,7 +35,8 @@ use crate::{
         Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Quoting,
         Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
         add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, fingers, following,
-        foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath, list_head,
+        following_in_stage, foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath,
+        list_head,
         listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line,
         picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
         result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack, stacked,
@@ -757,7 +759,12 @@ impl Mentions for Known {
 
     fn open(&self, id: &str, on: Option<&str>) {
         if let Some(host) = self.on(on) {
-            self.desk.open(host.place().home(), &SessionId(id.to_owned()));
+            let target = SessionId(id.to_owned());
+            if panes() && untracked(|| self.desk.current().open_session().is_some()) {
+                self.desk.open_beside(&host, &target);
+            } else {
+                self.desk.open(host.place().home(), &target);
+            }
         }
     }
 
@@ -777,6 +784,17 @@ impl Mentions for Known {
 }
 
 fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::Open) -> impl IntoElement {
+    opened_feed(desk, host, id, field, gh, false)
+}
+
+pub(super) fn opened_feed(
+    desk: Desk,
+    host: Host,
+    id: SessionId,
+    field: LineField,
+    gh: github::Open,
+    in_stage: bool,
+) -> AnyElement {
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
@@ -911,8 +929,12 @@ fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::O
         .child(pr_offer)
         .child(pr_watch_offer)
         .child(queued(host, id, live));
-    let hide_latest = move || quoting.active() || desk.quotes().with(|quotes| !quotes.is_empty());
-    following(unfolded(detail), sent, live, hide_latest)
+    let hide_latest = move || quoting.active() || (!in_stage && desk.quotes().with(|quotes| !quotes.is_empty()));
+    if in_stage {
+        following_in_stage(unfolded(detail), sent, live, hide_latest).into_element()
+    } else {
+        following(unfolded(detail), sent, live, hide_latest).into_element()
+    }
 }
 
 fn queued(
@@ -1985,6 +2007,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         quote_from_terminal,
     ));
     right_stage.register(simulator::SimulatorSurface::new(desk));
+    right_stage.register(beside::SessionSurface::new(desk, ways.gh));
     stage::controller(desk);
     let composing = ways.composing;
     let quota = ways.quota;
