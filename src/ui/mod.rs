@@ -49,7 +49,7 @@ pub(crate) use quota::{
     worst_quota_tone,
 };
 pub(crate) use session::{
-    Act, Answers, Face, Glanced, SessionRow, Spot, Waiting, asking_card, glance, glanced, offer_card, offering,
+    Act, Answers, Face, Glanced, Origin, SessionRow, Spot, Waiting, asking_card, glance, glanced, offer_card, offering,
     picture, plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{
