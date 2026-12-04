@@ -54,6 +54,8 @@ const MOST_DRAWN: usize = 256 * 1024;
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// What an agent that asks for its plan only in words is told once the person approves it.
+/// What a new session says while its worktree is made, before its agent starts.
+const PREPARING: &str = "Preparing worktree\u{2026}";
 const GO_AHEAD: &str = "Approved. Go ahead with the plan.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,14 +440,14 @@ impl Sessions {
             files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         let asker =
             said.from.as_ref().map(|asker| format!("\u{201c}{}\u{201d} on {}", asker.title.trim(), asker.on.trim()));
-        let (session, of) = match (&said.session, &choice) {
+        let (session, of, prepare) = match (&said.session, &choice) {
             (Some(session), _) => {
                 let sent = kept.clone();
                 let (about, from) = (about.clone(), asker.clone());
                 let said = Item::Said { delivery: None, text: text.to_owned(), about, from, files: sent };
                 match steering {
-                    Some(_) => self.steered(session, said, hops).map(|()| (session.clone(), None))?,
-                    None => (session.clone(), Some(self.again(session, said, hops, queued)?)),
+                    Some(_) => self.steered(session, said, hops).map(|()| (session.clone(), None, None))?,
+                    None => (session.clone(), Some(self.again(session, said, hops, queued)?), None),
                 }
             }
             (None, choice) => {
@@ -457,9 +459,18 @@ impl Sessions {
                 let fallback = attached::listed(&names);
                 let session = self.begin(text, &fallback, &projects, choice, hops, said.from.as_ref())?;
                 let branching = branching(said);
-                if branching != Branching::Here {
-                    self.work_apart(&session, &branching)?;
-                }
+                let prepare = match branching {
+                    Branching::Here => None,
+                    Branching::New { .. } | Branching::PullRequest { .. } => {
+                        let has_repo =
+                            self.store().places(&session)?.into_iter().any(|place| files::is_repository(&place.path));
+                        has_repo.then_some(branching)
+                    }
+                    Branching::Existing { .. } => {
+                        self.work_apart(&session, &branching)?;
+                        None
+                    }
+                };
                 if said.links.iter().any(|link| link.kind == gannet_proto::GitHubKind::PullRequest) {
                     let _ = self.store().keep_carried(&session);
                 }
@@ -489,7 +500,7 @@ impl Sessions {
                 if let Some(asker) = &asker {
                     self.moment(&session, &format!("Asked by the agent of {asker}"));
                 }
-                (session, None)
+                (session, None, prepare)
             }
         };
         let fail_back = |why: anyhow::Error| -> anyhow::Error {
@@ -551,7 +562,8 @@ impl Sessions {
         }
         let turn = self.store().turn(&session);
         let turn = turn.map_err(fail_back)?;
-        self.ask(&session, &asked, files, of).map_err(fail_back)?;
+        let (turn_of, ask) = self.turn_ask(&session, &asked, files, of).map_err(fail_back)?;
+        self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
@@ -1296,13 +1308,18 @@ impl Sessions {
     }
 
     fn ask(self: &Arc<Self>, session: &SessionId, text: &str, files: Vec<PathBuf>, of: Option<u64>) -> Result<()> {
+        let (turn, ask) = self.turn_ask(session, text, files, of)?;
+        self.hand(session, turn, ask, None)
+    }
+
+    fn turn_ask(&self, session: &SessionId, text: &str, files: Vec<PathBuf>, of: Option<u64>) -> Result<(u64, Ask)> {
         let turn = self.store().turn(session)?;
         let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
         let chosen = self.chosen(session, &agent)?;
-        self.hand(session, turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen })
+        Ok((turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen }))
     }
 
-    fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask) -> Result<()> {
+    fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask, prepare: Option<Branching>) -> Result<()> {
         self.busy(session, |busy| *busy = Busy::default());
         let taking = self.setup.taking_for(session);
         let agent = taking.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
@@ -1365,17 +1382,68 @@ impl Sessions {
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(ask);
         let command = taking.map(|(_, command)| command);
+        let busy = match prepare {
+            Some(_) => Busy { told: Some(PREPARING.into()), tool: None },
+            None => Busy::default(),
+        };
         live.insert(
             session.clone(),
-            Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new(), busy: Busy::default() },
+            Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new(), busy },
         );
         drop(live);
+        if prepare.is_some() {
+            self.tell(Change::Busy { session: session.clone(), text: Some(PREPARING.into()) });
+        }
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
-            host.attend(&session, id, command, start, asked).await;
+            let mut start = start;
+            let ready = match prepare {
+                Some(branching) => host.prepare_apart(&session, branching, &mut start).await,
+                None => true,
+            };
+            if ready {
+                host.attend(&session, id, command, start, asked).await;
+            }
             host.agent_exited(session, id, browser).await;
         });
         Ok(())
+    }
+
+    /// Makes the worktrees a new session works in, after its first message was answered, and points
+    /// `start` at them. False when the session is not to start after all: it was stopped or
+    /// archived meanwhile, or making them failed, which stops it with why.
+    async fn prepare_apart(self: &Arc<Self>, session: &SessionId, branching: Branching, start: &mut Start) -> bool {
+        let (host, apart) = (self.clone(), session.clone());
+        let made = tokio::task::spawn_blocking(move || host.work_apart(&apart, &branching)).await;
+        let folders = match made {
+            Ok(Ok(())) => self.folders(session),
+            Ok(Err(why)) => Err(why),
+            Err(why) => Err(anyhow::anyhow!("{why}")),
+        };
+        let folders = match folders {
+            Ok(folders) => folders,
+            Err(why) => {
+                let _ =
+                    self.asking.end(session, SessionState::Stopped, &format!("Could not make its worktree: {why:#}"));
+                return false;
+            }
+        };
+        let summary = self.store().summary(session).ok().flatten();
+        if !summary.is_some_and(|now| now.state == SessionState::Running) {
+            return false;
+        }
+        let git = folders.iter().any(|folder| files::is_repository(folder));
+        let has = Has {
+            tools: start.tool.is_some(),
+            browser: start.browser.is_some(),
+            git,
+            handed: &start.outbox,
+            received: &start.inbox,
+        };
+        start.told = self.setup.told(&has);
+        start.folders = folders;
+        self.busy(session, |busy| busy.told = None);
+        true
     }
 
     async fn agent_exited(self: &Arc<Self>, session: SessionId, id: u64, browser: Option<agent::Browser>) {
@@ -1800,7 +1868,7 @@ impl Sessions {
             let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
             let turn = known.turns;
             pending.insert(session.clone(), PendingRewind { operation, to, done });
-            if let Err(why) = self.hand(session, turn, Ask::Rewind { turn, operation, cursor }) {
+            if let Err(why) = self.hand(session, turn, Ask::Rewind { turn, operation, cursor }, None) {
                 pending.remove(session);
                 return Err(why);
             }

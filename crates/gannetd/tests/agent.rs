@@ -1401,6 +1401,54 @@ tue,05:03
 }
 
 #[test]
+fn a_new_session_starts_before_its_worktree_is_made_and_its_agent_works_there_once_it_is() {
+    let home = home("worktree-gated");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    // The worktree's setup hook waits for the gate, so the worktree is not made until the test says.
+    let gate = home.join("gate").to_string_lossy().replace('\\', "/");
+    #[cfg(unix)]
+    let wait = format!("i=0; while [ ! -f '{gate}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done");
+    #[cfg(windows)]
+    let wait = format!(
+        "powershell -NoProfile -Command for($i=0; $i -lt 600 -and -not(Test-Path '{gate}'); $i++){{Start-Sleep -Milliseconds 50}}"
+    );
+    let config = serde_json::json!({ "worktree": { "setup": [wait] } });
+    std::fs::write(repo.join("gannet.json"), config.to_string()).unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = gannet_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        worktree: true,
+        ..gannet_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let busy = until(&updates, |update| match update {
+        Update::Busy { session: of, text: Some(text) } if *of == session => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(busy, "Preparing worktree\u{2026}");
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(!tree.join("notes.txt").exists(), "the agent waits for its worktree");
+
+    std::fs::write(home.join("gate"), "").unwrap();
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.worktree_branch, Some(format!("gannet/{}", session.0)));
+    assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
+}
+
+#[test]
 fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itself() {
     let home = home("in-place");
     let _host = host_with_agent(&home);

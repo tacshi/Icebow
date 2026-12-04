@@ -272,3 +272,51 @@ fn a_phone_adds_and_removes_its_computers_projects_in_settings() -> Result<(), S
     assert!(code.join("tide-tables/.git").is_dir());
     Ok(())
 }
+
+#[test]
+fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made() -> Result<(), String> {
+    let bench = Bench::new("being-made");
+    let _host = bench.host(5);
+    let mut app = bench.mac(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    let folder = bench.home.join("code/tide-tables");
+    std::fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "--quiet"]);
+    // Carrying on a branch makes its folder before the host answers; the setup hook holds that
+    // until the gate is there.
+    let gate = bench.home.join("gate");
+    let path = gate.to_string_lossy().replace('\\', "/");
+    let wait = if cfg!(windows) {
+        format!(
+            "powershell -NoProfile -Command for($i=0; $i -lt 600 -and -not(Test-Path '{path}'); $i++){{Start-Sleep -Milliseconds 50}}"
+        )
+    } else {
+        format!("i=0; while [ ! -f '{path}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done")
+    };
+    let config = serde_json::json!({ "worktree": { "setup": [wait] } });
+    std::fs::write(folder.join("gannet.json"), config.to_string()).unwrap();
+    git(&folder, &["add", "--all"]);
+    git(&folder, &["commit", "--quiet", "-m", "first"]);
+    git(&folder, &["branch", "tide-fix"]);
+    bench.project("tide-tables");
+    app.press("label:Where: No folder")?;
+    app.press("label:tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    app.press_key("Escape")?;
+    app.press("label:/^Branch: /")?;
+    app.wait_for("label:Carry on a branch")?;
+    app.press("label:Carry on a branch")?;
+    app.wait_for("label:tide-fix")?;
+    app.press("label:tide-fix")?;
+    app.wait_for("text:Carry on tide-fix")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:Look around")?;
+    app.wait_for_gone("text:/^Say what you want$/", GONE)?;
+    assert_eq!(app.screen().count("label:Work in tide-tables")?, 0, "the start page is gone at once");
+    assert!(!gate.exists(), "the host has not answered yet");
+
+    std::fs::write(&gate, "").unwrap();
+    app.wait_for("text:Works on tide-fix in a folder of its own")?;
+    assert_eq!(app.screen().count("text:/^Say what you want$/")?, 0, "it never went back to the start page");
+    Ok(())
+}

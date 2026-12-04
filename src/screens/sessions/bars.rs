@@ -209,7 +209,7 @@ impl Bars {
     pub(super) fn dock(self) -> impl IntoElement {
         let Self { desk, composing, .. } = self;
         when(
-            move || desk.current().open_session().is_none() && !composing.get() && keyboard_height().0 == 0.0,
+            move || desk.current().shown_session().is_none() && !composing.get() && keyboard_height().0 == 0.0,
             move || {
                 view()
                     .w_full()
@@ -266,7 +266,7 @@ impl Bars {
             BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.toggle_side());
         let title = move || match away(desk) {
             away if !away.is_empty() => BarTitle::plain(away),
-            _ => desk.current().open_session().as_ref().map(bar_title).unwrap_or_default(),
+            _ => desk.current().shown_session().as_ref().map(bar_title).unwrap_or_default(),
         };
         let hidden = move || !beside(desk);
         let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());

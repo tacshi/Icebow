@@ -371,6 +371,18 @@ struct Fleeting {
     busy: Option<String>,
 }
 
+const STARTING_ID: &str = "__starting__";
+
+#[derive(Clone, PartialEq)]
+struct PendingStart {
+    /// Set once the host answers with `Update::Started(id)`, until `Update::Sessions` includes `id`.
+    session: Option<SessionId>,
+    summary: SessionSummary,
+    /// False once the person left it before the host answered: it is no longer drawn, but another
+    /// session still cannot start until it is answered.
+    shown: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
@@ -399,6 +411,9 @@ pub(crate) struct Host {
     tray: Signal<Option<SessionId>>,
     pictures: Signal<Option<Pictures>>,
     open: Signal<Option<SessionId>>,
+    /// Optimistic summary shown while a newly submitted session is starting, so the composer does
+    /// not flash back to the empty start page before `Update::Started` and `Update::Sessions` land.
+    starting: Signal<Option<PendingStart>>,
     drafts: Drafts,
     trouble: Signal<Option<SharedString>>,
     sending: Signal<bool>,
@@ -493,6 +508,7 @@ impl Host {
             sending: shared.sending,
             outgoing: stored(HashMap::new()),
             quiet_sends: stored(Vec::new()),
+            starting: signal(None),
             side_by_side: shared.side_by_side,
             wrap_lines: shared.wrap_lines,
             changes_full_screen: shared.changes_full_screen,
@@ -603,6 +619,7 @@ impl Host {
             self.background.set(None);
             self.tray.set(None);
             self.open_as(None);
+            self.starting.set(None);
             self.outgoing.with(HashMap::clear);
             self.shown.set(None);
             self.reviewing.set(None);
@@ -703,7 +720,15 @@ impl Host {
                     self.saved.update(|all| all.retain(|(id, _, _), _| known(id)));
                 }
                 self.unfolded.with(|all| all.retain(|id, _| known(id)));
-                self.sessions.set(sessions);
+                let started_known = self.starting.with_untracked(|starting| {
+                    starting.as_ref().and_then(|pending| pending.session.as_ref()).is_some_and(known)
+                });
+                batch(|| {
+                    if started_known {
+                        self.starting.set(None);
+                    }
+                    self.sessions.set(sessions);
+                });
                 if more {
                     self.ask(Call::Settings {});
                 }
@@ -748,8 +773,21 @@ impl Host {
                     .quiet_sends
                     .with(|all| all.iter().position(|id| id == &session).map(|at| all.remove(at)).is_some());
                 if !quiet {
-                    self.open_as(Some(session));
-                    self.drafts.fork_opened();
+                    batch(|| {
+                        let known = self.sessions.with_untracked(|all| all.iter().any(|s| s.id == session));
+                        if known {
+                            self.starting.set(None);
+                        } else {
+                            self.starting.update(|starting| {
+                                if let Some(pending) = starting {
+                                    pending.session = Some(session.clone());
+                                    pending.summary.id = session.clone();
+                                }
+                            });
+                        }
+                        self.open_as(Some(session));
+                        self.drafts.fork_opened();
+                    });
                 }
             }
             Update::Sent { .. } | Update::Delivery { .. } => {}
@@ -1008,7 +1046,12 @@ impl Host {
     }
 
     pub(crate) fn can_send(&self) -> bool {
-        self.connected() && !self.sending.get()
+        self.connected() && !self.sending.get() && !self.start_unanswered()
+    }
+
+    /// A session was sent for and the host has not said it started yet.
+    fn start_unanswered(&self) -> bool {
+        self.starting.with(|starting| starting.as_ref().is_some_and(|pending| pending.session.is_none()))
     }
 
     pub(crate) fn sessions(&self) -> Vec<SessionSummary> {
@@ -1294,12 +1337,42 @@ impl Host {
         Start { session, projects: self.chosen.get_untracked() }
     }
 
+    /// The open session, once the host lists it. Only a session the host knows: what acts on the
+    /// open session asks this, never [`Self::shown_session`].
     pub(crate) fn open_session(&self) -> Option<SessionSummary> {
         let open = self.open.get()?;
         self.sessions.with(|sessions| sessions.iter().find(|session| session.id == open).cloned())
     }
 
+    /// The session the page draws: the open one, or the one just sent for while the host starts
+    /// it, so the page does not fall back to the empty start page in between. Its id is not the
+    /// host's until the host answers, so only drawing asks this.
+    pub(crate) fn shown_session(&self) -> Option<SessionSummary> {
+        let open = self.open.get();
+        self.open_session().or_else(|| {
+            self.starting.with(|starting| {
+                let pending = starting.as_ref().filter(|pending| pending.shown)?;
+                (pending.session == open).then(|| pending.summary.clone())
+            })
+        })
+    }
+
+    /// Stops drawing the session being started; one the host has not answered yet still keeps
+    /// another from starting.
+    fn hide_start(&self) {
+        if untracked(|| self.start_unanswered()) {
+            self.starting.update(|starting| {
+                if let Some(pending) = starting {
+                    pending.shown = false;
+                }
+            });
+        } else {
+            self.starting.set(None);
+        }
+    }
+
     pub(crate) fn close_session(&self) {
+        self.hide_start();
         self.shown.set(None);
         self.files.set(None);
         self.background.set(None);
@@ -2058,10 +2131,15 @@ impl Host {
     }
 
     pub(crate) fn session(&self, session: &SessionId) -> Option<SessionSummary> {
-        self.sessions.with(|sessions| sessions.iter().find(|known| known.id == *session).cloned())
+        if let Some(known) = self.sessions.with(|sessions| sessions.iter().find(|known| known.id == *session).cloned())
+        {
+            return Some(known);
+        }
+        self.starting.with(|starting| starting.as_ref().filter(|p| p.summary.id == *session).map(|p| p.summary.clone()))
     }
 
     fn leave(&self) {
+        self.hide_start();
         if self.open.get_untracked().is_some() {
             self.open_as(None);
         }
@@ -2082,6 +2160,7 @@ impl Host {
         if self.open.with_untracked(|open| open.as_ref() == Some(session)) {
             return;
         }
+        self.hide_start();
         self.follow(session);
         self.open_as(Some(session.clone()));
     }
@@ -2121,13 +2200,72 @@ impl Host {
     /// the Line it was said in.
     pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>) {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
-        let taken = self.drafts.take(text);
+        let starts = open.is_none();
+        if starts && untracked(|| self.start_unanswered()) {
+            self.say("A session is still starting. Send this once it opens.");
+            return;
+        }
+        let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
-        self.branching.set(None);
+        let taken = batch(|| {
+            let taken = self.drafts.take(text);
+            self.branching.set(None);
+            if starts {
+                let now = unix_ms() as u64;
+                let trimmed = taken.draft.trim();
+                let title = if trimmed.is_empty() {
+                    taken.attached.iter().filter_map(|file| file.file_name()?.to_str()).collect::<Vec<_>>().join(", ")
+                } else {
+                    trimmed.to_owned()
+                };
+                if !title.is_empty() {
+                    let worktree_branch = match &branching {
+                        Some(Branching::Existing { branch } | Branching::PullRequest { branch, .. }) => {
+                            Some(branch.clone())
+                        }
+                        _ => None,
+                    };
+                    let agent = self.agent.get_untracked().unwrap_or_default();
+                    let summary = SessionSummary {
+                        id: SessionId(STARTING_ID.to_owned()),
+                        title: title.clone(),
+                        asked: Some(title),
+                        projects: chosen_names.into_iter().map(|name| name.to_string()).collect(),
+                        state: SessionState::Running,
+                        says: "Starting".to_owned(),
+                        updated_ms: now,
+                        settled: false,
+                        next: None,
+                        request: None,
+                        changes: None,
+                        handed: None,
+                        attached: None,
+                        chosen: Vec::new(),
+                        held: Vec::new(),
+                        agent: agent.clone(),
+                        agents: if agent.is_empty() { Vec::new() } else { vec![agent] },
+                        since_ms: now,
+                        turns: 1,
+                        archived: false,
+                        created_ms: now,
+                        tasks: Vec::new(),
+                        ci: None,
+                        forks: false,
+                        worktree_branch,
+                        claims: Vec::new(),
+                        links: Vec::new(),
+                        pr_watch: None,
+                        paused: None,
+                        from: None,
+                    };
+                    self.starting.set(Some(PendingStart { session: None, summary, shown: true }));
+                }
+            }
+            taken
+        });
         let outgoing = Outgoing { line: (home.clone(), open.clone()), said: taken.clone(), branching: chose };
         let Unsent { draft: text, quotes: about, editing, attached: files, preferred } = taken;
-        let starts = open.is_none();
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let preferred = if starts { preferred } else { Vec::new() };
         let agent = if starts { self.agent.get_untracked() } else { None };
@@ -2197,10 +2335,15 @@ impl Host {
     /// was to work, and says why and where it is.
     fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
         let Outgoing { line, said, branching } = outgoing;
-        if line.1.is_none() && self.branching.get_untracked().is_none() {
-            self.branching.set(branching);
-        }
-        let shown = self.drafts.put_back(&line, said);
+        let shown = batch(|| {
+            if line.1.is_none() {
+                self.starting.set(None);
+                if self.branching.get_untracked().is_none() {
+                    self.branching.set(branching);
+                }
+            }
+            self.drafts.put_back(&line, said)
+        });
         let where_it_is = match &line.1 {
             _ if shown => "What you said is back in the line.".to_owned(),
             Some(session) => match untracked(|| self.session(session)) {

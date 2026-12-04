@@ -216,7 +216,7 @@ impl Ways {
         let (covered, open, composing, searching) = untracked(|| {
             (
                 self.covered(),
-                self.desk.current().open_session().is_some(),
+                self.desk.current().shown_session().is_some(),
                 self.composing.get(),
                 self.desk.searching().is_some_and(|typed| !typed.is_empty()),
             )
@@ -249,7 +249,7 @@ fn top(
     terminal_host: Signal<Option<Host>>,
 ) -> impl IntoElement {
     let host = move || desk.current();
-    let title = move || match host().open_session() {
+    let title = move || match host().shown_session() {
         _ if desk.glancing() => BarTitle::plain(glance::title(desk)),
         _ if !host().connected() => BarTitle::default(),
         Some(session) => bar_title(&session),
@@ -322,7 +322,7 @@ fn top(
         .child(screen)
         .child(tools)
         .child(gear);
-    bar(lead, title, move || host().open_session().is_none() && !desk.glancing(), trail)
+    bar(lead, title, move || host().shown_session().is_none() && !desk.glancing(), trail)
 }
 
 /// The tools that open the terminal and the simulator in the Right Stage.
@@ -1093,7 +1093,7 @@ fn column(
     settings_open: Open,
 ) -> impl IntoElement {
     let host = computed(move || desk.current());
-    let open = computed(move || desk.current().open_session().map(|session| session.id));
+    let open = computed(move || desk.current().shown_session().map(|session| session.id));
     let filling = computed(move || filling(desk));
     let welcoming = computed(move || settings::welcome_step(desk));
     let list = dynamic(move || {
@@ -1278,7 +1278,7 @@ fn pane(
     settings_open: Open,
 ) -> impl IntoElement {
     let host = computed(move || desk.current());
-    let open = computed(move || desk.current().open_session().map(|session| session.id));
+    let open = computed(move || desk.current().shown_session().map(|session| session.id));
     let showing = computed(move || showing(desk.current()));
     let offers = computed(move || desk.has_sessions() || !desk.projects().is_empty());
     let welcoming = computed(move || settings::welcome_step(desk));
@@ -2009,7 +2009,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     } else {
         effect(move || {
             let host = desk.current();
-            if host.open_session().is_some() || !host.has_host() {
+            if host.shown_session().is_some() || !host.has_host() {
                 composing.set(false);
             }
         });
@@ -2026,9 +2026,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }
     });
     let welcoming =
-        move || host().open_session().is_none() && !composing.get() && settings::welcome_step(desk).is_some();
+        move || host().shown_session().is_none() && !composing.get() && settings::welcome_step(desk).is_some();
     let show_line =
-        move || host().has_host() && !welcoming() && (!phone || host().open_session().is_some() || composing.get());
+        move || host().has_host() && !welcoming() && (!phone || host().shown_session().is_some() || composing.get());
     let line = when(show_line, move || {
         let on_talk: Option<Box<dyn Fn()>> = voice::available().then(|| {
             Box::new(move || {
@@ -2098,7 +2098,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             quotes: desk.quotes(),
             predicts: move || host().prediction(),
             asks: move || {
-                let open = host().open_session();
+                let open = host().shown_session();
                 let planned =
                     open.as_ref().and_then(|open| open.request.as_ref()).is_some_and(|asks| asks.plan.is_some());
                 placeholder(desk.quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
